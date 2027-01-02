@@ -128,7 +128,7 @@ func TestArgumentsTable(t *testing.T) {
 		{id: "D37 agent send S hunter2", args: []string{"send", argsSession, "hunter2"}, agent: true, exit: 2, absent: []string{"hunter2"}},
 		{id: "D38 session send --message --message-file", args: []string{"session", "send", argsSession, "--message", "hi", "--message-file", "FIFO"}, exit: 2},
 
-		{id: "D41 session send", args: []string{"session", "send"}, exit: 2, check: stderrBegins("envoy session send was not called: 1 problem")},
+		{id: "D41 session send", args: []string{"session", "send"}, exit: 2, check: stderrBegins("envoy session send was not called: "), contains: []string{"Name one SESSION."}},
 		{id: "D42 role view", args: []string{"role", "view"}, exit: 2, contains: []string{"envoy role view was not called"}},
 		{id: "D42 role view a b", args: []string{"role", "view", "a", "b"}, exit: 2, contains: []string{"envoy role view was not called"}},
 		{id: "D42 topic publish", args: []string{"topic", "publish"}, exit: 2, contains: []string{"envoy topic publish was not called"}},

@@ -1,12 +1,15 @@
 package compat
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // Class is the class of a migration row (parent R5).
@@ -33,14 +36,22 @@ type Row struct {
 	Names []Key
 }
 
-// TableOf returns the migration table that the catalogue lists, as rows with no Names.
+// TableOf returns the migration table that the catalogue lists, with the changes each row names.
 func TableOf(c *Catalogue) []Row {
 	if len(c.Migration) == 0 {
 		return nil
 	}
 	rows := make([]Row, 0, len(c.Migration))
 	for _, row := range c.Migration {
-		rows = append(rows, Row{Old: row.Old, Class: Class(row.Class), New: slices.Clone(row.New), Note: row.Note})
+		var names []Key
+		for _, text := range row.Names {
+			key, err := ParseKey(text)
+			if err != nil {
+				key = Key{Kind: Kind(text)}
+			}
+			names = append(names, key)
+		}
+		rows = append(rows, Row{Old: row.Old, Class: Class(row.Class), New: slices.Clone(row.New), Note: row.Note, Names: names})
 	}
 	return rows
 }
@@ -62,7 +73,6 @@ func CheckTable(head *Catalogue, table []Row) Report {
 	}
 	report := Report{Program: head.Program, Baseline: "the migration table", Head: head.ContractDigest, Rows: len(table)}
 	report.Problems = append(rowProblems(head.Program, table), tableProblems(head, table)...)
-	commands := index(head)
 	for i, row := range table {
 		forms := row.New
 		if row.Class == Unchanged {
@@ -74,7 +84,7 @@ func CheckTable(head *Catalogue, table []Row) Report {
 		}
 		for _, form := range expanded {
 			source := fmt.Sprintf("row %d (%s %q), form %q", i+1, row.Class, row.Old, form)
-			changes := checkForm(head.Program, commands, form, row.Class != Unchanged)
+			changes := checkForm(head.Program, head, form, row.Class != Unchanged)
 			verdict := "accepted"
 			if words := strings.Fields(form); len(changes) == 0 && len(words) > 1 && strings.HasPrefix(words[1], "-") {
 				verdict = "accepted as a flag that clikit gives every root; the catalogue lists no root command"
@@ -126,133 +136,202 @@ func optionalForms(form string) []string {
 
 var placeholder = regexp.MustCompile(`^[A-Z][A-Z0-9_]*(\.\.\.)?$`)
 
-var rootFlags = []string{"-h", "--help", "--version"}
-
-func checkForm(program string, commands map[string]*Command, form string, leaf bool) []Change {
+// checkForm parses form with a fresh Cobra tree built from the head's catalogue, as the head parses a
+// call: pflag reads each flag by its type, a placeholder value stands for a value the flag accepts,
+// and the operands meet the runtime's rule (clikit.CheckOperands).
+func checkForm(program string, head *Catalogue, form string, leaf bool) []Change {
 	words := strings.Fields(form)
 	if len(words) == 0 || words[0] != program {
 		return []Change{{Key: Key{PathRemoved, strings.Join(words, " "), ""}, Detail: "the form does not start with " + program}}
 	}
-	var command *Command
-	end := 0
-	for k := 1; k < len(words) && !strings.HasPrefix(words[k], "-"); k++ {
-		if found := commands[strings.Join(words[1:k+1], " ")]; found != nil {
-			command, end = found, k
-		}
-	}
-	rest := words[end+1:]
-	if command == nil {
-		for _, word := range rest {
-			if !slices.Contains(rootFlags, word) {
-				var path []string
-				for _, word := range rest {
-					if strings.HasPrefix(word, "-") {
-						break
-					}
-					path = append(path, word)
-				}
-				return []Change{{Key: Key{PathRemoved, strings.Join(path, " "), ""}, Detail: "the form names no command of the head"}}
-			}
-		}
-		return nil
-	}
-	path := strings.Join(command.Path, " ")
+	root, commands := formTree(head)
+	found, rest, _ := root.Find(words[1:])
+	command := commands[found]
+	path := strings.TrimSpace(strings.TrimPrefix(found.CommandPath(), root.Name()))
 	var changes []Change
 	add := func(kind Kind, subject, detail string) {
 		changes = append(changes, Change{Key: Key{kind, path, subject}, Detail: detail})
 	}
-	if command.Kind == clikit.Group && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
-		return []Change{{Key: Key{PathRemoved, path + " " + rest[0], ""}, Detail: "the head's group " + path + " has no command " + rest[0]}}
-	}
-	if leaf && command.Kind == clikit.Group {
-		add(PathRemoved, "", "the form names a group of the head, not a command")
+	if err := found.ParseFlags(rest); err != nil {
+		add(flagChange(err))
 		return changes
 	}
-	given := map[string]bool{}
-	var operands []string
-	value := func(flag *Flag, text string) {
-		given[flag.Name] = true
-		name := "--" + flag.Name
-		if len(flag.Values) > 0 && !placeholder.MatchString(text) && !slices.Contains(flag.Values, text) {
-			add(ValuesNarrowed, name+"="+text, "the head accepts only "+strings.Join(flag.Values, ", "))
+	operands := found.Flags().Args()
+	switch {
+	case found == root || found.Name() == "help" && found.Parent() == root:
+		if found == root && len(operands) > 0 {
+			return []Change{{Key: Key{PathRemoved, strings.Join(operands, " "), ""}, Detail: "the form names no command of the head"}}
 		}
-		if flag.Name == "fields" {
-			for _, field := range strings.Split(text, ",") {
-				if !placeholder.MatchString(field) && clikit.ValidateFields(field, command.OutputFields) != nil {
-					add(OutputFieldRemoved, field, "the form selects a field that the head's output does not declare")
-				}
-			}
+		return nil
+	case command == nil || command.Kind == clikit.Group:
+		if len(operands) > 0 {
+			return []Change{{Key: Key{PathRemoved, path + " " + operands[0], ""}, Detail: "the head's group " + path + " has no command " + operands[0]}}
 		}
+		if leaf {
+			add(PathRemoved, "", "the form names a group of the head, not a command")
+		}
+		return changes
 	}
-	for i := 0; i < len(rest); i++ {
-		word := rest[i]
-		switch {
-		case word == "--":
-			operands = append(operands, rest[i+1:]...)
-			i = len(rest)
-		case strings.HasPrefix(word, "--"):
-			name, text, hasText := strings.Cut(word[2:], "=")
-			flag := command.Flag(name)
-			if flag == nil {
-				add(FlagRemoved, "--"+name, "the form gives --"+name+", which the head does not take")
-				continue
+	if fields := found.Flags().Lookup("fields"); fields != nil && fields.Changed {
+		for _, field := range strings.Split(fields.Value.String(), ",") {
+			if !placeholder.MatchString(field) && clikit.ValidateFields(field, command.OutputFields) != nil {
+				add(OutputFieldRemoved, field, "the form selects a field that the head's output does not declare")
 			}
-			if !hasText && flag.Type != "bool" {
-				if i+1 == len(rest) {
-					add(FlagTypeChanged, "--"+name, "the head's --"+name+" takes a "+flag.Type+" value, and the form gives none")
-					continue
-				}
-				i++
-				text = rest[i]
-			}
-			value(flag, text)
-		case strings.HasPrefix(word, "-") && word != "-":
-			for j := 1; j < len(word); j++ {
-				flag := shorthand(command, word[j:j+1])
-				if flag == nil {
-					add(FlagRemoved, "-"+word[j:j+1], "the form gives -"+word[j:j+1]+", which the head does not take")
-					break
-				}
-				if flag.Type == "bool" {
-					given[flag.Name] = true
-					continue
-				}
-				text := word[j+1:]
-				if text == "" && i+1 < len(rest) {
-					i++
-					text = rest[i]
-				}
-				value(flag, text)
-				break
-			}
-		default:
-			operands = append(operands, word)
 		}
 	}
 	for _, flag := range command.Flags {
-		if flag.Required && !given[flag.Name] {
+		if flag.Required && !found.Flags().Changed(flag.Name) {
 			add(FlagRequired, "--"+flag.Name, "the head requires --"+flag.Name+", and the form does not give it")
 		}
 	}
-	for i, arg := range command.Arguments {
-		if arg.Required && i >= len(operands) {
-			add(ArgumentRequired, arg.Name, fmt.Sprintf("the head requires operand %d (%s), and the form does not give it", i+1, arg.Binding))
+	if err := clikit.CheckOperands(found, operands, command.Arguments); err != nil {
+		switch {
+		case len(command.Arguments) == 0:
+			add(ArgumentRemoved, operands[0], err.Error())
+		case len(operands) == 0:
+			add(ArgumentRequired, command.Arguments[0].Name, err.Error())
+		default:
+			add(ArgumentRemoved, operands[len(operands)-1], err.Error())
 		}
-	}
-	variadic := len(command.Arguments) > 0 && strings.HasSuffix(command.Arguments[len(command.Arguments)-1].Name, "...")
-	if len(operands) > len(command.Arguments) && !variadic {
-		add(ArgumentRemoved, operands[len(command.Arguments)], fmt.Sprintf("the form gives %d operands, and the head takes %d", len(operands), len(command.Arguments)))
 	}
 	return changes
 }
 
-func shorthand(command *Command, letter string) *Flag {
-	for i := range command.Flags {
-		if command.Flags[i].Shorthand == letter {
-			return &command.Flags[i]
-		}
+func flagChange(err error) (Kind, string, string) {
+	var unknown *pflag.NotExistError
+	var missing *pflag.ValueRequiredError
+	var invalid *pflag.InvalidValueError
+	var narrowed *narrowedError
+	switch {
+	case errors.As(err, &unknown) && unknown.GetSpecifiedShortnames() != "":
+		return FlagRemoved, "-" + unknown.GetSpecifiedName(), "the form gives -" + unknown.GetSpecifiedName() + ", which the head does not take"
+	case errors.As(err, &unknown):
+		return FlagRemoved, "--" + unknown.GetSpecifiedName(), "the form gives --" + unknown.GetSpecifiedName() + ", which the head does not take"
+	case errors.As(err, &missing):
+		name := "--" + missing.GetFlag().Name
+		return FlagTypeChanged, name, "the head's " + name + " takes a " + missing.GetFlag().Value.Type() + " value, and the form gives none"
+	case errors.As(err, &narrowed):
+		return ValuesNarrowed, "--" + narrowed.name + "=" + narrowed.text, "the head accepts only " + strings.Join(narrowed.values, ", ")
+	case errors.As(err, &invalid):
+		name := "--" + invalid.GetFlag().Name
+		return FlagTypeChanged, name, "the head's " + name + " takes a " + invalid.GetFlag().Value.Type() + " value, and the form gives " + invalid.GetValue()
+	}
+	return FlagRemoved, "", "the head's flags do not parse the form: " + err.Error()
+}
+
+type narrowedError struct {
+	name, text string
+	values     []string
+}
+
+func (e *narrowedError) Error() string {
+	return fmt.Sprintf("--%s takes one of %s, not %s", e.name, strings.Join(e.values, ", "), e.text)
+}
+
+type formValue struct {
+	name   string
+	typed  pflag.Value
+	values []string
+	sample string
+}
+
+func (v *formValue) String() string { return v.typed.String() }
+
+func (v *formValue) Type() string { return v.typed.Type() }
+
+func (v *formValue) Set(text string) error {
+	if placeholder.MatchString(text) {
+		text = v.sample
+	}
+	if err := v.typed.Set(text); err != nil {
+		return err
+	}
+	if len(v.values) > 0 && !slices.Contains(v.values, text) {
+		return &narrowedError{name: v.name, text: text, values: v.values}
 	}
 	return nil
+}
+
+func typedValue(kind string) (pflag.Value, string) {
+	scratch := pflag.NewFlagSet("", pflag.ContinueOnError)
+	sample := "0"
+	switch kind {
+	case "bool":
+		scratch.Bool("v", false, "")
+		sample = "true"
+	case "int":
+		scratch.Int("v", 0, "")
+	case "int8", "int16", "int32":
+		scratch.Int32("v", 0, "")
+	case "int64":
+		scratch.Int64("v", 0, "")
+	case "uint", "uint8", "uint16", "uint32", "uint64":
+		scratch.Uint64("v", 0, "")
+	case "float32", "float64":
+		scratch.Float64("v", 0, "")
+	case "duration":
+		scratch.Duration("v", 0, "")
+		sample = "1s"
+	case "count":
+		scratch.Count("v", "")
+	case "intSlice":
+		scratch.IntSlice("v", nil, "")
+	case "stringSlice":
+		scratch.StringSlice("v", nil, "")
+		sample = "x"
+	case "stringArray":
+		scratch.StringArray("v", nil, "")
+		sample = "x"
+	default:
+		scratch.String("v", "", "")
+		sample = "x"
+	}
+	return scratch.Lookup("v").Value, sample
+}
+
+func formTree(head *Catalogue) (*cobra.Command, map[*cobra.Command]*Command) {
+	anyArgs := func(*cobra.Command, []string) error { return nil }
+	run := func(*cobra.Command, []string) {}
+	root := &cobra.Command{Use: head.Program, Args: anyArgs, Run: run}
+	root.Flags().BoolP("help", "h", false, "")
+	root.Flags().Bool("version", false, "")
+	root.AddCommand(&cobra.Command{Use: "help", Args: anyArgs, Run: run})
+	commands := map[*cobra.Command]*Command{}
+	child := func(parent *cobra.Command, name string) *cobra.Command {
+		for _, cmd := range parent.Commands() {
+			if cmd.Name() == name {
+				return cmd
+			}
+		}
+		cmd := &cobra.Command{Use: name, Args: anyArgs, Run: run}
+		parent.AddCommand(cmd)
+		return cmd
+	}
+	for i := range head.Commands {
+		command := &head.Commands[i]
+		if len(command.Path) == 0 {
+			continue
+		}
+		cmd := root
+		for _, word := range command.Path {
+			cmd = child(cmd, word)
+		}
+		commands[cmd] = command
+		for _, flag := range command.Flags {
+			typed, sample := typedValue(flag.Type)
+			if len(flag.Values) > 0 {
+				sample = flag.Values[0]
+			}
+			added := cmd.Flags().VarPF(&formValue{name: flag.Name, typed: typed, values: flag.Values, sample: sample}, flag.Name, flag.Shorthand, "")
+			if typed.Type() == "bool" {
+				added.NoOptDefVal = "true"
+			}
+		}
+		if cmd.Flags().Lookup("help") == nil {
+			cmd.Flags().Bool("help", false, "")
+		}
+	}
+	return root, commands
 }
 
 func rowProblems(program string, table []Row) []string {
@@ -298,7 +377,9 @@ func rowProblems(program string, table []Row) []string {
 			if len(old) < len(path)+1 || !slices.Equal(old[1:len(path)+1], path) {
 				add(i, row, "it names %s, but its old form is not a form of %q", name, name.Path)
 			}
-			if !name.Kind.Breaking() {
+			if !slices.Contains(kinds, name.Kind) {
+				add(i, row, "it names %q, which is no change key", name.String())
+			} else if !name.Kind.Breaking() {
 				add(i, row, "it names %s, which is not a breaking change", name)
 			}
 		}

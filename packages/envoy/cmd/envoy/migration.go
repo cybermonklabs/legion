@@ -2,12 +2,14 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 const (
@@ -83,87 +85,57 @@ func (c *oldCall) take(old string) {
 	}
 }
 
-func refuseOldForm(root *cobra.Command, table []clikit.MigrationRow, args []string) error {
-	if len(args) == 0 {
-		return nil
-	}
-	call := newOldCall(table)
-	switch args[0] {
-	case "ps":
-		psRows(&call, args[1:])
-	case "send", "notify":
-		if err := sendRows(&call, args[0], args[1:]); err != nil {
-			return err
-		}
-	case "broadcast":
-		if err := broadcastRows(&call, args[1:]); err != nil {
-			return err
-		}
-	case "role":
-		if len(args) == 1 {
-			return clikit.Usage("envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy role --help for the role commands.")
-		}
-		if !slices.Contains(args[1:], "--json") {
+func retiredCommand(table []clikit.MigrationRow) func(string) *cobra.Command {
+	return func(first string) *cobra.Command {
+		var rows func(*oldCall, []string) error
+		switch first {
+		case "ps":
+			rows = psRows
+		case "send", "notify":
+			rows = func(call *oldCall, words []string) error { return sendRows(call, first, words) }
+		case "broadcast":
+			rows = broadcastRows
+		case "config-path", "config-check", "bearer-check", "seed-check":
+			rows = func(call *oldCall, _ []string) error { return plainRows(call, table, first) }
+		default:
 			return nil
 		}
-		roleRows(&call, root, args[1:])
-	default:
-		plainRows(&call, table, args)
-	}
-	if len(call.rows) == 0 && call.rest == nil {
-		return nil
-	}
-	return call.refusal(args[0])
-}
-
-func psRows(call *oldCall, args []string) {
-	call.take("envoy ps")
-	for _, arg := range args {
-		switch arg {
-		case "--json", "--local", "--sub-agents", "--subagents":
-			call.take("envoy ps " + arg)
-		default:
-			call.take("envoy ps WORD")
+		return &cobra.Command{
+			Use: first, Short: "A retired form of the old envoy; the call names its new form", DisableFlagParsing: true,
+			Args: func(_ *cobra.Command, words []string) error {
+				call := newOldCall(table)
+				if err := rows(&call, words); err != nil {
+					return err
+				}
+				return call.refusal(first)
+			},
+			RunE: func(*cobra.Command, []string) error { return nil },
 		}
 	}
+}
+
+func psRows(call *oldCall, words []string) error {
+	flags := pflag.NewFlagSet("ps", pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.ParseErrorsAllowlist.UnknownFlags = true
+	names := []string{"json", "local", "sub-agents", "subagents"}
+	for _, name := range names {
+		flags.Bool(name, false, "")
+	}
+	err := flags.Parse(words)
+	call.take("envoy ps")
+	for _, name := range names {
+		if on, _ := flags.GetBool(name); on {
+			call.take("envoy ps --" + name)
+		}
+	}
+	if err != nil || flags.NArg() > 0 {
+		call.take("envoy ps WORD")
+	}
+	return nil
 }
 
 const sourceRefusal = "Remove --source. Envoy sends every message as source agent."
-
-var plainWord = regexp.MustCompile(`^[A-Za-z0-9@%_+=:,./-]+$`)
-
-func refuseSourceEnvoy(args []string) error {
-	if len(args) == 0 || args[0] != "session" && args[0] != "topic" {
-		return nil
-	}
-	var rest []string
-	found := false
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "--":
-			rest = append(rest, args[i:]...)
-			i = len(args)
-		case args[i] == "--source=envoy":
-			found = true
-		case args[i] == "--source" && i+1 < len(args) && args[i+1] == "envoy":
-			found = true
-			i++
-		default:
-			rest = append(rest, args[i])
-		}
-	}
-	if !found {
-		return nil
-	}
-	words := []string{"envoy"}
-	for _, arg := range rest {
-		if !plainWord.MatchString(arg) {
-			arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
-		}
-		words = append(words, arg)
-	}
-	return clikit.Usage("Remove --source envoy: every message has source agent. Use: " + strings.Join(words, " "))
-}
 
 func sendRows(call *oldCall, command string, args []string) error {
 	file := ""
@@ -203,82 +175,70 @@ flags:
 	return nil
 }
 
-func broadcastRows(call *oldCall, args []string) error {
+func broadcastRows(call *oldCall, words []string) error {
+	flags := pflag.NewFlagSet("broadcast", pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.SetInterspersed(false)
+	flags.Bool("all-machines", false, "")
+	flags.String("machine", "", "")
+	flags.Bool("untitled", false, "")
+	flags.String("dir", "", "")
+	flags.BoolP("dry-run", "n", false, "")
+	flags.String("message-file", "", "")
 	machine := -1
 	selectMachine := func(old string) {
 		if machine >= 0 {
 			call.rows = slices.Delete(call.rows, machine, machine+1)
 		}
-		before := len(call.rows)
+		machine = len(call.rows)
 		call.take(old)
-		machine = -1
-		if len(call.rows) > before {
-			machine = before
-		}
 	}
-	for i := 0; i < len(args); i++ {
-		switch arg := args[i]; {
-		case arg == "--all-machines":
+	err := flags.ParseAll(words, func(flag *pflag.Flag, value string) error {
+		switch flag.Name {
+		case "all-machines":
 			selectMachine("envoy broadcast --all-machines")
-		case arg == "--machine":
+		case "machine":
 			selectMachine("envoy broadcast --machine ID")
-			i++
-		case arg == "--untitled", arg == "--dry-run", arg == "-n":
-			call.take("envoy broadcast " + arg)
-		case arg == "--dir":
+		case "dir":
 			call.take("envoy broadcast --dir SUBSTR")
-			i++
-		case arg == "--message-file":
-			if i+1 < len(args) && args[i+1] == "-" {
+		case "message-file":
+			if value == "-" {
 				call.take("envoy broadcast --message-file -")
 			} else {
 				call.take("envoy broadcast --message-file PATH")
 			}
-			i++
-		case arg == "--":
-			if i+1 < len(args) {
-				call.take("envoy broadcast -- WORD...")
-			}
-			return nil
-		case strings.HasPrefix(arg, "-"):
-			return clikit.Usage(fmt.Sprintf("%s is no option of the old envoy broadcast, which refused it as an unknown option.", arg), "Run envoy session broadcast --help for the flags of its new form.")
 		default:
-			call.take("envoy broadcast WORD...")
-			return nil
+			call.take("envoy broadcast --" + flag.Name)
 		}
+		return flags.Set(flag.Name, value)
+	})
+	if err != nil {
+		return clikit.Usage("The old envoy broadcast refused an option of this call as unknown.", "Run envoy session broadcast --help for the flags of its new form.")
+	}
+	switch {
+	case flags.NArg() > 0 && flags.ArgsLenAtDash() == 0:
+		call.take("envoy broadcast -- WORD...")
+	case flags.NArg() > 0 || len(call.rows) == 0:
+		call.take("envoy broadcast WORD...")
 	}
 	return nil
 }
 
-func roleRows(call *oldCall, root *cobra.Command, args []string) {
-	asJSON := false
-	var words []string
-	for _, arg := range args {
-		switch {
-		case arg == "--json":
-			asJSON = true
-		case strings.HasPrefix(arg, "-"):
-			return
-		default:
-			words = append(words, arg)
-		}
-	}
-	if len(words) != 1 {
-		return
-	}
-	if group, _, err := root.Find([]string{"role"}); err == nil {
-		for _, child := range group.Commands() {
-			if child.Name() == words[0] || slices.Contains(child.Aliases, words[0]) {
-				return
-			}
-		}
-	}
+func roleRows(call *oldCall, args []string) {
+	asJSON := len(args) > 0 && args[0] == "--json"
 	if asJSON {
+		args = args[1:]
+	}
+	switch {
+	case len(args) != 1:
+	case asJSON:
 		call.take("envoy role --json ROLE")
-	} else {
+	default:
 		call.take("envoy role ROLE")
 	}
 }
+
+const noRole = "envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy help role for the role commands."
 
 func groupRefusal(root *cobra.Command, table []clikit.MigrationRow) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
@@ -286,7 +246,7 @@ func groupRefusal(root *cobra.Command, table []clikit.MigrationRow) func(*cobra.
 			return nil
 		}
 		call := newOldCall(table)
-		roleRows(&call, root, args)
+		roleRows(&call, args)
 		if len(call.rows) == 0 {
 			return nil
 		}
@@ -294,21 +254,68 @@ func groupRefusal(root *cobra.Command, table []clikit.MigrationRow) func(*cobra.
 	}
 }
 
-func plainRows(call *oldCall, table []clikit.MigrationRow, args []string) {
-	var picked *clikit.MigrationRow
-	for i, row := range table {
-		words := strings.Fields(row.Old)
-		if row.Class == retiredName || len(words) < 2 || words[0] != "envoy" || words[1] != args[0] {
-			continue
-		}
-		if picked == nil || len(words)-1 == len(args) {
-			picked = &table[i]
+func plainRows(call *oldCall, table []clikit.MigrationRow, first string) error {
+	for _, row := range table {
+		if words := strings.Fields(row.Old); row.Class != retiredName && len(words) > 1 && words[0] == "envoy" && words[1] == first {
+			call.rows = append(call.rows, row)
+			return nil
 		}
 	}
-	if picked != nil && picked.Class != unchanged {
-		call.rows = append(call.rows, *picked)
+	return nil
+}
+
+func retireSource(cmd *cobra.Command, table []clikit.MigrationRow) {
+	cmd.Flags().String("source", "", "")
+	_ = cmd.Flags().MarkHidden("source")
+	args := cmd.Args
+	cmd.Args = func(cmd *cobra.Command, words []string) error {
+		if source := cmd.Flags().Lookup("source"); source.Changed {
+			if source.Value.String() != "envoy" {
+				return clikit.Usage("Unknown flag --source. Envoy sends every message as source agent.")
+			}
+			return clikit.Usage("Remove --source envoy: every message has source agent. Use: " + formWithoutSource(cmd, words, table))
+		}
+		if args != nil {
+			return args(cmd, words)
+		}
+		return nil
 	}
 }
+
+func formWithoutSource(cmd *cobra.Command, words []string, table []clikit.MigrationRow) string {
+	form := []string{cmd.CommandPath()}
+	operands := strings.Fields(cmd.Use)[1:]
+	for i := range min(len(words), len(operands)) {
+		form = append(form, operands[i])
+	}
+	cmd.Flags().Visit(func(flag *pflag.Flag) {
+		if flag.Name == "source" {
+			return
+		}
+		form = append(form, "--"+flag.Name)
+		if flag.Value.Type() != "bool" {
+			form = append(form, valuePlaceholder(flag, table))
+		}
+	})
+	return strings.Join(form, " ")
+}
+
+func valuePlaceholder(flag *pflag.Flag, table []clikit.MigrationRow) string {
+	if flag.Value.String() == "-" {
+		return "-"
+	}
+	for _, row := range table {
+		for _, form := range row.New {
+			words := strings.Fields(form)
+			if at := slices.Index(words, "--"+flag.Name); at >= 0 && at+1 < len(words) && placeholderWord.MatchString(words[at+1]) {
+				return words[at+1]
+			}
+		}
+	}
+	return "VALUE"
+}
+
+var placeholderWord = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
 func (c *oldCall) refusal(command string) error {
 	var forms, notes []string

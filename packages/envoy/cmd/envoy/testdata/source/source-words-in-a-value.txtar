@@ -9,6 +9,7 @@ broker-start
 
 envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message '--source envoy' --idempotency-key key-1
 envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message=--source=envoy --idempotency-key key-2
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message --source=envoy --idempotency-key key-5
 envoy-exit 0 topic publish notifications.team.example --message-file source.txt --idempotency-key key-3
 stdin body.txt
 envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message - --idempotency-key key-4
@@ -20,7 +21,7 @@ fake-expect listener expect.json
 -- body.txt --
 hello
 -- sent.route --
-[{"body_file":"sent.json"},{"body_file":"sent.json"},{"body_file":"sent.json"}]
+[{"body_file":"sent.json"},{"body_file":"sent.json"},{"body_file":"sent.json"},{"body_file":"sent.json"}]
 -- sent.json --
 {"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
 -- published.route --
@@ -31,6 +32,7 @@ hello
 [
   {"method":"POST","path":"/v1/messages/send","headers":{"Authorization":["Bearer source-bearer"]},"body":{"source":"agent","message":"--source envoy","idempotency_key":"key-1","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"POST","path":"/v1/messages/send","headers":{"Authorization":["Bearer source-bearer"]},"body":{"source":"agent","message":"--source=envoy","idempotency_key":"key-2","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","headers":{"Authorization":["Bearer source-bearer"]},"body":{"source":"agent","message":"--source=envoy","idempotency_key":"key-5","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"POST","path":"/v1/messages/publish","headers":{"Authorization":["Bearer source-bearer"]},"body":{"source":"agent","message":"--source envoy\n","idempotency_key":"key-3","topic":"notifications.team.example"}},
   {"method":"POST","path":"/v1/messages/send","headers":{"Authorization":["Bearer source-bearer"]},"body":{"source":"agent","message":"-","idempotency_key":"key-4","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}}
 ]

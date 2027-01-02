@@ -116,12 +116,14 @@ const (
 )
 
 // MigrationRow is one row of a program's migration table, as help --json lists it: the old form,
-// its class, the new forms in the order a refusal names them, and the rest of the row's text.
+// its class, the new forms in the order a refusal names them, the rest of the row's text, and the
+// breaking changes the row names, each as the compatibility diff prints its key.
 type MigrationRow struct {
 	Old   string         `json:"old"`
 	Class MigrationClass `json:"class"`
 	New   []string       `json:"new"`
 	Note  string         `json:"note,omitempty"`
+	Names []string       `json:"names,omitempty"`
 }
 
 // WriteStep declares one operation in a compound command. Role is main for the command's own act

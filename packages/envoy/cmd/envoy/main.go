@@ -36,14 +36,16 @@ func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	addConfigView(program, config)
 	addConfigCheck(program, config)
 
-	program.Before = func(args []string) (*cobra.Command, error) {
-		if err := refuseOldForm(root, table, args); err != nil {
-			return nil, err
+	for _, path := range [][]string{{"session", "send"}, {"topic", "publish"}, {"session", "broadcast"}} {
+		if cmd, _, err := root.Find(path); err == nil {
+			retireSource(cmd, table)
 		}
-		return nil, refuseSourceEnvoy(args)
 	}
+	role.DisableFlagParsing = true
+	program.Retired = retiredCommand(table)
 	program.GroupError = groupRefusal(root, table)
 	program.Prepare()
+	role.RunE = func(*cobra.Command, []string) error { return clikit.Usage(noRole) }
 	flagError := root.FlagErrorFunc()
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		var unknown *pflag.NotExistError
