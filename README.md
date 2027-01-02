@@ -31,7 +31,7 @@ The scripts hold no answers of a server and no pictures; each run reads what it 
 | Script | What it looks at |
 | --- | --- |
 | `l1.mjs`, `l21.mjs` | the facts when a read fails; where the focus goes when the Retry lines leave |
-| `l12.mjs` | a title that goes on says so; hidden counts; nothing drawn over anything; rows' heights |
+| `l12.mjs` | a title that goes on says so; hidden counts; nothing drawn over anything; rows' heights; `CLAIMS=10/12` adds a count of claim steps to each row |
 | `l13.mjs` | the columns that stay on a sideways scroll |
 | `l14.mjs`, `l14b.mjs`, `l17.mjs`, `creators.mjs` | the menus while names are read slowly or not at all |
 | `l15.mjs`, `l15p.mjs` | the room under the pager |
@@ -68,6 +68,11 @@ Each of these runs with `ENGINE=webkit PLAYWRIGHT_BROWSERS_PATH=<dir> bash run.s
 | `plan.mjs` | plan and rating in Done: where the button lies in its cell, who answers a press at each height of the row, whether presses at its top, middle and bottom open the list, and its focus ring |
 | `group4.sh <label> <dist> <plan\|rows>` | `plan.mjs` at three widths, or `join.sh` with the taps at the parent's key and the comparison; waits for the build |
 | `errs.mjs` | the text of each uncaught page error on repeated loads; WebKit's "due to access control checks" is a read cut off by the next load |
+| `base7.sh <label> <dist>` | a build in WebKit at 820 px by touch and 1440 px with a mouse: the foot of the lists, heights, titles, press areas; run it on two builds and compare |
+| `height.mjs`, `tabs7.sh <label> <dist>` | where a list and its pager end; `tabs7.sh` takes the two lists of Priorities that go down to the foot |
+| `labels7.mjs` | each label of Done: place, size, colour, cut or not, its words on hover; `MOST=0` shows only labels too long for the cell |
+| `tap1.mjs`, `tap2.mjs` | what lies under each point around a parent's key, and what a tap there opens |
+| `fail.mjs`, `drift.mjs` | production, read only: a later read of the projects that fails, and the number on the tabs while a search is read; both break reads inside the browser alone |
 | `foot.mjs` | whether only the list scrolls, in Done and Open |
 | `asks.mjs` | every read the page makes when Done is ordered by Title |
 | `covered.mjs`, `what.mjs` | what lies over the titles of the issues in `KEYS` in Open; what Done offers to press |

@@ -5,7 +5,9 @@ const whole = JSON.parse(readFileSync(`${process.env.DATA}/0d68e8d51e80e63fa20f`
 const both = whole.filter((i) => i.progress?.children || i.progress?.tasks).slice(0, Number(process.env.MOST ?? 600));
 const long = whole.filter((i) => i.parent && !i.progress?.children && !i.progress?.tasks).sort((a, b) => b.key.length - a.key.length || b.title.length - a.title.length).slice(0, 50);
 const rename = (i) => (process.env.PARENT === "long" && i.parent ? { ...i, parent: typeof i.parent === "string" ? i.parent.replace(/^[A-Z]+-/, "WAREHOUSES-") : { ...i.parent, key: i.parent.key?.replace(/^[A-Z]+-/, "WAREHOUSES-") } } : i);
-const rows = [...both, ...long].map(rename).map((i) => (process.env.KEYS === "long" ? { ...i, key: i.key.replace(/^INFRA-/, "WAREHOUSES-") } : i));
+// CLAIMS=<done>/<total> gives each row that many claim steps, which no stored answer has.
+const claims = (i) => { const [done, total] = (process.env.CLAIMS ?? "").split("/").map(Number); return total ? { ...i, progress: { children: null, tasks: null, ...i.progress, claim_steps: { done, total } } } : i; };
+const rows = [...both, ...long].map(claims).map(rename).map((i) => (process.env.KEYS === "long" ? { ...i, key: i.key.replace(/^INFRA-/, "WAREHOUSES-") } : i));
 for (const width of (process.env.WIDTHS ?? "390,1440").split(",").map(Number)) {
   const { context, errors, page } = await open(width, process.env.CLOCK);
   if (process.env.SHORT === "1") await page.addInitScript(() => { const cut = () => { for (const n of document.querySelectorAll("[data-testid^=issue-progress-]")) { const w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT); while (w.nextNode()) { const t = w.currentNode.data; const next = t.replace(/\s*(children|child|tasks|task)\b/, ""); if (next !== t) w.currentNode.data = next; } } }; new MutationObserver(cut).observe(document, { childList: true, subtree: true }); });
