@@ -3,9 +3,9 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -35,7 +35,7 @@ var livenessStart = time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 
 type livenessRig struct {
 	t       *testing.T
-	clock   *clocktest.Fake
+	clock   *readerClock
 	w       *workflowRuntime
 	board   *livenessBoard
 	cap     int
@@ -48,9 +48,42 @@ type livenessRig struct {
 	started map[string]bool
 	closed  map[string]bool
 	changed map[string]time.Time
-	ranked  map[string]bool
-	readAt  time.Time
+	silent  time.Time
 	stalled time.Time
+
+	ctx       context.Context
+	loops     sync.WaitGroup
+	rereading atomic.Bool
+}
+
+type passRead struct{}
+
+type readerClock struct {
+	*clocktest.Fake
+	wakes atomic.Pointer[time.Time]
+}
+
+func (c *readerClock) Sleep(ctx context.Context, d time.Duration) error {
+	at := c.Now().Add(d)
+	timer := c.NewTimerAt(at)
+	defer timer.Stop()
+	c.wakes.Store(&at)
+	defer c.wakes.Store(nil)
+	select {
+	case <-timer.C():
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *readerClock) asleep() bool {
+	at := c.wakes.Load()
+	return at != nil && at.After(c.Now())
+}
+
+func (c *readerClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return c.Fake.WithTimeout(context.WithValue(ctx, passRead{}, true), d)
 }
 
 func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, options ...func(*livenessBoard)) *livenessRig {
@@ -58,35 +91,34 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	logger := quietLogger()
-	clock := clocktest.New(livenessStart)
+	clock := &readerClock{Fake: clocktest.New(livenessStart)}
 	engine := workflow.New(records, workflow.Config{Project: livenessProject, Repositories: testRepositories}, logger, workflowtest.Core)
 	a := admit.New(records, engine, capacity, livenessProject, logger)
 	a.UseClock(clock.Now)
 	r := &livenessRig{t: t, clock: clock, cap: capacity, bound: 2*longest + 10*time.Second,
 		started: map[string]bool{}, closed: map[string]bool{}, changed: map[string]time.Time{}}
-	r.board = &livenessBoard{clock: clock, issues: map[string]*livenessIssue{}, latency: func() time.Duration { return latency }}
+	r.board = &livenessBoard{clock: clock.Fake, issues: map[string]*livenessIssue{}, latency: func() time.Duration { return latency }}
 	for _, option := range options {
 		option(r.board)
 	}
 	r.w = &workflowRuntime{pool: pool, admission: a, dispatch: r.board, dispatchProject: livenessProject, bootID: "liveness",
 		log: logger, rankClock: clock, owedPasses: newOwedPassTimer(),
 		handlers: append([]intake.Handler{factCount{&r.facts}}, admit.Handlers(records, livenessProject, engine, a)...)}
-	r.w.owedPasses.clock = clock
+	r.w.owedPasses.clock = clock.Fake
 	a.UseOwedPassTimer(r.w.owedPasses)
-	r.w.useRankWake()
+	r.w.rankWake = make(chan struct{}, 1)
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := a.Reconcile(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 		return err
 	}); err != nil {
 		t.Fatalf("boot the liveness rig: %v", err)
 	}
-	ctx, cancel := context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
-	var loops sync.WaitGroup
-	loops.Go(func() { r.w.readDeliveryRank(ctx) })
-	loops.Go(func() { r.w.wakeForOwedPasses(ctx) })
+	var cancel context.CancelFunc
+	r.ctx, cancel = context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
+	r.loops.Go(func() { r.w.wakeForOwedPasses(r.ctx) })
 	t.Cleanup(func() {
 		cancel()
-		testwait.Returns(t, "the rank reader's and the owed pass's loops to return after their cancel", loops.Wait)
+		testwait.Returns(t, "the order's reader and the owed pass's loop to return after their cancel", r.loops.Wait)
 	})
 	return r
 }
@@ -114,8 +146,8 @@ func (r *livenessRig) fail(format string, args ...any) {
 		unread = fmt.Sprintf("%q since +%s", state.Unread.Reason, state.Unread.Since.Sub(livenessStart))
 	}
 	reads, answers := r.board.counts()
-	r.t.Fatalf("at +%s: %s\nrank state: decision stored %t, unread %s (%v); Dispatch read %d times and answered %d\nlast steps:\n%s",
-		r.clock.Now().Sub(livenessStart), fmt.Sprintf(format, args...), state.Decision != nil, unread, err, reads, answers,
+	r.t.Fatalf("at +%s: %s\nthe order %v, unread %s (%v); Dispatch read %d times and answered %d\nlast steps:\n%s",
+		r.clock.Now().Sub(livenessStart), fmt.Sprintf(format, args...), state.Decision.Keys(), unread, err, reads, answers,
 		strings.Join(r.trace[max(len(r.trace)-40, 0):], "\n"))
 }
 
@@ -139,7 +171,6 @@ func (r *livenessRig) publishBy(key, typ string, actor map[string]any, changed .
 	raw := busEvent{ID: r.eventID, Key: key, Type: typ, Seq: issue.seq, Actor: actor, At: r.clock.Now(), Payload: map[string]any{
 		"key": key, "status": issue.status, "title": issue.title, "rank": issue.rank, "labels": []string{"legion"}, "parent": nil,
 		"resolved_repo": liveRepo, "changed": changed, "last_seq": issue.seq, "blocked_by": []string{}, "claim": nil,
-		"rank_revision": issue.revision,
 	}}.raw()
 	fact, _, err := intake.DecodeDispatchEvent(livenessProject, key, raw)
 	if err != nil || fact == nil {
@@ -150,7 +181,7 @@ func (r *livenessRig) publishBy(key, typ string, actor map[string]any, changed .
 
 func (r *livenessRig) arrive(key, rank string) {
 	r.t.Helper()
-	r.board.put(key, &livenessIssue{title: key, rank: rank, status: "todo", seq: 1, revision: 1})
+	r.board.put(key, &livenessIssue{title: key, rank: rank, status: "todo", seq: 1})
 	r.arrived = append(r.arrived, key)
 	r.changed[key] = r.clock.Now()
 	r.logf("%s arrives at rank %s", key, rank)
@@ -176,7 +207,6 @@ func (r *livenessRig) rerank(key, rank string) {
 	r.changed[key] = r.clock.Now()
 	r.board.change(key, func(i *livenessIssue) {
 		i.seq++
-		i.revision++
 		i.rank = rank
 	})
 	r.logf("%s moves to rank %s", key, rank)
@@ -192,7 +222,6 @@ func (r *livenessRig) finish(key string) {
 	r.apply("api", "close-"+key, intake.CloseRoot{Issue: key, Reason: "finished"})
 	r.board.change(key, func(i *livenessIssue) {
 		i.seq++
-		i.revision++
 		i.status = "done"
 	})
 	r.publishBy(key, "issue.closed", map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}, "status")
@@ -234,11 +263,14 @@ func (r *livenessRig) check() {
 			fresh = append(fresh, key)
 		}
 	}
-	settled := func(key string) bool { return r.changed[key].Before(r.readAt) }
+	known := func(key string) bool {
+		seen := r.changed[key].Add(r.bound)
+		return seen.Before(r.clock.Now()) && (r.silent.IsZero() || seen.Before(r.silent))
+	}
 	for _, key := range fresh {
 		for _, other := range waiting {
-			if !slices.Contains(fresh, other) && r.ranked[other] && settled(other) && settled(key) && r.board.compare(other, key) < 0 {
-				r.fail("%s started while %s, which the decision ranks above it, still waits", key, other)
+			if !slices.Contains(fresh, other) && known(other) && known(key) && r.board.compare(other, key) < 0 {
+				r.fail("%s started while %s, which Dispatch has long ranked above it, still waits", key, other)
 			}
 		}
 		r.started[key] = true
@@ -252,41 +284,47 @@ func (r *livenessRig) check() {
 		r.stalled = time.Time{}
 	case len(fresh) > 0 || r.stalled.IsZero():
 		r.stalled = now
-	case r.bound > 0 && now.Sub(r.stalled) > r.bound:
+	case now.Sub(r.stalled) > r.bound:
 		r.fail("%d slots stood free from +%s with %v waiting and no root starting, past the bound of %s",
 			free, r.stalled.Sub(livenessStart), waiting, r.bound)
 	}
-	r.ranked, r.readAt = map[string]bool{}, time.Time{}
-	if decision := r.rankState().Decision; decision != nil {
-		r.readAt = decision.ReadAt
-		for _, band := range decision.Bands {
-			for _, key := range slices.Concat(band.Returned, band.Starting) {
-				r.ranked[key] = true
-			}
-		}
-	}
-}
-
-func (r *livenessRig) rankState() record.RankState {
-	r.t.Helper()
-	state, err := store.ReadOnly(r.t.Context(), r.w.pool, "read the liveness rig's rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
-		return record.NewStore().RankState(ctx, tx, livenessProject)
-	})
-	if err != nil {
-		r.t.Fatalf("read the rank state: %v", err)
-	}
-	return state
 }
 
 func (r *livenessRig) quiet() {
 	r.t.Helper()
 	for {
 		before := r.activity()
-		r.parked("the rank reader", r.w.rankWake, r.board.holding)
-		r.parked("the owed pass's timer", r.w.owedPasses.moved, func() bool { return false })
-		if r.activity() == before {
+		r.reread()
+		r.passesParked()
+		if r.activity() == before && (r.rereading.Load() || len(r.w.rankWake) == 0) {
 			return
 		}
+	}
+}
+
+func (r *livenessRig) silence() {
+	r.silent = r.clock.Now()
+	r.board.silence()
+	r.logf("Dispatch stops answering")
+}
+
+func (r *livenessRig) reread() {
+	r.t.Helper()
+	if !r.rereading.Load() {
+		select {
+		case <-r.w.rankWake:
+			r.rereading.Store(true)
+			r.loops.Go(func() {
+				defer r.rereading.Store(false)
+				r.w.readUntilOrdered(r.ctx)
+			})
+		default:
+		}
+	}
+	if !testwait.Holds(testwait.Remaining(r.t), 100*time.Microsecond, func() bool {
+		return !r.rereading.Load() || r.clock.asleep() || r.board.holding(false)
+	}) {
+		r.fail("the order's reader neither waits nor reads")
 	}
 }
 
@@ -295,15 +333,16 @@ func (r *livenessRig) activity() [3]int64 {
 	return [3]int64{r.facts.Load(), int64(reads), int64(answers)}
 }
 
-func (r *livenessRig) parked(loop string, wake chan struct{}, held func() bool) {
+func (r *livenessRig) passesParked() {
 	r.t.Helper()
+	held := func() bool { return r.board.holding(true) }
 	for range 2 {
 		select {
-		case wake <- struct{}{}:
+		case r.w.owedPasses.moved <- struct{}{}:
 		default:
 		}
-		if !testwait.Holds(testwait.Remaining(r.t), 100*time.Microsecond, func() bool { return len(wake) == 0 || held() }) {
-			r.fail("%s took no wake", loop)
+		if !testwait.Holds(testwait.Remaining(r.t), 100*time.Microsecond, func() bool { return len(r.w.owedPasses.moved) == 0 || held() }) {
+			r.fail("the owed pass's timer took no wake")
 		}
 		if held() {
 			return
@@ -331,7 +370,7 @@ func (r *livenessRig) runFor(d time.Duration) { r.runUntil(r.clock.Now().Add(d))
 
 type livenessIssue struct {
 	title, rank, status string
-	seq, revision       int64
+	seq                 int64
 }
 
 type livenessBoard struct {
@@ -342,21 +381,25 @@ type livenessBoard struct {
 	latency        func() time.Duration
 	silent         bool
 	noRoute        bool
+	revision       int64
 	reads, answers int
-	inRead         bool
-	answered       context.Context
+	held           map[bool]heldRead
 }
+
+type heldRead struct{ asked, answered context.Context }
 
 func (b *livenessBoard) put(key string, issue *livenessIssue) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.issues[key] = issue
+	b.revision++
 }
 
 func (b *livenessBoard) change(key string, edit func(*livenessIssue)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	edit(b.issues[key])
+	b.revision++
 }
 
 func (b *livenessBoard) issue(key string) livenessIssue {
@@ -383,70 +426,50 @@ func (b *livenessBoard) counts() (reads, answers int) {
 	return b.reads, b.answers
 }
 
-func (b *livenessBoard) holding() bool {
+func (b *livenessBoard) holding(pass bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.inRead && b.answered.Err() == nil
+	read, held := b.held[pass]
+	return held && read.asked.Err() == nil && read.answered.Err() == nil
 }
 
-func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+func (b *livenessBoard) ProjectWork(ctx context.Context, project string) (issues.ProjectWork, error) {
+	pass := ctx.Value(passRead{}) != nil
 	b.mu.Lock()
 	b.reads++
-	answer := dispatch.DeliveryRankAnswer{Decision: b.decide(project, returned, starting, holding, waiting)}
-	var err error
+	known := make([]testrank.Issue, 0, len(b.issues))
+	for key, issue := range b.issues {
+		known = append(known, testrank.Issue{Key: key, Rank: issue.rank})
+	}
+	work, err := issues.ProjectWork{Project: project, Revision: b.revision, Keys: testrank.Keys(known)}, error(nil)
 	if b.noRoute {
-		answer, err = dispatch.DeliveryRankAnswer{}, fmt.Errorf("%w: 404 page not found", dispatch.ErrNoDeliveryRankRoute)
+		work, err = issues.ProjectWork{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}
 	}
-	latency := b.latency()
-	b.inRead, b.answered = true, context.Background()
+	read := heldRead{asked: ctx, answered: context.Background()}
 	if !b.silent {
-		answered, stop := b.clock.WithTimeout(context.WithoutCancel(ctx), latency)
+		answered, stop := b.clock.WithTimeout(context.WithoutCancel(ctx), b.latency())
 		defer stop()
-		b.answered = answered
+		read.answered = answered
 	}
+	if b.held == nil {
+		b.held = map[bool]heldRead{}
+	}
+	b.held[pass] = read
 	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		b.inRead = false
+		delete(b.held, pass)
 	}()
 	select {
-	case <-b.answered.Done():
+	case <-read.answered.Done():
 	case <-ctx.Done():
-		return dispatch.DeliveryRankAnswer{}, ctx.Err()
+		return issues.ProjectWork{}, ctx.Err()
 	}
 	b.mu.Lock()
 	b.answers++
 	b.mu.Unlock()
-	return answer, err
-}
-
-func (b *livenessBoard) decide(project string, returned, starting, holding, waiting []string) *issues.DeliveryRankDecision {
-	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
-	d := testrank.Decision(ask, record.PriorityFirst, b.clock.Now(), func(key string) testrank.Issue {
-		return testrank.Issue{Rank: b.issues[key].rank, Seq: b.issues[key].seq}
-	})
-	bands := make([]record.RankBand, len(d.Bands))
-	for i, band := range d.Bands {
-		bands[i] = record.RankBand{Band: band.Band, Returned: append([]string{}, band.Returned...), Starting: append([]string{}, band.Starting...)}
-	}
-	revisions := make(map[string]int64, len(d.ReadSet.Issues))
-	for key := range d.ReadSet.Issues {
-		revisions[key] = b.issues[key].revision
-	}
-	wire, err := json.Marshal(map[string]any{
-		"project": d.Project, "rank_order": d.Setting, "bands": bands, "first": d.First, "holders": d.Holders,
-		"read_set": d.ReadSet, "rank_revisions": map[string]any{"issues": revisions, "projects": d.ReadSet.Projects},
-		"hidden_inputs": false, "read_at": d.ReadAt,
-	})
-	if err != nil {
-		panic(err)
-	}
-	var decision issues.DeliveryRankDecision
-	if err := json.Unmarshal(wire, &decision); err != nil {
-		panic(err)
-	}
-	return &decision
+	return work, err
 }
 
 func TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers(t *testing.T) {
@@ -472,7 +495,7 @@ func TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers(t
 	}
 }
 
-func TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering(t *testing.T) {
+func TestAdmissionRefillsFreedSlotsByItsOrderWhenDispatchStopsAnswering(t *testing.T) {
 	t.Parallel()
 	const latency = 5 * time.Second
 	r := newLivenessRig(t, 2, latency, latency)
@@ -483,8 +506,7 @@ func TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering(t *
 	if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(1), livenessKey(2)}) {
 		r.fail("holders after the first reads = %v, want %s and %s", holders, livenessKey(1), livenessKey(2))
 	}
-	r.board.silence()
-	r.logf("Dispatch stops answering")
+	r.silence()
 	for range 4 {
 		r.runFor(time.Minute)
 		r.finish(r.holders()[0])
@@ -495,10 +517,10 @@ func TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering(t *
 	}
 }
 
-func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
+func TestARootThatArrivesAfterTheLastReadStartsInItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, noRoute := range []bool{false, true} {
-		name := map[bool]string{false: "Dispatch stops answering", true: "Dispatch serves no delivery-rank route"}[noRoute]
+		name := map[bool]string{false: "Dispatch stops answering", true: "Dispatch has no route for the order"}[noRoute]
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			const latency = 5 * time.Second
@@ -511,9 +533,7 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 				r.fail("holders after the first reads = %v, want %s and %s", holders, livenessKey(1), livenessKey(2))
 			}
 			if !noRoute {
-				r.board.silence()
-				r.logf("Dispatch stops answering")
-				r.bound = 0
+				r.silence()
 			}
 			r.arrive(livenessKey(9), "r00")
 			r.runFor(10 * time.Second)
@@ -527,14 +547,17 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 				return
 			}
 			if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(2), livenessKey(3)}) {
-				r.fail("holders a minute after %s finished = %v, want %s and %s, which the decision ranks", livenessKey(1), holders, livenessKey(2), livenessKey(3))
+				r.fail("holders a minute after %s finished = %v, want %s and %s, which the order has", livenessKey(1), holders, livenessKey(2), livenessKey(3))
 			}
 			r.finish(livenessKey(2))
+			r.runFor(time.Minute)
+			if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(3), livenessKey(4)}) {
+				r.fail("holders a minute after %s finished = %v, want %s and %s, which the order has", livenessKey(2), holders, livenessKey(3), livenessKey(4))
+			}
 			r.finish(livenessKey(3))
-			r.runFor(10 * time.Minute)
-			if holders, waiting := r.holders(), r.waiting(); !slices.Equal(holders, []string{livenessKey(4)}) || !slices.Equal(waiting, []string{livenessKey(9)}) {
-				r.fail("holders ten minutes after the last ranked root started = %v and waiting %v, want %s holding and %s waiting for the read",
-					holders, waiting, livenessKey(4), livenessKey(9))
+			r.runFor(time.Minute)
+			if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(9), livenessKey(4)}) {
+				r.fail("holders a minute after %s finished = %v, want %s, which the order does not have, and %s", livenessKey(3), holders, livenessKey(9), livenessKey(4))
 			}
 		})
 	}
@@ -587,8 +610,7 @@ func runSeededAdmission(t *testing.T, seed uint64, steps int) {
 		silent := step >= silentFrom
 		if step == silentFrom {
 			r.runUntil(arrived.Add(r.bound))
-			r.board.silence()
-			r.logf("Dispatch stops answering")
+			r.silence()
 		}
 		live := slices.Concat(r.waiting(), r.holders())
 		switch roll := draw.IntN(100); {

@@ -1110,16 +1110,20 @@ func TestArrivalsWithinOneRestShareOneAdmissionPass(t *testing.T) {
 	r := newLivenessRig(t, arrivals, 0, 0)
 	passes := &countedPasses{owedPassTimer: r.w.owedPasses}
 	r.w.admission.UseOwedPassTimer(passes)
-	r.apply("dispatch", "the-order", intake.RankOrder{Project: livenessProject, Seq: 1, Revision: 1, Keys: []string{}})
+	keys := make([]string, arrivals)
+	for i := range keys {
+		keys[i] = livenessKey(i + 1)
+	}
+	r.apply("dispatch", "the-order", intake.RankOrder{Project: livenessProject, Seq: 1, Revision: 1, Keys: keys})
 	r.apply("controller", "the-tick", intake.ControllerTick{})
 	r.quiet()
 	rested := r.clock.Now().Add(owedPassRest)
 	before, _, _ := r.w.admission.OwedPasses()
 	passes.take()
 
-	for n := 1; n <= arrivals; n++ {
+	for i, key := range keys {
 		r.clock.Advance(owedPassRest / (arrivals + 1))
-		r.arrive(livenessKey(n), fmt.Sprintf("r%02d", n))
+		r.arrive(key, fmt.Sprintf("r%02d", i))
 	}
 	recorded, err := store.ReadOnly(t.Context(), r.w.pool, "read the issues recorded within the rest", func(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
 		return record.NewStore().LiveIssues(ctx, tx, livenessProject)

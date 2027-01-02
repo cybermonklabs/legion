@@ -1895,11 +1895,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("CheckProjectRead", true, func() error { return client.CheckProjectRead(ctx, rigP) })
 	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
 	call("ReadTaskImportSteps", true, func() error { _, err := client.ReadTaskImportSteps(ctx, issueKey); return err })
-	call("RankOrder", true, func() error { _, err := client.RankOrder(ctx, rigP); return err })
-	call("DeliveryRank", true, func() error {
-		_, err := client.DeliveryRank(ctx, rigP, nil, []string{issueKey}, nil, []string{issueKey})
-		return err
-	})
+	call("ProjectWork", true, func() error { _, err := client.ProjectWork(ctx, rigP); return err })
+	call("NamesDaemon", true, func() error { _, err := client.NamesDaemon(ctx, rigP); return err })
+	call("ProjectKeys", true, func() error { _, err := client.ProjectKeys(ctx); return err })
+	call("AdmissionBlock", true, func() error { _, err := client.AdmissionBlock(ctx, rigP); return err })
 	call("IssueRow", true, readIssue)
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")

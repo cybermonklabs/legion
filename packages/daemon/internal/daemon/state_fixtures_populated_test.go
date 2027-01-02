@@ -624,19 +624,11 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 		return err
 	})
 	s.published(c.cfg.Project, at(22, 9, 17, 30))
-	s.ranked(c.cfg.Project, at(22, 9, 17, 30), "LEGION-211", []string{"LEGION-211"}, []record.RankHolder{
-		{Issue: "LEGION-208", BelowFirst: true},
-		{Issue: "LEGION-210"},
-		{Issue: "LEGION-212"},
-		{Issue: "LEGION-218", BelowFirst: true},
-		{Issue: "LEGION-219", BelowFirst: true},
-		{Issue: "LEGION-220", BelowFirst: true},
-		{Issue: "LEGION-240", BelowFirst: true},
-		{Issue: "LEGION-241", BelowFirst: true},
-	},
-		record.RankBand{Band: "P0", Returned: []string{"LEGION-212"}},
-		record.RankBand{Band: "P1", Starting: []string{"LEGION-211"}},
-		record.RankBand{Band: "none", Starting: []string{"LEGION-216"}})
+	s.ordered(c.cfg.Project, record.RankDecision{
+		Ranks: &record.KeyOrder{Revision: 41, Keys: []string{"LEGION-212", "LEGION-210", "LEGION-211", "LEGION-208", "LEGION-218",
+			"LEGION-219", "LEGION-220", "LEGION-240", "LEGION-241", "LEGION-216"}},
+		NoOrder: "RANK_BOUND: The dependency closure exceeds the delivery rank issue limit.", ReadAt: at(22, 9, 17, 30),
+	})
 	return c, rows
 }
 

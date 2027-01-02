@@ -267,13 +267,11 @@ func (s *seeding) published(project string, at time.Time) {
 	})
 }
 
-func (s *seeding) ranked(project string, readAt time.Time, first string, waiting []string, holders []record.RankHolder, bands ...record.RankBand) {
+func (s *seeding) ordered(project string, decision record.RankDecision) {
 	s.t.Helper()
-	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
-			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands, First: first, Holders: holders,
-			Waiting: waiting,
-		}})
+	decision.Project, decision.Setting = project, record.BoardRankAlone
+	s.in("the order of the project", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &decision})
 	})
 }
 
