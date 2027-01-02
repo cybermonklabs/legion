@@ -780,24 +780,87 @@ func TestDeliveredCheckFailureRecordedBeforeTheTesterReportBecomesADefect(t *tes
 
 func TestDeliveredTesterSettlesWhenItsOnlyCheckPasses(t *testing.T) {
 	t.Parallel()
-	f, work, attempt, _ := newDeliveredTesterFixture(t, false)
-	tester, binding, worker := work.launch(t, f, "test", "session-delivered-tester")
-	f.ReportFor(t, tester, binding, worker,
-		report.Facts{Summary: "Tested the delivered work", Verdict: "pass", Commit: work.head, Body: "{}"})
-	settleDeliveredCheckMarks(t, f)
-	if decision := apitest.TaskAttemptIn(t, f.Workflow(t), tester).Decision; decision != report.TaskWaiting {
-		t.Fatalf("the delivered tester decided %q before the check passed", decision)
+	for _, basis := range []string{"reported head", "merge commit"} {
+		t.Run(basis, func(t *testing.T) {
+			t.Parallel()
+			f, work, attempt, _ := newDeliveredTesterFixture(t, false)
+			tester, binding, worker := work.launch(t, f, "test", "session-delivered-tester")
+			f.ReportFor(t, tester, binding, worker,
+				report.Facts{Summary: "Tested the delivered work", Verdict: "pass", Commit: work.head, Body: "{}"})
+			settleDeliveredCheckMarks(t, f)
+			if decision := apitest.TaskAttemptIn(t, f.Workflow(t), tester).Decision; decision != report.TaskWaiting {
+				t.Fatalf("the delivered tester decided %q before the check passed", decision)
+			}
+			commit := work.head
+			if basis == "merge commit" {
+				commit = work.merge
+			}
+			recordDeliveredTaskCheck(t, f, "pass", commit)
+			settleDeliveredCheckMarks(t, f)
+			read := f.Workflow(t)
+			if decision := apitest.TaskAttemptIn(t, read, tester).Decision; decision != report.TaskPass {
+				t.Fatalf("the delivered tester decided %q after its only check passed at the %s, want pass", decision, basis)
+			}
+			if len(read.Defects) != 0 || !apitest.TaskAttemptIn(t, read, attempt).Delivered {
+				t.Fatalf("the passed check left defects %+v or changed the delivery", read.Defects)
+			}
+			requireNoDeliveredCheckSet(t, f, work)
+		})
 	}
+}
+
+func TestAReportedHeadPassDoesNotLoseTheDeliveredFailureAtTheMerge(t *testing.T) {
+	t.Parallel()
+	f, work, attempt, closing := newDeliveredTesterFixture(t, false)
+	tester, binding, worker := work.launch(t, f, "test", "session-delivered-tester")
+	receipt := f.ReportFor(t, tester, binding, worker,
+		report.Facts{Summary: "Tested the delivered work", Verdict: "pass", Commit: work.head, Body: "{}"})
 	recordDeliveredTaskCheck(t, f, "pass", work.head)
 	settleDeliveredCheckMarks(t, f)
-	read := f.Workflow(t)
-	if decision := apitest.TaskAttemptIn(t, read, tester).Decision; decision != report.TaskPass {
-		t.Fatalf("the delivered tester decided %q after its only check passed, want pass", decision)
+	if decision := apitest.TaskAttemptIn(t, f.Workflow(t), tester).Decision; decision != report.TaskPass {
+		t.Fatalf("the tester decided %q after the check passed at the reported head, want pass", decision)
 	}
-	if len(read.Defects) != 0 || !apitest.TaskAttemptIn(t, read, attempt).Delivered {
-		t.Fatalf("the passed check left defects %+v or changed the delivery", read.Defects)
+
+	result := recordDeliveredTaskCheck(t, f, "fail", work.merge)
+	settleDeliveredCheckMarks(t, f)
+	read := f.Workflow(t)
+	want := []report.TaskDefect{{Attempt: attempt, Receipt: receipt.ID}}
+	if !slices.Equal(read.Defects, want) || !apitest.TaskAttemptIn(t, read, attempt).Delivered || len(read.FailureRounds) != 0 {
+		t.Fatalf("failure %s at the merge recorded defects %+v and rounds %+v, want exactly %+v and the original delivery", result, read.Defects, read.FailureRounds, want)
+	}
+	if state := closing.CloseState(t, f.Daemon); state.State != "open" || !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
+		return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{receipt.ID})
+	}) {
+		t.Fatalf("the failed merge check left close state %+v, want open with defect %s", state, receipt.ID)
 	}
 	requireNoDeliveredCheckSet(t, f, work)
+}
+
+func TestADeliveredTesterWaitsForConflictingResultsAtTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, verdicts := range [][2]string{{"pass", "fail"}, {"fail", "pass"}} {
+		t.Run(verdicts[0]+" then "+verdicts[1], func(t *testing.T) {
+			t.Parallel()
+			f, work, _, _ := newDeliveredTesterFixture(t, false)
+			recordDeliveredTaskCheck(t, f, "pass", work.head)
+			for _, verdict := range verdicts {
+				recordDeliveredTaskCheck(t, f, verdict, work.merge)
+			}
+			settleDeliveredCheckMarks(t, f)
+			tester, binding, worker := work.launch(t, f, "test", "session-delivered-tester")
+			f.ReportFor(t, tester, binding, worker,
+				report.Facts{Summary: "Tested the delivered work", Verdict: "pass", Commit: work.head, Body: "{}"})
+			settleDeliveredCheckMarks(t, f)
+			read := f.Workflow(t)
+			if decision := apitest.TaskAttemptIn(t, read, tester).Decision; decision != report.TaskWaiting {
+				t.Fatalf("the tester decided %q with conflicting results at the merge, want waiting", decision)
+			}
+			if len(read.Defects) != 0 {
+				t.Fatalf("the conflicting results recorded defects %+v, want none until the check stands", read.Defects)
+			}
+			requireNoDeliveredCheckSet(t, f, work)
+		})
+	}
 }
 
 func TestDeliveredTesterRequiresAStandingFailureOfItsOwnCheck(t *testing.T) {

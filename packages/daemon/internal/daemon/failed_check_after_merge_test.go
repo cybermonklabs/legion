@@ -24,15 +24,20 @@ func TestDispatchFindsAFailedCheckAfterTheMergeOfADeliveredTask(t *testing.T) {
 	t.Parallel()
 	t.Run("reported_head", func(t *testing.T) {
 		t.Parallel()
-		checkFailureAfterDelivery(t, false)
+		checkFailureAfterDelivery(t, false, false)
 	})
 	t.Run("merge_commit", func(t *testing.T) {
 		t.Parallel()
-		checkFailureAfterDelivery(t, true)
+		checkFailureAfterDelivery(t, true, false)
 	})
 }
 
-func checkFailureAfterDelivery(t *testing.T, atMerge bool) {
+func TestAPreMergePassDoesNotSettleTheTesterOfADeliveredTask(t *testing.T) {
+	t.Parallel()
+	checkFailureAfterDelivery(t, true, true)
+}
+
+func checkFailureAfterDelivery(t *testing.T, atMerge, preMergePass bool) {
 	t.Helper()
 	s := newBesideRun(t)
 	r, client, issue := s.r, s.client, s.r.key
@@ -51,6 +56,21 @@ func checkFailureAfterDelivery(t *testing.T, atMerge bool) {
 	s.aRun = aTask.start.Run
 	s.pass(a, "a-review")
 	aMerger := s.generated("merger", aTask, a)
+	approveCheck := func() {
+		t.Helper()
+		verification := r.document("verification.md", `:::check{#a-proof when="before_merge" surface="cli" run="check a" negative_control="Break a and require a failure."}
+a passes on its reported revision.
+:::
+`)
+		r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	}
+	if preMergePass {
+		approveCheck()
+		r.person(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]string{
+			"check": "a-proof", "verdict": "pass", "commit": a.head, "surface": "cli", "run": "check a",
+			"observed": "The check of a passed before its merge.", "negative_control": "Break a and require a failure.",
+		}, http.StatusCreated, nil)
+	}
 	aMerge, delivery := landPull(r, s.listener, a.branch, a.head, a.pull)
 	aMerger.submit(t, client, s.mergeFacts(a, aMerge))
 	aMerger.worker.endTurn()
@@ -58,19 +78,41 @@ func checkFailureAfterDelivery(t *testing.T, atMerge bool) {
 		return attestationAttempt(t, readTypedPlan(t, client, issue), s.aRun).Delivered
 	})
 
-	verification := r.document("verification.md", `:::check{#a-proof when="before_merge" surface="cli" run="check a" negative_control="Break a and require a failure."}
-a passes on its reported revision.
-:::
-`)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	if !preMergePass {
+		approveCheck()
+	}
 	updateTypedPlan(r, artifact, 2, current+s.afterMerge("a-test", "tester", a, "Test a's merged work."), http.StatusOK)
 	tester := takeAttestationTask(r, client, "a-test", claim.RoleTester, a.head, a.pull, 0)
 	facts := report.Facts{Summary: "Tested a.", Verdict: "pass", Commit: a.head, Body: "{}"}
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(testwait.Context(t)) }()
+	awaitCheckSettlement := func() {
+		t.Helper()
+		testwait.WithinPolling(t, testwait.Bounded(t, 25*time.Second, testwait.Margin()), 100*time.Millisecond, "Dispatch to settle the owed checks", func() bool {
+			var pending bool
+			if err := db.QueryRow(t.Context(), `select exists(select from check_states_owed where issue_key = $1)`, issue).Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			return !pending
+		})
+	}
 	var testReport report.Receipt
 	if atMerge {
 		testReport = tester.submit(t, client, facts)
 		if decision := attestationAttempt(t, readTypedPlan(t, client, issue), tester.start.Run).Decision; decision != "waiting" {
 			t.Fatalf("UNKNOWN: the tester's report of a was decided %q before its check ran, want waiting", decision)
+		}
+		if preMergePass {
+			awaitCheckSettlement()
+			tested := attestationAttempt(t, readTypedPlan(t, client, issue), tester.start.Run)
+			state, err := client.ReadCloseState(t.Context(), issue)
+			if tested.Decision != "waiting" || tested.PassStands || err != nil || state.State != "open" {
+				t.Errorf("the check before the merge left the tester %q (standing pass %t) and close state %q (%v), want waiting and open",
+					tested.Decision, tested.PassStands, state.State, err)
+			}
 		}
 	}
 	commit := a.head
@@ -90,19 +132,8 @@ a passes on its reported revision.
 	if resultID == "" {
 		t.Fatal("the failed check did not return its recorded result ID")
 	}
-	db, err := pgx.Connect(t.Context(), r.dispatch.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close(testwait.Context(t)) }()
 	if !atMerge {
-		testwait.WithinPolling(t, testwait.Bounded(t, 25*time.Second, testwait.Margin()), 100*time.Millisecond, "Dispatch to settle the result before the tester reports", func() bool {
-			var pending bool
-			if err := db.QueryRow(t.Context(), `select exists(select from check_states_owed where issue_key = $1)`, issue).Scan(&pending); err != nil {
-				t.Fatal(err)
-			}
-			return !pending
-		})
+		awaitCheckSettlement()
 		testReport = tester.submit(t, client, facts)
 	}
 

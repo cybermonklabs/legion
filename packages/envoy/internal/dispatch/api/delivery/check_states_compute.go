@@ -347,12 +347,12 @@ func (inputs *ordinaryCheckInputs) deliveredTestingChecks(subject workflowstore.
 		scoped := check
 		scoped.Results = nil
 		for _, result := range check.Results {
-			if result.IssueKey == inputs.issue && (result.Verdict == "pass" || result.OrderTime().After(subject.MergedAt)) {
+			if result.IssueKey == inputs.issue && result.OrderTime().After(subject.MergedAt) {
 				scoped.Results = append(scoped.Results, result)
 			}
 		}
 		settled := workflowstore.TaskCheck{ID: check.BlockID}
-		var passing []string
+		var passing, failing []string
 		for _, basis := range bases {
 			state := ordinaryStateAtRevision(scoped, basis, inputs.ownRepo)
 			cursor := int64(0)
@@ -364,18 +364,25 @@ func (inputs *ordinaryCheckInputs) deliveredTestingChecks(subject workflowstore.
 			if cursor == 0 {
 				continue
 			}
-			settled = workflowstore.TaskCheck{ID: check.BlockID, State: state.state, Reason: state.reason, Cursor: cursor}
-			passing = nil
-			if state.state == model.PassStandsYes {
-				passing = state.results
+			if settled.Cursor == 0 || state.reason == model.PassSubjectReasonFail ||
+				settled.State == model.PassStandsYes && state.state != model.PassStandsYes {
+				settled.State, settled.Reason = state.state, state.reason
 			}
-			if state.reason == model.PassSubjectReasonFail {
-				evidence.FailedResults = append(evidence.FailedResults, state.results...)
-				break
+			settled.Cursor = max(settled.Cursor, cursor)
+			switch {
+			case state.reason == model.PassSubjectReasonFail:
+				failing = append(failing, state.results...)
+			case state.state == model.PassStandsYes:
+				passing = append(passing, state.results...)
 			}
 		}
 		evidence.Checks = append(evidence.Checks, settled)
-		evidence.PassResults = append(evidence.PassResults, passing...)
+		switch {
+		case settled.Reason == model.PassSubjectReasonFail:
+			evidence.FailedResults = append(evidence.FailedResults, failing...)
+		case settled.State == model.PassStandsYes:
+			evidence.PassResults = append(evidence.PassResults, passing...)
+		}
 	}
 	return evidence
 }

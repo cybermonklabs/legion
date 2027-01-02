@@ -391,7 +391,7 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
 		owners := w.attestedPullOwners(a, pull)
 		if deliveredChecks != nil {
 			if subject, ok := w.deliveredTestingSubject(a, pull, head, owners); ok {
-				if evidence := deliveredChecks(subject); len(evidence.PassResults)+len(evidence.FailedResults) != 0 {
+				if evidence := deliveredChecks(subject); len(evidence.Checks) != 0 {
 					serial = max(serial, a.CheckSerial)
 					result.passResults = unionTaskIDs(result.passResults, evidence.PassResults)
 					result.FailureResults = unionTaskIDs(result.FailureResults, evidence.FailedResults)

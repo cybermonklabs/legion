@@ -69,7 +69,7 @@ func TestBoundMergerDefectRequiresItsOwnDeliveryAndIsRecordedOnce(t *testing.T) 
 		return response
 	}
 	early := refuse("refuse a defect before the merge", aMerger, aWorker, input, http.StatusConflict)
-	if !strings.Contains(early.Body.String(), "wait until Dispatch records the merge, then send the defect report again") {
+	if !strings.Contains(early.Body.String(), "For a defect in the delivery, wait until Dispatch records the merge, then send the defect report again.") {
 		t.Fatalf("the early defect refusal did not tell the merger when to send it again: %s", early.Body)
 	}
 	a.merged(t, f)

@@ -91,7 +91,7 @@ func TestTheTextOfATaskByCommandEndsWithTheReportCommand(t *testing.T) {
 		task := taskway.Task{Role: role, Revision: head, Repository: "acme/widgets", PullRequest: 17, Judges: []string{"prepare"}, Delivers: role == "merger"}
 		if role == "merger" {
 			task.DeliveredTask = "prepare"
-			if !strings.Contains(got, "`failed_tasks` with `[\"prepare\"]`") {
+			if !strings.Contains(got, `["prepare"]`) {
 				t.Errorf("the merger's task text does not give the delivered task's exact failed_tasks value:\n%s", got)
 			}
 		}

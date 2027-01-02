@@ -3,8 +3,9 @@ body: |-
   Dispatch accepts a defect report from the assigned merger after its pull request delivers the task.
   The report records the defect for the next change and queues one notice to the issue's architect.
   The original task stays delivered, and retrying the same report returns its original receipt.
-  A failed approved check recorded after delivery can also settle a tester's report as a defect of the delivered work, regardless of which arrives first.
-  When all applicable checks pass, Dispatch settles the tester's report as passing.
+  A standing failure recorded after delivery can record a defect even if the tester already passed.
+  A pass recorded before delivery cannot settle the delivered tester.
+  If the reported head and merge commit both have results after delivery, a pass must stand at both revisions for the check to pass.
 time: 2027-01-02T07:23:57Z
 custom:
     Issue: INFRA-3570

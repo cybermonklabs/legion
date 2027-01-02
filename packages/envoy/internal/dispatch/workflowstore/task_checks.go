@@ -62,9 +62,13 @@ func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
 	if saved == report.TaskFail {
 		return true
 	}
-	return saved == report.TaskPass && (a.CheckSerial == 0 || slices.ContainsFunc(w.Defects, func(defect TaskDefect) bool {
+	return saved == report.TaskPass && (a.CheckSerial == 0 || w.testingDefectRecorded(a))
+}
+
+func (w *TaskWorkflow) testingDefectRecorded(a *TaskAttempt) bool {
+	return slices.ContainsFunc(w.Defects, func(defect TaskDefect) bool {
 		return defect.Receipt == a.Report.ID
-	}))
+	})
 }
 
 func (w *TaskWorkflow) testingInputsMatchPlan(a *TaskAttempt) bool {
@@ -322,11 +326,18 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 			}
 		}
 		saved := w.byAttempt[a.ID].decision
-		if !w.Open || !a.Current || latest.Retired || !w.TaskForAttempt(a).Testing() || w.testingDecisionFinal(a) ||
+		if !w.Open || !a.Current || latest.Retired || !w.TaskForAttempt(a).Testing() ||
 			!relevant && evidence.Read == nil {
 			continue
 		}
+		final := w.testingDecisionFinal(a)
+		if final && (saved != report.TaskPass || evidence.Read == nil || w.testingDefectRecorded(a)) {
+			continue
+		}
 		decision, serial, tested := w.testingDecision(a, placement, head, false, evidence.Read)
+		if final && (decision != report.TaskFail || len(tested.FailureResults) == 0) {
+			continue
+		}
 		resultIDs := unionTaskIDs(tested.passResults, tested.FailureResults)
 		if !relevant && len(resultIDs) == 0 {
 			continue
@@ -343,6 +354,12 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		}
 		outcome, err := w.taskOutcome(a, a.Report.Facts, decision, serial, tested)
 		if err != nil || saved == outcome.decision && serial == a.CheckSerial {
+			continue
+		}
+		if final && (len(outcome.failed) == 0 || slices.ContainsFunc(outcome.failed, func(id string) bool {
+			input := w.Attempt(id)
+			return input == nil || !input.Delivered || !slices.Contains(tested.Failed, id)
+		})) {
 			continue
 		}
 		if len(resultIDs) != 0 {
