@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "answerstore",
+    srcs = [
+        "evidence.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/answerstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+)
