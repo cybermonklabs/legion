@@ -80,6 +80,31 @@ def agentsession_targets(catalog_reads):
         )
 
     with_tools_test(
+        name = "control_agentsession_runcrash_evidence",
+        size = "medium",
+        args = ["--", "bash", "tests/models/" + _CONTROL_SCRIPT, "runcrash-evidence"],
+        data = [
+            _CONTROL_SCRIPT,
+            "agentsession/agentsession.qnt",
+            "agentsession/bounds.qnt",
+            "agentsession/faults/crash-reserves-cancelled-call.patch",
+            "agentsession/faults/crash-reserves-after-lease-expiry.patch",
+            "agentsession/protocol.qnt",
+            "agentsession/protocol_state.qnt",
+            "agentsession/protocol_stop.qnt",
+            "agentsession/protocol_reaper.qnt",
+            "agentsession/protocol_gateway.qnt",
+            "agentsession/protocol_driver.qnt",
+            "agentsession/protocol_executor.qnt",
+            "//:bazel_pins",
+        ],
+        deadline = 280,
+        tags = ["block-network", "cpu:2"],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["git", "quint", "source_tree"],
+    )
+
+    with_tools_test(
         name = "control_agentsession_summary_drifts",
         size = "small",
         args = ["--", "bash", "tests/models/" + _CONTROL_SCRIPT, "summary-drifts"],

@@ -175,5 +175,34 @@ case ${1:-} in
     fi
     printf 'control summary-drifts: caught: Agrees violated, clean run completed\n'
     ;;
+  runcrash-evidence)
+    [[ $# -eq 1 ]] || { echo "$usage" >&2; exit 2; }
+    tests=(
+      cancelledRunCrashWithOpenGenerationRefusesReservationTest
+      cancelledRunCrashWithoutOpenGenerationRefusesCallReservationTest
+      cancelledCallRefusesStandaloneReservationTest
+      expiredLeaseRefusesRunCrashReservationTest
+      cancelledRunCrashCanConsumeAnExactUnspentReceiptTest
+      cancelledRunWithOpenGenerationWritesNoReservationTest
+    )
+    match="^($(IFS='|'; printf '%s' "${tests[*]}"))\$"
+    quint_test=("${QUINT:?the test must provide pinned Quint}" test "$model/agentsession.qnt" --main=agentsession --match="$match" --verbosity=3)
+    rc=0
+    "${quint_test[@]}" >"$out/clean.log" 2>&1 || rc=$?
+    printf '=== clean model (Quint exit %d)\n' "$rc"
+    cat "$out/clean.log"
+    [[ $rc == 0 ]] || { printf 'evidence: the clean model fails a run\n' >&2; exit 1; }
+    failed=0
+    for fault in crash-reserves-cancelled-call crash-reserves-after-lease-expiry; do
+      apply_patch "$model/faults/$fault.patch"
+      rc=0
+      "${quint_test[@]}" >"$out/$fault.log" 2>&1 || rc=$?
+      printf '=== fault %s (Quint exit %d)\n' "$fault" "$rc"
+      cat "$out/$fault.log"
+      restore_files
+      [[ $rc != 0 ]] || { printf 'evidence: fault %s passed every run\n' "$fault" >&2; failed=1; }
+    done
+    exit "$failed"
+    ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
