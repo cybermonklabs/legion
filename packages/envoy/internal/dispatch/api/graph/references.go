@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -336,6 +337,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, caller model.Actor, 
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
 		if !mapMeta.HasPendingCopies() {
+			access.KeepReader(ctx, viewer)
 			if _, viewer, err = core.WithSnapshotViewer(ctx, viewer); err != nil {
 				return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 			}

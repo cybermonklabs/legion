@@ -1161,6 +1161,8 @@ The six share one module, which pins their dependency versions, and one image; t
   For `GET /api/v1/references/questions`, opening statements share the transaction's begin round trip, and copy-source reads share its commit round trip; without pending copies, the transaction commits separately.
   `GET /api/v2/asks?source=` reads its question map in a `store.Pool.Snapshot`, with a begin and a commit of its own.
   A direct document map without pending copies uses one statement and no explicit map transaction.
+  `GET /api/v2/artifacts?source=` reads the rows of its documents in one snapshot, and the map of each document in one statement, or in a snapshot of its own where the text holds copied questions; at most six of these reads run at once.
+  Each of these reads works out its caller's access itself, and a document is answered only where both the rows and its map show it.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.
   That cache keeps the question blocks of the versions a process read last, 32 MiB of them at most (`questionBlocksCacheBytes`), and a version it dropped is read and parsed again.
   A block that was copied from a question that the reader does not see reads as a copy of no question, and a write of a state on it says so too (`refs.QuestionMapCopies`).
