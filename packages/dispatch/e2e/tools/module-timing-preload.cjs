@@ -329,11 +329,84 @@ function writeBlock() {
     })}\n`
   );
 }
-function finishRunner() {
+function exitStderrIdentity(pid) {
+  const id = originalRead(`/proc/${pid}/fdinfo/2`, "utf8").match(/^(?:mnt_id|ino):\t\d+$/gm);
+  return id?.length === 2 ? id.join("\n") : null;
+}
+function writeRunnerExit(code, timingReportMs) {
+  const stderr = fs.fstatSync(2);
+  const pipe = stderr.isFIFO();
+  if (!pipe && !stderr.isFile()) return;
+  const stderrIdentity = observing("exit stderr identity", () => exitStderrIdentity("self"), null);
+  const snapshot = observing(
+    "exit children",
+    () => {
+      const pids = new Set();
+      let observed = false;
+      for (const thread of fs.readdirSync("/proc/self/task")) {
+        const children = observing(
+          "exit thread children",
+          () => originalRead(`/proc/self/task/${thread}/children`, "utf8").match(/\d+/g) ?? [],
+          null
+        );
+        if (children === null) continue;
+        observed = true;
+        for (const pid of children) pids.add(pid);
+      }
+      if (!observed) return null;
+      const children = [...pids].slice(0, 16).map((pid) => {
+        const child = `/proc/${pid}`;
+        const status = observing(
+          "exit child status",
+          () => originalRead(`${child}/status`, "utf8"),
+          ""
+        );
+        const fd = observing("exit child stderr", () => exitStderrIdentity(pid), null);
+        return {
+          pid: Number(pid),
+          name: /^Name:\t(.*)$/m.exec(status)?.[1] ?? null,
+          state: /^State:\t(\S)/m.exec(status)?.[1] ?? null,
+          sharesStderr: fd && stderrIdentity && fd === stderrIdentity,
+        };
+      });
+      return { children, childCount: pids.size };
+    },
+    null
+  );
+  const line = Buffer.from(
+    `DISPATCH_E2E_RUNNER_EXIT ${JSON.stringify({
+      pid: process.pid,
+      ppid: process.ppid,
+      code,
+      atUnixMs: Date.now(),
+      timingReportMs,
+      stderr: pipe ? "pipe" : "file",
+      childCount: snapshot?.childCount ?? null,
+      children: snapshot?.children ?? null,
+    })}\n`
+  );
+  if (!pipe) {
+    fs.writeSync(2, line);
+    return;
+  }
+  // Keep the write atomic and leave the inherited pipe's blocking mode alone.
+  if (line.length > 4096) return;
+  const fd = fs.openSync("/proc/self/fd/2", fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+  try {
+    fs.writeSync(fd, line);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function finishRunner(code) {
   observing("worker ledgers", collectLedgers);
   observing("timing directory cleanup", () => fs.rmSync(state.directory, { recursive: true }));
   observe("process-end", { counts, hooks, loads: firstLoads.size, gaps: [...gaps] });
-  observing("output", writeBlock);
+  observing("output", () => {
+    const start = performance.now();
+    writeBlock();
+    observing("runner exit diagnostic", () => writeRunnerExit(code, performance.now() - start));
+  });
 }
 function finishWorker() {
   const end = observing("process completion", () => ({
@@ -359,8 +432,8 @@ function finishWorker() {
     );
   }
 }
-function finish() {
-  observing("exit", () => (state.role === "worker" ? finishWorker() : finishRunner()));
+function finish(code) {
+  observing("exit", () => (state.role === "worker" ? finishWorker() : finishRunner(code)));
 }
 function beginSpan(phase, testFile, bucket) {
   const parent = storage.getStore();
