@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -23,13 +22,6 @@ const (
 	upkeepRecountInterval = 24 * time.Hour
 	upkeepRecountRetry    = time.Hour
 )
-
-func lockCounts(ctx context.Context, tx pgx.Tx) error {
-	if _, err := advisorystore.LockSearchCoverageCounts().Exec(ctx, tx); err != nil {
-		return fmt.Errorf("take the counts lock: %w", err)
-	}
-	return nil
-}
 
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, fn func(pgx.Tx) error) error {
 	left := deadline.Sub(c.Now())
@@ -54,12 +46,12 @@ const upkeepMeasureIdleTimeout = 10 * time.Second
 const coverageRefreshBatch = 10
 
 type CountsDeps struct {
-	Store                                    *store.Store
-	Serving                                  <-chan struct{}
-	Clock                                    clock.Clock
-	Logger                                   *slog.Logger
-	recountBound                             time.Duration
-	foldRandom, recountRandom, backoffRandom func() float64
+	Store                     *store.Store
+	Serving                   <-chan struct{}
+	Clock                     clock.Clock
+	Logger                    *slog.Logger
+	recountBound              time.Duration
+	foldRandom, recountRandom func() float64
 	countsHooks
 }
 
@@ -99,8 +91,32 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 	ctx = poolguard.ForConcurrentWorker(ctx)
 	c := deps.clock()
 	next := c.Now().Add(time.Duration(orFloat64(deps.recountRandom)() * float64(upkeepRecountInterval)))
-	for deps.wait(ctx, next) {
+	gate, err := upkeep.ReadGate(ctx, deps.Store.Pool)
+	folding := err != nil || gate.KeptTriggers
+	nextFold := c.Now().Add(foldGap(orFloat64(deps.foldRandom)))
+	for {
+		due := next
+		if folding && nextFold.Before(due) {
+			due = nextFold
+		}
+		if !deps.wait(ctx, due) {
+			return
+		}
 		started := c.Now()
+		if folding && !nextFold.After(next) {
+			if gate, err := upkeep.ReadGate(ctx, deps.Store.Pool); err == nil && !gate.KeptTriggers {
+				folding = false
+				continue
+			}
+			if err := deps.fold(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				deps.log().Error("dispatch embedqueue: coverage counts fold failed; it runs again at the next period", "error", err)
+			}
+			nextFold = started.Add(foldGap(orFloat64(deps.foldRandom)))
+			continue
+		}
 		active, err := deps.recountUpkeep(ctx)
 		switch {
 		case ctx.Err() != nil:

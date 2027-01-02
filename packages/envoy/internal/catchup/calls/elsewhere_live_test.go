@@ -145,7 +145,7 @@ func TestACopyToGiveAgainThatAnotherReplicaReadsIsHandedOn(t *testing.T) {
 	s.comesLate(session, late)
 	comes(late.Seq)
 	s.changeRecord(session, func(record *stores.Session) {
-		record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":1}`, mailIdentity, woken.Seq, woken.Seq))
+		record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":%d}`, mailIdentity, woken.Seq, woken.Seq, s.clock.Now().UnixMilli()))
 	})
 	comes(woken.Seq)
 	s.tellsNothing(session)
@@ -167,7 +167,7 @@ func TestACopyToGiveAgainIsPassedOnlyWhereNoServerCanReadIt(t *testing.T) {
 	s.saves(session, page)
 	givesAgain := func() {
 		s.changeRecord(session, func(record *stores.Session) {
-			record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":1}`, mailIdentity, broken, broken))
+			record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":%d,"to":%d,"since":1,"given_at":%d}`, mailIdentity, broken, broken, s.clock.Now().UnixMilli()))
 		})
 	}
 	waits := func() {

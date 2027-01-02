@@ -1,6 +1,6 @@
+import type { InboxRow, MyReplyRow } from "@legion/contracts";
 import { memo, type ReactNode, useContext, useEffect } from "react";
 import { inboxRowSnapshotAt } from "../../api/queries";
-import type { InboxRow, MyReplyRow } from "../../api/types";
 import { InboxRowShell, ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -139,6 +139,15 @@ function AnsweredShortRow({
     >
       {(part) => {
         switch (part) {
+          case "actions":
+            return (
+              <>
+                {reference === undefined ? null : <CopyRefButton route={reference} />}
+                {answered.thread === undefined ? null : (
+                  <DismissControl shown={selected} thread={answered.thread} />
+                )}
+              </>
+            );
           case "after":
             return <DoneActLine answered={answered} />;
           case "check":
@@ -156,17 +165,7 @@ function AnsweredShortRow({
           case "handled":
             return phone ? null : <DoneActWords answered={answered} />;
           case "owner":
-            return (
-              <>
-                <AskOwnerLink className="grow" owner={newest.owner} />
-                <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-                  {reference === undefined ? null : <CopyRefButton route={reference} />}
-                  {answered.thread === undefined ? null : (
-                    <DismissControl shown={selected} thread={answered.thread} />
-                  )}
-                </div>
-              </>
-            );
+            return <AskOwnerLink className="grow" owner={newest.owner} />;
           case "text":
             return phone ? question : null;
           case "title":

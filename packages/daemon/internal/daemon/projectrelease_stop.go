@@ -760,11 +760,8 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 			}
 			return starts()
 		}
-		if !taskSlotRunsOn(slot, team) {
-			continue
-		}
-		attempt, selected := selectedTaskAttempt(snapshot, slot, team)
-		if !selected || !attempt.Current || attempt.TeamIssue != "" && attempt.TeamIssue != issue.Key {
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || !launchReady(slot, attempt, team) || !attempt.Current || attempt.TeamIssue != "" && attempt.TeamIssue != issue.Key {
 			continue
 		}
 		var named claim.Token

@@ -14,7 +14,6 @@ func operatorHeldRows() []string {
 		bus.MailboxHoldBarrier,
 		bus.RoleMailboxHoldBarrier,
 		native.AgentInputCutSubject,
-		jsAPI + "STREAM.MSG.GET." + bus.Stream,
 		bus.RoleLeaseAccountsMovedKey,
 	}
 }
@@ -56,7 +55,7 @@ func heldEntryStream(entry string) string {
 		return kvStream + tokens[1]
 	case strings.HasPrefix(entry, "$JS.SNAPSHOT."):
 		at = 3
-	case strings.HasPrefix(entry, jsAPI+"STREAM.MSG."), strings.HasPrefix(entry, jsAPI+"CONSUMER.MSG."):
+	case strings.HasPrefix(entry, jsAPI+"STREAM.MSG."), strings.HasPrefix(entry, jsAPI+"STREAM.LEADER."), strings.HasPrefix(entry, jsAPI+"CONSUMER.MSG."):
 		at = 5
 	case strings.HasPrefix(entry, jsAPI+"STREAM."), strings.HasPrefix(entry, jsAPI+"CONSUMER."), strings.HasPrefix(entry, jsAPI+"DIRECT."):
 		at = 4
@@ -90,6 +89,20 @@ func OperatorHeldIn(streams []string) Permissions {
 		return stream == "" || !slices.Contains(streams, stream)
 	})
 	return withRoleLeaseKeyDeny(WithFlowControlDeny(held), RoleLeaseKeys())
+}
+
+// OperatorReleasedIn is the grant of an operator user of a store account on the servers of natslayout's
+// StepNative, which have no hold, for the streams the account stores: the state of each and of its consumers,
+// and the delete of each that is the role service's (RoleServiceStores). No call of it reads a message.
+func OperatorReleasedIn(streams []string) Permissions {
+	publish := []string{jsAPI + "INFO"}
+	for _, stream := range streams {
+		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"CONSUMER.LIST."+stream, jsAPI+"CONSUMER.INFO."+stream+".*")
+		if slices.Contains(RoleServiceStores(), stream) {
+			publish = append(publish, jsAPI+"STREAM.DELETE."+stream)
+		}
+	}
+	return operatorGrant(OperatorPhaseReleased, publish)
 }
 
 // MoveSourceRows are the rows the held operator's user needs in the account a layout step's move
