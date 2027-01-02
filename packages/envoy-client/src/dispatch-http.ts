@@ -156,7 +156,6 @@ import {
   type IssueListItemV2,
   type IssueListPageV2,
   type IssueReadV2,
-  type IssueRuns,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotStagingsV2,
@@ -181,6 +180,7 @@ import {
   type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
+  type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
   type WorkflowRunReportInput,
@@ -3705,8 +3705,15 @@ export class DispatchClient {
     );
   }
 
-  async listSteps(issue: string): Promise<IssueRuns> {
-    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(issue), "runs"]);
+  async listSteps(
+    issue: string
+  ): Promise<{ readonly issue: string; readonly tasks: readonly StepTask[] }> {
+    const key = await this.#resolveIssue(issue);
+    const tasks = await this.#everyRow<StepTask>(
+      ["api", "v2", "issues", key, "step-tasks"],
+      ({ task }) => task
+    );
+    return { issue: key, tasks };
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
