@@ -498,6 +498,16 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { api.ServerDepsForTest(v.w.Served).OutageIssueProjects = prior }()
 			return v.Send(t, callerSendRekeyed(v.built.Send), v.built.Target)
 		}},
+	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
+		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",
+		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/check-in/reminders"},
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			built := v.fresh(t)
+			v.Exec(t, `update check_ins set session_id = $2 where issue_key = $1 and state <> 'removed'`,
+				v.mount.PathValue(built.Send.Target, "{key}"), v.credentialActor(t, built).ID)
+			return v.Send(t, built.Send, built.Target)
+		}},
 	{code: apicode.CloseCallerForbidden, check: "the verified close's hold of a proven session to the current architect of the issue or of an issue above it in its Legion tree (authorizeVerifiedClose)",
 		why:     "the issue closer's rule admits every proven session of the issue's project, and only the close's transaction reads which sessions the Legion daemon published as the architects of the issue's tree",
 		mounts:  []string{"POST /api/v2/issues/{key}/close"},
@@ -510,16 +520,6 @@ var callerHandlerChecks = []callerHandlerCheck{
 				values ($1, 'architect', $2, $3, true, now(), true)
 				on conflict (issue_key, session) do update set role = excluded.role, claim = excluded.claim, works_step = true, daemon_proven = true`,
 				key, v.credentialActor(t, built).ID, testserver.ClaimTokenOf(key, "architect"))
-			return v.Send(t, built.Send, built.Target)
-		}},
-	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
-		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",
-		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders"},
-		witness: callerMounted{mount: "POST /api/v2/issues/{key}/check-in/reminders"},
-		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
-			built := v.fresh(t)
-			v.Exec(t, `update check_ins set session_id = $2 where issue_key = $1 and state <> 'removed'`,
-				v.mount.PathValue(built.Send.Target, "{key}"), v.credentialActor(t, built).ID)
 			return v.Send(t, built.Send, built.Target)
 		}},
 }
