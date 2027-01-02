@@ -208,6 +208,13 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 		{write: "the delivery attempt failed", do: func() {
 			exec(`update comment_deliveries set state = 'failed', error = 'refused', claimed_at = null where comment_id = $1`, written)
 		}},
+		{write: "the session took the post and promised a write receipt", do: func() {
+			exec(`update comment_deliveries set session_id = 's1', accepted_at = now(), accepted_as = $2, write_receipt = $3, write_receipt_at = now(),
+				write_receipt_promised_at = now() where comment_id = $1`, written, conversations.AcceptedAsUserTurn, model.WriteReceiptPending)
+		}},
+		{write: "the session's write receipt came, which writes no other column", do: func() {
+			exec(`update comment_deliveries set write_receipt = $2, write_receipt_at = now() where comment_id = $1`, written, model.WriteReceiptWritten)
+		}},
 		{write: "the delivery attempt was removed", do: func() { exec(`delete from comment_deliveries where comment_id = $1`, written) }},
 		{write: "the mention row was removed", do: func() { exec(`delete from comment_mentions where comment_id = $1`, written) }},
 		{write: "the reply to the block was deleted by its author", do: func() {

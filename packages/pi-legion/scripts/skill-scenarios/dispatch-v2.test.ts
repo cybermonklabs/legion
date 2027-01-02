@@ -361,17 +361,27 @@ test("a recording of /api/v1 reads answers each of them at /api/v2, in the /api/
   );
 });
 
-test("the schema read is the recorded block schema with the recorded limits, or the run's own where none is recorded", async () => {
+test("the schema read is the recorded block schema with its whole lens kinds and the recorded limits, or the run's own where none is recorded", async () => {
   const schema = { version: 26, nodes: [{ name: "doc" }], marks: [], types: [{ name: "check" }] };
-  const blocks = capturedAnswer("/api/v1/schema/blocks", {
-    ...schema,
-    lens_kinds: [{ id: "map" }],
-    store_types: [{ name: "check" }],
-  });
+  const blocks = (lens_kinds: readonly object[]) =>
+    capturedAnswer("/api/v1/schema/blocks", {
+      ...schema,
+      lens_kinds,
+      store_types: [{ name: "check" }],
+    });
+  const source = { id: "src-1", ref: "dispatch://constraint/src-1" };
+  const whole = {
+    id: "map",
+    ref: "dispatch://lens_kind/map",
+    words: "map: where each part is",
+    sources: [{ ...source, standard: "A standard", reference: "https://example.com/standard" }],
+  };
   const limits = { ...STAND_INS.limits, block_units: 5, handoff_bytes: 8 };
-  for (const [reads, held] of [
-    [[blocks, capturedAnswer("/api/v1/limits", limits)], limits],
-    [[blocks], STAND_INS.limits],
+  for (const [reads, held, kinds] of [
+    [[blocks([whole]), capturedAnswer("/api/v1/limits", limits)], limits, [whole]],
+    [[blocks([{ ...whole, sources: null }])], STAND_INS.limits, [{ ...whole, sources: null }]],
+    [[blocks([whole, { id: "risk" }])], STAND_INS.limits, []],
+    [[blocks([{ ...whole, sources: [source] }])], STAND_INS.limits, []],
   ] as const) {
     await using server = await standIn([...reads]);
     const { status, body } = await server.get("/api/v2/schema");
@@ -379,7 +389,7 @@ test("the schema read is the recorded block schema with the recorded limits, or 
       status: 200,
       body: {
         ...schema,
-        lens_kinds: [],
+        lens_kinds: kinds,
         limits: {
           ...held,
           file_bytes: STAND_INS.fileBytes,

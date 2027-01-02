@@ -28,6 +28,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	requireNoOtherContentFile(t, rendered)
 	for name, render := range map[string]func() (string, error){
 		"20270102034102_comment_deliveries_watermark_reached": RowSecurityReachedMarkSQL,
+		"20270102102005_comment_deliveries_watermark_sending": RowSecuritySendingMarkSQL,
 
 		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
 		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
@@ -61,6 +62,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
+		{commentWrittenEventsMigration, RowSecurityCommentWrittenSQL, RowSecurityCommentWrittenDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up

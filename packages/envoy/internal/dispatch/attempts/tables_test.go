@@ -23,6 +23,8 @@ var (
 		"internal/dispatch/store/attempt_sends_copy.go",
 		// It gives the attempts of an old message's comment who wrote their errors.
 		"internal/dispatch/store/moved_post_writers.go",
+		// It gives each older attempt that reached its session the time at which it did.
+		"internal/dispatch/store/person_nodes_fill.go",
 	}
 
 	// keyFill are the files of the key fill, which writes the access keys of an attempt without its lock.
