@@ -1716,7 +1716,7 @@ test.each([0, 200])(
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const states = spyOn(api, "listAgentStates").mockRejectedValue(
-      new NetworkError("/api/v1/agents/states", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/agents/states", new TypeError("Failed to fetch"))
     );
     const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
     const { queryClient, view } = renderComposer({ beside: <HostHolds />, mutationKey: hostKey });

@@ -8,8 +8,8 @@ import { answerRequests } from "../../__tests__/network";
 import { issueCollaboratorsPage } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
 import {

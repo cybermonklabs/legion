@@ -9,7 +9,7 @@ import { answerRequests } from "../../__tests__/network";
 import { issueCollaboratorsPage } from "../../__tests__/search-fixture";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import { KeymapProvider } from "../shell/KeymapProvider";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { conversationPage, KEY, READ_MARK_ANSWERS } from "./tree-fixtures";
 import { resetTreeLineStores } from "./tree-line-store";

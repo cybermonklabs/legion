@@ -8,9 +8,9 @@ import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input
 import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { useKeymap } from "../features/shell/keymap";
+import { useKeymap } from "../hooks/keymap";
 import { causedByReader } from "./focus-place";
+import { KeymapProvider } from "./KeymapProvider";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 afterEach(cleanup);

@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -128,26 +129,33 @@ func TestALimitedMemberReadsTheirOwnAgentUntilSomebodyElseUsesIt(t *testing.T) {
 }
 
 // TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun names a colleague's running agent, and one that nobody
-// has, with a limited member's token. The member reads both alike, and the colleague reads that the first one runs. Of an agent
+// has, with a limited member's token. The member reads both alike, and the colleague reads that the first one runs. A claim
+// alone stays with the running one: another agent of the member is refused it, and is told nothing of the holder. Of an agent
 // that a colleague used before, the member reads no title either. Of the threads with both, the member reads their own alone.
 func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *testing.T) {
 	t.Parallel()
-	const running, nobodys, used = "01a0e090-4848-7473-acc5-0000000000f1", "01a0e090-4848-7473-acc5-0000000000f2", "01a0e090-4848-7473-acc5-0000000000f3"
+	const running, nobodys, used, another = "01a0e090-4848-7473-acc5-0000000000f1", "01a0e090-4848-7473-acc5-0000000000f2", "01a0e090-4848-7473-acc5-0000000000f3", "01a0e090-4848-7473-acc5-0000000000f4"
 	listenerURL, listener := testserver.NewFakeListener(t, nil, []map[string]any{{"session_id": running, "title": "Veiled work", "dir": "/srv/veiled", "machine_id": "m1", "last_seen": time.Now().UnixMilli()}})
 	rig := newPublicRigWith(t, nil, false, testserver.TestServerOptions{EnvoyURL: listenerURL})
 	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
 	token := apitest.MintListingToken(t, rig.Handler, dave, "dave's", []string{"OPEN"})
-	told := func(agent string) map[string][]string {
+	claim := func(issue, agent string) *httptest.ResponseRecorder {
+		return apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/claim", map[string]any{"actor": apitest.NamedSession(agent)}, token)
+	}
+	type claimed struct {
+		State    string
+		Takeable bool
+	}
+	told := func(agent string) (answers map[string][]string, claims map[string]claimed, taken *httptest.ResponseRecorder) {
 		t.Helper()
 		issue := apitest.CreatedIssue(t, "file an issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues",
 			map[string]any{"project": "OPEN", "title": "Issue", "force": true}, bob)).Key
 		listener.Mu.Lock()
 		listener.Interests[running] = []string{"notifications.dispatch.issue." + issue + ".>"}
 		listener.Mu.Unlock()
-		apitest.WantStatus(t, "the limited member's token claims the issue as the agent", apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/claim",
-			map[string]any{"actor": apitest.NamedSession(agent)}, token), http.StatusOK)
+		apitest.WantStatus(t, "the limited member's token claims the issue as the agent", claim(issue, agent), http.StatusOK)
 		apitest.WantStatus(t, "the issue goes to the agent", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"route": "session:" + agent}, bob), http.StatusOK)
-		answers := map[string][]string{}
+		answers, claims = map[string][]string{}, map[string]claimed{}
 		for _, reader := range []string{bob, dave} {
 			body := apitest.WantStatus(t, reader+" reads the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue, nil, reader), http.StatusOK)
 			titled := strings.Contains(apitest.WantStatus(t, reader+" reads who works on the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+issue+"/collaborators", nil, reader), http.StatusOK).Body.String(), "Quiet work")
@@ -159,21 +167,29 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 				t.Fatalf("%s reads the issue as %s, want the state of its route and of its claim", reader, body.Body)
 			}
 			takeable := strings.Contains(apitest.WantStatus(t, reader+" lists the issues that can be taken", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues?project=OPEN&claim=takeable", nil, reader), http.StatusOK).Body.String(), `"`+issue+`"`)
-			answers[reader] = []string{*page.RouteStatus, *page.HolderState,
+			claims[reader] = claimed{*page.HolderState, takeable}
+			answers[reader] = []string{*page.RouteStatus,
 				strings.TrimSpace(apitest.WantStatus(t, reader+" reads the subscribers", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue+"/subscribers", nil, reader), http.StatusOK).Body.String()),
-				strconv.FormatBool(titled), strconv.FormatBool(takeable)}
+				strconv.FormatBool(titled)}
 		}
-		return answers
+		return answers, claims, claim(issue, another)
 	}
-	of, absent := told(running), told(nobodys)
+	of, claims, refused := told(running)
+	absent, free, taken := told(nobodys)
 	if !slices.Equal(of[dave], absent[dave]) {
 		t.Errorf("of a colleague's agent that their token named, the limited member reads %q, want what an agent that nobody has reads as: %q", of[dave], absent[dave])
 	}
-	if got := strings.Join(of[bob], " "); !strings.HasPrefix(got, model.RouteLive+" live ") || !strings.Contains(got, "Veiled work") {
+	if got := strings.Join(of[bob], " "); !strings.HasPrefix(got, model.RouteLive+" ") || !strings.Contains(got, "Veiled work") {
 		t.Errorf("the colleague reads %q, want that the agent runs and subscribes", got)
 	}
-	if of[bob][4] != "false" || absent[dave][4] != "true" {
-		t.Errorf("the claim of a running agent can be taken: %s to the colleague; the claim of one that nobody has: %s to the limited member", of[bob][4], absent[dave][4])
+	if want := map[string]claimed{bob: {"live", false}, dave: {model.ClaimHolderUnknown, false}}; !maps.Equal(claims, want) {
+		t.Errorf("the claim of a running agent reads as %+v, want %+v", claims, want)
+	}
+	if want := (claimed{"gone", true}); free[dave] != want || taken.Code != http.StatusOK {
+		t.Errorf("the claim of an agent that nobody has reads as %+v to the limited member, and another agent of theirs gets %d for it, want %+v and %d", free[dave], taken.Code, want, http.StatusOK)
+	}
+	if refusal := apitest.WantStatus(t, "another agent of the limited member claims what the running one holds", refused, http.StatusConflict).Body.String(); !strings.Contains(refusal, "still holds it") || strings.Contains(refusal, "Veiled work") {
+		t.Errorf("another agent of the limited member is refused with %s, want that the agent still holds the claim, and no title", refusal)
 	}
 
 	apitest.WantStatus(t, "bob's token comments as the agent", apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.public+"/comments",
@@ -181,8 +197,8 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into session_titles (session_id, title, titled_at) values ($1, 'Quiet work', now())`, used); err != nil {
 		t.Fatalf("record the agent's title: %v", err)
 	}
-	if got := told(used); got[dave][3] != "false" || got[bob][3] != "true" {
-		t.Errorf("the title of an agent that bob used first: on the limited member's page %s, and on bob's %s; want it on bob's alone", got[dave][3], got[bob][3])
+	if got, _, _ := told(used); got[dave][2] != "false" || got[bob][2] != "true" {
+		t.Errorf("the title of an agent that bob used first: on the limited member's page %s, and on bob's %s; want it on bob's alone", got[dave][2], got[bob][2])
 	}
 
 	asked := requireCreatedMessage(t, apitest.PostAgentMessage(t, rig.Handler, running, map[string]any{"body": "For bob's agent.", "delivery": "steer"}, bob)).ID

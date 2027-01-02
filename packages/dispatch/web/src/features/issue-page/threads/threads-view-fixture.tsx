@@ -9,9 +9,9 @@ import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matri
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaboratorsPage } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
+import { useKeymapScope } from "../../../hooks/keymap";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
-import { useKeymapScope } from "../../shell/keymap";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../NoTooltips";
 import { Publisher } from "../projection-fixture";
