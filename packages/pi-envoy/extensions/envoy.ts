@@ -1298,6 +1298,7 @@ interface EnvoyExtensionState {
   releasedStart:
     | { readonly sessionID: string; readonly opened: Promise<string | undefined> }
     | undefined;
+  registersAtUse: boolean;
   way: SessionWay | undefined;
   nativeMail: NativeMail | undefined;
   readonly nativeSessions: Set<string>;
@@ -1354,6 +1355,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     openingRecords: undefined,
     topicsUnreadOf: undefined,
     releasedStart: undefined,
+    registersAtUse: false,
     way: undefined,
     nativeMail: undefined,
     nativeSessions: new Set(),
@@ -1482,6 +1484,7 @@ interface EnvoyExtensionLater {
     context: SessionContext,
     signal: AbortSignal | undefined
   ) => Promise<ToolResult>;
+  registerAtUse: (context: SessionContext) => Promise<void> | undefined;
 }
 
 async function dispatchConfigForSession(session: BrokerSessionName): Promise<ActiveDispatchConfig> {
@@ -2000,6 +2003,7 @@ function installDispatchTurnsAndAsks(scope: EnvoyExtensionSetup, vars: EnvoyExte
 
   registerStaleAsksStop(pi, {
     readOpenAsks: async (session, signal) => {
+      if (vars.registersAtUse) return null;
       const dispatch = await sessionDispatchClient(
         CONFIG_FILE,
         process.cwd(),
@@ -9139,7 +9143,13 @@ function installRegistration(
     settleMs: number = REGISTRATION_SETTLE_MS,
     endsAt?: number
   ): Promise<void> => {
-    if (id === "" || active === undefined || vars.nativeSessions.has(id)) return;
+    if (
+      id === "" ||
+      active === undefined ||
+      vars.nativeSessions.has(id) ||
+      (vars.registersAtUse && registrations.sent() === 0)
+    )
+      return;
     await registrations.deregister(
       id,
       () =>
@@ -11814,6 +11824,9 @@ function installSubagentRelays(
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
     subagentEvent: (channel, data) => later.agentStreamWork.heard(channel, data),
     directAddress: async (target, childID, saves = new FollowSaves()) => {
+      const parentAtUse =
+        vars.activeSessionContext && later.registerAtUse(vars.activeSessionContext);
+      if (parentAtUse !== undefined) await parentAtUse;
       const parentID = vars.sessionID;
       const parentOpen = () => !vars.shuttingDown && parentID !== "" && sessionOpen(parentID);
       if (!parentOpen()) return undefined;
@@ -11918,6 +11931,8 @@ function installSubagentRelays(
       );
     },
     subscribe: (target, named, saves = new FollowSaves(), askedAt = Date.now()) => {
+      const parentAtUse =
+        vars.activeSessionContext && later.registerAtUse(vars.activeSessionContext);
       const topics = expandSubscriptionTopics(named);
       const names = new Set(named.map(normalizeSubscriptionTopic));
       const subscribe = async (refused: ReadonlyMap<string, string>) => {
@@ -11977,12 +11992,9 @@ function installSubagentRelays(
           throw error;
         }
       };
-      return inTopicTurns(
-        topics,
-        () => refusedFollows.during(subscribe),
-        sharedInterestTurns,
-        saves
-      );
+      const subscribeInTurns = () =>
+        inTopicTurns(topics, () => refusedFollows.during(subscribe), sharedInterestTurns, saves);
+      return parentAtUse === undefined ? subscribeInTurns() : parentAtUse.then(subscribeInTurns);
     },
     unsubscribe(target, named, saves) {
       return inTopicTurns(
@@ -12433,6 +12445,40 @@ function installSessionLifecycle(
     );
   };
 
+  const keptInMemory = (context: SessionContext): boolean =>
+    context.sessionManager.getSessionFile() === undefined &&
+    context.sessionManager.getSessionDir?.() === "";
+
+  const registerUntilReleased = async (context: SessionContext): Promise<void> => {
+    const releasing = Promise.withResolvers<boolean>();
+    const registering = registerAtStart(context, () => releasing.resolve(false));
+    if (await Promise.race([registering.then(() => true), releasing.promise])) return;
+    void registering.catch((error: unknown) =>
+      logger.warn("envoy: the start's registration failed after the start ended", {
+        error: messageFor(error),
+      })
+    );
+  };
+
+  let registeringAtUse: Promise<void> | undefined;
+  later.registerAtUse = (context) => {
+    if (!vars.registersAtUse) return registeringAtUse;
+    vars.registersAtUse = false;
+    later.checkIns.start(context);
+    if (inbound) {
+      registeringAtUse = registerUntilReleased(context)
+        .catch((error: unknown) =>
+          logger.warn("envoy: the registration at the first Envoy tool call failed", {
+            error: messageFor(error),
+          })
+        )
+        .finally(() => {
+          registeringAtUse = undefined;
+        });
+    }
+    return registeringAtUse;
+  };
+
   pi.on("session_start", async (_event, context) => {
     if (await isSubagent(context)) {
       vars.subagentID = context.sessionManager.getSessionId();
@@ -12464,7 +12510,8 @@ function installSessionLifecycle(
     });
     bindDispatchSession(context.sessionManager.getSessionId());
     restoreLocalSessionState(context, true);
-    later.checkIns.start(context);
+    vars.registersAtUse = keptInMemory(context);
+    if (!vars.registersAtUse) later.checkIns.start(context);
     transcriptSources.began(context.sessionManager);
     vars.lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
@@ -12472,19 +12519,12 @@ function installSessionLifecycle(
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
     if (!inbound) return;
     const session = context.sessionManager.getSessionId();
-    const releasing = Promise.withResolvers<boolean>();
-    const registering = registerAtStart(context, () => releasing.resolve(false));
     try {
-      if (await Promise.race([registering.then(() => true), releasing.promise])) return;
+      if (!vars.registersAtUse) await registerUntilReleased(context);
     } finally {
       if (!vars.shuttingDown && context.sessionManager.getSessionId() === session)
         later.cardWake.resumed(context, session);
     }
-    void registering.catch((error: unknown) =>
-      logger.warn("envoy: the start's registration failed after the start ended", {
-        error: messageFor(error),
-      })
-    );
   });
 
   const carriesSession = (reason: SessionSwitchReason | undefined): boolean =>
@@ -12522,6 +12562,7 @@ function installSessionLifecycle(
       });
       agentStreamWork.restore(() => context.sessionManager.getBranch?.() ?? [], false);
     }
+    vars.registersAtUse &&= keptInMemory(context);
     const held = registrationState.heldRole();
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
     registrationState.endUnwantedRole(
@@ -12531,6 +12572,7 @@ function installSessionLifecycle(
     );
     if (!inbound) return;
     if (reason === "resume") cardWake.resumed(context, host);
+    if (vars.registersAtUse) return;
     const { session } = registrations.visit();
     const releasing = Promise.withResolvers<void>();
     let released = false;
@@ -12559,7 +12601,7 @@ function installSessionLifecycle(
     const subagent = vars.shuttingDown ? undefined : await isSubagent(context);
     if (subagent === false && !vars.shuttingDown) {
       bindDispatchSession(context.sessionManager.getSessionId());
-      later.checkIns.start(context);
+      if (!vars.registersAtUse || !keptInMemory(context)) later.checkIns.start(context);
     }
     await rebind(reason, context, subagent);
   };
@@ -13015,6 +13057,7 @@ function installRunHooks(
     const id = context?.sessionManager.getSessionId() ?? "";
     if (
       !askNudgeEnabled ||
+      vars.registersAtUse ||
       context === undefined ||
       id === "" ||
       (expectedSession !== undefined && id !== expectedSession) ||
@@ -13502,6 +13545,8 @@ function installEnvoyToolExecute(
     try {
       const parameters: Record<string, unknown> = parseEnvoyToolArguments(operation, rawParameters);
       const { client } = requireEnvoy();
+      const atUse = later.registerAtUse(context);
+      if (atUse !== undefined) await atUse;
       const { releasedStart } = vars;
       if (
         releasedStart !== undefined &&

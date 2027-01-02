@@ -61,6 +61,7 @@ export interface SessionContext {
       readonly journalId?: string;
     } | null;
     readonly getSessionFile: () => string | undefined;
+    readonly getSessionDir?: () => string;
     readonly ensureOnDisk: () => Promise<void>;
     readonly getBranch?: () => readonly unknown[];
     readonly getBranchView?: () => readonly unknown[];

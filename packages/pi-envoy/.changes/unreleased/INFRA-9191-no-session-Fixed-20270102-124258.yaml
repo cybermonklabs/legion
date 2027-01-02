@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A session that Oh My Pi keeps only in memory (no session file and no session directory), as `omp --no-session` does, no longer asks the secrets broker for a token or registers with Envoy when it starts, runs a turn or stops. It also reads no open Dispatch asks for the ask reminders, and in a terminal it starts no check-in timer (print mode runs no check-in timer). It registers, and a terminal starts its check-in timer, at its first Envoy tool call. In a session pod, a run of `omp --print --no-session` no longer makes a refused broker request (`invalid_grant`) each time it starts.
+time: 2027-01-02T12:42:58Z
+custom:
+    Issue: INFRA-9191
