@@ -255,6 +255,12 @@ func EnsureTables(ctx context.Context, conn *Conn, create bool) error {
 			return fmt.Errorf("%s turns table creation off; the database owner must create %s",
 				CreateTableVariable, strings.Join(missing, " and "))
 		}
+		if err := pg.TakeLock(ctx, p.tx, pg.KeyOhMyPiTables); err != nil {
+			return err
+		}
+		if present, err = sessionTablesPresent(ctx, p); err != nil {
+			return err
+		}
 		for i, statement := range createTables {
 			if !present[i] {
 				if _, err := p.exec(ctx, statement); err != nil {

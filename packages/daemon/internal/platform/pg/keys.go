@@ -57,6 +57,7 @@ var keyTable = []Key{
 	{&keyData{id: 14, name: "session_evidence_table", label: "session_evidence_table", form: oneFixed, namespace: `hashtext('public.legion_session_evidence')`, scope: transaction, mode: exclusive, sql: takeEvidenceTable}},
 	{&keyData{id: 16, name: "agentsession.workspace", label: "agentsession_workspace", form: twoKey, namespace: `hashtext('legion.agentsession.workspace')`, scope: transaction, mode: exclusive, sql: takeAgentSessionWorkspace}},
 	{&keyData{id: 17, name: "agentsession.descendants", label: "agentsession_descendants", form: twoKey, namespace: `hashtext('legion.agentsession.descendants')`, scope: transaction, mode: exclusive, sql: takeAgentSessionDescendants}},
+	{&keyData{id: 18, name: "ohmypi_session_tables", label: "ohmypi_session_tables", form: oneFixed, namespace: "8029197265931694963", scope: transaction, mode: exclusive, sql: takeOhMyPiTables}},
 }
 
 var (
@@ -78,6 +79,10 @@ var (
 
 var KeyAgentSessionWorkspace = keyTable[14]
 var KeyAgentSessionDescendants = keyTable[15]
+
+// KeyOhMyPiTables is the lock that Oh My Pi itself takes before it makes its session tables: the
+// SETUP_LOCK_KEY of its sql-session-storage.ts, 0x6f6d705f73657373.
+var KeyOhMyPiTables = keyTable[16]
 
 func Keys() []Key { return slices.Clone(keyTable) }
 
