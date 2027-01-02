@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -23,26 +22,6 @@ func TestEveryWorkflowRecordShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 		}
 	}
 }
-
-const (
-	workflowTuplesOfTheReleaseBefore = `select * from public.workflow_tuples where at <= $cut`
-	workflowNodesOfTheReleaseBefore  = `select n.kind, n.id, n.supertag, n.visibility, n.state, held.attributes, n.made_at, n.made_by, n.source_event,
-		n.plan_cancellation_answers, n.project_key, n.owner, n.parties, n.writer_project, n.writer_person, n.writer_recorded,
-		n.writer_decides, n.writer_project_known, n.writer_origin, n.recipient_project
-	from public.workflow_nodes n
-	cross join lateral (
-		select coalesce(jsonb_object_agg(fact.kind, case jsonb_typeof(n.attributes->fact.kind)
-			when 'string' then to_jsonb(fact.to_id) else fact.to_id::jsonb end), '{}'::jsonb) as attributes
-		from (
-			select distinct on (v.kind) v.kind, v.to_id
-			from public.workflow_tuples v
-			where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = 'value' and v.asserted
-				and n.attributes ? v.kind and v.at <= $cut
-			order by v.kind, v.seq desc
-		) fact
-	) held
-	where n.made_at <= $cut`
-)
 
 func TestAWorkflowNodeAtACutHoldsTheValuesWrittenByThen(t *testing.T) {
 	w := newWorld(t)
@@ -71,34 +50,23 @@ func TestAWorkflowNodeAtACutHoldsTheValuesWrittenByThen(t *testing.T) {
 		{"2026-11-10T11:00:00Z", map[string]any{"task": "work", "generation": 1.0}, 3},
 		{"2026-11-10T12:00:00Z", map[string]any{"task": "work", "generation": 2.0, "result": "passed", "ended_at": "2026-11-10T12:00:00Z"}, 6},
 	} {
-		cut := "'" + read.at + "'::timestamptz"
-		for _, reader := range []struct {
-			name          string
-			ctx           context.Context
-			nodes, tuples string
-		}{
-			{"this release", asof.WithCut(context.Background(), mustCut(t, read.at).WithWorkflowRecords()), "graph_nodes", "graph_tuples"},
-			{"the release before", context.Background(),
-				"(" + strings.ReplaceAll(workflowNodesOfTheReleaseBefore, "$cut", cut) + ") steps",
-				"(" + strings.ReplaceAll(workflowTuplesOfTheReleaseBefore, "$cut", cut) + ") facts"},
-		} {
-			rows, err := w.database.Pool.Query(reader.ctx, `select attributes::text as attributes from `+reader.nodes+` where id = 'run-1'`)
-			var got map[string]any
-			for _, row := range scanAll(t, rows, err) {
-				if err := json.Unmarshal([]byte(row["attributes"].(string)), &got); err != nil {
-					t.Fatalf("%s: decode the attributes at %s: %v", reader.name, read.at, err)
-				}
+		ctx := asof.WithCut(context.Background(), mustCut(t, read.at).WithWorkflowRecords())
+		rows, err := w.database.Pool.Query(ctx, `select attributes::text as attributes from graph_nodes where id = 'run-1'`)
+		var got map[string]any
+		for _, row := range scanAll(t, rows, err) {
+			if err := json.Unmarshal([]byte(row["attributes"].(string)), &got); err != nil {
+				t.Fatalf("decode the attributes at %s: %v", read.at, err)
 			}
-			if !reflect.DeepEqual(got, read.attributes) {
-				t.Errorf("%s: the run at %s holds %v, want %v", reader.name, read.at, got, read.attributes)
-			}
-			var tuples int64
-			if err := w.database.Pool.QueryRow(reader.ctx, `select count(*) from `+reader.tuples+` where from_id = 'run-1'`).Scan(&tuples); err != nil {
-				t.Fatalf("%s: count the facts at %s: %v", reader.name, read.at, err)
-			}
-			if tuples != read.tuples {
-				t.Errorf("%s: the run at %s has %d facts, want %d", reader.name, read.at, tuples, read.tuples)
-			}
+		}
+		if !reflect.DeepEqual(got, read.attributes) {
+			t.Errorf("the run at %s holds %v, want %v", read.at, got, read.attributes)
+		}
+		var tuples int64
+		if err := w.database.Pool.QueryRow(ctx, `select count(*) from graph_tuples where from_id = 'run-1'`).Scan(&tuples); err != nil {
+			t.Fatalf("count the facts at %s: %v", read.at, err)
+		}
+		if tuples != read.tuples {
+			t.Errorf("the run at %s has %d facts, want %d", read.at, tuples, read.tuples)
 		}
 	}
 }

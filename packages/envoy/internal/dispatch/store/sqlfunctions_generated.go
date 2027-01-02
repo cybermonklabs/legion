@@ -151,8 +151,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"going_request_sources_row_security_propagate":         {},
 	"going_requests_row_security_propagate":                {},
 	"going_runs_row_security_propagate":                    {},
-	"graph_copy_store_node":                                {},
-	"graph_copy_store_tuples":                              {},
 	"graph_merge_window_rows":                              {},
 	"graph_nodes_question_revisions":                       {},
 	"graph_nodes_scope_marks":                              {},

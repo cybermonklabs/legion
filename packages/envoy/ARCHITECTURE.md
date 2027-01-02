@@ -1265,9 +1265,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A priority's node names no project, so a clause that judges a node by its project would show each priority to every reader: the reads of priorities use the rule of the priority routes instead.
   A fact that came from an older table has its old number and 10^12 or 1.5 × 10^12, and later facts go on from 2 × 10^12, so a later fact of a node still has the larger number.
 
-- `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples` are views of these rows for the servers of the release before, which read and write through them.
-  No code of this build uses them, except the copy job and the triggers that the release before needed (`graphstore.CopyStores`): the job ends at once where such a name is a view.
-
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
   A constraint, a lens, a finding and a risk get the project of the issue they stand under when they are written.
@@ -1316,10 +1313,8 @@ The six share one module, which pins their dependency versions, and one image; t
   Each write of what an event says ends in one conflict clause, `repeatKey`.
   The clause names no column, no index and no constraint, so servers of two releases can write while one unique index takes over from another.
   A write that names one fails on each database that does not have it.
-  The copy of the priorities and the workflow records (`store_copy.go`), and the triggers that repeat each later write of their old tables, name `seq`, the primary key, on purpose.
   The facts of a work record carry event 0, which `graph_tuples_repeat_key` leaves out, so none of them meets it.
-  If one did, this clause would fail the write, and a clause with no column would pass over the fact.
-  `ChangeNode` has no conflict clause for the same reason.
+  `ChangeNode` has no conflict clause, since a clause that names no column would pass over a fact that did.
   The trigger on `comment_thread_follows` adds rows as well.
   It has no conflict clause, and first looks whether the link stands.
 
@@ -2237,7 +2232,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A graph build can keep a transaction open for hours, so the reads that wait for the open transactions of all clients, or count them, pass over a session with its name and that key (`store.WritingClientBackend`).
   Those reads are the keyword table's reach, the recipients' catch-up, the keyword fill's load signal and the activation of search upkeep.
   So send nothing on a graph build's connection that writes a row.
-  The copy of the work records into the graph (`graphstore.CopyStores`) waits for the open transactions too, and does not pass over such a session: a graph build only delays its proof.
 
 - The search coverage report in the worker's log (`embedqueue.RunReport`) holds sums over all projects and names no item and no project, because the log has more readers than the report.
   Its lines are written for an operator's alert rules, so a change of their words or fields needs the rules changed first.

@@ -146,6 +146,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"key_fills": {"RowExclusiveLock"}, "workflow_step_fill": {"RowExclusiveLock", "ShareRowExclusiveLock"},
 			"workflow_tuples": {"AccessExclusiveLock"},
 		},
+		"20270102120000_old_names_of_the_graph_gone": {
+			"key_fills": {"RowExclusiveLock"}, "table_copies": {"RowExclusiveLock", "RowShareLock"}, "table_copy_open": {"RowExclusiveLock", "RowShareLock"},
+			"priority_nodes": {"AccessExclusiveLock"}, "priority_tuples": {"AccessExclusiveLock"},
+			"workflow_nodes": {"AccessExclusiveLock"}, "workflow_tuples": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

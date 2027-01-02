@@ -24,11 +24,11 @@ const releaseFillStep = "7d1c0000-0000-4000-8000-0000000000d1"
 func seedReleasePassWork(t *testing.T, db *store.Store) {
 	t.Helper()
 	migrateSQL(t, db, `
-		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ('step', $1, 'step', 'project', 'live', '{"task":"build","generation":2,"started_at":"2026-10-02T00:00:00Z"}',
 			'2026-10-02 UTC', '{"kind":"session","id":"old"}', 0)`, releaseFillStep)
 	migrateSQL(t, db, `
-		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ('step', $1, 'part_of', 'issue', 'REL-1', '2026-10-02 UTC', '{"kind":"session","id":"old"}', 0)`, releaseFillStep)
 	migrateSQL(t, db, `
 		delete from workflow_step_order;

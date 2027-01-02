@@ -119,10 +119,6 @@ A server that records each use registers that in `server_process_session_recordi
 The record of a session's use comes with the release that brings the fill, and the graph's triggers in a later one.
 A session that writes after the fill has read its entries, and before its use is recorded, would stay without a row, and `graph_tuples`, the last table, would stay without its keys.
 
-Do not start the fill between the release that [copies the priorities and the work records into the graph](#the-copy-of-the-priorities-and-the-work-records-into-the-graph) and the moment when `proved_at` of `graph_stores` in `table_copies` holds a time.
-The copied rows come with empty key columns.
-If the fill ran first, run its steps for `graph_nodes` and `graph_tuples` again afterwards.
-
 Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
 A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
 
@@ -301,41 +297,19 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 
 Dispatch keeps the priorities, and the steps, plans, milestones and attestations of the issues, in `graph_nodes` and `graph_tuples`.
 In older releases they had tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
-The release before this one copied them, and in this release the four names are views of the graph.
-So a database whose four tables hold rows has to run that release first, until its copy is proved.
+`legion-envoy-v103.0.0` copies the rows of these tables and proves the copy, and this release no longer has the four names.
+So a database whose four tables hold rows has to run that release first, until this query answers `t`:
+
+```sql
+select exists (select from table_copies where copy = 'graph_stores' and proved_at is not null);
+```
+
 Without the proof, the migration of the first of these tables that holds rows stops with `… holds rows that the graph is not proved to hold`, and the tables stay as they are.
 An empty database needs no copy.
-
-From `legion-envoy-v103.0.0` until this release, triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
-The job `graph copy` (`graphstore.CopyStores`) of each process with the `worker` role copies the rows from before the triggers.
 
 A node keeps its kind and id.
 A fact keeps its number with a distance added: 1,000,000,000,000 for the facts of a priority and 1,500,000,000,000 for those of a work record.
 The facts of the graph itself go on from 2,000,000,000,000.
-
-The job works in steps of one short transaction each, and waits while a write waits for a lock that it needs.
-A step that keeps the lock of an issue or a priority for 2 seconds is stopped, and the job goes on there with half as many rows at once until that issue or priority is done.
-Its row of `table_copies`, `graph_stores`, holds its place, so the next step can come from any process.
-It copies the rows by priority and by issue, then the rows that no issue leads to, and compares every row of both sides.
-Then it has Postgres read the statistics of both tables of the graph again if it copied a row, and waits for the end of each transaction that was open before its last step.
-After that it sets `proved_at` and ends.
-Where an old name is a view, as in this release, the job writes nothing and ends.
-
-The migration that turns `workflow_tuples` into a view also starts the fill of `workflow_step_order` again, because the facts have new numbers in the graph.
-A new server, and an older one that starts then, is ready only once that fill is done; a server that was ready stays ready.
-
-- `select place, counts, copied_at, compared_at, proved_at from table_copies where copy = 'graph_stores'` shows where it stands.
-  `counts` holds the nodes and facts that the job copied, and the differences of its last comparison.
-
-- `select kind, id, detail from table_copy_open where copy = 'graph_stores'` lists the rows that differ, with the names of their columns, at most 100 for each part that it compares.
-  Dispatch then logs the error `dispatch: the graph differs from the old stores`, sets no `proved_at`, and an hour later copies what is missing and compares again.
-  A row that differs stays as it is until a person or a later build repairs it.
-
-- `dispatch: the copy into the graph goes on` is logged at each part of the work, and `dispatch: a step of the copy into the graph failed` for a step that an error ended, which the job takes again after a minute.
-
-`DISPATCH_TABLE_COPIES=off` starts no such job, and a process with the `worker` role logs `dispatch: table copy deferred`.
-The triggers go on.
-`DISPATCH_TEST_TABLE_COPY_INTERVAL`, a positive Go duration that only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces each wait of the job.
 
 ### The search words of document versions
 
