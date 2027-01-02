@@ -33,3 +33,10 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 ## How to run
 
 `"$LEGION_REMOTE_TEST" --ref <full pushed commit> --bazel <label>`. Name ordinary shards (`:daemon_test_shard_61`) and give no `-test.run` filter on `:daemon_test`. `fails.py <log>` names the failed tests of each red target.
+
+## Review of PR B (#22571), 2 January 06:10Z
+- INFRA-7344's reviewer (`01a2d1d8-92e9-789d-bc6a-daa8c4696f3f`, role topic `notifications.role.legion-infra-infra-7344-reviewer`) read f2b58ad1d and gave four points. All four are fixed in one commit, `17951a4f7467ed3629d8bb09c503ecc3f529a82c`, and answered on Envoy.
+- PR B is now TWO commits to carry onto `main`: f2b58ad1d and 17951a4f7.
+- The approval comes at the head after #22269 and #22472 are in: name that head to the reviewer.
+- body-b.md here is ahead of the description on GitHub: put it there with the final results.
+- #22472 at b6191e1f6 leaves the forms of both calls as they were.
