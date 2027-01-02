@@ -29,14 +29,10 @@ var _ = declareSettingGroup(settingGroup{
 				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
 				" Every other caller with a credential, a broker token whose service is one of these subjects " +
 				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. " +
-				"When any service-account list has entries, a verified token is admitted only on the routes for a list " +
-				"that names its subject and issuer: repository reads here, membership and person reads for " +
-				"`DISPATCH_ACCESS_ACCOUNTS`, consume and assign for `DISPATCH_SESSION_MOVE_CONSUMERS`, and privacy state and " +
-				"acknowledgements for `DISPATCH_PRIVACY_STORES`. Other API routes and `GET /ws/live` return `401 UNAUTHORIZED`. " +
-				"Paths that read no credentials are unchanged. With all lists empty, a token from one bare issuer URL is " +
-				"not restricted by these lists outside the privacy-store routes, which always require an entry. With named issuers, " +
-				"only listed tokens are admitted: an actor records its subject alone, and two clusters can run " +
-				"service accounts of the same name."},
+				"A verified service-account token is admitted only on a route whose list names the token’s subject and issuer. " +
+				"The other lists are DISPATCH_ACCESS_ACCOUNTS for person and membership reads, DISPATCH_SESSION_MOVE_CONSUMERS " +
+				"for consume and assign, and DISPATCH_PRIVACY_STORES for privacy state and acknowledgements. " +
+				"Other API routes and the live socket return 401 UNAUTHORIZED even when all four lists are empty."},
 		{Name: "DISPATCH_SESSION_MOVE_CONSUMERS", Required: "no",
 			Description: "Whitespace-separated entries, written as `DISPATCH_PROJECT_REPOSITORY_READERS` entries are, naming the " +
 				"verified service-account tokens that may consume or record a session move at `POST /api/v2/session-moves/consume` " +

@@ -301,35 +301,6 @@ func cacheRows() []cacheRow {
 			},
 			reads: []string{"PgPeopleStore.Record"},
 		},
-		{
-			name: "Identity-Aware Proxy's identity",
-			build: func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
-				const audience = "/projects/123456789012/global/backendServices/9876543210"
-				keys := oidctest.New(t)
-				signing := oidctest.NewES256Key(t, "iap-key")
-				keys.Publish(signing)
-				judged := clocktest.New(time.Now())
-				process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
-					return identity.IAPIdentity{
-						Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
-						Rule:     identity.DomainRule{Domain: "example.com"},
-						People:   p.people,
-						Cache:    p.cache,
-					}
-				})
-				assertion := keys.Mint(t, signing, map[string]any{
-					"iss": oidc.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
-					"email": "a.person@example.com", "hd": "example.com",
-					"iat": judged.Now().Add(-time.Minute).Unix(), "exp": judged.Now().Add(10 * time.Minute).Unix(),
-				})
-				return process, func() *http.Request {
-					request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v2/me", nil)
-					request.Header.Set(identity.IAPAssertionHeader, assertion)
-					return request
-				}
-			},
-			reads: []string{"PgPeopleStore.Record"},
-		},
 	}
 }
 

@@ -359,7 +359,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		issuer := apitest.NewServiceTokenIssuer(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 			Store: apitest.FlooredStore(t), Clock: fake, Metrics: registry, Shares: shares,
-			Oidc: issuer.DiscoveredVerifier(t),
+			Oidc: issuer.DiscoveredVerifier(t), AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
 		})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)

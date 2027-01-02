@@ -163,9 +163,7 @@ At `envoy` a comment in a private project, and a follower's copy of an event the
 To go back, set `listener`: what waits goes out that way. Dispatch gives a message the same id at both values, so the stream keeps one copy for the session of a message that was tried at each. The Legion daemon of a stopped agent can be handed such a message a second time, and takes it once.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
-names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
-assertion Google Cloud's Identity-Aware Proxy signs instead
-([Behind Identity-Aware Proxy](#behind-identity-aware-proxy)).
+names each person by their lowercase email.
 `DISPATCH_IDENTITY=header:X-Dispatch-User` names people by the `X-Dispatch-User` header; it is for
 tests and local harnesses only, needs `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, and refuses the
 sign-in settings `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`,
@@ -302,10 +300,10 @@ At a former address, at any port:
 
 - `/auth/start` and `/auth/callback` answer `404`.
 
-- Every write that carries a session cookie or an Identity-Aware Proxy assertion, and no `Authorization` header, other than a browser's CSP report (`POST /api/csp-reports`), answers `403` "invalid request origin", whatever its `Origin`.
+- Every write that carries a session cookie, and no `Authorization` header, other than a browser's CSP report (`POST /api/csp-reports`), answers `403` "invalid request origin", whatever its `Origin`.
   So does such a `POST` to `/api/v2/rum/forward`, `/api/internal/rum/forward`, `/auth/github/start` or `/auth/github/complete` that carries an `Authorization` header, since those routes read only a person's identity.
 
-- A document socket (`GET /ws/doc/<id>`) opened with a session cookie or an Identity-Aware Proxy assertion answers the same `403`, because it carries edits as the person.
+- A document socket (`GET /ws/doc/<id>`) opened with a session cookie answers the same `403`, because it carries edits as the person.
 
 - A signed agent request that names the address is refused.
 
@@ -378,47 +376,9 @@ Unset or empty, the conversation page refuses every frame, as every other page d
 Dispatch refuses to start on an entry that is not an `https` origin written as a browser writes it, or that is on the host name, at any port, of one of its own addresses (`DISPATCH_SERVER_URL`, a served or a former address, a `DISPATCH_PROOF_ORIGINS` entry).
 On `gcp:Dispatch`, the input `conversationFrameOrigins` sets it (`packages/envoy/infra/README.md`).
 
-## Behind Identity-Aware Proxy
+## Moving from Identity-Aware Proxy
 
-A Dispatch served behind a Google Cloud load balancer with Identity-Aware Proxy (IAP) turned on
-lets IAP sign people in: `DISPATCH_IDENTITY=iap`. On each request it lets through, IAP adds an
-assertion it signs, the `X-Goog-IAP-JWT-Assertion` header, and Dispatch names the person from that
-assertion alone. It never reads IAP's unsigned `X-Goog-Authenticated-User-Email` or
-`X-Goog-Authenticated-User-Id`, which a request that reached Dispatch around IAP can carry.
-
-Dispatch checks each assertion as Google documents
-([Securing your app with signed headers](https://cloud.google.com/iap/docs/signed-headers-howto)):
-an ES256 signature by one of IAP's keys, which it reads from
-`https://www.gstatic.com/iap/verify/public_key-jwk` on the first request and caches; the issuer
-`https://cloud.google.com/iap`; the audience `DISPATCH_IAP_AUDIENCE`; and the expiry and issue
-times, each with 30 seconds of clock skew. Set `DISPATCH_IAP_AUDIENCE` to the audience IAP shows as
-the **Signed Header JWT Audience** of the load balancer's backend service,
-`/projects/<project number>/global/backendServices/<backend service id>`.
-
-Who may use Dispatch is the same rule as Google sign-in's: set `DISPATCH_SIGNIN_DOMAIN` to the
-organization's primary Workspace domain, and a person is admitted when the assertion's `hd` is that
-domain and it names a Google account, named by the assertion's `email`, lowercased.
-`DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET` and
-`DISPATCH_SIGNIN_GROUP` are refused: Dispatch runs no sign-in of its own, so `/auth/start`
-answers `503 SIGNIN_UNCONFIGURED`. Grant IAP access to the people who should reach Dispatch as
-well; Dispatch's own check stands behind IAP's.
-
-IAP signs a fresh assertion for every request, so Dispatch keeps no session for it, and Dispatch's logout signs nobody
-out of IAP. A person whom IAP or the domain stops admitting keeps their personal tokens and machine logins until those expire or are revoked. A person's API request with no token and no valid assertion, or one for a person the domain does not admit, is
-answered `401 NO_IDENTITY`; one that finds IAP's key set unreadable is answered
-`503 SIGNIN_UNAVAILABLE`, and the next one after the keys can be read goes through. A write from a
-page of another origin is refused, as it is for a session cookie, since a browser sends IAP's own
-cookie with it.
-
-A page's live connections, its live socket and each open document's socket, are the one place an
-assertion ages: they re-check the assertion they opened with every second, and IAP gives an
-assertion about ten minutes. When it expires, Dispatch closes the socket with a code on which the
-page reopens it at once (`4001` for the live socket, `4412` for a document's), and the reopened
-socket carries IAP's next assertion, which is checked again. So each of an IAP user's sockets
-reopens about every ten minutes: the live socket shows nothing of it, and a document reconnects
-as it does after any close the server makes, its sync restoring whatever was in flight. Only an
-assertion IAP signed counts as expired: one IAP's keys no longer verify, or whose person the domain
-no longer admits, is refused, and the socket closes as it does when its person signs out.
+Dispatch refuses to start under `DISPATCH_IDENTITY=iap`. Identity-Aware Proxy signs people in outside Dispatch, so Dispatch cannot see Google refuse their sign-in. Unset `DISPATCH_IAP_AUDIENCE` and set up cookie sign-in with Google using `DISPATCH_SIGNIN_DOMAIN`. See [INFRA-7005](https://dispatch.theorem.dev/issues/INFRA-7005).
 
 ## Changing the session key
 

@@ -118,7 +118,7 @@ func TestEveryCallerIsAnsweredAtASwitchAsAtTheRouteOfTheCase(t *testing.T) {
 		t.Skip("a capture is the walk of the test that captures")
 	}
 	mounts, requests, want := sharedCallerParts(t)
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	run := &callerRun{switched: true, want: want, held: map[callerRow]bool{},
 		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
 	for _, result := range switchedResults {
@@ -127,7 +127,7 @@ func TestEveryCallerIsAnsweredAtASwitchAsAtTheRouteOfTheCase(t *testing.T) {
 			if at < 0 {
 				t.Fatalf("the server mounts no %s", result.mount())
 			}
-			world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet)
+			world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, callerfixture.CallerQuiet)
 			world.Handler = testserver.BesideRows(world.Served, world.Handler, switchedResultsRow(t, world.Served))
 			build := requests[result.mount()](t, world, mounts[at])
 			run.Answers(t, world, mounts[at], func(t *testing.T) callerfixture.CallerBuilt {

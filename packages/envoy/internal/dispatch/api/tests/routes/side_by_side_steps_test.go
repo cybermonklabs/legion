@@ -74,7 +74,7 @@ func TestAFileOfThisPackageAddsAStepThatTheRecorderListsAndRecords(t *testing.T)
 	if line := sent[first][0]; line.Mount != written || string(line.Body) != reworded {
 		t.Errorf("the write is recorded as %s with the body %s, want %s with %s", line.Mount, line.Body, written, reworded)
 	}
-	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{Public: true}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{Public: true}, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 	lines, _ = recordMounts(t, w, []string{written}, func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, _ callerfixture.CallerRequest) {
 		rec.Callers(t, w, mount, callerfixture.CallerTourWrite(callerfixture.CallerTourWrites(registry.TourSteps())[written], written), callerfixture.CapturedCallers())
 	})
@@ -192,7 +192,7 @@ func singleReadStatus(t *testing.T, line sidebyside.Request) int {
 
 func recordTourSteps(t *testing.T, tour []testserver.TourStep) ([]sidebyside.Request, []sidebyside.Unbuilt) {
 	t.Helper()
-	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{Public: true}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{Public: true}, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 	rec, written := recordInMemory(t, w)
 	var mounts []string
 	for _, step := range tour {

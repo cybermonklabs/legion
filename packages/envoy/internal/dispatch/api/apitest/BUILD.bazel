@@ -253,7 +253,6 @@ go_library(
         "handoff_bodies.go",
         "handoffs.go",
         "httpanswer_streams.go",
-        "iap_socket.go",
         "id_prefix.go",
         "idle_transaction.go",
         "inbox_approval_gate.go",

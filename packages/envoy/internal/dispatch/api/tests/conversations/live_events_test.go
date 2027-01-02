@@ -214,6 +214,9 @@ func TestTheEventFeedLeavesOutEveryControllerFeedLiveAndInItsReplay(t *testing.T
 				publishController(t, rig.Database, project)
 			}
 			serviceToken := issuer.MintMethod(t, apitest.ServiceTokenAudience)
+			if status := rig.RefusedBuild(t, "dev", apitest.WithBearer(serviceToken)); status != http.StatusUnauthorized {
+				t.Fatalf("a service account’s live socket: status %d, want 401", status)
+			}
 			openToken := apitest.MintListingToken(t, rig.Handler, bob, "lists OPEN", []string{"OPEN"})
 			vaultToken := apitest.MintListingToken(t, rig.Handler, bob, "lists VAULT", []string{"VAULT"})
 			bearer := func(token string) func() *testserver.SocketClient {
@@ -228,7 +231,6 @@ func TestTheEventFeedLeavesOutEveryControllerFeedLiveAndInItsReplay(t *testing.T
 				dial func() *testserver.SocketClient
 			}{
 				{name: "the shared token", sees: everyone, dial: bearer("agent-token")},
-				{name: "a service account", sees: everyone, dial: bearer(serviceToken)},
 				{name: "bob, who reads VAULT", sees: both, dial: person(bob)},
 				{name: "carol", sees: everyone, dial: person(carol)},
 				{name: "bob's token that lists OPEN", sees: everyone, dial: bearer(openToken)},

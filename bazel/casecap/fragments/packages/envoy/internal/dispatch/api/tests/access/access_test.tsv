@@ -67,6 +67,8 @@
 ["TestAServiceOnlyBrokerTokenIsRefusedEveryWrite"]	300
 ["TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami"]	300
 ["TestAServiceOnlyBrokerTokenWithNoProofIsRefused"]	300
+["TestAServiceTokenCannotWriteAsTheSessionItsBodyNames"]	300
+["TestAServiceTokenIsRefusedAtWhoami"]	300
 ["TestAServiceTokenIssuerOutageAndASignInOutageEachAnswerTheirOwnCode"]	300
 ["TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer"]	300
 ["TestASocketCheckPastItsBoundClosesTheSocketForAReopen"]	300
@@ -86,6 +88,7 @@
 ["TestAnOlderBrokersNamedAnswerWritesNothing"]	300
 ["TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote"]	300
 ["TestApproverLiteralOtherValueIsRejectedBeforeReachingTheBroker"]	300
+["TestAuthDurationHelpDoesNotAdvertiseTheRemovedCredential"]	300
 ["TestBrokerTokenRefusalsEachHaveTheirOwnCode"]	300
 ["TestCallerIntrospectionAdmissionAndInventory"]	300
 ["TestConversationUploadLogsOnlyACommittedFilePickerUpload"]	300
@@ -124,9 +127,7 @@
 ["TestReadAndP0NeverShareAToken"]	300
 ["TestRejectionLogOmitsTheTokensUnverifiedClaims"]	300
 ["TestRevokingAReadOnlyPersonalTokenEndsIt"]	300
-["TestServiceTokenActorCarriesVerifiedSubject"]	300
 ["TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken"]	300
-["TestServiceTokenWhoamiNamesTheSubject"]	300
 ["TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens"]	300
 ["TestSessionAnswersKeepPrivateProjectRowsFromNonmembers"]	300
 ["TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens"]	300

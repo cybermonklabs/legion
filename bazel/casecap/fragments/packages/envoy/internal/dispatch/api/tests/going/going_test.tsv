@@ -26,6 +26,7 @@
 ["TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields"]	300
 ["TestCommandBarRunGrantEndsWhenItsTokenExpires"]	300
 ["TestCommandBarRunGrantResolvesWithAnActingMark"]	300
+["TestCommandBarWorkerChecksAStoredIAPGrant"]	300
 ["TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens"]	300
 ["TestGoingAnswerWritesOneBarCardRecord"]	300
 ["TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting"]	300

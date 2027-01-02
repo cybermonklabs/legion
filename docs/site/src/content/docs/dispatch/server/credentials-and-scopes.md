@@ -33,11 +33,10 @@ A session of the token's own person is taken from any machine, and so is a sessi
 A Legion daemon's session, `legion-daemon:<PROJECT>`, is the exception: no personal token may name one, and each gets the same `403 ACTOR_SESSION_MISMATCH`, whether or not the project or its daemon exists.
 The events of a direct conversation carry its words, so the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` follow the same rule for a credential that names a person and lacks the person scope: they leave out each event of a direct conversation with a session that acts for another person, with no refusal.
 A secrets-broker token still reads the events its own session took part in: a conversation with that session, an event the session wrote, or a message delivered to it.
-The shared token and a service-account token name no person, so this rule does not judge them.
+The shared token names no person, so this rule does not judge it.
 
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's authority.
 On a broker that serves no approve capability, Dispatch refuses a process holding the file each route that creates or approves a credential, since such a credential would outlive the sign-in's revoke.
-Under `DISPATCH_IDENTITY=iap`, that holds only while IAP's programmatic-access list leaves out the client of `agent-secrets login` ([Identity](/legion/dispatch/server/identity/)).
 On a broker that serves the approve capability with the credential-request routes in its `allow` list, its approve-only proxy can instead approve a machine login or a `dispatch login` sign-in without releasing the approve token to the box.
 A machine token that names no person and is of no job, deploy or personless-account grant cannot write, because nobody stands behind the write.
 Dispatch checks that before it compares the session or the project, so that such a caller learns that it can make no write at all.
@@ -148,3 +147,16 @@ Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also ac
 For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the request goes on with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
 A key that no issue has at that check is marked too, so a comment's create gets the answer for a missing issue even if the issue is created while the request runs.
 The gate admits every full member to a `sightUntilPrivate` route, so the route's own checks, or those of the layer that holds its documents or asks, must hold its rows.
+
+## Kubernetes service-account tokens
+
+Dispatch verifies projected tokens against `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE`. Each service-account list matches both the verified issuer and subject.
+
+| Setting | Granted routes |
+| --- | --- |
+| `DISPATCH_ACCESS_ACCOUNTS` | Person and project membership reads |
+| `DISPATCH_PROJECT_REPOSITORY_READERS` | Project repository reads |
+| `DISPATCH_PRIVACY_STORES` | Project privacy-state reads and acknowledgements |
+| `DISPATCH_SESSION_MOVE_CONSUMERS` | Session move consumption and assignment |
+
+A verified token outside the access account or repository reader list gets that route’s 403 refusal. A token outside the privacy store or session move list gets `401 UNAUTHORIZED` at those routes. All other API routes and the live socket return `401 UNAUTHORIZED` to verified service-account tokens.

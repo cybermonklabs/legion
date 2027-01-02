@@ -131,7 +131,7 @@ const directConversationEventsText = "A credential that names a person and lacks
 	"direct conversation (a comment event on no issue and no document, or a message event on no issue) with a session that now acts for another " +
 	"person, as it may not read the conversation itself (GET /api/v1/comments/{id}), unless its own session took part " +
 	"in it: the conversation is with that session, that session wrote the event, or a delivery of the post reached " +
-	"it. A credential with the person scope, the shared token and a service-account token read every such event."
+	"it. A credential with the person scope or the shared token reads every such event."
 
 const controllerFeedEventsText = " The log leaves out every controller.feed event, for every caller: Dispatch sends those only to the controller role of their project."
 

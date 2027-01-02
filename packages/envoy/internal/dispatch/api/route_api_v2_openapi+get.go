@@ -27,8 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with its own strong ETag. Answers without a resolved caller carry Cache-Control: max-age=300; " +
 			"caller-bearing answers carry private, no-cache so every use revalidates the current caller. " +
 			"Caller-bearing errors carry private, no-store unless they already prohibit storage. " +
-			"All variants, including 304, vary on Accept-Encoding, Authorization, Cookie, X-Dispatch-User and " +
-			"X-Goog-IAP-JWT-Assertion, beside their other Vary fields. " +
+			"All variants, including 304, vary on Accept-Encoding, Authorization, Cookie and X-Dispatch-User, beside their other Vary fields. " +
 			"If-None-Match that names the tag of the coding the server would send, as RFC 9110 section 13.1.2 " +
 			"compares it (a list of tags, W/, or * alone), answers 304 without a body when the caller resolved or " +
 			"no credential was supplied. With supplied credentials but no resolved caller, the server sends the " +

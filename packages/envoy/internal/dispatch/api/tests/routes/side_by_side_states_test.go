@@ -278,7 +278,7 @@ func spoiledDocumentState(spoil func(t *testing.T, w *callerfixture.CallerWorld,
 // recorder must hold the spoiled document in one update.
 func TestASpoiledDocumentIsOneStoredUpdate(t *testing.T) {
 	t.Parallel()
-	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 	for want, spoil := range map[string]func(*testing.T, *callerfixture.CallerWorld, string){
 		"test_newer_block": injected(docs.API.InjectUnknownElementForTest),
 		"callout":          injected(docs.API.InjectSchemaInvalidForTest),

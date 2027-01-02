@@ -45,7 +45,6 @@ printf serving > "$root/serving"
       TMPDIR: process.env.TMPDIR,
       DATABASE_URL: "postgres://127.0.0.1/launcher_fixture",
       DISPATCH_E2E_SERVER_BIN: binary,
-      DISPATCH_E2E_IAP_SERVER_BIN: binary,
       DISPATCH_E2E_PORT: "17001",
       FAKE_ENVOY_PORT: "17002",
       FAKE_GITHUB_PORT: "17003",
@@ -294,19 +293,4 @@ test("a refused binary is not asked to migrate the database", async () => {
   const result = await launch([], { DISPATCH_E2E_MIGRATE_STEP: "1" });
   expect(result.code).toBe(2);
   expect(result.served).toBe(false);
-});
-
-test("the IAP test executable is never asked for its settings", async () => {
-  const result = await launch([], {
-    DISPATCH_E2E_IDENTITY: "iap",
-    DISPATCH_E2E_IAP_AUDIENCE: "fixture-audience",
-    DISPATCH_E2E_SIGNING_KEY: "fixture-key",
-    DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:17008",
-    DISPATCH_E2E_PROCESSES: "2",
-    DISPATCH_E2E_PORT: "17000",
-    DISPATCH_E2E_SERVER_PORT: "17001",
-  });
-  expect(result.code).toBe(0);
-  expect(result.served).toBe(true);
-  expect(result.probed).toBe(false);
 });

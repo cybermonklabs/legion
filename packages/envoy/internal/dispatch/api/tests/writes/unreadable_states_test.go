@@ -249,7 +249,7 @@ func unreadableStateOtherCallers(t *testing.T, rig *testserver.BrokerTokenRig, i
 		{name: ownerNaming, session: apitest.BrokerTestSession, readsProject: apitest.BrokerTestProject, request: testserver.UnreadableStatePresenting(caller, ownerNaming)},
 		{name: ownerPod, session: apitest.BrokerTestSession, request: testserver.UnreadableStatePresenting(caller, ownerPod)},
 		{name: ownerBox, session: apitest.BrokerTestSession, request: testserver.UnreadableStatePresenting(caller, ownerBox)},
-		{name: "a service-account token of the bare issuer, naming a session in actor", actor: unreadableStateActing,
+		{name: "a service-account token of the bare issuer, naming a session in actor", actor: unreadableStateActing, gate: "UNAUTHORIZED",
 			request: apitest.UnreadableStateBearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))},
 		{name: "the restricted member at a browser", readsOnlyItsConversations: true,
 			request: apitest.UnreadableStateAtABrowser(apitest.UnreadableRowRestricted)},

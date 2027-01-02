@@ -105,6 +105,7 @@
 ["TestCancelSettingsRefusePartialCredentials"]	120
 ["TestCheckDomainShapeTakesTheSharedSignInDomainVectors"]	120
 ["TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering"]	120
+["TestCompiledDispatchAdmitsOnlyTheBrokerRosterReader"]	120
 ["TestConcurrentSignInsUnderTwoSubjectsLeaveOnePrincipal"]	120
 ["TestConfigCheckAndMigrateHelpFailWhenStdoutCannotBeWritten"]	120
 ["TestConfigCheckCancelRefusalsStopMigrateBeforeAnyConnection"]	120
@@ -154,6 +155,7 @@
 ["TestDispatchNATSExitCloseWhileWriteStalls"]	120
 ["TestDispatchReadsItsProofOrigins"]	120
 ["TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing"]	120
+["TestDispatchRefusesToStartUnderIAP"]	120
 ["TestDispatchRoomsReportsTheRoomsHeld"]	120
 ["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]	120
 ["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]	120
@@ -244,6 +246,7 @@
 ["TestObservingARequestAddsNoAllocation"]	120
 ["TestOneSubjectSignedInOnTwoBrowsersKeepsBothPrincipals"]	120
 ["TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections"]	120
+["TestOnlyAListedServiceAccountIsACaller"]	120
 ["TestOnlyALoggedDeadlockReadsAsADeadlock"]	120
 ["TestOperatingLimitsRefusesAnArgument"]	120
 ["TestOrderedSettingsKeepsGroupAndRowOrder"]	120
@@ -286,10 +289,8 @@
 ["TestResolveBootConfigDevSignInRequiresCookieIdentity"]	120
 ["TestResolveBootConfigDisablesNATS"]	120
 ["TestResolveBootConfigFencesHeaderIdentityToTrustedLocalHarnesses"]	120
-["TestResolveBootConfigFencesIAPIdentity"]	120
 ["TestResolveBootConfigHeaderIdentityReadsItsOwnHeaderAlone"]	120
 ["TestResolveBootConfigLeavesAgentSecretsOffByDefault"]	120
-["TestResolveBootConfigReadsIAPIdentity"]	120
 ["TestResolveBootConfigReadsTheDomainSignIn"]	120
 ["TestResolveBootConfigReadsTheFourSignInSettings"]	120
 ["TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone"]	120
@@ -329,6 +330,7 @@
 ["TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow"]	120
 ["TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot"]	120
 ["TestTheBootsEvaluatorLoadsEveryOpenPullRequestOfABotRepository"]	120
+["TestTheBrokersAccountReadsThePersonAnswer"]	120
 ["TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges"]	120
 ["TestTheCIReconcilePassRunsInTheDispatchProcess"]	120
 ["TestTheCardsCallAsksReasoningOff"]	120
@@ -342,7 +344,6 @@
 ["TestTheDocumentSubcommandsInstallTheStoresSchema"]	120
 ["TestTheFirstLeasedIssueAskRepairLogsNoDocumentText"]	120
 ["TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts"]	120
-["TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal"]	120
 ["TestTheIdleCheckFailsAtOrBelowSixHundredSeconds"]	120
 ["TestTheInstallationsInTheirLastMinuteAreReadFirst"]	120
 ["TestTheKeywordFillDeferralSaysWhetherEachTableHoldsARow"]	120

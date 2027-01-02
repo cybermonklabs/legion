@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -46,6 +48,40 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	if !actor.SameCredential(unmarked) {
 		t.Fatal("the acting mark changed the credential")
 	}
+}
+
+func TestCommandBarWorkerChecksAStoredIAPGrant(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	run := apitest.StartCommandBarRun(t, w.Alice, "")
+	client, lease := testserver.E4Lease(t, w.Server, run)
+	call := agentwire.CallRequest{Run: run, LeaseToken: lease.LeaseToken, Kind: agentwire.KindRoute, Tool: "dispatch_whoami"}
+	ctx, pool := t.Context(), w.Db.Pool
+	updated, err := pool.Exec(ctx, `
+		update going_run_grants set kind = 'iap', generation = null, expires_at = null
+		where run_id = $1 and kind = 'sign_in' and login = $2`, run, apitest.CommandWitnessAlice)
+	if err != nil || updated.RowsAffected() != 1 {
+		t.Fatalf("record a legacy IAP grant for the run: changed %d rows, %v", updated.RowsAffected(), err)
+	}
+	t.Run("admitted within budget", func(t *testing.T) {
+		answer, err := client.Call(t.Context(), call)
+		if err != nil || answer.Status != http.StatusOK || !strings.Contains(string(answer.Body), apitest.CommandWitnessAlice) {
+			t.Fatalf("stored grant's worker call: HTTP %d %s, %v; want 200 as %s", answer.Status, answer.Body, err, apitest.CommandWitnessAlice)
+		}
+	})
+	t.Run("expired budget", func(t *testing.T) {
+		updated, err := pool.Exec(t.Context(), `
+			update going_runs set budget_used = budget_used || '{"working_ms": 1200000}'::jsonb
+			where id = $1 and lease_token = $2 and lease_ends_at > clock_timestamp()`, run, lease.LeaseToken)
+		if err != nil || updated.RowsAffected() != 1 {
+			t.Fatalf("exhaust the leased run's work budget: changed %d rows, %v", updated.RowsAffected(), err)
+		}
+		answer, err := client.Call(t.Context(), call)
+		var refusal *agentwire.Error
+		if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeGrantEnded || refusal.Reason != "SIGN_IN_EXPIRED" || answer.Status != 0 || len(answer.Body) != 0 {
+			t.Fatalf("expired grant's worker call: HTTP %d %s, %v; want GRANT_ENDED/SIGN_IN_EXPIRED with no payload", answer.Status, answer.Body, err)
+		}
+	})
 }
 
 func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *testing.T) {

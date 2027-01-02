@@ -1897,7 +1897,6 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	}
 	unproven := []struct{ name, token string }{
 		{"the shared token", "agent-token"},
-		{"a service account's token", issuer.MintMethod(t, apitest.ServiceTokenAudience)},
 		{"a personal token without the person scope", testserver.PersonalTokenHolding(t, rig.database)},
 	}
 	person := testserver.PersonalTokenHolding(t, rig.database, model.ScopePerson)
@@ -1960,6 +1959,19 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 				"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.",
 		})
 	}
+	serviceToken := issuer.MintMethod(t, apitest.ServiceTokenAudience)
+	for _, named := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"names the session", naming(session)}, {"names a different session", naming(another)}, {"names no session", map[string]any{}},
+	} {
+		refusals = append(refusals, refusal{
+			name: "a service account's token that " + named.name, send: bearer(serviceToken, named.body),
+			code: apicode.Unauthorized, words: "invalid bearer token",
+		})
+	}
+
 	count := func(t *testing.T, where string) int {
 		t.Helper()
 		var found int

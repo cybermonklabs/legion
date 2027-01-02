@@ -126,16 +126,17 @@ type Rig struct {
 type Option func(*rigConfig)
 
 type rigConfig struct {
-	lease               time.Duration
-	maxConns            int
-	minters             map[string]requests.TypeMinter
-	accessLifetime      time.Duration
-	accessClock         clock.Clock
-	personPods          []personPod
-	exchangeAccounts    string
-	exchangeJobAccounts string
-	podRegistrars       api.PodRegistrars
-	projectAccess       *projectaccess.Client
+	lease                time.Duration
+	maxConns             int
+	minters              map[string]requests.TypeMinter
+	accessLifetime       time.Duration
+	accessClock          clock.Clock
+	personPods           []personPod
+	exchangeAccounts     string
+	exchangeJobAccounts  string
+	exchangeReadAccounts string
+	podRegistrars        api.PodRegistrars
+	projectAccess        *projectaccess.Client
 
 	projectAccessNow func() time.Time
 	dispatchReads    clock.Clock
@@ -178,6 +179,11 @@ func WithEdgeDeviceLimit(limit ratelimit.Limit) Option {
 
 func WithEdgeDeviceLogin(wrap func(api.DeviceLoginFunc) api.DeviceLoginFunc) Option {
 	return func(c *rigConfig) { c.edge, c.edgeDeviceLogin = true, wrap }
+}
+
+// WithExchangeReadAccounts configures the test broker's read-only exchange entries.
+func WithExchangeReadAccounts(entries string) Option {
+	return func(c *rigConfig) { c.exchangeReadAccounts = entries }
 }
 
 func WithSecondPodIssuer() Option {
@@ -477,8 +483,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	arm := testwait.BoundArm(t)
 	booted := newIdentities(t, issuer, nil, second, arm, map[string]string{
-		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
-		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
+		"BROKER_EXCHANGE_ACCOUNTS":      config.exchangeAccounts,
+		"BROKER_EXCHANGE_JOB_ACCOUNTS":  config.exchangeJobAccounts,
+		"BROKER_EXCHANGE_READ_ACCOUNTS": config.exchangeReadAccounts,
 	}, oidcListing)
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{

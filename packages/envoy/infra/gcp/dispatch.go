@@ -801,7 +801,7 @@ type dispatchSettings struct {
 	servedOrigins, formerOrigins                []string
 	trustedProxyRanges                          []string
 	conversationFrameOrigins                    []string
-	iap                                         bool
+
 	signInFrontend                              *dispatchSignInFrontend
 	tags                                        []string
 	images                                      struct{ envoy, tailscale, proxy, tools string }
@@ -1290,7 +1290,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"formerOrigins", len(args.FormerOrigins) > 0},
 		{"conversationFrameOrigins", len(args.ConversationFrameOrigins) > 0},
 		{"trustedProxyRanges", len(args.TrustedProxyRanges) > 0},
-		{"iapAudience", args.IapAudience != nil},
+
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName != ""},
 		{"signInFrontend", args.SignInFrontend != nil},
@@ -1511,7 +1511,7 @@ func refuseDispatchPublicOrigin(args *DispatchArgs, signInOn bool) (*url.URL, er
 		return nil, core.InputErrorf("publicOrigin", "publicOrigin: %w", err)
 	}
 	if origin.Scheme != "https" {
-		return nil, core.InputErrorf("publicOrigin", "publicOrigin must be an https origin: Dispatch's session cookie, browser sign-in and IAP need TLS at it, as they do at the front door's name")
+		return nil, core.InputErrorf("publicOrigin", "publicOrigin must be an https origin: Dispatch's session cookie and browser sign-in need TLS at it, as they do at the front door's name")
 	}
 	if signInOn {
 		if err := weborigin.GoogleRedirectHost(origin.Hostname()); err != nil {
@@ -1608,30 +1608,6 @@ func refuseDispatchParentStatusRuleProjects(args *DispatchArgs) error {
 	return nil
 }
 
-func refuseDispatchIAP(args *DispatchArgs) error {
-	if args.PublicOrigin == "" {
-		return core.InputErrorf("iapAudience", "iapAudience needs publicOrigin: IAP runs on the deployment's own load balancer, which serves Dispatch at that origin, and no request through the tailnet front door or into the sandbox carries IAP's signed header; set publicOrigin, or unset iapAudience")
-	}
-	const signIn = "%s configures Google sign-in, which iapAudience replaces: IAP signs a person in and Dispatch names them from IAP's signed header, so it runs no sign-in of its own; unset %s, or unset iapAudience"
-	for _, in := range []dispatchInput{
-		{"signInClientId", args.SignInClientId != ""},
-		{"signInClientSecret", args.SignInClientSecret != nil},
-		{"signInClientSecretName", args.SignInClientSecretName != ""},
-		{"signInClientSecretKey", args.SignInClientSecretKey != ""},
-	} {
-		if in.set {
-			return core.InputErrorf(in.input, signIn, in.input, in.input)
-		}
-	}
-	if len(args.SignInWorkspaceDomains) > 0 {
-		return core.InputErrorf("signInWorkspaceDomains", signIn, "signInWorkspaceDomains", "signInWorkspaceDomains")
-	}
-	if !dispatchDomainName(args.SignInDomain) {
-		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name with iapAudience: the Workspace domain whose accounts may use Dispatch, which Dispatch holds IAP's signed header's hd claim to and refuses to boot without", args.SignInDomain)
-	}
-	return nil
-}
-
 func refuseDispatchSignInGroup(args *DispatchArgs, clause string) error {
 	if args.SignInClientId == "" {
 		return core.InputErrorf("signInClientId", "signInClientId is required%s", clause)
@@ -1705,7 +1681,7 @@ func refuseDispatchEntrance(args *DispatchArgs, frontDoor bool) error {
 			return core.InputErrorf("loadBalancerSourceRanges", "loadBalancerSourceRanges[%d] %q must be written as the network it names, %s", i, cidr, network)
 		}
 		if ones, _ := network.Mask.Size(); ones == 0 {
-			return core.InputErrorf("loadBalancerSourceRanges", "loadBalancerSourceRanges[%d] %q admits every address to 8766, past the load balancer and IAP alike: name the load balancer's own ranges, such as 130.211.0.0/22", i, cidr)
+			return core.InputErrorf("loadBalancerSourceRanges", "loadBalancerSourceRanges[%d] %q admits every address to 8766, past the load balancer: name the load balancer's own ranges, such as 130.211.0.0/22", i, cidr)
 		}
 	}
 	if name := args.NetworkEndpointGroupName; name != "" && !negNameRule.MatchString(name) {
@@ -1993,6 +1969,10 @@ func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error
 }
 
 func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
+	if args.IapAudience != nil {
+		return dispatchSettings{}, core.InputErrorf("iapAudience", "iapAudience was removed: Identity-Aware Proxy signs people in outside Dispatch, so Dispatch cannot see Google refuse their sign-in. "+
+			"Unset iapAudience and configure Google sign-in with signInClientId, signInClientSecret and signInDomain")
+	}
 	for _, in := range []dispatchInput{
 		{"signInOutside", args.SignInOutside != nil},
 		{"signInPasskey", args.SignInPasskey != nil},
@@ -2017,12 +1997,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	tailnetGroup, signInGroup := dispatchTailnetInputs(args, false), dispatchSignInInputs(args)
 	frontDoor, signInOn := dispatchGroupSet(tailnetGroup), dispatchGroupSet(signInGroup)
-	if args.IapAudience != nil {
-		if err := refuseDispatchIAP(args); err != nil {
-			return dispatchSettings{}, err
-		}
-		signInOn = false
-	}
 	if err := refuseDispatchEntrance(args, frontDoor); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2037,9 +2011,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		frontDoorHost := core.TailnetHostName(args.Hostname, args.TailnetDnsName)
 		taken = []dispatchAddress{{owner: "the front door's", origin: &url.URL{Scheme: "https", Host: frontDoorHost}}}
 		if args.PublicOrigin != "" {
-			if args.IapAudience != nil {
-				return dispatchSettings{}, core.InputErrorf("publicOrigin", "publicOrigin is refused beside the tailnet inputs and iapAudience: behind the IAP door a browser reaches Dispatch through IAP alone, at publicOrigin, and the front door would serve it at <hostname>.<tailnetDnsName> too, where no request carries IAP's signed header; unset publicOrigin and iapAudience, or unset the tailnet inputs")
-			}
 			origin, err := refuseDispatchPublicOrigin(args, signInOn)
 			if err != nil {
 				return dispatchSettings{}, err
@@ -2353,7 +2324,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.formerOrigins = formerOrigins
 	s.trustedProxyRanges = slices.Clone(args.TrustedProxyRanges)
 	s.conversationFrameOrigins = conversationFrameOrigins
-	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.githubRead = githubRead

@@ -2,11 +2,7 @@
 ["TestACascadeOfASeenIssueLeavesItsHiddenChildAlone"]	300
 ["TestACommentAskedForAuthorIsRefusedNamingItsKind"]	300
 ["TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument"]	300
-["TestADocumentSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong"]	300
-["TestADocumentSocketBehindIAPOpensOnlyForAPersonWhoReadsTheProject"]	300
-["TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires"]	300
 ["TestADocumentSocketReadsItsProjectOncePerRoomReadInterval"]	300
-["TestADocumentSocketWhoseAssertionExpiredGetsNoRoomUpdateAfterItsEnd"]	300
 ["TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
 ["TestAHiddenCheckAWriteNamesAnswersAsAMissingOne"]	300
 ["TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne"]	300
@@ -15,8 +11,6 @@
 ["TestAHiddenUnreadVersionIsNamedNowhere"]	300
 ["TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue"]	300
 ["TestAKeyCheckTellsNoHiddenIssueFromAMissingOne"]	300
-["TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong"]	300
-["TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires"]	300
 ["TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument"]	300
 ["TestAParentStatusConflictLeavesOutAPrivateProjectsIssue"]	300
 ["TestAParentStatusConflictListsOnlyThePublicChild"]	300
@@ -46,7 +40,6 @@
 ["TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt"]	300
 ["TestAShortIDOnlyPrivateItemsCarryIsNotAmbiguousToACallerWhoDoesNotReadThem"]	300
 ["TestAShortIDThatNamesNothingTheCallerReadsKeepsTheIDItWrote"]	300
-["TestASocketHeartbeatTakesAPoolMarkOfItsOwn"]	300
 ["TestAStatusChangeLeavesOutAPrivateProjectsIssue"]	300
 ["TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne"]	300
 ["TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads"]	300
@@ -62,7 +55,6 @@
 ["TestEachSightRuleRefusesTheRowThatBreaksIt"]	300
 ["TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne"]	300
 ["TestEveryRowHoldsAHiddenViewerByItsClass"]	300
-["TestOnlyAnExpiredCredentialRotatesASocket"]	300
 ["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]	300
 ["TestTheConversationFileIsReadByWhoSeesItsSession"]	300
 ["TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject"]	300
