@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Go `dispatch` serves the launcher commands `agent view`, `task start`, `task wait` and
+  `task report`, today's `dispatch report --body` and `--body-file` beside `task report`, and the
+  Legion daemon commands `plan register`, `task take` and `issue close`. A report and a wait are
+  saved under one request key before they are sent, so the worker's launcher sends an unanswered
+  write again under that key. `report` and `task report` run only under a launcher, as today. The
+  old root forms `start-task` and `declare-wait` exit 2 and name the new form.
+time: 2027-01-02T10:35:33Z
+custom:
+    Issue: INFRA-3469
