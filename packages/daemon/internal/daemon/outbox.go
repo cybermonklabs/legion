@@ -1015,6 +1015,9 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 }
 
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
+	if kind, retired := record.RetiredNoticeOf(row); retired && row.Kind == record.OutboxKindControllerNotice && kind == "project-paused" {
+		return r.publishRestoredWaitingNotice(ctx, row, kind, record.ClassWake)
+	}
 	if kind, retired := record.RetiredNoticeOf(row); retired {
 		r.log.Info("outbox: a queued notice of a kind this daemon no longer sends is settled unsent",
 			"row", row.ID, "issue", row.Issue, "notice_kind", kind)
@@ -3097,6 +3100,59 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 		var first record.FirstPublish
 		var sent any
 		first, sent, err = r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: key}, marked, nil)
+		if err == nil {
+			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
+				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
+			}
+			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
+		}
+	}
+	if outcome, over := unreadEnd(taken, err); over {
+		r.log.Info("outbox controller notice finished with no session told",
+			"row", row.ID, "issue", row.Issue, "role", role, "outcome", outcome)
+		return nil
+	}
+	switch {
+	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
+		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
+	case err != nil:
+		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
+	}
+	return nil
+}
+
+// publishRestoredWaitingNotice is the Task E c-silence control's one restored copy: the queued old notice
+// a previous build left waiting for the controller role, published to the role with its stored payload.
+func (r *outbox) publishRestoredWaitingNotice(ctx context.Context, row record.OutboxRow, kind record.NoticeKind, class record.NoticeClass) error {
+	if r.notices == nil {
+		return errors.New("controller notice executor has no Envoy publisher")
+	}
+	role := claim.ControllerToken(r.project)
+	if err := r.controllerHolds(ctx, row, role); err != nil {
+		return err
+	}
+	topic := notify.RoleTopicPrefix + string(role)
+	key := record.AfterRefusals(record.OutboxPublishKey(row.ID, row.CreatedAt), row.Refusals)
+	if row.FirstPublish != nil {
+		key = row.FirstPublish.DedupeKey
+	}
+	marked := map[string]json.RawMessage{}
+	if err := json.Unmarshal(row.Payload, &marked); err != nil {
+		return fmt.Errorf("decode the waiting controller notice row %d: %w", row.ID, err)
+	}
+	for name, value := range map[string]any{"origin": noticeOrigin, "class": class, "key": key} {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		marked[name] = encoded
+	}
+	var taken notify.Published
+	var err error
+	if err = r.heldBack(ctx, topic, key); err == nil {
+		var first record.FirstPublish
+		var sent any
+		first, sent, err = r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(kind, row.Issue), DedupeKey: key}, marked, nil)
 		if err == nil {
 			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
 				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
