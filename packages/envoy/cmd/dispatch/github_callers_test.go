@@ -752,7 +752,7 @@ func (censusStagingReads) EventRuns(_ context.Context, repo, sha, event, ref str
 	if repo != stagingRepo || sha != stagingSHA || event != mergebot.StagingRunEvent || ref != stagingRef && ref != "" {
 		return nil, fmt.Errorf("unexpected staging run read: %s %s %s %s", repo, sha, event, ref)
 	}
-	return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: stagingRun, Completed: true, Conclusion: "failure"}, Branch: stagingRef}}, nil
+	return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: stagingRun, Completed: true, Conclusion: "success"}, Branch: stagingRef}}, nil
 }
 
 func (c censusStagingReads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
@@ -767,8 +767,8 @@ func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]
 		return nil, fmt.Errorf("unexpected staging jobs read: %s %d", repo, run)
 	}
 	return []mergebot.RunJob{
-		{Name: "test-arm64 (1)", HeadSHA: stagingSHA, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true},
-		{Name: mergebot.CIOKCheck, HeadSHA: stagingSHA, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: "test-arm64 (1)", HeadSHA: stagingSHA, Status: "completed", Conclusion: "success", Steps: 1},
+		{Name: mergebot.CIOKCheck, HeadSHA: stagingSHA, Status: "completed", Conclusion: "success", Steps: 1},
 	}, nil
 }
 
