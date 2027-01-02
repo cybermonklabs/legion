@@ -3403,7 +3403,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile.
   The row then tries again, except on the change planner's last try of a run: there a row that is still refused when its final call ends, with its share of the run's time or at `core.GoingCallTime`, is stored as `failed`, with the refusal as its reason, and the later rows still run.
   No limit ever applies to the record of what a stop withdrew, since a second stop finds no turn to stop.
-  The queue keeps no note of who waits for what: each change of a turn reads it anew for all turns (`turnOrder`), since a note goes stale when a third turn comes or goes.
+
+- The queue of writers keeps no note of who waits for what: each change of a turn reads it anew for all turns (`turnOrder`), since a note goes stale when a third turn comes or goes.
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
   The lock of a project's board comes last in that order: a create and a board move only try it, and when another write holds it, they give every lock back, wait for it alone and then only try the others.
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
