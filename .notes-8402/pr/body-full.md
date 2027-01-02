@@ -17,7 +17,7 @@ Chain: this stands on #22357 (INFRA-10564), which brings the editor's code as on
 
 | | amd64 before | amd64 after | arm64 before | arm64 after |
 |---|---|---|---|---|
-| Server image | 1,013,051,518 | @IMGAMD@ | 983,470,276 | @IMGARM@ |
+| Server image | 1,013,051,518 | 1,117,823,795 | 983,470,276 | 1,086,379,770 |
 
 `github.com/tommie/v8go` requires its library for all seven of its platforms, so each `go mod download` of `packages/envoy` (six Dockerfiles and `bazel/go/module-proxy.sh`) fetches about 240 MB more.
 
@@ -31,7 +31,7 @@ Chain: this stands on #22357 (INFRA-10564), which brings the editor's code as on
 - Seven controls break one rule each and need the matching test to fail: an answer that stays in its instance, a memory limit counted once for each instance, a passed limit that is not reported, a stopped instance that is not replaced, TurboFan left on, Maglev's inlining left on, and large calls that take every instance.
 - `go version -m` over the image's programs names v8go in `envoy-dispatch` alone.
 
-**Not proven:** the editor's code on production's documents. INFRA-10564 measures that. Two slow shapes of text are repaired in changes of their own before the switch goes on: long tables (#23404), and one long paragraph of many lines, links or marks. One round of the limits' tests was once killed by a signal on a GitHub runner, with no message and no known cause. @KILL@
+**Not proven:** the editor's code on production's documents. INFRA-10564 measures that. Two slow shapes of text are repaired in changes of their own before the switch goes on: long tables (#23404), and one long paragraph of many lines, links or marks. One round of the limits' tests was once killed by a signal on a GitHub runner, with no message and no known cause. It has not come back in 510 later runs of that Bazel target, 300 of them beside all the controls as in the first one, with at least 9 GB of memory free.
 
 ## Contract change census
 
@@ -40,6 +40,9 @@ Chain: this stands on #22357 (INFRA-10564), which brings the editor's code as on
 
 ## Verification
 
-@VERIFICATION@
+- `bazel test //packages/envoy/internal/dispatch/editorengine/...`, on amd64 and on arm64: "Executed 12 out of 12 tests: 12 tests pass."
+- The same package's tests in the built image, in a container of 24 GiB, on amd64 and on arm64: 24 tests pass and none fails. They leave out `TestWithoutALimit`, which is the control that `TestEachLimitIsNeeded` starts. In the same image, the test of the memory limit fails against an engine that does not report a passed limit, as it must.
+- `go version -m` names v8go for `envoy-dispatch`, and for none of the image's 13 other programs, on amd64 and on arm64.
+- `bazel test //packages/envoy/cmd/dispatch:dispatch_test` on the build cluster, at this head: @DTEST@
 
 Checks: `dispatch results --issue INFRA-8402` at @HEAD@

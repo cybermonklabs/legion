@@ -1,0 +1,29 @@
+name: Engine kill
+on:
+  push:
+    branches: ['infra-8402/engine-kill']
+permissions:
+  contents: read
+jobs:
+  control:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [old test, repaired test 1, repaired test 2, repaired test 3]
+    name: the control of large calls, ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/setup-bazel
+      - env: {PART: '${{ matrix.part }}'}
+        run: |
+          E=packages/envoy/internal/dispatch/editorengine
+          [ "$PART" != "old test" ] || cp .github/old/large_test.go.txt $E/large_test.go
+          for round in 1 2 3 4; do
+            code=0; bazel test --nocache_test_results --keep_going --test_output=errors --runs_per_test=control_large_calls_take_every_instance@150 --runs_per_test=editorengine_v8_test@2 //$E:control_large_calls_take_every_instance //$E:editorengine_v8_test > "$RUNNER_TEMP/out" 2>&1 || code=$?
+            echo "ROUND $round exit $code"; grep -aE "^//$E:|FAILED in|passed against the mutant$|^--- FAIL|_test.go:" "$RUNNER_TEMP/out" | sort | uniq -c | sort -rn | sed -n 1,8p | cut -c1-200
+          done
+          code=0; bazel test --nocache_test_results --test_output=errors --runs_per_test=40 --test_filter='^(TestASmallCallDoesNotWaitForLargeOnes|TestALargeCallThatWaitsEndsWithTheEngine|TestACallThatPanicsGivesItsInstanceAndItsPlaceBack)$' //$E:editorengine_v8_test > "$RUNNER_TEMP/out" 2>&1 || code=$?
+          echo "THREE TESTS exit $code"; grep -aE "^//$E:|^--- FAIL|_test.go:|Stats" "$RUNNER_TEMP/out" | sort | uniq -c | sed -n 1,8p | cut -c1-200

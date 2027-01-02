@@ -1,0 +1,10 @@
+test(dispatch): the test of large calls waits until they hold every place
+
+The test started its small calls as soon as two large calls had an
+instance. On a busy machine the other large calls had not started yet,
+so the control "large calls take every instance" passed in 3 of 75
+rounds. The test now waits until large calls run in every place that
+they may take.
+
+Omp-Session: 01a2d461-22d4-76b6-ab2f-92780523505d
+Legion-Role: implementer

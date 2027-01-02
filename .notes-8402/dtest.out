@@ -1,0 +1,10 @@
+legion-remote-test: class build-nosandbox-spot, picked for --bazel: under gVisor, a Bazel action that gets a network namespace of its own fails
+legion-remote-test: no .github/ci-images.yaml at 87a308601ff15057f14d4f977f5f77e44d7541cb: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 87a308601ff15057f14d4f977f5f77e44d7541cb, each held to its sha256
+legion-remote-test: source bundle: steps 20270102T131400Z-87a308601ff1-fd16 auth=1.3 list=0.8 mirror=3.1 refs=268.8 bundles=16.0 lookup=3.0 lock=0.1 fetch=67.1 upload=40.9
+legion-remote-test: source bundle: staged 20270102T131400Z-87a308601ff1-fd16 in 402 s; the pod reads in/legion-remote-test/src/history-b31216acb54cf2a005c183c4292decfe125b1f6a-20270102.bundle, in/legion-remote-test/src/run-539d609815d32f495899ef85ef864312df5fb200c3f7169577508913e2ca1a22.bundle and 1 tip pack(s) from the build I/O bucket of its region over Private Google Access
+legion-remote-test: job builds/legion-rt-4xggh: bazel at 87a308601ff1 on build-nosandbox-spot (native), test container 16 CPU 60075Mi; run 20270102T131400Z-87a308601ff1-fd16
+legion-remote-test: following the log into /legion/scratch/tmp/engine-probe/dtest.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker theorem-us-central1
+legion-remote-test: waiting: pod lookup unavailable on theorem-us-central1
+legion-remote-test: attempt 1: pod legion-rt-4xggh-kp55v on node gke-theorem-us-centr-nap-andard-60-ls-b011bc40-5nt6 runs the test

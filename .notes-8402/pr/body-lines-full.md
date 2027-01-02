@@ -19,7 +19,7 @@
 
 **Not proven:** the time in a browser. The times below are from Node on a GitHub runner. Writing a paragraph of many marks back to Markdown still costs more than its length: this change does not touch the writer.
 
-Checks: none of its own. `dispatch results --issue INFRA-8402` holds the issue's checks, and none of them names this pull request (head @HEAD@).
+Checks: none of its own. `dispatch results --issue INFRA-8402` holds the issue's checks, and none of them names this pull request (head e641abc191583a0608daa21711de362225a87e54).
 
 ## Verification
 
