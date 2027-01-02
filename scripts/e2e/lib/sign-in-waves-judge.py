@@ -61,6 +61,8 @@ def judge_again(configuration, waves):
         for turn, event in sorted(each.items()):
             where = f"{side}, again, turn {turn}"
             failures += unmeasured(where, side, event, configuration)
+            if event["renewed"] != event["in"]:
+                failures.append(f"{where}: not measured, since {event['in']} sessions were in and {event['renewed']} stored that their path is in use")
             if event["in_after_five_minutes"] != event["sessions"]:
                 failures.append(f"{where}: {event['in_after_five_minutes']} of {event['sessions']} sessions were in after five minutes, and {event['in']} at the end")
         table.append({

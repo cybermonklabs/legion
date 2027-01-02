@@ -37,7 +37,7 @@ These are its parts:
   `wavesTold` names the error's kind, and `reasons` counts the auth service's own.
 
 - `wavesSide.prepare(t, wavesNew)` makes the side forget its sessions, and `wavesOver` ends their lists.
-  `wavesAgain` leaves each session with a token that names no path.
+  `wavesAgain` also lets the paths stand unused for two days, and leaves each session with a token that names no path.
 
 - `wavesSide.withoutPaths` runs a function while no process can read a stored path.
 

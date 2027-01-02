@@ -155,23 +155,38 @@ func (s *wavesSide) exec(t *testing.T, statement string) {
 	}
 }
 
+func (s *wavesSide) query(t *testing.T, statement string, into any, args ...any) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), s.loginURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if err := conn.QueryRow(t.Context(), statement, args...).Scan(into); err != nil {
+		t.Fatalf("%s: %s: %v", s.name, statement, err)
+	}
+}
+
 // prepare makes the sessions those of kind, and gives them new tokens before the old ones end. It empties only
-// the tables that the side has, since a baseline can be from before one of them. For wavesAgain it gives every
-// session a token that names no path.
+// the tables that the side has, since a baseline can be from before one of them. For wavesAgain the paths were
+// last used two days ago too, and every session gets a token that names no path.
 func (s *wavesSide) prepare(t *testing.T, kind string) {
 	t.Helper()
 	if time.Since(s.renewed) > wavesTokenLasts/2 {
 		s.renew(wavesWorkers, s.path)
 	}
 	switch kind {
-	case wavesAgain:
-		s.withoutPaths(t, func() { s.renew(wavesAgainWorkers, "") })
 	case wavesNew:
 		s.exec(t, `do $$ begin execute (select 'truncate ' || string_agg(oid::regclass::text, ', ') from pg_class where relkind = 'r'
 			and pg_table_is_visible(oid) and relname in ('session_paths', 'session_path_changes', 'session_lists', 'session_list_looks')); end $$`)
-	case wavesOver:
+	case wavesOver, wavesAgain:
 		s.exec(t, `update session_lists set ends_at = clock_timestamp() - interval '1 second'`)
 		s.exec(t, `vacuum session_lists`)
+	}
+	if kind == wavesAgain {
+		s.exec(t, `update session_paths set used_at = clock_timestamp() - interval '2 days'`)
+		s.exec(t, `vacuum session_paths`)
+		s.withoutPaths(t, func() { s.renew(wavesAgainWorkers, "") })
 	}
 }
 
@@ -230,14 +245,7 @@ func (s *wavesSide) cutStates() []any {
 
 func (s *wavesSide) withoutAPath(t *testing.T) (missing int) {
 	t.Helper()
-	conn, err := pgx.Connect(t.Context(), s.loginURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(context.Background()) }()
-	if err := conn.QueryRow(t.Context(), `select $1 - count(*) from session_paths`, len(s.sessions)).Scan(&missing); err != nil {
-		t.Fatal(err)
-	}
+	s.query(t, `select $1 - count(*) from session_paths`, &missing, len(s.sessions))
 	return missing
 }
 
@@ -304,6 +312,8 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 	s.prepare(t, kind)
 	endedRows, cutStates := s.endedRows(t), s.cutStates()
 	reasons, drops, before := s.reasons(t), wavesListenDrops(t), server.counters(t)
+	var beganAt time.Time
+	s.query(t, `select clock_timestamp()`, &beganAt)
 	s.hubLost()
 	var stop wavesStop
 	began, row := s.wave(t, kind, func() { stop = server.standStill(hang) })
@@ -324,6 +334,11 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 	row["kind"], row["side"], row["wave"], row["turn"], row["hang_ms"] = "wave", s.name, kind, turn, hang.Milliseconds()
 	row["sessions"], row["reasons"], row["without_a_path"] = len(s.sessions), why, s.withoutAPath(t)
 	row["ended_rows"], row["connection_cut"] = endedRows, cutStates
+	if kind == wavesAgain {
+		var renewed int
+		s.query(t, `select count(*) from session_paths where used_at > $1`, &renewed, beganAt)
+		row["renewed"] = renewed
+	}
 	row["hub_lost"], row["listen_drops"] = s.hubLost(), wavesListenDrops(t)-drops
 	row["slow_commits_ms"], row["longest_commit_ms"] = server.slowCommits(began, stop).Milliseconds(), server.longestCommit(began, time.Now()).Milliseconds()
 	row["stopped_at_ms"] = 0

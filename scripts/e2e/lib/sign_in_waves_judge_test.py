@@ -32,7 +32,7 @@ def evidence(plan="stops", **configuration):
                         ended_rows={"nats_ended": 2000} | ({"service_ends": 2000} if side == "candidate" else {}),
                     ))
         for side in configuration.get("again", []):
-            events.append(wave(configuration, wave="again", side=side, turn=turn, last_ms=150000, sessions=21700, **{"in": 21700, "in_after_five_minutes": 21700}))
+            events.append(wave(configuration, wave="again", side=side, turn=turn, last_ms=150000, sessions=21700, renewed=21700, **{"in": 21700, "in_after_five_minutes": 21700}))
     return events
 
 
@@ -119,6 +119,7 @@ class Judge(unittest.TestCase):
             ({"hub_lost": 1}, "not measured"),
             ({"listen_drops": 1}, "not measured"),
             ({"connection_cut": ["on", "off"]}, "not measured"),
+            ({"renewed": 21699}, "not measured, since 21700 sessions were in and 21699 stored that their path is in use"),
         ):
             with self.subTest(values):
                 other = copy.deepcopy(again)
@@ -126,7 +127,7 @@ class Judge(unittest.TestCase):
                 self.assertEqual([says in failure for failure in self.failures(other)], [True])
         nobody = copy.deepcopy(again)
         del nobody[-1]["last_ms"]
-        nobody[-1].update({"in": 0, "in_after_five_minutes": 0})
+        nobody[-1].update({"in": 0, "in_after_five_minutes": 0, "renewed": 0})
         self.assertEqual(len(self.failures(nobody)), 1)
         self.assertEqual(["main, again: 4 of 5 waves"], self.failures(again[:-1]))
 

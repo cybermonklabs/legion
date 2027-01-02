@@ -94,6 +94,9 @@ The plan `stops` has three kinds of wave:
 
 A wave `again` shows how long a real return takes, where the others compare two builds:
 
+- It stands for a long outage, the harder case: no session's list stands any more, and each path was last used two days ago.
+  So each sign-in stores its list and that its path is in use.
+
 - Nobody can name a path while the sessions fetch their tokens, as in an outage of the login's database, so each token says `try_again`.
   The driver locks the table `session_paths` for that time.
 
@@ -130,6 +133,7 @@ It shows what a hang does to a sign-in that shares its commit with nobody.
 - In the plan `alone`, a hang of up to 500 ms refuses no session of the candidate.
 
 - In each wave `again`, all sessions are in after five minutes.
+  The wave is not measured where the sessions that were in are not as many as the paths that were stored as in use.
 
 The judge takes the number of processes from the record of the run.
 A wave is not measured, and the run fails, where a process did not log `NATS connection cut` with the `state` `on`, or where a table did not hold the ended rows right before the wave.
@@ -164,7 +168,7 @@ It writes the verdict into the second file, prints the table and each missed lim
 - `events.jsonl` has one line for each wave, with the refusals by what the client was told and by the auth service's own reason.
   `connection_cut` is the state of the cut that each process logged, and `ended_rows` the rows of each table of ended pods and accounts right before the wave.
   `seconds` has one entry for each second from the start of the wave until the last session was in: how many were in, how many were refused in it, and the processor time in ms of each process and of the pod.
-  A wave `again` also says how many sessions were in after five minutes, what came of the token requests that brought no token, and when the last token came.
+  A wave `again` also says how many sessions were in after five minutes, how many paths were stored as in use (`renewed`), what came of the token requests that brought no token, and when the last token came.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
 
   The first lines are the database's settings and the configuration, with the number of processes, the processors of each and of the pod, and the client's waits.
