@@ -1,4 +1,4 @@
-# TRAIN lists, written 2027-01-02T13:58:22Z by TRAIN (Legion merge train). Columns: pr, list, reason.
+# TRAIN lists, written 2027-01-02T13:58:58Z by TRAIN (Legion merge train). Columns: pr, list, reason.
 pr	list	reason
 23285	g0102-6	in e93319c9 step e93319c9db70
 23555	g0102-6	in e93319c9 step 3ec93a2f0957
@@ -576,7 +576,7 @@ chain10507	g0102-6-out	conflict at 6a9866f876c4: packages/contracts/schemas/disp
 23334	g0102-5b-pass	lands in the running pass (state None)
 23340	g0102-5b-landed	on main
 23344	g0102-5b-pass	lands in the running pass (state None)
-23352	g0102-5b-pass	lands in the running pass (state None)
+23352	g0102-5b-landed	on main
 9309	g0102-5b-pass	lands in the running pass (state None)
 21562	hold	10519: test only, never land from the tree
 22379	hold	10563 arch 11:26Z: not at ec62894e; READY for new head needed
@@ -648,7 +648,7 @@ chain10507	g0102-6-out	conflict at 6a9866f876c4: packages/contracts/schemas/disp
 23475	hold	8537 merger: until #23131 on main and READY
 23017	hold	DUXSEARCH: new head 3a5c1fd0; READY coming
 22749	hold	AGENTS 13:31Z: not at present heads; new heads + READY coming
-23324	hold	AGENTS 13:31Z: not at present heads; new heads + READY coming
+23324	hold	AGENTS: not 966af1e2; new head 85bd1b24; READY coming (r2 Release-Lane)
 23058	hold	AGENTS 13:31Z: not at present heads; new heads + READY coming
 13963	hold	None
 20737	hold	10462 arch: stays last; leave out of next group
@@ -750,6 +750,7 @@ layout-chain	g0102-7-queue	ecbc72751d8b LAYOUT 13:56Z: all ten incl. #23372 (2fe
 23078	g0102-7-queue	4014adaa1564 7175 member on e93319c9; READY void; new head after #16554
 22003	g0102-7-queue	b22da684f6f3 10506 member on e93319c9; tests running
 23586	g0102-7-queue	b1f3870aed83 V2C READY; adds required scanner no-sandbox-git-reads
+23633	g0102-7-queue	2b07cf6522fb 7288 READY; hang repair (not main red)
 21952	solo-wait	DUXCMD rule 2: release by 02:00Z 3 Jan; READY comes
 22785	solo-wait	8609 rule 2: STAGE cut; READY in minutes
 21870	solo-wait	('3f0b1fd18ec8', 'r2 alone at 10504 READY ~14:15Z (after the six / way 1)')
@@ -763,9 +764,11 @@ layout-chain	g0102-7-queue	ecbc72751d8b LAYOUT 13:56Z: all ten incl. #23372 (2fe
 22851	solo-wait	RANK: r2 (INFRA-8126 P0 production use 22:00Z, on main by 16:00Z) if g0102-6 verdict too late; after #22880
 23601	solo-wait	('28b9dbcc', 'r1 main repair; READY from CHAIN; approval coming')
 23676	solo-wait	('df6ca123f274', 'r2 Release-Lane urgent; evening Dispatch release; READY from owner (7170 impl)')
-23675	solo-wait	('8f4b817394c1', 'r1 main repair reset.e2e.ts:235; 7288 READY coming')
+23675	solo-wait	('048c0464f541', 'r1 main repair; 7288 READY coming')
+23324	solo-wait	('85bd1b2495aa', 'r2 Release-Lane urgent; release ~14:30Z; AGENTS READY coming')
 23644	solo-auto	('1fa22a42a3b2', 'main repair: route_tour_test red (document_version_totals); TLINE READY 13:45Z', 'r1')
 23614	solo-auto	('0e709d93c2e4', 'main repair (MAIN REPAIR title); INFRA-8609 READY FRONT 13:57Z', 'r1')
+22975	solo-auto	('4d0be65a3839', "r2: tonight's login release waits for it; #20752 #23151 #22474 behind (8537 merger READY 13:58Z)", '2')
 22100	landed-alone	856ecea9a76b 08:38Z
 22586	landed-alone	f93ce8bcf82d 2027-01-02T11:41:54Z
 23414	landed-alone	0dd91b06 2027-01-02T11:56:22Z
@@ -871,3 +874,4 @@ layout-chain	g0102-7-queue	ecbc72751d8b LAYOUT 13:56Z: all ten incl. #23372 (2fe
 22809	landed-alone	593babd3204d 2027-01-02T13:57:30Z
 23192	landed-alone	ee2c4c0598bb 2027-01-02T13:58:01Z
 23340	landed-alone	0a15b0f94382 2027-01-02T13:58:20Z
+23352	landed-alone	952d63cd8601 2027-01-02T13:58:42Z
