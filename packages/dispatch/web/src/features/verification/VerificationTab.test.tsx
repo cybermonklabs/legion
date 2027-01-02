@@ -7,7 +7,7 @@ import type {
   ResultCommitStands,
 } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { inABrowser } from "../../__tests__/app-query-client";
@@ -114,7 +114,8 @@ const verification: Artifact = {
 function renderTab(
   artifact: Artifact | undefined,
   checks: CheckBlock[],
-  history: CheckBlock[] = []
+  history: CheckBlock[] = [],
+  settled = true
 ) {
   const getIssueResults = spyOn(api, "getIssueResults").mockImplementation(
     async (_issue, query) => ({
@@ -124,21 +125,60 @@ function renderTab(
     })
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let documentSettled = settled;
   const tab = (active: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <VerificationTab active={active} artifact={artifact} issueKey="CORE-1" />
+        <VerificationTab
+          active={active}
+          artifact={artifact}
+          documentSettled={documentSettled}
+          issueKey="CORE-1"
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
   const view = render(tab(true));
-  return { getIssueResults, show: (active: boolean) => view.rerender(tab(active)), view };
+  return {
+    client,
+    getIssueResults,
+    settle: () => {
+      documentSettled = true;
+      view.rerender(tab(true));
+    },
+    show: (active: boolean) => view.rerender(tab(active)),
+    view,
+  };
 }
 
 let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+});
+
+test("the checks wait below a document that has not settled, and show read when it does", async () => {
+  const { client, getIssueResults, settle, view } = renderTab(
+    verification,
+    [check("c1", [result({ observed: "Evidence read early" })])],
+    [],
+    false
+  );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await waitFor(() => expect(getIssueResults).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.queryByTestId("verification-loading")).toBeNull();
+  expect(screen.queryByTestId("verification-checks")).toBeNull();
+  expect(screen.queryByText("Evidence read early")).toBeNull();
+
+  act(() => settle());
+  expect(screen.queryByTestId("verification-loading")).toBeNull();
+  expect(screen.getByTestId("verification-checks")).toBeTruthy();
+  expect(screen.getByText("Evidence read early")).toBeTruthy();
 });
 
 test("the check reads only its own history when an older server returns all checks", async () => {

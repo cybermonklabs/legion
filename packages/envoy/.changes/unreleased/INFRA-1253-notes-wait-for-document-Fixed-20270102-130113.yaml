@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The notes under a Dispatch document (a spec's "This spec marks no requirements." and its
+  coverage error, a Verification document's checks and a plan's task cards) no longer draw before
+  the document and then get pushed down when it arrives. Each waits until its document has drawn
+  or said why it cannot, so on a spec, Verification or plan page nothing moves after its first
+  paint.
+time: 2027-01-02T13:01:13Z
+custom:
+  Issue: INFRA-1253

@@ -110,7 +110,7 @@ function RunDisclosure({
   addressedTask?: string | undefined;
   children: ReactNode;
   label: string;
-  placement: "loading" | "before-text" | "ready";
+  placement: "loading" | "ready";
   onOpen: () => void;
 }): ReactNode {
   const disclosure = useRef<HTMLDivElement>(null);
@@ -222,8 +222,8 @@ function Tasks({
   addressed,
   addressPosition,
   artifact,
+  documentSettled,
   issueKey,
-  documentPending = false,
   legacy,
   markEmpty,
 }: {
@@ -231,8 +231,8 @@ function Tasks({
   addressed: string | undefined;
   addressPosition: RunAddress | undefined;
   artifact: Artifact | undefined;
+  documentSettled: boolean;
   issueKey: string;
-  documentPending?: boolean;
   legacy: boolean;
   markEmpty: boolean;
 }): ReactNode {
@@ -302,9 +302,7 @@ function Tasks({
     legacy && artifact !== undefined && target === undefined && query.data === undefined;
   const disclosureNotice = awaitingTarget ? null : notice;
   const loadingRuns = query.data === undefined && !query.isError;
-  // The editor above the cards can gain its height after the runs arrive.
-  const placement = (addressed: boolean) =>
-    loadingRuns ? "loading" : addressed && documentPending ? "before-text" : "ready";
+  const placement = loadingRuns ? "loading" : "ready";
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
     <RunDisclosure
@@ -313,7 +311,7 @@ function Tasks({
       addressedTask={otherTarget}
       label="Other task runs"
       onOpen={receiveRuns}
-      placement={placement(otherAddressed)}
+      placement={placement}
     >
       {disclosureNotice}
       {query.data === undefined ? null : (
@@ -363,7 +361,7 @@ function Tasks({
                 addressReplaced={otherTarget === task.id}
                 label="Steps and runs"
                 onOpen={receiveRuns}
-                placement={placement(cardAddressed)}
+                placement={placement}
               >
                 {disclosureNotice}
                 {query.data === undefined ? null : (
@@ -379,6 +377,7 @@ function Tasks({
     );
   }
 
+  if (!documentSettled) return null;
   return (
     <>
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
@@ -394,6 +393,7 @@ export function PlanTab({
   artifact,
   children,
   documentHasWords,
+  documentSettled,
   issueKey,
 }: RoleDocumentTabProps): ReactNode {
   const { key, pathname, search } = useLocation();
@@ -426,6 +426,7 @@ export function PlanTab({
           addressed={addressed}
           addressPosition={addressPosition}
           artifact={artifact}
+          documentSettled
           issueKey={issueKey}
           legacy={legacy}
           markEmpty={false}
@@ -445,7 +446,7 @@ export function PlanTab({
         addressed={addressed}
         addressPosition={addressPosition}
         artifact={artifact}
-        documentPending={documentHasWords === undefined}
+        documentSettled={documentSettled}
         issueKey={issueKey}
         legacy={legacy}
         markEmpty={documentHasWords === false}

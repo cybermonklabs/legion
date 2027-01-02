@@ -454,10 +454,12 @@ function CheckResults({
 
 function Checks({
   active,
+  documentSettled,
   issueKey,
   markEmpty,
 }: {
   active: boolean;
+  documentSettled: boolean;
   issueKey: string;
   markEmpty: boolean;
 }): ReactNode {
@@ -467,6 +469,7 @@ function Checks({
     staleTime: 0,
   });
 
+  if (!documentSettled) return null;
   if (results.isPending) {
     return (
       <p className={textMutedOnCanvas} data-testid="verification-loading">
@@ -508,6 +511,7 @@ export function VerificationTab({
   artifact,
   children,
   documentHasWords,
+  documentSettled,
   issueKey,
 }: RoleDocumentTabProps): ReactNode {
   if (artifact === undefined) {
@@ -528,7 +532,12 @@ export function VerificationTab({
   return (
     <section className="space-y-4" data-testid="verification-tab">
       {children}
-      <Checks active={active} issueKey={issueKey} markEmpty={documentHasWords === false} />
+      <Checks
+        active={active}
+        documentSettled={documentSettled}
+        issueKey={issueKey}
+        markEmpty={documentHasWords === false}
+      />
     </section>
   );
 }
