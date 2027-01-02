@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -617,9 +619,11 @@ func (s *taskStart) clearPullRevisionNotice(ctx context.Context) error {
 	if pull.RepositoryID <= 0 || pull.PullID <= 0 || !identifiedPullHead(s.snapshot, pull) {
 		return nil
 	}
-	_, err := s.w.pool.Exec(ctx, `delete from processed_events where source = $1 and event_id = $2`,
-		taskPullRevisionNoticeSource, taskPullRevisionNoticeKey(s.launch, pull.RepositoryID, pull.PullID))
-	return err
+	return store.Transact(ctx, s.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = $2`,
+			taskPullRevisionNoticeSource, taskPullRevisionNoticeKey(s.launch, pull.RepositoryID, pull.PullID))
+		return err
+	})
 }
 
 // confirm asks Dispatch to confirm the launch with the binding of the step's way, and checks that the answer
