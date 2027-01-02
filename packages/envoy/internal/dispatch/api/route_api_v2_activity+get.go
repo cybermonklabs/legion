@@ -45,7 +45,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"scope, each session counted once, with the agent hours of each role. The agent figures come from the " +
 			"event store; an issue with no agent data there has each of them null beside the reason no_agent_data, " +
 			"and a private project, a store the deployment lacks or a store that refused a read makes every one " +
-			"null beside its reason. " +
+			"null beside its reason. A part of the window whose answer passes the store's limit on result rows is " +
+			"read again in halves, down to one hour, with at most 48 store reads in all, the newest hours first; an " +
+			"hour the store does not give is null in each agents list and named in hours.missing_hours, now is null " +
+			"when such an hour touches its span, last_work_at when one comes after it, an issue with no hour row in " +
+			"the hours read has the reason hours_missing instead of no_agent_data, and the other figures count the " +
+			"hours the store gave. A page draws a gap at each hour of hours.missing_hours, never a 0, and beside each figure " +
+			"that leaves those hours out says how many hours are missing. " +
 			"view=hours lists each open issue of the scope and each issue with agent data in the window, the most " +
 			"agent hours first. " +
 			"limit 1 to 200 (default 50) and offset page the rows; total counts every row of the scope, and is null " +
