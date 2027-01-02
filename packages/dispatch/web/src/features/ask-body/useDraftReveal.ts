@@ -14,18 +14,16 @@ export function useDraftReveal(
 ): DraftReveal {
   const [shown, setShown] = useState<string | undefined>(undefined);
   const target = holds ? (frame ?? (shown === undefined ? undefined : settled)) : frame;
-  const done = frame === undefined && shown !== undefined && shown === target;
+  const held = frame === undefined && shown === target ? shown : undefined;
+  if (shown !== target) setShown(target);
   useEffect(() => {
-    setShown(target);
-  }, [target]);
-  useEffect(() => {
-    if (!done) return undefined;
+    if (held === undefined) return undefined;
     const release = window.setTimeout(() => setShown(undefined), SETTLE_HOLD_MS);
     return () => window.clearTimeout(release);
-  }, [done]);
+  }, [held]);
   const markdown = holds ? (frame ?? shown) : frame;
   return {
     markdown,
-    revealing: markdown !== undefined && target !== undefined && !done,
+    revealing: markdown !== undefined && target !== undefined && held === undefined,
   };
 }

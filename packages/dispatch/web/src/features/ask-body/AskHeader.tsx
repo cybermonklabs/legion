@@ -365,9 +365,13 @@ export function CardAskHeader({
       </span>
     );
   const leads = lead !== undefined;
-  const fit = useCardLineFit({ badged: rewrite !== undefined, led: leads, whole: !tooltips });
+  const {
+    parts: { asked, dot: dotBox, end, gap, kind, label, line, room, sizes, strip },
+    split,
+    stacked,
+  } = useCardLineFit({ badged: rewrite !== undefined, led: leads, whole: !tooltips });
   const lines = leads ? LED : UNLED;
-  const slot = fit.stacked ? 0 : 1;
+  const slot = stacked ? 0 : 1;
   const askerPart = `max-w-max ${lines.asker[slot]}`;
   const askerName = (name: ReactNode, part = "") => (
     <span
@@ -432,7 +436,7 @@ export function CardAskHeader({
         className={`min-w-0 text-xs leading-(--copy-box) ${lines.end[slot]} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : pageQuietText}`}
         data-ask-card-end=""
         data-quote-skip=""
-        ref={fit.parts.end}
+        ref={end}
       >
         <span className={lines.left[slot]}>
           {lead === undefined ? null : (
@@ -440,7 +444,7 @@ export function CardAskHeader({
               <span
                 aria-hidden="true"
                 className={`invisible float-right ml-1 h-(--copy-box) items-center gap-x-1 ${LED.room[slot]}`}
-                ref={fit.parts.room}
+                ref={room}
               >
                 <span className="before:content-['·']" />
                 <span
@@ -451,7 +455,7 @@ export function CardAskHeader({
               </span>
               <span
                 className={`flex flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${LED.kind[slot]}`}
-                ref={fit.parts.kind}
+                ref={kind}
               >
                 <LeadWords lead={lead} marks={marks} />
               </span>
@@ -460,18 +464,18 @@ export function CardAskHeader({
           <span
             className={`flex min-w-0 items-start ${lines.asked[slot]} ${tooltips ? lines.askedTips[slot] : ""}`}
             data-ask-card-asked=""
-            ref={fit.parts.asked}
+            ref={asked}
           >
             {leads ? <span className={`${SEPARATOR} ${LED.hidden[slot]}`}>{dot}</span> : null}
             <span
-              className={`flex min-w-0 grow gap-x-3 ${tooltips ? "items-center" : "items-start"} ${fit.split ? "flex-wrap" : ""} ${CLIPPED_START}`}
-              ref={fit.parts.line}
+              className={`flex min-w-0 grow gap-x-3 ${tooltips ? "items-center" : "items-start"} ${split ? "flex-wrap" : ""} ${CLIPPED_START}`}
+              ref={line}
             >
               {named}
               <span
-                className={`flex items-start ${tooltips ? "shrink-0 whitespace-nowrap" : "min-w-0"} ${fit.split ? "basis-full" : ""}`}
+                className={`flex items-start ${tooltips ? "shrink-0 whitespace-nowrap" : "min-w-0"} ${split ? "basis-full" : ""}`}
               >
-                <span className={`${SEPARATOR} ${fit.split ? "hidden" : ""}`}>{dot}</span>
+                <span className={`${SEPARATOR} ${split ? "hidden" : ""}`}>{dot}</span>
                 <Timestamp
                   at={ask.created_at}
                   className={tooltips ? "shrink-0" : LINE_WORDS}
@@ -482,7 +486,7 @@ export function CardAskHeader({
                   badge
                 ) : (
                   <span className={BADGE_ROOM}>
-                    <RewriteBadgeSizes box={BADGE_BOX} ref={fit.parts.sizes} />
+                    <RewriteBadgeSizes box={BADGE_BOX} ref={sizes} />
                     {badge}
                   </span>
                 )}
@@ -490,14 +494,11 @@ export function CardAskHeader({
             </span>
           </span>
         </span>
-        <span
-          className={`flex shrink-0 items-center gap-x-1 ${lines.label[slot]}`}
-          ref={fit.parts.label}
-        >
+        <span className={`flex shrink-0 items-center gap-x-1 ${lines.label[slot]}`} ref={label}>
           {leads ? (
             dot
           ) : (
-            <span className={UNLED.labelDot[slot]} ref={fit.parts.dot}>
+            <span className={UNLED.labelDot[slot]} ref={dotBox}>
               {dot}
             </span>
           )}
@@ -513,9 +514,9 @@ export function CardAskHeader({
           )}
         </span>
         {rewrite === undefined ? null : (
-          <span aria-hidden="true" className={LINE_SIZES} ref={fit.parts.strip}>
-            <span className={WIDE_GAP} ref={fit.parts.gap} />
-            {tooltips ? <RewriteBadgeSizes box={BADGE_BOX} ref={fit.parts.sizes} /> : null}
+          <span aria-hidden="true" className={LINE_SIZES} ref={strip}>
+            <span className={WIDE_GAP} ref={gap} />
+            {tooltips ? <RewriteBadgeSizes box={BADGE_BOX} ref={sizes} /> : null}
           </span>
         )}
       </div>
