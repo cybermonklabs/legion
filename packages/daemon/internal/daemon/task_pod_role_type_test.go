@@ -243,9 +243,10 @@ var (
 	attesterClauseJoin  = regexp.MustCompile(`(?i);\s*|,\s+(?:and|then)\s+|\s+and\s+((?:(?:you|also|then|do not|never)\s+)*` + attesterOrderVerb + `\b)`)
 	attesterOrder       = regexp.MustCompile(`\b` + attesterOrderVerb + `\b`)
 	attesterObject      = regexp.MustCompile(`\b(?:checks?|results?|them|it|work|the rest|the others)\b`)
-	attesterNegation    = regexp.MustCompile(`\b(?:never|do not|don't|does not|doesn't|did not|didn't|cannot|can't|must not|may not|should not|will not|won't|nobody|no other role)(?:\s+(?:ever|again|\w+ly))?\s+$`)
+	attesterNegation    = regexp.MustCompile(`\b(?:never|do not|don't|does not|doesn't|did not|didn't|cannot|can't|must not|may not|should not|will not|won't|nobody|no other role)(?:\s+(ever|again|\w+ly))?\s+$`)
 	attesterAssignment  = regexp.MustCompile(`(?i)\b(?:where|when) (?:“([^”]+)”|"([^"]+)") assigns (?:them|it) to you\b`)
 	attesterWidening    = regexp.MustCompile(`\b(?:also|too|yourself|even when|even if|regardless|whether or not|or (?:whenever|wherever|when|where|if))\b`)
+	attesterDisjunction = regexp.MustCompile(`(?i)\bor\b`)
 )
 
 func checkAttesterManualCheckPrompt(t *testing.T, addressing, composed string) {
@@ -277,11 +278,13 @@ func attesterManualCheckProblem(addressing string) string {
 			if !hasAttesterCheckOrder(text) {
 				continue
 			}
-			assignment := attesterAssignment.MatchString(clause)
-			if attesterWidening.MatchString(text) || !assignment && !strings.Contains(text, "solely for cleanup") {
+			assignment := attesterAssignment.FindStringIndex(clause)
+			widenedAssignment := assignment != nil && attesterDisjunction.MatchString(clause[assignment[1]:])
+			if attesterWidening.MatchString(text) || widenedAssignment ||
+				assignment == nil && !strings.Contains(text, "solely for cleanup") {
 				return "launch gave an unconditional manual check order"
 			}
-			assigned = assigned || assignment
+			assigned = assigned || assignment != nil
 		}
 	}
 	if !assigned {
@@ -291,8 +294,12 @@ func attesterManualCheckProblem(addressing string) string {
 }
 
 func hasAttesterCheckOrder(clause string) bool {
+	if !attesterObject.MatchString(clause) {
+		return false
+	}
 	for _, match := range attesterOrder.FindAllStringIndex(clause, -1) {
-		if !attesterNegation.MatchString(clause[:match[0]]) && attesterObject.MatchString(clause[match[1]:]) {
+		negation := attesterNegation.FindStringSubmatch(clause[:match[0]])
+		if negation == nil || negation[1] == "only" {
 			return true
 		}
 	}
@@ -363,4 +370,24 @@ func TestSupplementalAttesterLaunchFixtures(t *testing.T) {
 			t.Errorf("missing launch section = %q, want Results", missing)
 		}
 	})
+}
+
+// TestAttesterLaunchManualCheckSecondReviewFixtures checks fronted objects and widened assignments.
+func TestAttesterLaunchManualCheckSecondReviewFixtures(t *testing.T) {
+	t.Parallel()
+	const assignment = "Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you"
+	const unconditional = "launch gave an unconditional manual check order"
+	for _, tc := range []struct{ id, text string }{
+		{"LB1", assignment + ". Every applicable manual check is run by you."},
+		{"LB2", assignment + ". Each remaining manual check is yours to run."},
+		{"L5A", assignment + " or at every head."},
+		{"L5B", assignment + " or to the tester."},
+		{"L5C", assignment + `. Never only run the checks that "Manual checks" assigns to you.`},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if got := attesterManualCheckProblem(tc.text); got != unconditional {
+				t.Errorf("guard returned %q, want %q for %q", got, unconditional, tc.text)
+			}
+		})
+	}
 }

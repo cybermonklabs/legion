@@ -96,44 +96,49 @@ const (
 )
 
 var (
-	checkSentenceEnd       = regexp.MustCompile(`[.!?](?:\s+|$)`)
-	checkListItem          = regexp.MustCompile(`(?m)^[\t ]*(?:[-*+]|\d+[.)])[\t ]+`)
-	checkProse             = strings.NewReplacer("**", "", "_", "", "‘", "'", "’", "'")
-	checkQuotedText        = regexp.MustCompile(`“([^”]+)”`)
-	checkNegation          = regexp.MustCompile(`\b(?:never|do not|does not|is not|are not|was not|were not|cannot|must not|may not|nobody|no other role)(?:\s+\w+)?\s+$`)
-	checkNegatedObject     = regexp.MustCompile(`^\s+(?:no|none)\b`)
-	manualCheckVerb        = regexp.MustCompile(`\b` + checkVerb + `\b`)
-	checkCarryVerb         = regexp.MustCompile(`\b` + carryVerb + `\b`)
-	checkCarryObject       = regexp.MustCompile(`\b(?:passes|pass|results?|decisions?)\b`)
-	checkStandingVerb      = regexp.MustCompile(`\b(?:stands?|counts?|holds?)\b`)
-	checkEarlierEvidence   = regexp.MustCompile(`\b(?:earlier|last|old) (?:passes|pass|results?)\b`)
-	checkPassiveCarryVerb  = regexp.MustCompile(`\b(?:carried|reused|kept|preserved)\b`)
-	checkPassiveCarry      = regexp.MustCompile(`\b(?:passes|pass|results?|decisions?)\b[^,;]*\b(?:is|are|was|were|be|been|being)(?:\s+\w+)?\s+$`)
-	checkSkipVerb          = regexp.MustCompile(`\b(?:skip|skips|skipped|skipping)\b`)
-	checkSkipSaved         = regexp.MustCompile(`^\s+(?:(?:the|an?|this|that|rerunning|running)\s+)*(?:manual )?checks?\b.*\bsaved decision\b`)
-	checkCarryNoun         = regexp.MustCompile(`\ba carry\b`)
-	checkCarryScope        = regexp.MustCompile(`\b(?:commits?|heads?|changes?|push(?:es)?)\b|--carried-from`)
-	checkCarryRefusal      = regexp.MustCompile(`\brefuses the carry\b`)
-	checkOrdinaryScope     = regexp.MustCompile(`\b(?:ordinary|non-merge) (?:commits?|heads?|changes?)\b`)
-	checkFreshWork         = regexp.MustCompile(`\bfresh (?:evidence|runs?)\b|\brun (?:the|each|every|a) (?:applicable )?(?:manual )?checks? (?:afresh|again)\b`)
-	checkMergeHead         = regexp.MustCompile(`\b(?:merge head|base merges?|merges? of the base|destination-only merges?)\b`)
-	checkCarryConfirmation = regexp.MustCompile(`\b(?:after|once|when|if|provided) (?:the )?conflict worker\b[^,;]*\bconfirm\w*\b|\bsource commit\b|\bcommit of (?:that|the earlier) (?:pass|result|decision)\b`)
-	checkManualObject      = regexp.MustCompile(`\bmanual (?:checks?|(?:check )?results?)\b`)
-	checkAuthorObject      = regexp.MustCompile(`\b(?:manual|the checks?)\b`)
-	checkTesterContext     = regexp.MustCompile(`\btesters? (?:[\w-]+ ){0,2}(?:cover\w*|check\w*|run\w*|ran|(?:is|are|was|were) (?:also )?assigned)\b|\bwork (?:already |also )?has (?:a |its |the )?tester\b`)
-	checkBothContext       = regexp.MustCompile(`\bboth\b`)
-	checkTester            = regexp.MustCompile(`\btesters?\b`)
-	checkReviewer          = regexp.MustCompile(`\breviewers?\b`)
-	checkCheckerSubject    = regexp.MustCompile(`\b` + checkerSubject + `\b`)
-	checkPassiveChecker    = regexp.MustCompile(`\bby (?:the )?` + checkerSubject + `\b`)
-	checkExclusiveTester   = regexp.MustCompile(`\b(?:only the tester|the tester alone)\b`)
-	checkNot               = regexp.MustCompile(`\bnot\s+$`)
-	checkCheckerException  = regexp.MustCompile(`\b(?:no tester covers|other work|the merger made the merge)\b`)
-	checkAuthorSubject     = regexp.MustCompile(`\b(?:implementers?|authors?|producers?|joiners?|agent that wrote)\b`)
-	checkAuthorWork        = regexp.MustCompile(`\byour (?:(?:own|submitted) )?(?:work|change|implementation)\b`)
-	checkIndependentActor  = regexp.MustCompile(`\b(?:assigned|independent) checkers?(?: for (?:[\w'-]+ ){1,6}(?:work|change|implementation))?(?:\s+(?:may|must|can|will|should|also|then|only))*\s+$`)
-	checkImperative        = regexp.MustCompile(`^(?:(?:if|when|where|after|before|on|at|for|once|unless|while)\b[^,]+,\s*)?(?:(?:also|then|please)\s+)*$`)
-	checkYourself          = regexp.MustCompile(`\byourself\b`)
+	checkSentenceEnd        = regexp.MustCompile(`[.!?](?:\s+|$)`)
+	checkListItem           = regexp.MustCompile(`(?m)^[\t ]*(?:[-*+]|\d+[.)])[\t ]+`)
+	checkProse              = strings.NewReplacer("**", "", "_", "", "‘", "'", "’", "'")
+	checkQuotedText         = regexp.MustCompile(`“([^”]+)”`)
+	checkNegation           = regexp.MustCompile(`\b(?:never|no longer|do not|does not|is not|are not|was not|were not|cannot|must not|may not|nobody|no other role)(?:\s+\w+)?\s+$`)
+	checkNegatedObject      = regexp.MustCompile(`^\s+(?:no|none)\b`)
+	checkObjectQuantity     = regexp.MustCompile(`^\s+no (?:more|fewer) than\b`)
+	manualCheckVerb         = regexp.MustCompile(`\b` + checkVerb + `\b`)
+	checkCarryVerb          = regexp.MustCompile(`\b` + carryVerb + `\b`)
+	checkCarryObject        = regexp.MustCompile(`\b(?:passes|pass|results?|decisions?)\b`)
+	checkStandingVerb       = regexp.MustCompile(`\b(?:stands?|counts?|holds?)\b`)
+	checkEarlierEvidence    = regexp.MustCompile(`\b(?:earlier|last|old) (?:passes|pass|results?)\b`)
+	checkSkipVerb           = regexp.MustCompile(`\b(?:skip|skips|skipped|skipping)\b`)
+	checkSkipSaved          = regexp.MustCompile(`^\s+(?:(?:the|an?|this|that|rerunning|running)\s+)*(?:manual )?checks?\b.*\bsaved decision\b`)
+	checkCarryNoun          = regexp.MustCompile(`\ba carry\b`)
+	checkCarryScope         = regexp.MustCompile(`\b(?:commits?|heads?|changes?|push(?:es)?)\b|--carried-from`)
+	checkCarryRefusal       = regexp.MustCompile(`\brefuses the carry\b`)
+	checkOrdinaryScope      = regexp.MustCompile(`\b(?:ordinary|non-merge) (?:commits?|heads?|changes?)\b`)
+	checkFreshWork          = regexp.MustCompile(`\bfresh (?:evidence|runs?)\b|\brun (?:the|each|every|a) (?:applicable )?(?:manual )?checks? (?:afresh|again)\b`)
+	checkMergeHead          = regexp.MustCompile(`\b(?:merge head|base merges?|merges? of the base|destination-only merges?)\b`)
+	checkCarryConfirmation  = regexp.MustCompile(`\b(?:after|once|when|if|provided) (?:the )?conflict worker (?:has )?(?:already )?confirm(?:s|ed)?\b`)
+	checkFurtherCondition   = regexp.MustCompile(`\b(?:even|as|not|before|without)\s+$`)
+	checkCarrySource        = regexp.MustCompile(`--carried-from\s+<?(?:the )?(?:source commit|commit of (?:that|the earlier) (?:pass|result|decision))\b`)
+	checkManualObject       = regexp.MustCompile(`\bmanual (?:checks?|(?:check )?results?)\b`)
+	checkAuthorObject       = regexp.MustCompile(`\b(?:manual|the checks?)\b`)
+	checkTesterContext      = regexp.MustCompile(`\btesters? (?:[\w-]+ ){0,2}(?:cover\w*|check\w*|run\w*|ran|(?:is|are|was|were) (?:also )?assigned)\b|\bwork (?:already |also )?has (?:a |its |the )?tester\b|\b(?:covered|checked|run) by (?:(?:a|the) )?testers?\b`)
+	checkNoTester           = regexp.MustCompile(`\bno\s+$`)
+	checkTesterOtherWork    = regexp.MustCompile(`^\s+(?:(?:to|on|for|only|just|the)\s+)*other work\b`)
+	checkBothContext        = regexp.MustCompile(`\bboth\b`)
+	checkTester             = regexp.MustCompile(`\btesters?\b`)
+	checkReviewer           = regexp.MustCompile(`\breviewers?\b`)
+	checkCheckerSubject     = regexp.MustCompile(`\b` + checkerSubject + `\b`)
+	checkPassiveChecker     = regexp.MustCompile(`\bby (?:the )?` + checkerSubject + `\b`)
+	checkExclusiveTester    = regexp.MustCompile(`\b(?:only the tester|the tester alone)(?:\s+(?:may|can|must|will|should|still|always))*\s+$`)
+	checkNot                = regexp.MustCompile(`\bnot\s+$`)
+	checkCheckerException   = regexp.MustCompile(`\bthe merger made the merge\b`)
+	checkDecideVerb         = regexp.MustCompile(`^decid(?:e|es|ed|ing)$`)
+	checkAuthorSubject      = regexp.MustCompile(`\b(?:implementers?|authors?|producers?|joiners?|agent that wrote)\b`)
+	checkAuthorWork         = regexp.MustCompile(`\byour (?:(?:own|submitted) )?(?:work|change|implementation)\b`)
+	checkIndependentActor   = regexp.MustCompile(`\b(?:assigned|independent) checkers?(?: for (?:[\w'-]+ ){1,6}(?:work|change|implementation))?(?:,\s+not [^,]+,)?(?:\s+(?:may|must|can|will|should|also|then|only))*\s+$`)
+	checkIndependentPassive = regexp.MustCompile(`^\s+by (?:the |an? )?(?:assigned|independent) checkers?\b`)
+	checkImperative         = regexp.MustCompile(`^(?:(?:if|when|where|after|before|on|at|for|once|unless|while)\b[^,]+,\s*)?(?:(?:also|then|please)\s+)*$`)
+	checkYourself           = regexp.MustCompile(`\byourself\b`)
 )
 
 var otherManualCheckConflicts = []struct {
@@ -189,10 +194,10 @@ func manualCheckSentences(text string) []string {
 	return sentences
 }
 
-func hasCheckAction(sentence string, verb *regexp.Regexp, matches func(before, after string) bool) bool {
+func hasCheckAction(sentence string, verb *regexp.Regexp, matches func(before, action, after string) bool) bool {
 	for _, match := range verb.FindAllStringIndex(sentence, -1) {
 		before, after := sentence[:match[0]], sentence[match[1]:]
-		if !checkNegation.MatchString(before) && matches(before, after) {
+		if !checkNegation.MatchString(before) && matches(before, sentence[match[0]:match[1]], after) {
 			return true
 		}
 	}
@@ -203,51 +208,75 @@ func unconfirmedCheckCarry(sentence string) bool {
 	if !checkCarryScope.MatchString(sentence) {
 		return false
 	}
-	action := hasCheckAction(sentence, checkCarryVerb, func(_, after string) bool {
-		return checkCarryObject.MatchString(after)
-	})
-	action = action || hasCheckAction(sentence, checkPassiveCarryVerb, func(before, _ string) bool {
-		return checkPassiveCarry.MatchString(before)
-	}) || hasCheckAction(sentence, checkStandingVerb, func(before, _ string) bool {
+	withoutFlag := strings.ReplaceAll(sentence, "--carried-from", "")
+	carryText := checkCarryRefusal.ReplaceAllString(withoutFlag, "")
+	action := checkCarryObject.MatchString(carryText) && hasCheckAction(carryText, checkCarryVerb, anyCheckAction)
+	action = action || hasCheckAction(sentence, checkStandingVerb, func(before, _, _ string) bool {
 		return checkEarlierEvidence.MatchString(before)
-	}) || hasCheckAction(sentence, checkSkipVerb, func(_, after string) bool {
+	}) || hasCheckAction(sentence, checkSkipVerb, func(_, _, after string) bool {
 		return checkSkipSaved.MatchString(after)
 	})
 	if beforeFlag, _, found := strings.Cut(sentence, "--carried-from"); found {
-		action = action || hasCheckAction(beforeFlag, manualCheckVerb, func(_, _ string) bool { return true }) ||
-			!manualCheckVerb.MatchString(beforeFlag)
+		action = action || hasCheckAction(beforeFlag, manualCheckVerb, anyCheckAction) || !manualCheckVerb.MatchString(beforeFlag)
 	}
-	if !action && !checkCarryNoun.MatchString(sentence) {
-		return false
-	}
-	if checkCarryRefusal.MatchString(sentence) && !action {
+	if !action && !checkCarryNoun.MatchString(carryText) {
 		return false
 	}
 	if checkOrdinaryScope.MatchString(sentence) {
 		return !checkFreshWork.MatchString(sentence)
 	}
-	return !checkMergeHead.MatchString(sentence) || !checkCarryConfirmation.MatchString(sentence)
+	return !checkMergeHead.MatchString(sentence) || !confirmedCarryRange(sentence) && !checkCarrySource.MatchString(sentence)
+}
+
+func anyCheckAction(_, _, _ string) bool { return true }
+
+func confirmedCarryRange(sentence string) bool {
+	for _, condition := range checkCarryConfirmation.FindAllStringIndex(sentence, -1) {
+		if !checkFurtherCondition.MatchString(sentence[:condition[0]]) {
+			return true
+		}
+	}
+	return false
+}
+
+func testerCoversCheckedWork(sentence string) bool {
+	contexts := checkTesterContext.FindAllStringIndex(sentence, -1)
+	for _, context := range contexts {
+		if !checkNoTester.MatchString(sentence[:context[0]]) && !checkTesterOtherWork.MatchString(sentence[context[1]:]) {
+			return true
+		}
+	}
+	return len(contexts) == 0 && checkBothContext.MatchString(sentence) &&
+		checkTester.MatchString(sentence) && checkReviewer.MatchString(sentence)
+}
+
+func hasNegatedCheckObject(after string) bool {
+	return checkNegatedObject.MatchString(after) && !checkObjectQuantity.MatchString(after)
+}
+
+func onlyTesterDecides(before, verb string) bool {
+	subject := checkExclusiveTester.FindStringIndex(before)
+	return subject != nil && checkDecideVerb.MatchString(verb) && !checkNot.MatchString(before[:subject[0]])
 }
 
 func checkerDuplicatesTester(file, sentence string) bool {
-	tester := checkTesterContext.MatchString(sentence) ||
-		(checkBothContext.MatchString(sentence) && checkTester.MatchString(sentence) && checkReviewer.MatchString(sentence))
-	if !tester || checkCheckerException.MatchString(sentence) || hasCheckAction(sentence, checkExclusiveTester, func(before, _ string) bool {
-		return !checkNot.MatchString(before)
-	}) {
+	if !testerCoversCheckedWork(sentence) || checkCheckerException.MatchString(sentence) {
 		return false
 	}
-	return hasCheckAction(sentence, manualCheckVerb, func(before, after string) bool {
-		return checkYourself.MatchString(after) || checkManualObject.MatchString(after) &&
-			(checkCheckerSubject.MatchString(before) || file == "planner.md") ||
-			checkManualObject.MatchString(before) && checkPassiveChecker.MatchString(after)
+	manual := checkManualObject.MatchString(sentence)
+	return hasCheckAction(sentence, manualCheckVerb, func(before, verb, after string) bool {
+		if hasNegatedCheckObject(after) || onlyTesterDecides(before, verb) {
+			return false
+		}
+		return checkYourself.MatchString(after) || manual &&
+			(checkCheckerSubject.MatchString(before) || checkPassiveChecker.MatchString(after) || file == "planner.md")
 	})
 }
 
 func authorChecksOwnWork(file, sentence string) bool {
-	return hasCheckAction(sentence, manualCheckVerb, func(before, after string) bool {
-		if checkNegatedObject.MatchString(after) || checkIndependentActor.MatchString(before) ||
-			!checkAuthorObject.MatchString(sentence) {
+	return hasCheckAction(sentence, manualCheckVerb, func(before, _, after string) bool {
+		if hasNegatedCheckObject(after) || checkIndependentActor.MatchString(before) ||
+			checkIndependentPassive.MatchString(after) || !checkAuthorObject.MatchString(sentence) {
 			return false
 		}
 		return checkAuthorSubject.MatchString(sentence) || checkAuthorWork.MatchString(sentence) ||
@@ -686,6 +715,35 @@ func TestSupplementalManualCheckRoleFixtures(t *testing.T) {
 		{"H07", "reviewer.md", "When the work has a tester, the reviewer decides each manual check.", checkerConflict},
 		{"H08", "tester.md", "Skip the check at the new commit if a saved decision exists.", carryConflict},
 		{"H09", "pod.md", "At the merge head, carry the pass before the conflict worker confirms the range.", carryConflict},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			conflicts := checkInstructionConflicts(tc.file, tc.sentence)
+			if tc.want == "" && len(conflicts) != 0 || tc.want != "" && !hasManualCheckConflict(conflicts, tc.file, tc.want) {
+				t.Errorf("%s: %q: want conflict %q, got %v", tc.file, tc.sentence, tc.want, conflicts)
+			}
+		})
+	}
+}
+
+// TestManualCheckGuardSecondReviewFixtures checks object placement and the scope of exemptions.
+func TestManualCheckGuardSecondReviewFixtures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ id, file, sentence, want string }{
+		{"B1", "tester.md", "The earlier pass, once recorded, is kept at the new commit.", carryConflict},
+		{"B2", "tester.md", "Each pass gets carried to the new head.", carryConflict},
+		{"B3", "tester.md", "For each pass at the earlier head, keep it at the new head.", carryConflict},
+		{"B4", "reviewer.md", "Each manual check the tester covers, the reviewer also decides.", checkerConflict},
+		{"B5", "reviewer.md", "When the work is covered by a tester, the reviewer also decides each manual check.", checkerConflict},
+		{"Q1", "pod.md", "The assigned checker, not the implementer, records each manual result.", ""},
+		{"Q2", "pod.md", "Each manual result is recorded by the assigned checker, never by the implementer.", ""},
+		{"Q11", "implementer.md", "The assigned checker, not you, records each manual result for your work.", ""},
+		{"L1A", "pod.md", "At the merge head, keep each pass even if the conflict worker has not confirmed the range.", carryConflict},
+		{"L1B", "pod.md", "At the merge head, keep the pass from the source commit before the conflict worker confirms the range.", carryConflict},
+		{"L2A", "reviewer.md", "Although only the tester covers the work, the reviewer also decides each manual check.", checkerConflict},
+		{"L2B", "reviewer.md", "The reviewer also decides each manual check for work the tester covers and for other work.", checkerConflict},
+		{"L3", "implementer.md", "Record no more than one manual result for your work.", authorConflict},
+		{"L4A", "reviewer.md", "When a tester covers the work, the reviewer records no manual result.", ""},
+		{"L4B", "tester.md", "An earlier result no longer counts at an ordinary commit.", ""},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			conflicts := checkInstructionConflicts(tc.file, tc.sentence)
