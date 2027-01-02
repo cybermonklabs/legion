@@ -504,7 +504,7 @@ async function waitForRowPaint(row: Locator) {
   );
 }
 
-test("selected rows hand link focus back and accept page chords @phone", async ({ page }) => {
+async function openWithOutlineLinkFocused(page: Page) {
   const { editor, issue } = await openOutline(
     page,
     "[Seed catalogue](https://example.com/seeds) and [Field guide](https://example.com/guide)\n\nPoppy",
@@ -517,6 +517,11 @@ test("selected rows hand link focus back and accept page chords @phone", async (
     await page.keyboard.press("f");
     await expect(editor.getByRole("link", { name: link })).toBeFocused();
   }
+  return { editor, issue };
+}
+
+test("selected rows hand link focus back and accept page chords @phone", async ({ page }) => {
+  const { editor, issue } = await openWithOutlineLinkFocused(page);
   await pressAndSeeRow(page, editor, "j", "Poppy");
   await expect(editor).toBeFocused();
   await pressAndPaint(page, editor, "Enter", "[data-outline-selected]", []);
@@ -531,6 +536,29 @@ test("selected rows hand link focus back and accept page chords @phone", async (
   await page.keyboard.press("g");
   await page.keyboard.press("s");
   await expect(page).toHaveURL(/\/settings(?:[?#]|$)/);
+});
+
+test("outline rows detect a delayed frame after link focus @phone", async ({ page }, info) => {
+  test.skip(
+    info.project.name !== "webkit-iphone",
+    "This control reproduces the iPhone WebKit delay."
+  );
+  const { editor } = await openWithOutlineLinkFocused(page);
+  await editor.getByText("Poppy", { exact: true }).evaluate((row) => {
+    const observer = new MutationObserver(() => {
+      if (!row.hasAttribute("data-outline-selected")) return;
+      observer.disconnect();
+      queueMicrotask(() => {
+        let now = performance.now();
+        const end = now + 550;
+        while (now < end) now = performance.now();
+      });
+    });
+    observer.observe(row, { attributeFilter: ["data-outline-selected"] });
+  });
+  await expect(pressAndSeeRow(page, editor, "j", "Poppy")).rejects.toThrow(
+    'j shows ["Poppy"] within 200 ms'
+  );
 });
 
 test("Enter opens focused outline links and f cycles through a resolved reference", async ({
