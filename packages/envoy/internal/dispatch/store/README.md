@@ -658,6 +658,8 @@ Only the main form, with triggers on both tables, was run through its three rele
 In every form, a test of the merge makes each kind of write that a build makes to the table, and each delete and each change of a parent's key, in each of the three releases and from each build that can still run, one build after the other on the same row.
 After each one it checks that every such build reads the whole row as all the writes so far left it.
 Below, "old" is the table that goes, "new" is the one that stays, and two builds can write at each step.
+If another table stores the number that old gives its own rows, with a foreign key, without one, or inside a JSON value, the two tables do not merge by any form of this guide: new can give a row another number, and the stored one then names another row, with no error.
+The same holds where the rows of old name each other by that number.
 Triggers keep the two tables equal, and never the program, so the new build has one way to write from the first release on.
 Every write, and every delete of a parent row, takes the row in old first and the row in new after it, so two builds do not wait for each other, but for the saves that step 7 names.
 
@@ -745,6 +747,7 @@ The migration of this release takes these steps in one transaction and in this o
 
 The functions of steps 4 to 7 run as their owner ([Background index builds](#background-index-builds), "A trigger function that keeps something for everybody runs as its owner").
 Otherwise they miss each row that a row policy hides from the writer, and the tables differ or the builds deadlock.
+By that rule `PUBLIC` may not execute them, and the new build calls the function of step 6 itself, so the migration grants `execute` on that one to `dispatch_app`.
 
 Steps 4 to 6 come after the comparison.
 A trigger that exists before the copy writes a wrong copy back over the true value, and the comparison then finds no difference.
@@ -950,6 +953,7 @@ Without it, one trigger on old works in one direction, and the releases are thes
   Each function that writes old writes new only with the second release, because no trigger brings an earlier write from new to old.
 
 - A foreign key of new with no action on a delete is `deferrable initially deferred`, because a build that deletes a row and then its parent deletes the row in new only at the commit.
+  So is each foreign key of another table that names new: a build of the first release that saves an item and a row that names it in one transaction writes the item to new only at the commit.
 
 - Before the second release, a migration drops each foreign key of old that the second release of the main form drops: no trigger brings a delete in new back to old.
   A table whose key of that kind has `on update cascade` does not merge by this form: a change of the parent's key would then reach new alone, while a build still writes old.
