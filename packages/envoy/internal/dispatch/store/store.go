@@ -63,6 +63,7 @@ type storeSettings struct {
 	budget                     time.Duration
 	owedIndexBuildTimeout      time.Duration
 	owedIndexDropTimeout       time.Duration
+	meaningGraphFirstTryWait   time.Duration
 	storeHooks
 }
 

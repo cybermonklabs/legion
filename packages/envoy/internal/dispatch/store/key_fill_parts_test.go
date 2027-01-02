@@ -268,9 +268,16 @@ func TestAKeyFillGrowsAgainAfterAHardBlock(t *testing.T) {
 	requireCrowdedBlockFilledOnce(t, database, 1100)
 }
 
+// TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble: a batch of the walk has one second, half of the
+// deadlock_timeout of 2 s that the walk sets, and each block of the table takes 0.23 of it. So each
+// step of four blocks or more runs out of time, and a step of two blocks commits after more than a
+// third of its limit and is not doubled. The try of two blocks after the first such commit takes as
+// long as four blocks, as a try on a busy machine can, and the walk halves it. So the test counts no
+// batches: how many tries run out on a busy machine is not what it tests.
 func TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble(t *testing.T) {
 	database := openTestStore(t)
-	limit := keyFillDeadlockTimeout(t, database) / 2
+	deadlock := 2 * time.Second
+	limit := deadlock / 2
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)
 	database.locking.Clock = clock
@@ -278,22 +285,37 @@ func TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble(t *testing.T) {
 		alter table steady_blocks alter column padding set storage plain;
 		insert into steady_blocks select n, repeat('p', 5000) from generate_series(1, 12) n`)
 	var place blockPlace
-	var batches, committed int
+	var spans []int64
+	var kept []bool
+	slow := -1
 	err := database.walkBlocks(testwait.Context(t), blockWalk{
 		over:      "steady_blocks",
+		settings:  fmt.Sprintf(`; set local deadlock_timeout = %d`, deadlock.Milliseconds()),
 		load:      func(context.Context, pgx.Tx) (blockPlace, error) { return place, nil },
-		committed: func(reached blockPlace) { place = reached; committed++ },
+		committed: func(reached blockPlace) { place = reached; kept[len(kept)-1] = true },
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
-			batches++
-			_, err := tx.Exec(ctx, `select pg_sleep($1::float8 * count(*)) from steady_blocks where ctid >= $2::tid and ctid < $3::tid`, limit.Seconds()*0.23, first, past)
+			var firstBlock, firstRow, pastBlock, pastRow int64
+			if _, err := fmt.Sscanf(first+past, "(%d,%d)(%d,%d)", &firstBlock, &firstRow, &pastBlock, &pastRow); err != nil {
+				return 0, err
+			}
+			blocks := pastBlock - firstBlock
+			if firstRow != 0 || pastRow != 0 {
+				blocks = 0
+			}
+			share := 0.23
+			if blocks == 2 && slow < 0 && len(spans) > 0 && spans[len(spans)-1] == 2 && kept[len(kept)-1] {
+				slow, share = len(spans), 0.46
+			}
+			spans, kept = append(spans, blocks), append(kept, false)
+			_, err := tx.Exec(ctx, `select pg_sleep($1::float8 * count(*)) from steady_blocks where ctid >= $2::tid and ctid < $3::tid`, limit.Seconds()*share, first, past)
 			return 0, err
 		},
 	})
 	if err != nil {
 		t.Fatalf("walk blocks that each take the same time: %v", err)
 	}
-	if committed != 6 || batches != 11 {
-		t.Errorf("the walk committed %d of %d batches, want 6 of two blocks each after the steps of 64, 32, 16, 8 and 4 ran out of time", committed, batches)
+	if committed, batches := len(slices.DeleteFunc(slices.Clone(kept), func(k bool) bool { return !k })), len(spans); committed != 6 || batches != 11 {
+		t.Errorf("the walk committed %d of %d batches, want 6 of two blocks each after the steps of 64, 32, 16, 8 and 4 ran out of time (spans %v, committed %v, slow %d)", committed, batches, spans, kept, slow)
 	}
 }
 
