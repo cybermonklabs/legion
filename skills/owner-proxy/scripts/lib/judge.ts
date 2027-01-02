@@ -103,7 +103,11 @@ function launchResult(result: JudgeLaunchResult) {
 async function startStandaloneJudge(ref: string, config: ProxyConfig, ledger: string) {
   const started = new Date().toISOString();
   for (let attempt = 1; ; attempt++) {
-    const item = await describeDispatchItem(ref);
+    const item = await describeDispatchItem(ref, undefined, (kind, project) => {
+      if (effectiveMode(config, [], kind, project) === "off") {
+        throw new Error("This item is outside the running proxy's scope");
+      }
+    });
     try {
       return await startJudge(
         { ...item, entry_id: null, free_at: null, mode: "shadow" },

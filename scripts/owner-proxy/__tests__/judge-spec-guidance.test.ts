@@ -548,7 +548,7 @@ const dispatchResponse = (code, stdout = "", stderr = "") => ({
   stdout: new Blob([stdout]).stream(),
   stderr: new Blob([stderr]).stream(),
 });
-const jsonResponse = (value) => dispatchResponse(0, JSON.stringify(value) + "\\n");
+const jsonResponse = (value, stderr = "") => dispatchResponse(0, JSON.stringify(value) + "\\n", stderr);
 
 function remoteArchitecture(cmd) {
   const route = cmd.at(-1);
@@ -588,6 +588,8 @@ function dispatch(cmd) {
   if (cmd.length !== 4 || cmd[1] !== "api" || cmd[2] !== "--path")
     throw new Error("Unexpected Dispatch fixture command: " + cmd.join(" "));
   const path = cmd[3].replace(/[?&]as_of=[^&]+$/, "");
+  const cut = new URL(cmd[3], "http://localhost").searchParams.get("as_of");
+  const askNotice = cut ? "Left out at " + cut + ": nothing\\n" : "";
   const moved = existsSync(changed);
   const version = ${scenario === "new Spec version"} && moved ? 3 : 2;
   switch (path) {
@@ -651,7 +653,7 @@ function dispatch(cmd) {
       return jsonResponse({ version: 3, markdown: ${JSON.stringify(blankDrafts ? blankDraftText : draftMarkdown)} });
     case ${JSON.stringify(`/api/v2/asks/${linkedAsk}?include=thread`)}:
       return jsonResponse({ id: ${JSON.stringify(linkedAsk)}, ref: ${JSON.stringify(linkedItem)},
-        issue_key: "PILOT-21", created_at: ${JSON.stringify(caseCutoff)}, thread: { replies: [] } });
+        issue_key: "PILOT-21", created_at: ${JSON.stringify(caseCutoff)}, thread: { replies: [] } }, askNotice);
     case "/api/v2/asks/44444444-4444-4444-8444-444444444444":
       return jsonResponse({
         id: "44444444-4444-4444-8444-444444444444", ref: ${JSON.stringify(priorDecision)},
@@ -659,7 +661,7 @@ function dispatch(cmd) {
         question: "Which queue applies?", options: [], state: "answered", asked_of: ${JSON.stringify(owner)},
         answer: { user: ${JSON.stringify(owner)}, at: ${JSON.stringify(approvedAt)}, selected: [], text:
           ${JSON.stringify(decision.quote)} + (${scenario === "new decision"} && moved ? " Keep this as a permanent exception." : "") },
-      });
+      }, askNotice);
     default:
       throw new Error("Unexpected Dispatch fixture read: " + path);
   }

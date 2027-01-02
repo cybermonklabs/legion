@@ -10,6 +10,7 @@ const ASK_REF =
   /^dispatch:\/\/([A-Z][A-Z0-9]*)(?:-(\d+))?(?:\/artifact\/([a-zA-Z0-9._-]+))?\/ask\/([0-9a-f-]{36})$/;
 const ASK_COLLECTION = "/api/v2/asks";
 const ASK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const ISSUE_KEY = /^[A-Z][A-Z\d]*-\d+$/;
 const ASK_PAGE_SIZE = 200;
 const ASK_SCAN_ATTEMPTS = 3;
 const TIMEOUT_MS = 45_000;
@@ -62,17 +63,39 @@ export function askIdFromPath(path: string): string | undefined {
   return ASK_ID.test(id) && path === askPath(id) ? id : undefined;
 }
 
+function issueAskPath(issue: string): string {
+  return `/api/v2/issues/${issue}/asks`;
+}
+
+export function issueAskFromPath(path: string): string | undefined {
+  const issue = path.split("/")[4];
+  return issue && ISSUE_KEY.test(issue) && path === issueAskPath(issue) ? issue : undefined;
+}
+
 export function waitingOnPerson(ask: unknown): string | null {
   return stringField(ask, "waiting_on_person") || null;
 }
 
 function askReadPath(pathname: string): boolean {
-  return pathname === ASK_COLLECTION || askIdFromPath(pathname) !== undefined;
+  return (
+    pathname === ASK_COLLECTION ||
+    askIdFromPath(pathname) !== undefined ||
+    issueAskFromPath(pathname) !== undefined
+  );
 }
 
-function historicalOmissions(path: string, cut: string, stderr: string): readonly string[] {
+function historicalOmissions(
+  path: string,
+  cut: string,
+  stderr: string,
+  requireReceipt = false
+): readonly string[] {
   const notice = asOfNotice(stderr);
-  if (!notice && !/^Left out at /m.test(stderr)) return [];
+  if (!notice && !/^Left out at /m.test(stderr)) {
+    if (requireReceipt)
+      throw new UnreadableDispatchFact(`Dispatch returned no cutoff receipt for ${path}`);
+    return [];
+  }
   const requested = timestampMicros(cut);
   if (!notice || requested === undefined || timestampMicros(notice.at) !== requested)
     throw new UnreadableDispatchFact(`Dispatch reported omissions at a different cut for ${path}`);
@@ -104,7 +127,8 @@ export async function dispatchGet(path: string, cut?: string): Promise<unknown> 
     timeoutMs: TIMEOUT_MS,
   });
   const body = dispatchReadBody(read, response);
-  if (askReadPath(new URL(read, "http://localhost").pathname))
+  const { pathname } = new URL(read, "http://localhost");
+  if (askReadPath(pathname) && !issueAskFromPath(pathname))
     requireAskFields(read, dispatchOmissions(body));
   return body;
 }
@@ -114,6 +138,15 @@ export function dispatchReadBody(read: string, response: CommandResult): unknown
   const { pathname, searchParams } = new URL(read, "http://localhost");
   const asOf = searchParams.get("as_of");
   const askRead = askReadPath(pathname);
+  const issueRead = issueAskFromPath(pathname) !== undefined;
+  if (asOf !== null && issueRead && (answer.status === 400 || answer.status === 404)) {
+    const code = /^(QUERY_KEY_UNKNOWN|ISSUE_NOT_FOUND):/m.exec(
+      stringField(answer.body, "error")
+    )?.[1];
+    throw new UnreadableDispatchFact(
+      `Dispatch answered ${answer.status}${code ? ` ${code}` : ""} for ${read}`
+    );
+  }
   if (
     asOf !== null &&
     askRead &&
@@ -122,13 +155,14 @@ export function dispatchReadBody(read: string, response: CommandResult): unknown
     throw new UnreadableDispatchFact(`Dispatch refused the historical ask read at ${read}`);
   }
   const body = requireDispatchReadAnswer(read, answer);
+  const requireReceipt = issueRead || askIdFromPath(pathname) !== undefined;
   const cut = asOf ?? (askRead ? null : searchParams.get("until"));
   if (cut !== null) {
-    const omitted = historicalOmissions(read, cut, response.stderr);
+    const omitted = historicalOmissions(read, cut, response.stderr, requireReceipt);
     if (omitted.length && body !== null && typeof body === "object")
       omissionsByBody.set(body, omitted);
   }
-  if (asOf !== null && askIdFromPath(pathname) && field(body, "as_of") !== undefined)
+  if (asOf !== null && requireReceipt && field(body, "as_of") !== undefined)
     requireAskCut(body, asOf, read);
   return body;
 }
@@ -166,13 +200,46 @@ export async function listOpenAsks(
     query.set("as_of", at);
   }
   for (let attempt = 0; attempt < ASK_SCAN_ATTEMPTS; attempt++) {
-    const items = await scanOpenAsks(get, query, at);
-    if (items !== undefined) return items;
+    const page = await scanAskPages({ get, query, at });
+    if (page) return page.items;
   }
   throw new UnreadableDispatchFact(`Open asks in ${project} kept changing`);
 }
 
-async function scanOpenAsks(get: typeof dispatchGet, query: URLSearchParams, at?: string) {
+export async function listIssueAsks(issue: string, { at }: { at?: string } = {}) {
+  if (!ISSUE_KEY.test(issue)) throw new Error("Name one Dispatch issue");
+  const query = new URLSearchParams({ state: "all", limit: String(ASK_PAGE_SIZE) });
+  try {
+    if (at !== undefined) {
+      if (timestampMicros(at) === undefined)
+        throw new UnreadableDispatchFact(`Asks in ${issue} have an invalid cutoff ${at}`);
+      query.set("as_of", at);
+    }
+    for (let attempt = 0; attempt < ASK_SCAN_ATTEMPTS; attempt++) {
+      const page = await scanAskPages({ get: dispatchGet, query, at, issue });
+      if (page) return page;
+    }
+    throw new UnreadableDispatchFact(`Asks in ${issue} kept changing`);
+  } catch (error) {
+    if (at !== undefined && error instanceof UnreadableDispatchFact)
+      return { status: "unknown" as const, reason: error.message };
+    throw error;
+  }
+}
+
+async function scanAskPages({
+  get,
+  query,
+  at,
+  issue,
+}: {
+  get: typeof dispatchGet;
+  query: URLSearchParams;
+  at?: string;
+  issue?: string;
+}) {
+  const absent = new Set<string>();
+  const collection = issue ? issueAskPath(issue) : ASK_COLLECTION;
   const rows = new Map<string, Record<string, unknown>>();
   let lastId: string | undefined;
   let expectedTotal: number | undefined;
@@ -180,17 +247,18 @@ async function scanOpenAsks(get: typeof dispatchGet, query: URLSearchParams, at?
     const overlap = at === undefined && lastId !== undefined ? 1 : 0;
     const offset = rows.size - overlap;
     query.set("offset", String(offset));
-    const path = `${ASK_COLLECTION}?${query}`;
+    const path = `${collection}?${query}`;
     let body: unknown;
     try {
       body = await get(path);
     } catch (error) {
-      if (error instanceof HistoricalAskFieldsUnavailable) throw error;
+      if (issue || error instanceof HistoricalAskFieldsUnavailable) throw error;
       throw new UnreadableDispatchFact(`Could not read the open ask page at ${path}`, {
         cause: error,
       });
     }
-    if (at !== undefined) requireAskCut(body, at, path);
+    if (at !== undefined && !issue) requireAskCut(body, at, path);
+    for (const member of dispatchOmissions(body)) absent.add(member);
 
     const page = asObject(body);
     const total = page?.total;
@@ -204,7 +272,7 @@ async function scanOpenAsks(get: typeof dispatchGet, query: URLSearchParams, at?
       typeof total !== "number" ||
       !Number.isSafeInteger(total) ||
       total < 0 ||
-      count !== total ||
+      (!issue && count !== total) ||
       typeof limit !== "number" ||
       !Number.isInteger(limit) ||
       limit < 1 ||
@@ -228,8 +296,9 @@ async function scanOpenAsks(get: typeof dispatchGet, query: URLSearchParams, at?
       if (
         !row ||
         !id ||
-        !ref.startsWith("dispatch://") ||
-        !ref.endsWith(`/ask/${id}`) ||
+        (issue && (row.issue_key !== issue || typeof row.ref !== "string")) ||
+        ((!issue || ref !== "") &&
+          (!ref.startsWith("dispatch://") || !ref.endsWith(`/ask/${id}`))) ||
         rows.has(id)
       )
         throw new UnreadableDispatchFact(
@@ -238,7 +307,15 @@ async function scanOpenAsks(get: typeof dispatchGet, query: URLSearchParams, at?
       rows.set(id, row);
       lastId = id;
     }
-    if (end >= total) return [...rows.values()];
+    if (end >= total) {
+      const result = {
+        items: [...rows.values()],
+        total,
+        ...(at === undefined ? {} : { as_of: at }),
+      };
+      if (absent.size) omissionsByBody.set(result, [...absent]);
+      return result;
+    }
   }
 }
 

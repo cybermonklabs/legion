@@ -11,9 +11,19 @@ import {
   runInPrivateJudgeWorker,
 } from "./fixtures/private-judge-environment.ts";
 
+const fixtureCutoffNotice = `
+function askCutoffNotice(path) {
+  const url = new URL(path, "http://localhost");
+  const cut = url.searchParams.get("as_of");
+  return cut && url.pathname.startsWith("/api/v2/asks/") ? "Left out at " + cut + ": nothing\\n" : "";
+}
+`;
+
 const fixtureTransport = `
 import { appendFileSync } from "node:fs";
 import { join as fixturePath } from "node:path";
+
+${fixtureCutoffNotice}
 
 function jsonOutput(value) {
   return { stdout: JSON.stringify(value) + "\\n" };
@@ -344,10 +354,12 @@ function sealedDispatchAnswer(path) {
           join(directory, "dispatch"),
           `#!${process.execPath}
 import { appendFileSync } from "node:fs";
+${fixtureCutoffNotice}
 ${routes}
 const args = Bun.argv.slice(2);
 const path = args[0] === "whoami" ? "/api/v1/whoami" : args[args.indexOf("--path") + 1];
 console.log(JSON.stringify(sealedDispatchAnswer(path)));
+process.stderr.write(askCutoffNotice(path));
 `,
           { mode: 0o700 }
         );
@@ -358,7 +370,7 @@ console.log(JSON.stringify(sealedDispatchAnswer(path)));
       import { describeDispatchItem, dispatchArgument, dispatchFacts } from ${JSON.stringify(join(lib, "judge-packet.ts"))};
       const realReader = ${Boolean(readerModel)};
       installFixtureTransport({
-        dispatch: (path) => jsonOutput(sealedDispatchAnswer(path)),
+        dispatch: (path) => ({ ...jsonOutput(sealedDispatchAnswer(path)), stderr: askCutoffNotice(path) }),
         realReader,
         reply: realReader ? undefined : async ({ message, cwd, tools }) => {
           const input = JSON.parse(message);
@@ -844,7 +856,7 @@ installFixtureTransport({
       return { stdout: "{\\n" };
     if (path === ${JSON.stringify(missingIssuePath)})
       return { code: 1, stderr: "dispatch: status: 404\\n" };
-    if (Object.hasOwn(routes, path)) return jsonOutput(routes[path]);
+    if (Object.hasOwn(routes, path)) return { ...jsonOutput(routes[path]), stderr: askCutoffNotice(path) };
     return { code: 2, stderr: "Unexpected Dispatch route " + path + "\\n" };
   },
   async reply({ id, tools }) {

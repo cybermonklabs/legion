@@ -5,11 +5,12 @@ import {
   decisionReadAnswer,
   decisionReadHistoryKey,
   decisionReadPath,
+  issueAskList,
   requiredDecisionRead,
 } from "./decision-read-answer.ts";
 import { withoutAskSearchSnippets, withoutCurrentAsk } from "./decision-read-evidence.ts";
 import { type DecisionQualification, filterDecisionRead } from "./decision-read-qualification.ts";
-import { askIdFromPath, dispatchGet, dispatchOmissions } from "./dispatch-ask.ts";
+import { askIdFromPath, dispatchGet, dispatchOmissions, listIssueAsks } from "./dispatch-ask.ts";
 import { asObject, field, stringField } from "./json.ts";
 import { githubRepositoryFromOrigin } from "./judge-architecture.ts";
 import { readGitHubArchitecture } from "./judge-architecture-github.ts";
@@ -285,6 +286,8 @@ export default function readerTools(host: ReaderHost): void {
   const pendingReads = new Map<string, Promise<unknown>>();
   async function readAnswer(path: string, isRequired: boolean): Promise<unknown> {
     try {
+      const issue = issueAskList(new URL(path, "http://localhost"));
+      if (issue) return await listIssueAsks(issue, { at: cut });
       return decisionReadAnswer(path, await dispatchGet(path));
     } catch (error) {
       if (!isRequired && error instanceof JudgeReadHttpAnswer)
@@ -428,7 +431,7 @@ export default function readerTools(host: ReaderHost): void {
   }
   register(
     "decision_dispatch_read",
-    "Read a Dispatch API path at the fixed cutoff. Use /api/v2/asks/<ID> for a single ask, /api/v1/issues/<KEY> for an issue, /api/v1/search/results?q=... for search, and the history routes in the skill. When left_out is present, Dispatch could not supply those fields in evidence at the cutoff.",
+    "Read at the fixed cutoff. Use /api/v2/asks/<ID> for one ask, /api/v2/asks?issue=<KEY>&state=all for all asks on an issue, /api/v1/issues/<KEY> for an issue, /api/v1/search/results?q=... for search, and the history routes in the skill. A status of unknown gives the reason a read could not be verified at the cutoff. When left_out is present, those fields were unavailable at the cutoff.",
     ["path"],
     async ({ path }) => {
       if (!path) throw new Error("Name the Dispatch API path");

@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type DispatchItem,
   describeDispatchItem,
@@ -29,6 +32,89 @@ const verification = {
   version: 3,
   requested_version: 3,
 };
+
+test("standalone refuses an off approval before reading its event history", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-off-approval-"));
+  try {
+    const cli = join(import.meta.dir, "../../../skills/owner-proxy/scripts/owner-proxy.ts");
+    const config = join(directory, "config.json");
+    const ledger = join(directory, "ledger.md");
+    const ask = {
+      id: askId,
+      issue_key: issue,
+      artifact_id: null,
+      kind: "approval",
+      author: actor,
+      question,
+      state: "open",
+      created_at: opened,
+      edited_at: null,
+      asked_of_at: null,
+      approval: { ...spec, documents: [spec] },
+    };
+    const events = {
+      items: [{ id: 1001, seq: 1, type: "ask.opened", created_at: opened, payload: ask }],
+      next: null,
+    };
+    await Promise.all([
+      writeFile(
+        config,
+        JSON.stringify({
+          owner: { email: "owner@example.org", github: "fixture-owner" },
+          model: "fixture/model",
+          ledger,
+          report_to: "file:./notices.jsonl",
+          kinds: {
+            approvals: "shadow",
+            questions: "shadow",
+            code_owner_reviews: "off",
+            deployments: "off",
+          },
+          projects: { [project]: { kinds: { approvals: "off" } } },
+        })
+      ),
+      writeFile(
+        join(directory, "dispatch"),
+        `#!/bin/sh
+printf '%s\\n' "$*" >> dispatch-reads
+[ "$#" -eq 3 ] && [ "$1" = api ] && [ "$2" = --path ] || exit 77
+case "$3" in
+  '${askPath}') printf '%s\\n' '${JSON.stringify(ask)}' ;;
+  '/api/v2/events?'*) printf '%s\\n' '${JSON.stringify(events)}' ;;
+  *) exit 77 ;;
+esac
+`,
+        { mode: 0o700 }
+      ),
+    ]);
+    const args = ["judge", "--config", config, "--item", issueAskRef, "--ledger", ledger];
+    const child = Bun.spawn([process.execPath, cli, ...args], {
+      cwd: directory,
+      env: {
+        PATH: directory,
+        XDG_STATE_HOME: join(directory, "state"),
+        OWNER_PROXY_OMP: "/bin/false",
+      },
+      timeout: 4_000,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [status, out, err] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(status).toBe(1);
+    expect(err).toBe("");
+    expect(JSON.parse(out)).toEqual({ error: "This item is outside the running proxy's scope" });
+    const reads = await readFile(join(directory, "dispatch-reads"), "utf8");
+    expect(reads).toBe(`api --path ${askPath}\n`);
+    expect(await Bun.file(ledger).exists()).toBe(false);
+    expect(await readdir(directory)).not.toContain("state");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 function eventPage<T extends { id: number; type: string; created_at: string }>(
   url: URL,

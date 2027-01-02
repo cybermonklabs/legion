@@ -106,16 +106,33 @@ test.each([
 });
 
 test.each([
-  { field: "question", words: "the question of each ask whose wording a restore changed" },
-  { field: "options", words: "the options of each ask whose wording a restore changed" },
   {
+    name: "the question",
+    field: "question",
+    words: "the question of each ask whose wording a restore changed",
+  },
+  {
+    name: "the options",
+    field: "options",
+    words: "the options of each ask whose wording a restore changed",
+  },
+  {
+    name: "the anchor block ID",
     field: "anchor.block_id",
     words: "the block id of each anchor a backfill pinned with no event",
   },
-  { field: null, words: "the ids of ask options" },
+  { name: "a matching offset", field: null, words: "the ids of ask options" },
+  { name: "a missing cutoff receipt", field: null, words: null, failure: "no cutoff receipt" },
+  {
+    name: "a cutoff one microsecond late",
+    field: null,
+    words: "nothing",
+    receiptAt: "2026-05-15T14:00:00.000001+02:00",
+    failure: "different cut",
+  },
 ])(
-  "historical citation verifies the Dispatch omission notice for $words",
-  async ({ field, words }) => {
+  "historical citation validates the Dispatch cutoff receipt with $name",
+  async ({ field, words, receiptAt = "2026-05-15T14:00:00.000000+02:00", failure }) => {
     const directory = await mkdtemp(join(tmpdir(), "owner-proxy-citation-omissions-"));
     try {
       const log = join(directory, "dispatch-calls");
@@ -140,7 +157,7 @@ test.each([
 printf '%s\\n' "$@" >> '${log}'
 [ "$#" -eq 3 ] && [ "$1" = api ] && [ "$2" = --path ] && [ "$3" = '${path}' ] || exit 77
 printf '%s\\n' '${JSON.stringify(body)}'
-printf '%s\\n' "Left out at 2026-05-15T12:00:00.000000Z: ${words}" >&2
+${words === null ? "" : `printf '%s\\n' "Left out at ${receiptAt}: ${words}" >&2`}
 `,
         { mode: 0o700 }
       );
@@ -169,12 +186,12 @@ parentPort.postMessage({
         { asOf, askLink, decisions, evidence, owner, directory }
       );
       const expected =
-        field === null
-          ? { result: [{ source: askLink, revision: expect.stringMatching(/^[0-9a-f]{64}$/) }] }
-          : {
+        failure || field
+          ? {
               unreadable: true,
-              message: expect.stringContaining(`Dispatch left out ${field} at ${asOf}`),
-            };
+              message: expect.stringContaining(failure ?? `Dispatch left out ${field} at ${asOf}`),
+            }
+          : { result: [{ source: askLink, revision: expect.stringMatching(/^[0-9a-f]{64}$/) }] };
       expect(result).toEqual({ citation: expected, reread: expected });
       expect((await Bun.file(log).text()).trimEnd().split("\n")).toEqual([
         "api",

@@ -1419,7 +1419,9 @@ test("the late stage retries an act when its cited decision changes", async () =
 [ "$1" = api ] && [ "$2" = --path ] || exit 2
 printf '%s\\n' "$3" >> ${shellWord(decisionReads)} || exit 2
 case "$3" in
-  ${shellWord(datedPath)}) printf '%s\\n' ${shellWord(JSON.stringify(ask))} ;;
+  ${shellWord(datedPath)})
+    printf '%s\\n' ${shellWord(`Left out at ${at}: nothing`)} >&2
+    printf '%s\\n' ${shellWord(JSON.stringify(ask))} ;;
   ${shellWord(path)})
     grep -qF '"type":"verdict_before"' ${shellWord(fixture.activeLedger)} || exit 2
     printf '%s\\n' ${shellWord(JSON.stringify(revisedAsk))} ;;

@@ -117,16 +117,24 @@ function approvalRequest(
   return approvalArrival(scope, target.id, documents, get, cut);
 }
 
-export async function describeDispatchItem(item: string, get = dispatchGet): Promise<DispatchItem> {
+export async function describeDispatchItem(
+  item: string,
+  get = dispatchGet,
+  checkKind?: (kind: DispatchItem["kind"], project: string) => void
+): Promise<DispatchItem> {
   const target = dispatchAskTarget(item);
   const { ask, document } = await readAsk(target, get);
-  if (ask.kind === "approval") {
+  if (ask.kind !== "approval" && ask.kind !== "question")
+    throw new UnreadableDispatchFact("Dispatch did not return a question or approval request");
+  const kind = ask.kind === "approval" ? "approvals" : "questions";
+  checkKind?.(kind, target.project);
+  if (kind === "approvals") {
     const documents = listedDocuments(ask.approval);
     const { arrived, request_seq } = await approvalRequest(target, document, documents, get);
     return {
       ...target,
       item,
-      kind: "approvals",
+      kind,
       arrived,
       revision: approvalRevision(documents),
       request_seq,
@@ -134,13 +142,11 @@ export async function describeDispatchItem(item: string, get = dispatchGet): Pro
       evidence_at: arrived,
     };
   }
-  if (ask.kind !== "question")
-    throw new UnreadableDispatchFact("Dispatch did not return a question or approval request");
   const { arrived, revision } = questionRevision(ask);
   return {
     ...target,
     item,
-    kind: "questions",
+    kind,
     arrived,
     revision,
     documents: [],

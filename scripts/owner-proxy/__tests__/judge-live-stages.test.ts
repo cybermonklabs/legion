@@ -459,6 +459,7 @@ const transition = ${JSON.stringify(transition)};
 const decisionList = ${JSON.stringify(fixture.decisionList)};
 const scenario = ${JSON.stringify(fixture.name)};
 const firstFailure = ${JSON.stringify(fixture.firstFailure)};
+const refusedIssueReads = [];
 
 function dispatchRead(path) {
   const url = new URL(path, "http://localhost");
@@ -549,12 +550,19 @@ function dispatchRead(path) {
         )},
       };
     }
-    case "/api/v1/issues/TEST-42/asks":
-      return [ask, {
-        id: "01222222-1111-4222-8333-555555555555",
+    case "/api/v2/issues/TEST-42/asks": {
+      if (url.searchParams.get("state") !== "all" || !asOf) break;
+      const offset = Number(url.searchParams.get("offset"));
+      const previousId = "01222222-1111-4222-8333-555555555555";
+      const rows = [{ ...ask, ref: ${JSON.stringify(item)} }, {
+        id: previousId,
+        ref: "dispatch://TEST-42/ask/" + previousId,
         issue_key: "TEST-42",
+        state: "answered",
         question: "Which prior build queue worked?",
       }];
+      return { items: rows.slice(offset, offset + 1), total: 2, limit: 1, offset };
+    }
     case "/api/v1/issues/TEST-42/comments": {
       const comment = ${JSON.stringify(newEvidence)};
       if (!change) return [];
@@ -610,13 +618,33 @@ function dispatchProcess(cmd) {
     if (cmd.length !== 4 || cmd[1] !== "api" || cmd[2] !== "--path") {
       throw new Error("Unexpected Dispatch fixture command: " + cmd.join(" "));
     }
-    return result(0, JSON.stringify(dispatchRead(cmd[3])) + "\\n", "");
+    const url = new URL(cmd[3], "http://localhost");
+    const cut = url.searchParams.get("as_of");
+    if (url.pathname === "/api/v2/issues/TEST-43/asks" || url.pathname === "/api/v2/issues/TEST-44/asks") {
+      refusedIssueReads.push([url.pathname, url.searchParams.get("state"), cut]);
+      if (!cut) {
+        const issueKey = url.pathname.split("/")[4];
+        const id = "01222222-1111-4222-8333-555555555555";
+        const items = [{ id, issue_key: issueKey, ref: "dispatch://" + issueKey + "/ask/" + id,
+          state: "answered", question: "Which queue was chosen today?" }];
+        return result(0, JSON.stringify({ items, total: 1, limit: 50, offset: 0 }));
+      }
+      return url.pathname.includes("TEST-43")
+        ? result(1, "QUERY_KEY_UNKNOWN: as_of\\n", "dispatch: status: 400\\n")
+        : result(1, "ISSUE_NOT_FOUND: no such issue\\n", "dispatch: status: 404\\n");
+    }
+    const notice = cut && url.pathname === "/api/v2/issues/TEST-42/asks"
+      ? "Left out at " + cut + ": " + (url.searchParams.get("offset") === "0" ? "/items/*/anchor/block_id" : "nothing") + "\\n"
+      : cut && url.pathname.startsWith("/api/v2/asks")
+        ? "Left out at " + cut + ": nothing\\n"
+        : "";
+    return result(0, JSON.stringify(dispatchRead(cmd[3])) + "\\n", notice);
   } catch (error) {
     return result(1, "", error.message + "\\n");
   }
 }
 
-function modelTurns(directory, retry, tools) {
+function modelTurns(directory, retry, tools, readerCut) {
   let turn = 0;
   let sealedReply;
   const firstTools = ${JSON.stringify(firstTools)};
@@ -629,14 +657,38 @@ async function prompt(request, send) {
     for (const name of ["dispatch-decision-support", "using-dispatch"])
       await tools.get("decision_read_skill").execute("read-skill", { uri: "skill://" + name });
     if (scenario === "later issue title") {
-      const { content } = await tools.get("decision_dispatch_read").execute("earlier-asks", {
+      const legacy = await tools.get("decision_dispatch_read").execute("legacy-asks", {
         path: "/api/v1/issues/TEST-42/asks"
+      }).then(() => "", error => error.message);
+      if (legacy !== "Use a Dispatch issue, ask, artifact, comment, search or decision history read")
+        throw new Error("The decision reader admitted the retired issue-ask path");
+      const { content } = await tools.get("decision_dispatch_read").execute("earlier-asks", {
+        path: "/api/v2/asks?issue=TEST-42&state=all"
       });
-      const asks = JSON.parse(content[0].text);
-      if (!asks.some(row => row.question === "Which prior build queue worked?"))
+      const { evidence, left_out } = JSON.parse(content[0].text);
+      const asks = evidence.items;
+      if (!left_out.includes("/items/*/anchor/block_id"))
+        throw new Error("The earlier issue ask page’s omission did not reach the reader");
+      if (!asks.some(row => row.state === "answered" && row.question === "Which prior build queue worked?"))
         throw new Error("Earlier sibling decision did not reach the reader");
       if (JSON.stringify(asks).includes(${JSON.stringify(sensitive)}) || JSON.stringify(asks).includes("Use a new queue"))
         throw new Error("The current ask reached Decision Support before the first verdict");
+      const beforeRefusals = refusedIssueReads.length;
+      for (const [issueKey, reason] of [["TEST-43", "400 QUERY_KEY_UNKNOWN"], ["TEST-44", "404 ISSUE_NOT_FOUND"]]) {
+        const { content } = await tools.get("decision_dispatch_read").execute("unavailable-asks", {
+          path: "/api/v2/asks?issue=" + issueKey + "&state=all&as_of=1990-01-01T00:00:00Z"
+        });
+        const missing = JSON.parse(content[0].text);
+        if (missing.status !== "unknown" || !missing.reason.includes(reason) || "items" in missing)
+          throw new Error("An unavailable issue ask history was returned as evidence");
+      }
+      const expectedRefusals = ["TEST-43", "TEST-44"].map(key => [
+        "/api/v2/issues/" + key + "/asks", "all", readerCut
+      ]);
+      const newReads = refusedIssueReads.slice(beforeRefusals);
+      if (JSON.stringify(newReads) !== JSON.stringify(expectedRefusals))
+        throw new Error("Unexpected requests after the issue history was unavailable: " +
+          JSON.stringify({ expected: expectedRefusals, actual: newReads }));
       const search = await tools.get("decision_dispatch_read").execute("search", {
         path: "/api/v1/search?q=prior+build+queue"
       });
@@ -818,7 +870,7 @@ function modelProcess(cmd, { cwd, env }) {
     pid: process.pid, exited, stdout, kill: () => end(1),
     stdin: {
       write(input) {
-        (respond ??= fixtureTools(extension, env).then((tools) => modelTurns(cwd, retry, tools)))
+        (respond ??= fixtureTools(extension, env).then((tools) => modelTurns(cwd, retry, tools, env.OWNER_PROXY_READER_CUT)))
           .then((reply) => reply(JSON.parse(input), send))
           .catch((error) => {
             appendFileSync(join(cwd, "omp.stderr"), String(error.stack ?? error) + "\\n");
@@ -989,7 +1041,12 @@ try {
     const root = judgeDirectory(running.session);
     const facts = await Bun.file(root + "/packet/facts.json").json();
     const reads = (await Bun.file(root + "/reads.jsonl").text()).trim().split("\\n").map((line) => JSON.parse(line));
-    outcome = { result, facts, reads, rows };
+    let stderr = "";
+    if (result.exitCode !== 0) {
+      for await (const path of new Bun.Glob("**/omp.stderr").scan(root))
+        stderr += await Bun.file(join(root, path)).text();
+    }
+    outcome = { result, facts, reads, rows, stderr };
   }
 } finally {
   clearTimeout(keepAlive);
@@ -1282,8 +1339,8 @@ parentPort.postMessage(JSON.stringify(outcome) + "\\n");
         expect(late?.at >= String(before.verdict_before_at)).toBe(true);
         return;
       }
-      const { result, facts, reads, rows } = JSON.parse(child.stdout.toString());
-      expect(result.exitCode).toBe(0);
+      const { result, facts, reads, rows, stderr } = JSON.parse(child.stdout.toString());
+      expect(result.exitCode, String(stderr)).toBe(0);
       expect(rows.map((row: { type: string }) => row.type)).toEqual([
         "found",
         ...(seededSample ? ["sample_draw"] : []),
