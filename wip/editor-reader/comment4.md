@@ -1,0 +1,8 @@
+**The three larger browser tests that are red at aac15d22e1** (`Larger package tests / ci`, job 164951408121, run 53264704306):
+
+- **`e2e_full_shard_1060` and `e2e_full_shard_1076` fail on other pull requests too.** Both are red in 9 other runs that started between 07:11Z and 07:22Z today, for example 53265331381, 53264906394 and 53265037265. #22743 repaired 1076 on `main`, and the `main` that this run tested does not hold it yet. In run 53266150231, which started at 07:27Z on another pull request, 1076 passes and 1060 is still red.
+- **`e2e_full_shard_2072` is red only here.** The test is `issue-page-l.e2e.ts:1400`, "ending a reply at the outline's end restores the box's resting reach". It turned the mouse wheel once, and the page did not come to its end within 15 seconds. I read the recent runs of this workflow: the shard passed in each of the 52 runs of other pull requests that ran it, and in this pull request's run at b31ab9a339 (53257815907). So I have no other run that fails in the same way.
+
+**Can this change cause it?** I do not see how. Since b31ab9a339, this pull request's own edit is in `writtenBlocks`, and that function runs only for a list item that holds a link definition. The test writes an issue with one question and 40 comments of the form "Comment 1 of forty, written by bob.": no list and no definition. The other difference from b31ab9a339 is the merge of `main`.
+
+**It passes when it runs again on the same commit.** On the build cluster the shard passes at aac15d22e1 (run 20270102T075138Z-aac15d22e1b9-bed0) and at 973174ffeb, the `main` that is merged here (run 20270102T074400Z-973174ffebd8-9d1d). So the failure comes and goes at one commit. I do not know what made the page stop short in that one run.
