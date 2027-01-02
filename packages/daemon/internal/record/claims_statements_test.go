@@ -68,8 +68,8 @@ insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, 
 insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
 	values ('LEGION-5', 'r-1', 'ask-answered', 'user:operator', '2026-01-02 03:04:05+00',
 		'legion-legion-legion-1-architect', 'plan-delivery');
-insert into kept_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
-	values ('LEGION-5', 'spec', '', 1, 2, 'legion-legion-legion-1-architect', 'plan-delivery');
+insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation, held_by_claim, held_by_delivery)
+	values ('LEGION-5', 'spec', '', 1, 2, 1, 'legion-legion-legion-1-architect', 'plan-delivery');
 insert into core_obligation_tables (core, project, state) values ('workflow', 'LEGION', '{}');
 analyze`
 

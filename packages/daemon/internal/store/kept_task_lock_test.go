@@ -76,7 +76,7 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 				r.issue(tree, tree)
 				r.issue(other, other)
 				r.issue(child, tree)
-				r.exec(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version) values ($1, 'spec', $2, $3, $4)`,
+				r.exec(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation) values ($1, 'spec', $2, $3, $4, 1)`,
 					tree, approval.Artifact, approval.Approved, approval.Latest)
 				kept := record.KeptDecisions{KeptApproval: approval}
 				if !tc.approvalAlone {

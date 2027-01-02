@@ -180,8 +180,8 @@ func (r *owingStart) isHeldAsAnEarlierReleaseHolds(owed record.KeptApproval, del
 		if err := r.records.DropReadmittedApproval(ctx, tx, r.key); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
-			values ($1, $2, $3, $4, $5, $6, $7)`, r.key, owed.Step, owed.Artifact, owed.Approved, owed.Latest, r.token, delivery)
+		_, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation, held_by_claim, held_by_delivery)
+			values ($1, $2, $3, $4, $5, 1, $6, $7)`, r.key, owed.Step, owed.Artifact, owed.Approved, owed.Latest, r.token, delivery)
 		return err
 	})
 }

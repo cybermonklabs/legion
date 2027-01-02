@@ -8,14 +8,47 @@
 -- release drops readmitted_approvals and the trigger, once no release that can still be rolled back to reads the
 -- table.
 --
+-- generation is the root's issues.generation when the row was written. An admission of the root raises it and
+-- marks each step that it decides on with the new one. An admission of the release before leaves kept_approvals
+-- as it is, so a mark above a row's generation says that the row is older than that decision
+-- (record.TakeOverKeptApprovals).
+--
+-- The foreign keys lock issues and outbox against writes until the commit, and a daemon of the release before
+-- can be writing both, outbox first or issues first. So the migration takes the two locks together before it
+-- makes the table, each try for at most half a second, and gives both back where a try fails: a writer that
+-- holds one and waits for the other goes on, and PostgreSQL ends neither side for a deadlock.
+--
 -- It carries no way back: the release before finds readmitted_approvals as it needs it, and this release takes
 -- over what that one wrote there when it starts again (record.TakeOverKeptApprovals).
+do $$
+declare
+  started constant timestamptz := clock_timestamp();
+  budget constant interval := interval '15 seconds';
+  pause double precision := 0.1;
+  previous constant text := current_setting('lock_timeout');
+begin
+  perform set_config('lock_timeout', '500ms', true);
+  loop
+    begin
+      lock table outbox, issues in share row exclusive mode;
+      exit;
+    exception when lock_not_available then
+      if clock_timestamp() - started >= budget then
+        raise;
+      end if;
+      perform pg_sleep(least(pause, extract(epoch from budget - (clock_timestamp() - started))));
+      pause := least(pause * 2, 2);
+    end;
+  end loop;
+  perform set_config('lock_timeout', previous, true);
+end $$;
 create table kept_approvals (
   issue text not null references issues (key) on delete cascade,
   step text not null check (step in ('criteria', 'spec')),
   artifact text not null default '',
   approved_version integer not null check (approved_version > 0),
   latest_version integer not null,
+  generation bigint not null,
   claimed_by bigint references outbox (id) on delete set null,
   held_by_claim text,
   held_by_delivery text,

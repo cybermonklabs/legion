@@ -53,11 +53,13 @@ var acceptedMigrations = []acceptedMigration{{
 }, {
 	version:    20270102021500,
 	path:       daemon + "/internal/store/migrations/20270102021500_kept_approvals.up.sql",
-	fileSHA256: "b326c22c2a4d8d66f49a105f53de60ec4bfd8115dc07b2fb79fe4410f7f4866f",
+	fileSHA256: "724c8454bcbf5022c3fa903c7be3f504edea7446d9d0aa2875a860b5403206a6",
 	previous: []string{"9e71d3661b588ca3ecb78eed556d68948f3106b9", "750766b914174612a2bb9614979a54d2dca9f76d", "7851704c5c791288552cd035d806041a24f0e6a2", "675c7b75e01d05903536ece0a3b0ff1798a47974",
 		"1d79fcb85b0988bfa0a3a69488c5960b57178dd3", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc",
-		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424"},
+		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424",
+		"399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d"},
 	findings: []string{
+		"DO sha256:83e2172d639455f1215c60f19515bb2c0d3321f01969693421366db82b7055b5",
 		"FOREIGN KEY public.kept_approvals REFERENCES public.issues (key)",
 		"FOREIGN KEY public.kept_approvals REFERENCES public.outbox (id)",
 		"CREATE TRIGGER kept_approvals_tree_fence ON public.kept_approvals",
@@ -65,12 +67,13 @@ var acceptedMigrations = []acceptedMigration{{
 		"CREATE FUNCTION sha256:52b0ddaa3d206eda7b65b7066dc217af6b0c4cbef86642b963dcb5594f568c52",
 		"CREATE TRIGGER kept_approvals_old_table ON public.kept_approvals",
 	},
-	reason: "the foreign keys and the triggers are on kept_approvals, a table that this migration makes and that none of 59.2.0 (9e71d366), 59.3.0 (750766b9), 59.4.1 (7851704c), 60.0.0 (675c7b75), 60.0.1 (1d79fcb8), 61.0.0 (3edb3707), 61.0.1 (4387d391), 61.1.0 (05d81a8b), 61.2.0 (0ac561cf), 61.2.1 (1fa43df4) and 61.2.2 (ed1e51c4) names, nor the function, so a statement of theirs reaches it through the two foreign keys alone. " +
+	reason: "the foreign keys and the triggers are on kept_approvals, a table that this migration makes and that none of 59.2.0 (9e71d366), 59.3.0 (750766b9), 59.4.1 (7851704c), 60.0.0 (675c7b75), 60.0.1 (1d79fcb8), 61.0.0 (3edb3707), 61.0.1 (4387d391), 61.1.0 (05d81a8b), 61.2.0 (0ac561cf), 61.2.1 (1fa43df4), 61.2.2 (ed1e51c4), 61.3.0 (399f783a) and 61.3.1 (856ecea9) names, nor the function, so a statement of theirs reaches it through the two foreign keys alone. " +
 		"They refuse no delete, since a delete from issues cascades and a delete from outbox sets claimed_by to null. They refuse a change of issues.key or outbox.id that a kept row names and a truncate of issues or outbox, and no release changes either column or truncates either table. " +
 		"legion_tree_fence then runs for the root's row, as it does for readmitted_approvals, which has the same two foreign keys and the same fence: the deleted row is the root's own or a message to it, so a scope that may delete it may write the approval too. " +
 		"No statement of these releases runs legion_keep_old_approval, because the trigger's condition pg_trigger_depth() = 0 is false for what a foreign key writes. Their reads and writes of readmitted_approvals stay as they are. " +
 		"The function writes rows of readmitted_approvals alone, each a copy of a row of kept_approvals, whose checks are as strict as those of readmitted_approvals. " +
 		"It sets no search path, role or setting, runs no dynamic SQL and defines nothing, and no column of an earlier release changes. " +
+		"The DO block runs before any definition and makes none. It takes, in tries of at most half a second, the locks on outbox and issues that the two foreign keys take anyway, so a write of these releases waits for the migration as it would without the block, and no longer deadlocks with it. It puts lock_timeout back, and where it gets no locks within 15 seconds it fails the migration, which then has changed nothing. " +
 		"This rests on three assumptions. The two releases never write one root at the same time, since each write takes the project's leader lock and checks the epoch. This release writes kept_approvals from statements alone, never from a trigger. And the function takes a transaction lock for the root before it reads kept_approvals, so the second of two writers sees what the first one wrote.",
 }}
 

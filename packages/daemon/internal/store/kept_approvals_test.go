@@ -34,8 +34,8 @@ func approvalRows(t *testing.T, st *Store, table, root string) []string {
 }
 
 func keptApprovalOf(root, step string, approved, latest int) string {
-	return fmt.Sprintf(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version)
-		values ('%s', '%s', 'artifact-%s', %d, %d)`, root, step, step, approved, latest)
+	return fmt.Sprintf(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation)
+		values ('%s', '%s', 'artifact-%s', %d, %d, 5)`, root, step, step, approved, latest)
 }
 
 func (s *Store) startsThisRelease(t *testing.T) []string {
@@ -66,10 +66,73 @@ func requireApprovals(t *testing.T, st *Store, table, root, when string, want ..
 
 func TestBothApprovalStepsAndTheirWayBackKeepWhatIsOwed(t *testing.T) {
 	t.Parallel()
+	t.Run("the migration gives way to a writer of both tables", theMigrationGivesWayToAWriterOfBothTables)
+	t.Run("a task holds and tells the approval of its own step", aTaskHoldsAndTellsTheApprovalOfItsOwnStep)
+	t.Run("a task does not tell what the task before it held", aTaskOfOneStepDoesNotTellTheApprovalThatTheTaskBeforeItHeld)
+	t.Run("a task leaves the approval of a document it does not name", aTaskLeavesTheApprovalOfADocumentItDoesNotName)
+	t.Run("a message of one step leaves the other step", anApprovalOfOneStepLeavesTheOtherSteps)
+	t.Run("a hold is of one task and one approval", aHoldIsOfOneTaskAndOneApproval)
 	t.Run("the release before finds one approval of each root", theReleaseBeforeFindsOneApprovalOfEachRoot)
 	t.Run("two writers of one root leave the spec's approval to the release before", twoWritersOfOneRootLeaveTheSpecs)
 	t.Run("what the release before keeps after a way back stands", whatTheReleaseBeforeKeepsAfterAWayBackStands)
 	t.Run("this release takes over what the release before kept", thisReleaseTakesOverWhatTheReleaseBeforeKept)
+}
+
+func theMigrationGivesWayToAWriterOfBothTables(t *testing.T) {
+	t.Parallel()
+	notice := stopMarkOutbox(12, "notice", "LEGION-1", `{"kind":"catch-up","role":"architect","reason":"r"}`)
+	const root = `update issues set title = 'told' where key = 'LEGION-1'`
+	for _, tc := range []struct{ name, first, second string }{
+		{"outbox first", notice, root},
+		{"issues first", root, notice},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := emptyStore(t)
+			migrateThrough(t, st, keptApprovalsVersion-1)
+			execAll(t, st, keptApprovalsIssues)
+			writer, err := st.Pool().BeginTx(t.Context(), pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+			if _, err := writer.Exec(t.Context(), tc.first); err != nil {
+				t.Fatal(err)
+			}
+			through := migrationsThrough(t, keptApprovalsVersion)
+			migrated := make(chan error, 1)
+			go func() {
+				_, err := st.pool.pg.Migrate(t.Context(), through)
+				migrated <- err
+			}()
+			untilBlockedBy(t, st, writer, "the migration to wait for the writer")
+			if _, err := writer.Exec(t.Context(), tc.second); err != nil {
+				t.Fatalf("the writer's second table: %v", err)
+			}
+			if err := writer.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the migration to end", migrated); err != nil {
+				t.Fatalf("migrate beside a writer: %v", err)
+			}
+			requireApprovals(t, st, "kept_approvals", "LEGION-1", "after the migration")
+		})
+	}
+}
+
+func untilBlockedBy(t *testing.T, st *Store, holder pgx.Tx, what string) {
+	t.Helper()
+	var pid int
+	if err := holder.QueryRow(t.Context(), "select pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, what, func() bool {
+		var waits bool
+		if err := st.Pool().QueryRow(t.Context(), "select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))", pid).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	})
 }
 
 func theReleaseBeforeFindsOneApprovalOfEachRoot(t *testing.T) {
@@ -120,22 +183,12 @@ func twoWritersOfOneRootLeaveTheSpecs(t *testing.T) {
 	if _, err := first.Exec(t.Context(), keptApprovalOf("LEGION-1", "spec", 5, 6)); err != nil {
 		t.Fatal(err)
 	}
-	var writer int
-	if err := first.QueryRow(t.Context(), "select pg_backend_pid()").Scan(&writer); err != nil {
-		t.Fatal(err)
-	}
 	second := make(chan error, 1)
 	go func() {
 		_, err := st.Pool().Exec(t.Context(), keptApprovalOf("LEGION-1", "criteria", 2, 3))
 		second <- err
 	}()
-	testwait.Eventually(t, "the second writer to wait for the first", func() bool {
-		var waits bool
-		if err := st.Pool().QueryRow(t.Context(), "select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))", writer).Scan(&waits); err != nil {
-			t.Fatal(err)
-		}
-		return waits
-	})
+	untilBlockedBy(t, st, first, "the second writer to wait for the first")
 	if err := first.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +232,13 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 	decided := func(event string) string {
 		return `insert into processed_events (source, event_id) values ('kept-approval-decided', $root || ' ` + event + `')`
 	}
+	kept := func(step string, generation int) string {
+		return fmt.Sprintf(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation) values ($root, '%s', 'artifact-spec', 1, 2, %d)`, step, generation)
+	}
+	gate := func(columns, values string) string {
+		return `insert into design_gates (issue, step, artifact_id, latest_version, ` + columns + `) values ($root, 'spec', 'artifact-spec', 3, ` + values + `)`
+	}
+	const toldByTheReleaseBefore, ofRunSix = `delete from readmitted_approvals where issue = $root`, `update pending_task_deliveries set generation = 6 where claim_token = $token`
 	const held, aTaskTakenBack = " held by outbox:77", "a task was taken back"
 	var want, free []string
 	var takenBack string
@@ -189,8 +249,8 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 	}{
 		{name: "the old table has the criteria's", seed: []string{old("criteria", 2)}, wants: []string{"criteria 2/3"}},
 		{name: "the old table has the retired step's", seed: []string{old("decisions", 2)}},
-		{name: "both tables have the spec's, and they differ", seed: []string{`insert into kept_approvals (issue, step, artifact, approved_version, latest_version) values ($root, 'spec', 'artifact-spec', 2, 3)`,
-			`update readmitted_approvals set approved_version = 1 where issue = $root`}, wants: []string{"spec 1/3"}},
+		{name: "both tables have the spec's, and they differ", seed: []string{kept("spec", 5),
+			`update readmitted_approvals set latest_version = 3 where issue = $root`}, wants: []string{"spec 1/3"}},
 		{name: aTaskTakenBack, names: approval("criteria", 2), wants: []string{"criteria 2/3" + held}},
 		{name: "a task names neither a step nor a document", names: `{"approved":2,"latest":3}`, wants: []string{"spec 2/3" + held}},
 		{name: "a task's turn began", names: approval("spec", 2), seed: []string{`update pending_task_deliveries set confirmed_at = now() where claim_token = $token`}},
@@ -200,6 +260,23 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 		{name: "a task launch took the task over", names: approval("spec", 2), seed: []string{`update pending_task_deliveries set generation = 0 where claim_token = $token`}},
 		{name: "a task names a step that has a row", names: approval("spec", 1), seed: []string{old("spec", 2)}, wants: []string{"spec 2/3"}},
 		{name: "a task names the other step", names: approval("spec", 2), seed: []string{old("criteria", 2)}, wants: []string{"criteria 2/3", "spec 2/3" + held}},
+		{name: "a later admission kept a newer approval that a task taken back names", names: approval("spec", 2), wants: []string{"spec 2/3" + held},
+			seed: []string{kept("spec", 5), toldByTheReleaseBefore, decided("spec 6"), ofRunSix}},
+		{name: "a later admission kept a newer approval, and the release before told it",
+			seed: []string{kept("spec", 5), toldByTheReleaseBefore, decided("spec 6"), gate("approved_version", "2")}},
+		{name: "a person approved a newer version, and no admission decided since", seed: []string{kept("spec", 5), gate("approved_version", "2")}},
+		{name: "a later admission dropped the approval", seed: []string{kept("spec", 5), toldByTheReleaseBefore, decided("spec 6")}},
+		{name: "a later admission dropped the approval, and the new gate shows none", seed: []string{kept("spec", 5), toldByTheReleaseBefore, decided("spec 6"), gate("approved_version", "null")}},
+		{name: "the gate shows no approval, and no admission decided since", seed: []string{kept("spec", 5), gate("approved_version", "null")}, wants: []string{"spec 1/2"}},
+		{name: "a later admission kept the same approval", seed: []string{kept("spec", 5), decided("spec 6")}, wants: []string{"spec 1/2"}},
+		{name: "a later admission decided on the other step alone and kept it", seed: []string{kept("spec", 5), toldByTheReleaseBefore, old("criteria", 2), decided("criteria 6")},
+			wants: []string{"criteria 2/3", "spec 1/2"}},
+		{name: "a later admission kept the other step's, and the gate still shows this one", wants: []string{"criteria 2/3", "spec 1/2"},
+			seed: []string{kept("spec", 5), toldByTheReleaseBefore, old("criteria", 2), decided("criteria 6"), decided("spec 6"), gate("approved_version", "1")}},
+		{name: "a later admission kept the other step's, and the gate on a basis still shows this one", wants: []string{"criteria 2/3", "spec 1/2"},
+			seed: []string{kept("spec", 5), toldByTheReleaseBefore, old("criteria", 2), decided("criteria 6"), decided("spec 6"), gate("approved_version, kept_person_version", "3, 1")}},
+		{name: "the gate shows that version of another document", seed: []string{kept("spec", 5), gate("approved_version", "1"), `update design_gates set artifact_id = 'another' where issue = $root`}},
+		{name: "the release before told the approval, and no admission decided since", seed: []string{kept("spec", 5), toldByTheReleaseBefore, decided("spec 5")}, wants: []string{"spec 1/2"}},
 		{name: "a task names the retired step", names: approval("decisions", 2)},
 		{name: "a task names a decision alone", names: `{"decisions":[]}`},
 		{name: "a task of another role names it", names: approval("spec", 2), seed: []string{`update claims set role = 'implementer' where token = $token`}},
@@ -245,7 +322,7 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 	}
 
 	both := func() []string {
-		return rowsAsText(t, st, `select row(kept.*)::text from kept_approvals kept union all select row(old.*)::text from readmitted_approvals old order by 1`)
+		return rowsAsText(t, st, `select (to_jsonb(kept) - 'generation')::text from kept_approvals kept union all select to_jsonb(old)::text from readmitted_approvals old order by 1`)
 	}
 	before := both()
 	st.startsThisRelease(t)

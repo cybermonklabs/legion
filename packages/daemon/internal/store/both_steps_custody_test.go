@@ -25,8 +25,8 @@ type approvalCustody struct {
 
 func (r *keptRig) approval(step, artifact string, row int64) {
 	r.t.Helper()
-	r.exec(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version, claimed_by)
-		values ($1, $2, $3, 2, 3, nullif($4::bigint, 0))`, bothStepsTree, step, artifact, row)
+	r.exec(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version, generation, claimed_by)
+		values ($1, $2, $3, 2, 3, 1, nullif($4::bigint, 0))`, bothStepsTree, step, artifact, row)
 }
 
 func (r *keptRig) approvals() []approvalCustody {

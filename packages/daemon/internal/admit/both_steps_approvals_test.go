@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -80,6 +81,15 @@ func TestAReadmissionKeepsBothStepsApprovals(t *testing.T) {
 			readmitted("readmitted", 5)
 			if got, want := owedApprovals(t, pool), []owedApproval{criteria, spec}; !slices.Equal(got, want) {
 				t.Fatalf("approvals owed after the re-admission = %+v, want one for each step: %+v", got, want)
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.TakeOverKeptApprovals(ctx, tx, testProject)
+				return err
+			}); err != nil {
+				t.Fatalf("start the daemon again: %v", err)
+			}
+			if got, want := owedApprovals(t, pool), []owedApproval{criteria, spec}; !slices.Equal(got, want) {
+				t.Fatalf("approvals owed once the daemon started again = %+v, want %+v", got, want)
 			}
 
 			if _, err := pool.Exec(ctx, "delete from outbox"); err != nil {
