@@ -15,8 +15,7 @@ import (
 )
 
 // PageRetry wraps one page request. Delivery uses it to keep its own retry clock and
-// retry policy with a fixed token. CancelClient resolves its read token inside each
-// attempt, so the hook's context covers token mints as well as the page request.
+// retry policy with a fixed token.
 type PageRetry func(context.Context, func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error)
 
 type installationReadRetryKey struct{}

@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,8 +18,7 @@ type scopedRepository struct {
 
 type scopedMintBody struct {
 	Permissions   map[string]string `json:"permissions"`
-	Repositories  []string          `json:"repositories,omitempty"`
-	RepositoryIDs []int64           `json:"repository_ids,omitempty"`
+	RepositoryIDs []int64           `json:"repository_ids"`
 }
 
 // scopedToken is a repository-scoped token GitHub minted and the mint's answer proved holds only
@@ -117,7 +114,7 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
 		return scopedToken{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
-	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, scopedMintBody{RepositoryIDs: []int64{intended.ID}}, map[string]string{permission: access}, intended)
+	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, permission, access, intended)
 	if err != nil {
 		return scopedToken{}, err
 	}
@@ -125,21 +122,12 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	return minted, nil
 }
 
-// mintScoped posts a mint of installation id's token for one repository, which selector names,
-// asking for asked (it adds "permissions": asked to selector), under the App's JWT, and proves
-// GitHub's answer before it hands the token out: a live token holding exactly asked, with
-// GitHub's implicit metadata: read beside it and nothing else, a selection other than all of the
-// installation's repositories, and that one repository, intended. An answer that lists the
-// token's repositories is read for it; one that omits the list has the token read its own,
-// bounded to two rows, under the installation's scope. intended's ID of zero matches by name
-// alone, for a mint that named the repository by its name and so read no ID. repository is the
-// "owner/repo" the installation was resolved for: a mint GitHub refuses forgets that and the
-// installation's grant, so the next mint reads both again. A token is registered with its
-// installation (rememberTokenLocked) before its first use, the read of its repositories where the
-// answer lists none, and forgotten again when that proof fails.
-func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository string, selector scopedMintBody, asked map[string]string, intended scopedRepository) (scopedToken, error) {
-	selector.Permissions = asked
-	encoded, err := json.Marshal(selector)
+// mintScoped hands out a token only once GitHub's answer proves that it holds permission at access,
+// on intended alone. GitHub grants metadata: read beside every permission, so that one is no excess.
+// repository is the "owner/repo" that installation id was resolved for: a refused mint can mean that
+// the installation or its grant changed, so it forgets both and the next mint reads them again.
+func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository, permission, access string, intended scopedRepository) (scopedToken, error) {
+	encoded, err := json.Marshal(scopedMintBody{Permissions: map[string]string{permission: access}, RepositoryIDs: []int64{intended.ID}})
 	if err != nil {
 		return scopedToken{}, err
 	}
@@ -163,15 +151,11 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return scopedToken{}, fmt.Errorf("decode repository token: %w", ShownErr(err))
 	}
-	live := answer.Token != "" && answer.Expires.After(c.now())
-	for permission, access := range asked {
-		live = live && answer.Permissions[permission] == access
-	}
-	if !live {
-		return scopedToken{}, fmt.Errorf("repository token answer lacks a live token with %s", permissionList(asked))
+	if answer.Token == "" || !answer.Expires.After(c.now()) || answer.Permissions[permission] != access {
+		return scopedToken{}, fmt.Errorf("repository token answer lacks a live token with %s: %s", permission, access)
 	}
 	for name, granted := range answer.Permissions {
-		if asked[name] != granted && (name != "metadata" || granted != "read") {
+		if name != permission && (name != "metadata" || granted != "read") {
 			return scopedToken{}, errors.New("repository token answer holds a permission beyond its request")
 		}
 	}
@@ -181,9 +165,8 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 	// The mint's repository list is optional. When it omits the list, read the
 	// effective set under that token, bounded to two rows, before exposing it.
 	repositories := answer.Repositories
-	// remember registers the token, and tells the counter of its installation, the App and the
-	// account the repository is on (githubrate.Counter.SeeInstallation): an installation no list of
-	// the process names, such as the merge-group cancel App's, is in its github_rate set from then.
+	// An installation that no list of the process names is in its github_rate set only once the
+	// counter sees it here.
 	remember := func() {
 		c.mu.Lock()
 		c.rememberTokenLocked(answer.Token, id, answer.Expires)
@@ -205,7 +188,7 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 			return scopedToken{}, err
 		}
 	}
-	if len(repositories) != 1 || intended.ID != 0 && repositories[0].ID != intended.ID || !strings.EqualFold(repositories[0].FullName, intended.FullName) {
+	if len(repositories) != 1 || repositories[0].ID != intended.ID || !strings.EqualFold(repositories[0].FullName, intended.FullName) {
 		forget()
 		return scopedToken{}, errors.New("GitHub did not confirm that the token covers only the configured repository")
 	}
@@ -235,13 +218,4 @@ func (c *Client) scopedTokenRepositories(ctx context.Context, id int64, token st
 		return nil, errors.New("GitHub did not confirm that the token covers one repository")
 	}
 	return visible.Repositories, nil
-}
-
-// permissionList is asked as "name: access" pairs in name order, for an error.
-func permissionList(asked map[string]string) string {
-	pairs := make([]string, 0, len(asked))
-	for _, name := range slices.Sorted(maps.Keys(asked)) {
-		pairs = append(pairs, name+": "+asked[name])
-	}
-	return strings.Join(pairs, ", ")
 }
