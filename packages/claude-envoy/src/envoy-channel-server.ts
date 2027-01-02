@@ -6232,7 +6232,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         }
         const stays = identity.id === sessionID
         if (isChanged && stays) isSaved = (await ledger.followedChanged()) || isSaved
-        if (stays) saveRepeatedFollows(userTopics.askedAmong(topics), askedAt)
+        if (stays) await takeSavedFollows()
+        if (identity.id === sessionID) saveRepeatedFollows(userTopics.askedAmong(topics), askedAt)
         return subscribeAnswer({
           requested: stays ? requested : [],
           followedBefore,

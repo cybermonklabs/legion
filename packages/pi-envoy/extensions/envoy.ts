@@ -10906,7 +10906,10 @@ function installReconcile(
       }
     }
     handle.check();
-    if (registrationState.inboundOpenVisit() === visit) vars.relay?.followsBack.resolve();
+    if (registrationState.inboundOpenVisit() === visit) {
+      vars.relay?.followsBack.resolve();
+      vars.way?.followsBack.resolve();
+    }
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =

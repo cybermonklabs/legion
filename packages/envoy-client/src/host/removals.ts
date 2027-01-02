@@ -66,7 +66,7 @@ export type IsKept = (topic: string, savedAskAt?: number) => boolean;
 export interface RemovalHost {
   readonly sessionID: string;
   readonly signal: AbortSignal;
-  readonly followsBack?: Promise<void>;
+  readonly followsBack?: Promise<void> | undefined;
   dispatch(timeoutMs: number): Promise<RemovalDispatch | undefined>;
   readonly followed: Pick<FollowedTopics, "asked" | "endedBy">;
   readonly turns: TopicTurns;
