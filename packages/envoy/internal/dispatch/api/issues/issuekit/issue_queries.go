@@ -297,9 +297,11 @@ func (s *Server) LoadIssue(ctx context.Context, q core.Queryer, key string) (mod
 	return issue, err
 }
 
-func (s *Server) loadIssues(ctx context.Context, q core.Queryer, keys []string) (map[string]model.Issue, error) {
+func loadIssuesOfDerivedEvents(ctx context.Context, q core.Queryer, keys []string) (map[string]model.Issue, error) {
 	issues := make(map[string]model.Issue, len(keys))
-	err := readIssueRows(ctx, q, issueRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	err := store.AsOwnerIn(ctx, q, store.OwnerDerivesIssueEvents, func(q store.Queryer) error {
+		return readIssueRows(ctx, q, issueRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	})
 	return issues, err
 }
 
@@ -317,7 +319,7 @@ func loadIssueEventPayloads(ctx context.Context, q core.Queryer, keys []string) 
 	return payloads, err
 }
 
-func readIssueRows(ctx context.Context, q core.Queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
+func readIssueRows(ctx context.Context, q store.Queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -377,6 +379,24 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 func IssueRowFormAt(ctx context.Context, progress bool) IssueRowForm {
 	_, atCut := asof.CutFrom(ctx)
 	return IssueRowForm{Progress: progress, AtCut: atCut, Eligibility: core.ContextAPIVersion(ctx) == core.ApiV2}
+}
+
+// EligibilityApart takes the eligibility out of the row where its statement on q may run in a database role of requests, and
+// reports whether it did. The caller then reads what holds the issue beside the row, on all of its blockers
+// (store.ReadUnmetBlockers). On a pool the two reads are two statements with a snapshot each, so a write between them can
+// give the row's older last_seq beside the newer eligibility.
+func (form IssueRowForm) EligibilityApart(ctx context.Context, q core.Queryer) (row IssueRowForm, apart bool) {
+	apart = form.Eligibility && store.MayRunAsRequest(ctx, q)
+	form.Eligibility = form.Eligibility && !apart
+	return form, apart
+}
+
+// EligibilityOf is the eligibility of an issue that unmet holds. It names the blockers that the reader sees and counts one
+// that the reader does not see.
+func EligibilityOf(unmet store.UnmetBlockers) model.IssueEligibility {
+	eligibility := model.NewIssueEligibility(unmet.Seen)
+	*eligibility.Eligible = !unmet.Hold()
+	return eligibility
 }
 
 func (form IssueRowForm) Scan(row pgx.Row) (model.Issue, model.IssueProgress, error) {
@@ -544,9 +564,17 @@ func (s *Server) LoadIssueWithProgress(ctx context.Context, q core.Queryer, key 
 }
 
 func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRowForm, visibility ...any) (model.Issue, model.IssueProgress, error) {
+	form, apart := form.EligibilityApart(ctx, q)
 	issue, progress, err := form.Scan(q.QueryRow(ctx, IssueRowStatements[form], append([]any{key}, visibility...)...))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
+	}
+	if apart {
+		unmet, err := store.ReadUnmetBlockers(ctx, q, key)
+		if err != nil {
+			return model.Issue{}, model.IssueProgress{}, err
+		}
+		issue.IssueEligibility = EligibilityOf(unmet)
 	}
 	rows, err := q.Query(ctx, IssueExternalLinksStatement, key)
 	if err != nil {

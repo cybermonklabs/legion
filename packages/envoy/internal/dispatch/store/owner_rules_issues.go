@@ -42,3 +42,7 @@ const OwnerReadsIssueInheritance ownerrule.Rule = "read inherited values of a vi
 // OwnerCountsIssueRuns counts the stored facts of an issue's runs, those of a hidden item too, and answers the number alone. A page compares
 // the number that a route gave it with the one of its live view, so both count the same rows.
 const OwnerCountsIssueRuns ownerrule.Rule = "count the stored facts of a visible issue's runs"
+
+// OwnerReadsIssueEligibility decides what holds a visible issue on all of its blockers. It names the unmet ones that the
+// reader sees, and of the others it tells only that one of them holds the issue, neither which nor how many.
+const OwnerReadsIssueEligibility ownerrule.Rule = "decide what holds a visible issue"
