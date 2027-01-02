@@ -1148,7 +1148,7 @@ test("a mention the relay gave up on after a try warns of a second delivery besi
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
     const row = within(list).getByRole("listitem");
     expect(within(row).getByRole("button", { name: "Retry" })).toBeEnabled();
-    expect(row.textContent).toContain("Retry sends it again, so the session can get it twice.");
+    expect(row.textContent).toContain(`${failure}. ${retryGuidance}`);
   } finally {
     view.unmount();
     stub.restore();

@@ -436,6 +436,8 @@ test("an accepted attempt stored as failed reads out its failure, and promises n
   }
 });
 
+const deferredForwardUnconfirmed = `The listener deferred the message, and its forward to the holder of role:legion-acme-acme-1-reviewer was not confirmed. ${KEPT_FORWARD_UNCONFIRMED_CAUSE}`;
+
 test.each([
   ["that found no session", `${NO_LIVE_SESSION} s1`, `${NO_LIVE_SESSION} s1.`],
   ["whose receipt timed out", RECEIPT_TIMEOUT_CAUSE, RECEIPT_TIMEOUT_CAUSE],
@@ -444,6 +446,11 @@ test.each([
     "whose kept copy's forward was not confirmed",
     KEPT_FORWARD_UNCONFIRMED_CAUSE,
     KEPT_FORWARD_UNCONFIRMED_CAUSE,
+  ],
+  [
+    "whose deferred copy's forward to the role's holder was not confirmed",
+    deferredForwardUnconfirmed,
+    deferredForwardUnconfirmed,
   ],
 ])(
   "a failed attempt %s names its cause, says what a Retry is, and offers each",
