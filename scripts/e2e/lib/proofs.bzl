@@ -34,6 +34,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//packages/envoy/scripts:defs.bzl", "dispatch_release_member")
 load(":composed-readers.bzl", "composed_readers")
 load(":composed-upgrade.bzl", "UPGRADE_WRITERS", "composed_upgrade")
+load(":two-releases-earlier-server.bzl", "two_releases_earlier_server")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
@@ -54,7 +55,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], cached_cli = False, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], cached_cli = False, services = ["postgres"], **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -71,6 +72,8 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         that part directly from the read-only runfiles.
       args: the entry script's further arguments, for a proof that uses the checkout's CLI.
       cached_cli: supply a cached Bun install and a pre-migrated Dispatch database.
+      services: the servers of bazel/go/services.bzl the run starts, for a proof without
+        cached_cli; postgres_dispatch gives Dispatch its migrated template.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -129,7 +132,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
                 "//packages/envoy-client:srcs",
             ] + declared,
             env = given,
-            services = ["postgres"],
+            services = services,
             tools = ["bun", "bun_checkout", "source_tree"] + tools,
             **kwargs
         )
@@ -144,7 +147,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         deadline = deadline,
         data = declared,
         env = given,
-        services = ["postgres"],
+        services = services,
         tools = tools,
         **kwargs
     )
@@ -198,6 +201,22 @@ OWNER_STEPS_CLIENT_PARTS = [
     "hosts",
     "older",
 ]
+
+TWO_RELEASES_PARTS = [
+    "a",
+    "b",
+    "events",
+    "imported",
+    "imported-steps",
+    "roles",
+    "routes",
+]
+
+_TWO_RELEASES_DAEMON_A = "@legion_two_releases_daemon_a_linux_amd64//:legiond"
+
+_TWO_RELEASES_DAEMON_A_CLI = "@legion_two_releases_daemon_a_linux_amd64//:legion"
+
+_OMP_STANDIN = "//packages/daemon/internal/runtime/tmux:omp_standin"
 
 def fixture_proof_test(script, judges, fixtures, size, deadline, partitions = 1):
     """The entry script scripts/e2e/<script>, over its judges and scripts/e2e/testdata/<fixtures>.
@@ -293,6 +312,21 @@ def live_proofs():
         source = ":owner_source_archive",
         install = ":owner_node_modules_archive",
     )
+    two_releases_recipe = dispatch_release_recipe("dispatch_two_releases_source")
+    dispatch_release_member(
+        name = "two_releases_source_archive",
+        member = "source.tar",
+        recipe = two_releases_recipe,
+        source = "@dispatch_two_releases_source//:release",
+        visibility = ["//packages:__subpackages__"],
+    )
+    dispatch_release_member(
+        name = "two_releases_node_modules_archive",
+        member = "node_modules.tar",
+        recipe = two_releases_recipe,
+        source = "@dispatch_two_releases_source//:release",
+        visibility = ["//packages:__subpackages__"],
+    )
     for part in OWNER_STEPS_CLIENT_PARTS:
         data = []
         env = {"OWNER_STEPS_CLIENT_DECLARED_PARTS": " ".join(OWNER_STEPS_CLIENT_PARTS)}
@@ -315,6 +349,48 @@ def live_proofs():
             env = env,
             part = part,
             cached_cli = True,
+        )
+    two_releases_earlier_server(
+        name = "two_releases_earlier_server",
+        commit = "a6bfe1c402ae4e3474a984d247d9d17bb4d236e4",
+        ref = "legion-v40.10.15",
+        repository = "dispatch_two_releases_source",
+    )
+    two_releases_archives = [":two_releases_source_archive", ":two_releases_node_modules_archive"]
+    for part in TWO_RELEASES_PARTS:
+        data = list(two_releases_archives)
+        env = {
+            "LEGION_E2E_TWO_RELEASES_ARCHIVE": _runfile(":two_releases_source_archive"),
+            "LEGION_E2E_TWO_RELEASES_INSTALL": _runfile(":two_releases_node_modules_archive"),
+            "TWO_RELEASES_DECLARED_PARTS": " ".join(TWO_RELEASES_PARTS),
+        }
+        envoy = ["LEGION_TEST_BUILD_DISPATCH"]
+        tools = ["bun", "gh", "git", "jq", "tmux"]
+        if part == "a":
+            data += [_TWO_RELEASES_DAEMON_A, _TWO_RELEASES_DAEMON_A_CLI, _OMP_STANDIN]
+            env["LEGION_E2E_TWO_RELEASES_LEGIOND"] = _runfile(_TWO_RELEASES_DAEMON_A)
+            env["LEGION_E2E_TWO_RELEASES_STANDIN"] = _runfile(_OMP_STANDIN)
+        if part == "events":
+            data.append("e2e/two-releases-events.ts")
+            envoy = envoy + ["LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"]
+        if part == "roles":
+            data.append(":two_releases_earlier_server")
+            env["LEGION_E2E_TWO_RELEASES_EARLIER_SERVER"] = _runfile(":two_releases_earlier_server")
+        daemon_proof_test(
+            script = "two-releases.sh",
+            size = "small",
+            deadline = 60,
+            envoy = envoy,
+            tools = tools,
+            data = data + [
+                "e2e/two-releases-earlier-refusals.sh",
+                "//packages/contracts:daemon_api_fixtures",
+                "//packages/daemon/internal/daemon:testdata/two-releases/inventory.tsv",
+                "//packages/pi-shared:srcs",
+            ],
+            env = env,
+            part = part,
+            services = ["postgres_dispatch"],
         )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",

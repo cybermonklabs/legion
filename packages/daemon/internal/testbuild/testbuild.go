@@ -183,8 +183,8 @@ func bazelBinary(command string, getenv func(string) string) (string, bool, erro
 	if getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		return "", false, nil
 	}
-	if root := getenv(RootEnv); root != "" && !ownTree(root, getenv("TEST_TMPDIR")) {
-		return "", true, fmt.Errorf("%s selects the checkout %s, but Bazel uses binaries from its own tree; run the live proof outside Bazel, or name the test's own copy of its files under TEST_TMPDIR", RootEnv, root)
+	if root := getenv(RootEnv); root != "" && !ownTree(root, getenv("TEST_TMPDIR")) && !ownTree(root, getenv("TEST_SRCDIR")) {
+		return "", true, fmt.Errorf("%s selects the checkout %s, but Bazel uses binaries from its own tree; run the live proof outside Bazel, or name the test's runfiles or its own copy of its files under TEST_TMPDIR", RootEnv, root)
 	}
 	if getenv(PrebuiltEnv) != "" {
 		return "", true, fmt.Errorf("%s selects other binaries, but Bazel uses binaries from its own tree", PrebuiltEnv)
