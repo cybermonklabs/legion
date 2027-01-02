@@ -171,7 +171,6 @@
     "--color-selection-bar-key-ink": ["oklch(87% 0 none)", "oklch(87% 0 none)"],
     "--color-selection-bar-tint": ["#ffffff1f", "#ffffff1f"],
     "--color-sheet-shadow": ["#0f172a14", "#0f172a14"],
-    "--color-split-action-refused-ink": ["oklch(70.4% .04 256.788)", "oklch(55.4% .046 257.417)"],
     "--color-split-button-rule": ["#ffffff59", "#ffffff59"],
     "--color-status-backlog": ["oklch(70.4% .04 256.788)", "oklch(70.4% .04 256.788)"],
     "--color-status-connected": ["oklch(95% .052 163.051)", "oklch(26.2% .051 172.552)"],

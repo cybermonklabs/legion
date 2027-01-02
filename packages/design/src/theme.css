@@ -67,7 +67,6 @@
   --color-ink-muted: var(--color-slate-500);
   --color-ink-muted-strong: var(--color-slate-600);
   --color-ink-disabled: var(--color-slate-400);
-  --color-split-action-refused-ink: var(--color-slate-400);
   --color-disclosure: light-dark(var(--color-slate-600), var(--color-slate-400));
   --color-status-pill-ink: var(--color-slate-800);
   --color-line: var(--color-slate-200);
@@ -216,7 +215,6 @@
     --color-ink-muted: var(--color-slate-400);
     --color-ink-muted-strong: var(--color-slate-400);
     --color-ink-disabled: var(--color-slate-600);
-    --color-split-action-refused-ink: var(--color-slate-500);
     --color-status-pill-ink: var(--color-slate-200);
     --color-line: var(--color-slate-800);
     --color-line-strong: var(--color-slate-700);

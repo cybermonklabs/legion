@@ -8,12 +8,8 @@ import {
   pageInkBorder,
   pagePaneBg,
   pagePaperBg,
-  splitButtonLiveFrame,
-  splitButtonRefusedAction,
-  splitButtonRefusedFrame,
-  splitButtonRefusedLive,
+  splitButtonFrame,
   splitButtonRule,
-  splitButtonRuleRefused,
 } from "../theme/classes";
 import {
   borderDefault,
@@ -21,7 +17,6 @@ import {
   kbdHint,
   pageInkFill,
   pageInkText,
-  pageLineBorder,
   pageMutedText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
@@ -35,17 +30,13 @@ import { PagePalette, useTooltips } from "./tooltips";
 const LABEL = "More actions";
 
 const ON_PAGE = {
-  frame: `${pageLineBorder} ${pagePaperBg}`,
+  fill: pageInkFill,
+  frame: pageInkBorder,
   item: `${pageInkText} not-refused:hover:bg-page-mark focus-visible:bg-page-mark refused:cursor-default refused:text-page-quiet`,
   key: `${pagePaneBg} ${pageMutedText}`,
-  live: pageInkFill,
-  liveFrame: pageInkBorder,
   menu: `${pageHairBorder} ${pagePaperBg}`,
   menuRule: "bg-page-line",
-  refusedAction: "refused:cursor-not-allowed refused:text-page-quiet",
-  refusedLive: `${pageMutedText} hover:bg-page-mark`,
   rule: "bg-page-paper/35",
-  ruleRefused: "bg-page-line",
 } as const;
 
 export interface SplitButtonItem {
@@ -136,34 +127,9 @@ export function SplitButton({
   const isRefused = actionRefusal !== null;
   const cannotPress = isBusy || isRefused || actionHeld;
   const actionReasonId = isRefused ? (actionRefusalShownBy ?? ownActionReasonId) : undefined;
-  const frameLook = tooltips
-    ? cannotPress
-      ? splitButtonRefusedFrame
-      : splitButtonLiveFrame
-    : cannotPress
-      ? ON_PAGE.frame
-      : ON_PAGE.liveFrame;
-  const actionLook = tooltips
-    ? cannotPress
-      ? splitButtonRefusedAction
-      : `${primaryButtonBg} ${primaryButtonEnabledHoverBg}`
-    : cannotPress
-      ? ON_PAGE.refusedAction
-      : ON_PAGE.live;
-  const ruleLook = tooltips
-    ? cannotPress
-      ? splitButtonRuleRefused
-      : splitButtonRule
-    : cannotPress
-      ? ON_PAGE.ruleRefused
-      : ON_PAGE.rule;
-  const chevronLook = tooltips
-    ? cannotPress
-      ? splitButtonRefusedLive
-      : `${primaryButtonBg} ${primaryButtonEnabledHoverBg}`
-    : cannotPress
-      ? ON_PAGE.refusedLive
-      : ON_PAGE.live;
+  const frameLook = tooltips ? splitButtonFrame : ON_PAGE.frame;
+  const ruleLook = tooltips ? splitButtonRule : ON_PAGE.rule;
+  const fill = tooltips ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg}` : ON_PAGE.fill;
   const chevron = {
     "aria-expanded": menuOpen,
     "aria-haspopup": "menu",
@@ -189,7 +155,7 @@ export function SplitButton({
             aria-describedby={actionReasonId}
             aria-disabled={cannotPress ? true : undefined}
             // biome-ignore lint/plugin/literal-style: main's page look of this half, kept as is, with its size from SIZES; the card look is the shared dsControlBox
-            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${SIZES[size].action} rounded-l-[7px]`} font-semibold ${actionLook}`}
+            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${SIZES[size].action} rounded-l-[7px]`} font-semibold aria-disabled:cursor-default aria-disabled:opacity-60 ${fill}`}
             data-ask-action=""
             onClick={(event) => {
               close();
@@ -232,9 +198,9 @@ export function SplitButton({
           aria-label={LABEL}
           className={
             look === "card"
-              ? `${dsControlBox} rounded-l-none ${chevronLook}`
+              ? `${dsControlBox} rounded-l-none ${fill}`
               : // biome-ignore lint/plugin/literal-style: main's page look of the chevron half, kept as is; only the size moved to SIZES
-                `${SIZES[size].chevron} flex items-center rounded-r-[7px] ${chevronLook}`
+                `${SIZES[size].chevron} flex items-center rounded-r-[7px] ${fill}`
           }
           title={tooltips ? LABEL : undefined}
           type="button"

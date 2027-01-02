@@ -753,7 +753,7 @@ function answerBox(card: Locator): Locator {
   return foot(card).locator("[data-held-foot-box] textarea").first();
 }
 
-async function sendFace(send: Locator): Promise<{ fill: string; ink: string }> {
+async function sendFace(send: Locator): Promise<{ fill: string; ink: string; opacity: string }> {
   return send.evaluate(async (button) => {
     await Promise.all(
       document
@@ -770,7 +770,8 @@ async function sendFace(send: Locator): Promise<{ fill: string; ink: string }> {
       const color = getComputedStyle(node).backgroundColor;
       if (!/^transparent$|[,/] 0\)$/u.test(color)) fill = color;
     }
-    return { fill, ink: getComputedStyle(button).color };
+    const { color: ink, opacity } = getComputedStyle(button);
+    return { fill, ink, opacity };
   });
 }
 

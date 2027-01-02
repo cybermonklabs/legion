@@ -39,7 +39,6 @@ export const THEME_COLORS = {
   "ink-muted": pair(P.SLATE_500, P.SLATE_400),
   "ink-muted-strong": pair(P.SLATE_600, P.SLATE_400),
   "ink-disabled": pair(P.SLATE_400, P.SLATE_600),
-  "split-action-refused-ink": pair(P.SLATE_400, P.SLATE_500),
   "status-pill-ink": pair(P.SLATE_800, P.SLATE_200),
   line: pair(P.SLATE_200, P.SLATE_800),
   "line-strong": pair(P.SLATE_300, P.SLATE_700),
@@ -504,19 +503,8 @@ registerText(
   THEME_COLORS["primary-hover"]
 );
 
-export const splitButtonLiveFrame = "border-primary";
-export const splitButtonRefusedFrame = "border-line-strong bg-surface";
+export const splitButtonFrame = "border-primary";
 export const splitButtonRule = "bg-split-button-rule";
-export const splitButtonRuleRefused = "bg-line-strong";
-export const splitButtonRefusedAction =
-  "refused:cursor-not-allowed refused:text-split-action-refused-ink";
-export const splitButtonRefusedLive = "text-ink-secondary hover:bg-surface-muted";
-registerText("split button chevron while the action is refused", TEXT_SECONDARY, SURFACE);
-registerText(
-  "split button chevron on its hover while the action is refused",
-  TEXT_SECONDARY,
-  SURFACE_MUTED
-);
 
 export const menuItemActiveBg = "not-refused:hover:bg-surface-muted focus-visible:bg-surface-muted";
 export const menuItemRefusedText = "refused:cursor-default refused:text-ink-disabled";

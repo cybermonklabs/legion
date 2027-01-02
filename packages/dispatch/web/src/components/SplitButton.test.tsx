@@ -1,4 +1,5 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { Button } from "@legion/design/ui";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -56,6 +57,39 @@ test("each half of the card's split button names its inset once", () => {
       const half = screen.getByRole("button", { name });
       expect([...half.classList].filter((part) => /^p[xlr]-/u.test(part))).toHaveLength(1);
     }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the refused action fades as the shared button does, and the chevron stays as it is", () => {
+  const split = (actionRefusal: string | null) => (
+    <>
+      <SharedSplitButton
+        action="Answer"
+        actionRefusal={actionRefusal}
+        groups={[]}
+        look="card"
+        menuOpen={false}
+        onMenuOpenChange={() => {}}
+      />
+      <Button variant="primary">Approve</Button>
+    </>
+  );
+  const whileRefused = (name: string) =>
+    [...screen.getByRole("button", { name }).classList]
+      .filter((part) => part.startsWith("aria-disabled:"))
+      .sort();
+  const view = render(split(null));
+  try {
+    const looks = () =>
+      ["Answer", "More actions"].map((name) => screen.getByRole("button", { name }).className);
+    const open = looks();
+    view.rerender(split("Write an answer first."));
+    expect(screen.getByRole("button", { name: "Answer" })).toHaveAttribute("aria-disabled", "true");
+    expect(looks()).toEqual(open);
+    expect(whileRefused("Answer")).toEqual(whileRefused("Approve"));
+    expect(whileRefused("Approve")).toContain("aria-disabled:opacity-60");
   } finally {
     view.unmount();
   }
