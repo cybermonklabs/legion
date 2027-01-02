@@ -403,6 +403,11 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 				return err
 			}
 		}
+		if kept.Effect != nil && kept.Effect.Kind == "claim" {
+			if held := kept.Effect.Before["claim"]; string(held) != "null" && !goingplan.SameValue(held, core.GoingValue(before.Claim)) {
+				return core.ErrIssueChanged()
+			}
+		}
 		if autoReviewed {
 			storing.Lock()
 			ids := slices.Clone(stored)

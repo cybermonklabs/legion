@@ -184,7 +184,8 @@ func requireClaimHolder(t *testing.T, database *store.Store, issue, want string)
 // transaction open, and answers by what the listener says: a live holder keeps the issue, a
 // person who takes the issue while it is asked keeps it and the row waits with that holder, a
 // holder that moves twice while it is asked is contended, and a gone holder, a release or a move to
-// the caller lets the claim land.
+// the caller lets the claim land. The claim takes the issue from no holder the row did not show: one
+// that took it while the listener was asked keeps it, gone or not, and the row waits with it.
 func TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	alice := "user:" + apitest.CommandWitnessAlice
@@ -198,7 +199,10 @@ func TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer(t *testing.T) {
 		{"a live holder keeps the issue", "s-live", nil, []string{"s-live"}, []string{issueClaimed}, "session:s-live"},
 		{"a gone holder holds nothing", "s-gone", nil, []string{"s-gone"}, []string{"200"}, alice},
 		{"a holder that releases while the listener is asked holds nothing", "s-live", []string{""}, []string{"s-live"}, []string{"200"}, alice},
-		{"a holder that moves once is judged again", "s-live", []string{"session:s-gone"}, []string{"s-live", "s-gone"}, []string{"200"}, alice},
+		{"a holder that moves once is judged again, and the row waits with it", "s-live", []string{"session:s-gone"}, []string{"s-live", "s-gone"},
+			[]string{apicode.AgentRowWaits.FrameName()}, "session:s-gone"},
+		{"a gone holder that another gone holder replaces leaves the row waiting", "s-gone", []string{"session:s-gone-2"}, []string{"s-gone", "s-gone-2"},
+			[]string{apicode.AgentRowWaits.FrameName()}, "session:s-gone-2"},
 		{"a holder that moves twice is refused as contended", "s-live", []string{"session:s-live-2", "session:s-live-3"}, []string{"s-live", "s-live-2"},
 			[]string{contended}, "session:s-live-3"},
 		{"a holder that moves to a person waits for the person", "s-live", []string{"user:carol"}, []string{"s-live"}, []string{apicode.AgentRowWaits.FrameName()}, "user:carol"},
@@ -219,8 +223,35 @@ func TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer(t *testing.T) {
 			}
 			listener.requireAsked(t, tc.asked...)
 			requireClaimHolder(t, w.Db, issue, tc.held)
+			if tc.outcomes[0] != apicode.AgentRowWaits.FrameName() {
+				return
+			}
+			shown := w.ReadPlan(t, apitest.CommandBarRuns+"/"+run.ID)
+			if shown.State != "waiting" || shown.Rows[0].Claim == nil || shown.Rows[0].Claim.Kind+":"+shown.Rows[0].Claim.ID != tc.held {
+				t.Errorf("the plan is %s with the claim %+v, want it waiting with the holder %s", shown.State, shown.Rows[0].Claim, tc.held)
+			}
 		})
 	}
+}
+
+// TestALaterClaimRowReleasesWhatThePlansEarlierRowClaimed: what a plan's own earlier row wrote is no
+// other holder, so a release after the plan's own claim lands.
+func TestALaterClaimRowReleasesWhatThePlansEarlierRowClaimed(t *testing.T) {
+	t.Parallel()
+	listener := newClaimQuestionListener(t)
+	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Claimed and released by one plan")
+	apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-gone")
+	run, step, client := approvedClaimRows(t, w, listener, e4Claim(t, issue),
+		apitest.CommandCall(t, http.MethodDelete, "/api/v2/issues/"+issue+"/claim", map[string]any{}))
+	listener.watch(t, w.Db, run.ID, issue, nil)
+	for index := range 2 {
+		if got := runClaimRow(t, client, run, step, index); got != "200" {
+			t.Errorf("claim row %d answered %q, want 200", index, got)
+		}
+	}
+	listener.requireAsked(t, "s-gone")
+	requireClaimHolder(t, w.Db, issue, ":")
 }
 
 // TestAClaimRowPromisesAnUndoOnlyWhereUndoCanGiveTheClaimBack: Undo releases a claim or takes it
