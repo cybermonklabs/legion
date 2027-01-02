@@ -468,7 +468,10 @@ go_test_part(
     size = "small",
     timeout = "short",
     of = "daemon_test",
-    args = ["-test.run", "^TestIssueCreateStandinRoutesOwnRole$"],
+    args = [
+        "-test.run",
+        anchored(["TestIssueCreateStandinRoutesOwnRole"]),
+    ],
     data = [],
     deadline = 60,
     env = {},
