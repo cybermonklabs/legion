@@ -49,7 +49,8 @@
     "TestAnActorsRoleStartCarriesTheDaemonsCurrentSessionLogin",
     "TestAnActorsRoleStartWithNoSessionLoginIsRefused",
     "TestTheSessionLoginIsInNoLogOfTheRuntime",
-    "TestTheLegionEgressPolicyNamesEachDestinationOfVReachByOneRule"
+    "TestTheLegionEgressPolicyNamesEachDestinationOfVReachByOneRule",
+    "TestADaemonRestartFindsTheControllerActorByItsUIDAndStartsNoSecond"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

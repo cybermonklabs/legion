@@ -42,8 +42,11 @@ import (
 // for issue A's roles. A hello with no token, with a worker-for-actor token, with issue B's actor
 // token, with issue A's actor token for the model gateway's audience, that names issue B from
 // issue A's actor, or that names a role A's actor was never given, is refused, and the stream gets
-// no access. The controls are planted resolvers: one that checks only the token's signature admits
-// the hello with issue B's token; one that skips the audience admits the model gateway's token.
+// no access. A hello with issue A's actor token for Cipher's audience is refused too
+// (v-credentials-legion (b)). The project's controller actor's token is admitted for its controller
+// role alone (v-controller): for a tester there, or from issue A's actor, it is refused. The
+// controls are planted resolvers: one that checks only the token's signature admits the hello with
+// issue B's token; one that skips the audience admits the model gateway's token.
 func TestALauncherHelloIsAdmittedOnlyWithItsOwnActorsLauncherToken(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -53,9 +56,12 @@ func TestALauncherHelloIsAdmittedOnlyWithItsOwnActorsLauncherToken(t *testing.T)
 	if _, err := g.r.Spawn(g.ctx, g.spec(otherIssue, claim.RoleTester, 1)); err != nil {
 		t.Fatal(err)
 	}
-	a, b := g.owner(testIssue), g.owner(otherIssue)
-	if a.UID == "" || b.UID == "" || a.UID == b.UID {
-		t.Fatalf("the owner records of A and B hold UIDs %q and %q, want two recorded UIDs", a.UID, b.UID)
+	if _, err := g.r.Spawn(g.ctx, g.controllerSpec(1)); err != nil {
+		t.Fatal(err)
+	}
+	a, b, c := g.owner(testIssue), g.owner(otherIssue), g.controllerOwner()
+	if a.UID == "" || b.UID == "" || c.UID == "" || a.UID == b.UID || a.UID == c.UID || b.UID == c.UID {
+		t.Fatalf("the owner records of A, B and the controller hold UIDs %q, %q and %q, want three recorded UIDs", a.UID, b.UID, c.UID)
 	}
 	audience := g.actors.LauncherAudience()
 	token := func(o Owner, aud string) string {
@@ -93,12 +99,16 @@ func TestALauncherHelloIsAdmittedOnlyWithItsOwnActorsLauncherToken(t *testing.T)
 		{"a worker-for-actor token", role(g.issuer.mint(t, worker), a, "tester"), "launcher token is not a valid actor token"},
 		{"issue B's token at issue A's actor", role(token(b, audience), a, "tester"), "launcher hello names another actor"},
 		{"issue A's token for the model gateway's audience", role(token(a, config.ModelGatewayAudience), a, "tester"), "launcher token is not a valid actor token"},
+		{"issue A's token for Cipher's audience", role(token(a, g.actors.CipherAudience()), a, "tester"), "launcher token is not a valid actor token"},
 		{"a hello that names issue B from issue A's actor", role(token(a, audience), b, "tester"), "launcher hello names another actor"},
 		{"the controller's role at issue A's actor", role(token(a, audience), a, string(claim.RoleController)), "launcher role is not one of its actor's roles"},
 		{"a role issue A's actor was never given", role(token(a, audience), a, string(claim.RoleRetro)), "launcher role is not one of its actor's roles"},
 		{"a token of another atespace", role(g.issuer.mint(t, g.issuer.actorClaims("legion-other", a.Name, a.UID, audience)), a, "tester"), "launcher actor token is not of this project's atespace"},
 		{"issue A's token for A's tester", role(token(a, audience), a, "tester"), ""},
 		{"issue A's token for A's actor link", shimwire.LauncherHello{Token: token(a, audience), Sandbox: a.Name, PodUID: a.UID, LauncherID: "test-pid1", Actor: true}, ""},
+		{"the controller actor's token for its controller role", role(token(c, audience), c, string(claim.RoleController)), ""},
+		{"the controller actor's token for a tester at the controller actor", role(token(c, audience), c, "tester"), "launcher role is not one of its actor's roles"},
+		{"issue A's token for the controller role at the controller actor", role(token(a, audience), c, string(claim.RoleController)), "launcher hello names another actor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := opened()
