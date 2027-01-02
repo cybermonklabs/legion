@@ -1,0 +1,11 @@
+Fault: the worker treats an authorized removal of the legion label as a stop older than the issue's current run and drops it
+Expect: after the title edit at [0-9]+, whose log proves the stop at 2, stands at .*stopped by ""; want it out of the workflow, stopped by itself
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f843..418a3d2d60c4 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2505,3 +2505,3 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
+ 			}
+-			if current != nil && current.ReadmittedSeq > stopAt {
++			if current != nil && (current.ReadmittedSeq > stopAt || change.RemovedLabel) {
+ 				return errTaskStopOutdated
