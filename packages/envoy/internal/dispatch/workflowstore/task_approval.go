@@ -87,23 +87,30 @@ func TaskDesignReady(ctx context.Context, q store.Queryer, issue, repo string, n
 	if !legion || !started {
 		return true, legion, false, nil
 	}
+	ready, err = FirstDesignApprovalStands(ctx, q, issue)
+	return true, true, ready, err
+}
+
+// FirstDesignApprovalStands reports whether each current required document has an authorized
+// approval. A later draft does not revoke that approval.
+func FirstDesignApprovalStands(ctx context.Context, q store.Queryer, issue string) (bool, error) {
 	documents, err := ConfiguredTaskApprovalDocuments(ctx, q, issue)
 	if err != nil {
-		return true, true, false, err
+		return false, err
 	}
 	for _, artifact := range documents {
 		if artifact == "" {
-			return true, true, false, nil
+			return false, nil
 		}
 		live, err := docs.IssueDocumentLive(ctx, q, issue, artifact)
 		if err != nil || !live {
-			return true, true, false, err
+			return false, err
 		}
 		if approved, err := designEverApproved(ctx, q, artifact); err != nil || !approved {
-			return true, true, false, err
+			return false, err
 		}
 	}
-	return true, true, true, nil
+	return true, nil
 }
 
 func nativePullDesignWork(ctx context.Context, q store.Queryer, issue, repo string, number int) (bound, started bool, err error) {

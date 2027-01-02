@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -25,14 +26,22 @@ import (
 )
 
 func TestCarriedPullWaitsForTheFirstApprovalInTheProtectedGroup(t *testing.T) {
-	assertPullWaitsForFirstApprovalInTheProtectedGroup(t, "fix/carried", true)
+	assertPullWaitsForFirstApprovalInTheProtectedGroup(t, "fix/carried", "carried")
 }
 
 func TestExistingPullWaitsForTheFirstApprovalInTheProtectedGroup(t *testing.T) {
-	assertPullWaitsForFirstApprovalInTheProtectedGroup(t, "deps/existing", false)
+	assertPullWaitsForFirstApprovalInTheProtectedGroup(t, "deps/existing", "existing")
 }
 
-func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch string, carried bool) {
+func TestOpeningPullWaitsForTheFirstApprovalInTheProtectedGroup(t *testing.T) {
+	assertPullWaitsForFirstApprovalInTheProtectedGroup(t, "deps/opening", "opening")
+}
+
+func TestProducerPullWaitsForTheFirstApprovalInTheProtectedGroup(t *testing.T) {
+	assertPullWaitsForFirstApprovalInTheProtectedGroup(t, "legion/producer", "producer")
+}
+
+func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch, source string) {
 	t.Helper()
 	t.Parallel()
 	const number = 2
@@ -41,13 +50,37 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch str
 	ctx := t.Context()
 	db := &store.Store{Pool: r.p}
 	fixture := testserver.NewTaskWorkflowRigOnStore(t, db)
+	fixture.ServeTaskPullIdentity(stagingRepo, number)
+	if source == "opening" {
+		opened := apitest.DecodeBody[struct {
+			Key      string `json:"key"`
+			Document string `json:"primary_artifact_id"`
+		}](t, apitest.WantStatus(t, "open an issue from this exact pull request",
+			apitest.KeyedRequest(t, fixture.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
+				"project": core.LegionProjectOfForTest(fixture.Issue.Key), "title": "Accept the opening pull",
+				"spec":     "The existing change needs the project's design review.",
+				"external": fmt.Sprintf("https://github.com/%s/pull/%d", stagingRepo, number), "force": true,
+			}, "alice", uuid.NewString()), http.StatusCreated))
+		if opened.Key == "" || opened.Document == "" {
+			t.Fatal("the issue opened from the pull has no key or primary document")
+		}
+		fixture.Issue.Key, fixture.Issue.Document = opened.Key, opened.Document
+	}
 	issue, document := fixture.Issue.Key, fixture.Issue.Document
 	project := core.LegionProjectOfForTest(issue)
-	fixture.ServeTaskPullIdentity(stagingRepo, number)
+	if source == "producer" {
+		branch = "legion/" + issue + ".work"
+	}
 	testserver.SetDefaultRepository(t, fixture.Handler, project, stagingRepo)
-	apitest.WantStatus(t, "require the first Spec approval", apitest.DispatchRequest(t, fixture.Handler,
-		http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"gated_steps": []string{"spec"}}, "alice"), http.StatusOK)
-	t.Log("native approval fixture: project configured")
+	requireFirstApproval := func() {
+		t.Helper()
+		apitest.WantStatus(t, "require the first Spec approval", apitest.DispatchRequest(t, fixture.Handler,
+			http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"gated_steps": []string{"spec"}}, "alice"), http.StatusOK)
+		t.Log("native approval fixture: project configured")
+	}
+	if source != "producer" {
+		requireFirstApproval()
+	}
 
 	head := strings.Repeat("a", 40)
 	observe := func(pullNumber int, branch string) report.ResultPullRequest {
@@ -77,11 +110,14 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch str
 	pull := observe(number, branch)
 	t.Log("native approval fixture: pull observed")
 	var attempt string
-	if carried {
+	switch source {
+	case "carried":
 		testserver.ActivateTaskTeamIssue(t, fixture)
 		t.Log("native approval fixture: issue active")
 		attempt = importReviewForFirstApproval(t, fixture, pull, head)
-	} else {
+	case "producer":
+		attempt = submitProducerForFirstApproval(t, fixture, pull, head, requireFirstApproval)
+	default:
 		attempt = submitReviewForFirstApproval(t, fixture, pull, head)
 	}
 	t.Log("native approval fixture: review saved")
@@ -94,11 +130,20 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch str
 		t.Fatalf("observed pull = %+v, want #%d with its provider identity at %s", observed, number, head)
 	}
 	t.Log("native approval fixture: exact observation read")
-	owned := workflow.MergeProducer(stagingRepo, number)
-	if owned == nil || owned.ID != attempt || !owned.PassStands || owned.Report == nil || owned.Report.Commit != head ||
-		slices.ContainsFunc(workflow.Plan.Tasks, workflowstore.PlanTask.ProducesWork) || !workflow.OwnsMergeDuty(owned, observed) {
-		t.Fatalf("native merge binding = %+v, want standing review %s of #%d at %s without implementation", owned, attempt, number, head)
+	if source == "opening" {
+		origin := workflow.OpeningGitHubReference.PullRequest()
+		if origin == nil || origin.Repository != pull.Repository || origin.Number != pull.Number ||
+			origin.RepositoryID != pull.RepositoryID || origin.PullID != pull.PullID {
+			t.Fatalf("opening pull = %+v, want the provider identity of %+v", origin, pull)
+		}
 	}
+	owned := workflow.MergeProducer(stagingRepo, number)
+	produces := slices.ContainsFunc(workflow.Plan.Tasks, workflowstore.PlanTask.ProducesWork)
+	if owned == nil || owned.ID != attempt || !owned.PassStands || owned.Report == nil || owned.Report.Commit != head ||
+		produces != (source == "producer") || !workflow.OwnsMergeDuty(owned, observed) {
+		t.Fatalf("native merge binding = %+v, want standing work %s of #%d at %s (producer=%t)", owned, attempt, number, head, produces)
+	}
+
 	t.Log("native approval fixture: exact merge binding read")
 	r.b.Results = apidelivery.NewGateReader(*api.ServerDepsForTest(fixture.Served), nil).ResultsAt
 	checks, err := r.b.Results(ctx, issue, head, stagingRepo, r.readiness.Snapshot.BaseSHA, number)
@@ -137,6 +182,14 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch str
 	}
 	t.Log("native approval decision: admitted after first approval")
 	sameMember := func(a, b mergebot.Member) bool { return a.Number == b.Number && a.Head == b.Head }
+	if len(before.Members) == 0 {
+		t.Fatal("the unapproved issue held the unrelated members too")
+	}
+	for _, member := range before.Members {
+		if !slices.ContainsFunc(after.Members, func(kept mergebot.Member) bool { return sameMember(kept, member) }) {
+			t.Fatalf("first approval displaced the unrelated member %+v", member)
+		}
+	}
 	r.step(t)
 	staging, _, staged, err := r.s.InFlightStaging(ctx, stagingRepo)
 	if err != nil || !staged || !slices.EqualFunc(staging.Members, after.Members, sameMember) {
@@ -172,9 +225,10 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch str
 	t.Log("native approval decision: refused a different pull at the approved commit")
 
 	const check = "manual-proof"
+	const claim = "The pull request retains the reviewed commit."
 	verification := apitest.UploadDocument(t, fixture.Handler, "/api/v1/issues/"+issue, "verification.md",
 		`:::check{#`+check+` when="before_merge" branches="`+branch+`" surface="api" run="Read the pull request at the reviewed commit." negative_control="Move the pull request to a different commit."}`+
-			"\nThe pull request retains the reviewed commit.\n:::\n")
+			"\n"+claim+"\n:::\n")
 	apitest.ApproveVersion(t, fixture.Handler, verification.Artifact.ID, "alice", 1)
 	withoutResult := readGroup()
 	if !slices.ContainsFunc(withoutResult.LeftOut, func(left mergebot.LeftOut) bool {
@@ -185,6 +239,101 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch str
 		t.Fatalf("the first design approval must not supply the missing manual check at the original head: %+v", withoutResult)
 	}
 	t.Log("native approval decision: refused an otherwise approved pull without its required result")
+
+	if source == "existing" {
+		apitest.RecordBranchResultAsPerson(t, fixture.Handler, issue, "alice",
+			apitest.ResultBody(check, "pass", head, map[string]any{"run_branch": branch}))
+		hasPull := func(group mergebot.Group) bool {
+			return slices.ContainsFunc(group.Members, func(member mergebot.Member) bool {
+				return member.Number == number && member.Head == head
+			})
+		}
+		if passed := readGroup(); !hasPull(passed) {
+			t.Fatalf("the recorded pass must qualify its pull at the reviewed commit: %+v", passed)
+		}
+		apitest.EditToVersion(t, fixture.Handler, verification.Artifact.ID, 2, map[string]any{
+			"op": "replace", "find": claim, "with": claim + " Its base branch must also match the approved branch.",
+		})
+		apitest.ApproveVersion(t, fixture.Handler, verification.Artifact.ID, "alice", 2)
+		changed := readGroup()
+		if hasPull(changed) || !slices.ContainsFunc(changed.LeftOut, func(left mergebot.LeftOut) bool {
+			return left.Number == number && left.Head == head && left.Reason == mergebot.LeftOutIssueResultsNotPassed
+		}) {
+			t.Fatalf("the old result must stop qualifying the same pull at the same commit when its check changes: %+v", changed)
+		}
+		t.Log("native approval decision: refused an obsolete pass after its required check changed at the same head")
+	}
+
+	if source == "carried" {
+		repositoryID, pullID := apitest.TestPullIDs("another/repository", number)
+		if repositoryID == pull.RepositoryID || pullID == pull.PullID {
+			t.Fatal("the replacement fixture must differ in both immutable IDs")
+		}
+		at := time.Now().UTC()
+		if err := delivery.UpsertPullRequestHead(ctx, r.p, nil, delivery.PullRequestHead{
+			Repo: stagingRepo, Number: number, HeadRef: branch, HeadSHA: head, BaseRef: "main", State: "open",
+			PullRepositoryID: repositoryID, PullRequestID: pullID,
+			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+			EventAt: &at, CheckedAt: &at, FromEvent: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		apitest.VerifyFixturePullRepository(t, db, stagingRepo, number)
+		observation, err := workflowstore.ReadTaskPullHead(ctx, r.p, stagingRepo, number)
+		if err != nil || observation.Head != head || observation.RepositoryID != repositoryID || observation.PullRequestID != pullID ||
+			observation.InRepository == nil || !*observation.InRepository {
+			t.Fatalf("the replacement did not retain the name, number and head with new provider IDs: %+v, %v", observation, err)
+		}
+		results, err := r.b.Results(ctx, issue, head, stagingRepo, r.readiness.Snapshot.BaseSHA, number)
+		if err != nil || !results.Read || results.AcceptancePassed {
+			t.Fatalf("the replacement with the same name, number and head cannot use the original acceptance: %+v, %v", results, err)
+		}
+		group := readGroup()
+		if !slices.ContainsFunc(group.LeftOut, func(left mergebot.LeftOut) bool {
+			return left.Number == number && left.Head == head && left.Reason == mergebot.LeftOutIssueAcceptanceNotPassed
+		}) || slices.ContainsFunc(group.Members, func(member mergebot.Member) bool { return member.Number == number }) {
+			t.Fatalf("the protected group did not refuse the replacement for missing acceptance: %+v", group)
+		}
+		t.Log("native approval decision: refused new provider IDs at the same pull name and head")
+	}
+}
+
+func submitProducerForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowRig, pull report.ResultPullRequest, head string, requireFirstApproval func()) string {
+	t.Helper()
+	team := testserver.ActivateTaskTeam(t, fixture)
+	architect := fixture.Worker(t, "session-architect")
+	artifact := apitest.UploadVersionsTo(t, fixture.Handler, fixture.Issue.Key, "plan.md",
+		":::plan_task{#work role=\"implementer\" merges=\"true\"}\nImplement the change.\n:::\n\n"+
+			fmt.Sprintf(":::plan_task{#review role=\"reviewer\" attests=%q}\nReview the produced change.\n:::\n",
+				"dispatch://"+fixture.Issue.Key+"/artifact/plan-md#b-work"))
+	apitest.WantStatus(t, "select the authored producer and independent review",
+		fixture.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), architect, map[string]any{
+			"source": "owner", "plan_group": "owner", "generation": 1, "artifact_id": artifact, "version": 1,
+			"tasks": []map[string]any{
+				{"id": "work", "role": "implementer", "merges": true},
+				{"id": "review", "role": "reviewer", "attests": []string{"work"}},
+			},
+		}), http.StatusOK)
+	read := func() workflowstore.TaskWorkflow {
+		return *testserver.ReadDependencyWorkflow(t, fixture).TaskWorkflow
+	}
+	implementation := testserver.TakeDispositionTask(t, fixture, apitest.TaskSlotIn(t, read(), "work"), team)
+	worker := fixture.Worker(t, "session-implementation")
+	binding := fixture.Confirm(t, implementation, team, worker)
+	// The producer starts before the project adopts a design gate. Its existing grant remains valid.
+	requireFirstApproval()
+	apitest.WantStatus(t, "record the producer's result at the pull head",
+		fixture.Submit(t, implementation, binding, worker, report.Facts{
+			Summary: "Implemented the change.", Commit: head, PullRequest: &pull,
+		}), http.StatusOK)
+	check := testserver.TakeDispositionTask(t, fixture, apitest.TaskSlotIn(t, read(), "review"), team)
+	reviewer := fixture.Worker(t, "session-independent-review")
+	binding = fixture.Confirm(t, check, team, reviewer)
+	apitest.WantStatus(t, "record the independent review at the produced head",
+		fixture.Submit(t, check, binding, reviewer, report.Facts{
+			Summary: "Reviewed the produced change.", Commit: head, Verdict: "pass",
+		}), http.StatusOK)
+	return implementation
 }
 
 func submitReviewForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowRig, pull report.ResultPullRequest, head string) string {
@@ -202,6 +351,7 @@ func submitReviewForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowR
 	artifact := apitest.UploadVersionsTo(t, fixture.Handler, fixture.Issue.Key, "plan.md",
 		fmt.Sprintf(":::plan_task{#accept role=\"acceptance\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
 			fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number)))
+	t.Log("native approval fixture: authored plan uploaded")
 	apitest.WantStatus(t, "select the authored acceptance plan as the issue's architect",
 		fixture.Call(t, http.MethodPut, "/plans/"+planID, worker, map[string]any{
 			"source": "owner", "generation": 1, "plan_group": "owner", "artifact_id": artifact, "version": 1,
@@ -210,9 +360,10 @@ func submitReviewForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowR
 				"repository": pull.Repository, "pull_request": pull.Number,
 			}},
 		}), http.StatusOK)
+	t.Log("native approval fixture: architect selection accepted")
 	snapshot := testserver.ReadDependencyWorkflow(t, fixture)
-	if selected := snapshot.TaskWorkflow.Plan; selected == nil || selected.ID != planID || selected.Source != "owner" ||
-		selected.Document == nil || selected.Document.ArtifactID != artifact || selected.Document.Version != 1 {
+	if selected := snapshot.Plan; selected == nil || selected.ID != planID || selected.Source != "owner" ||
+		selected.ArtifactID == nil || *selected.ArtifactID != artifact || selected.Version == nil || *selected.Version != 1 {
 		t.Fatalf("selected plan = %+v, want the architect's version 1 of the acceptance document", selected)
 	}
 	t.Log("native approval fixture: authored plan selected")

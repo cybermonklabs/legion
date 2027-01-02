@@ -401,6 +401,12 @@ func (s *taskStart) readMergeGate(ctx context.Context) error {
 			return err
 		}
 	}
+	if approved := s.snapshot.FirstMergeApproval; s.slot.LaunchReady && s.slot.Serves != nil && approved != nil {
+		if *approved {
+			s.facts.Left.MayMerge = taskgraph.Yes
+		}
+		return nil
+	}
 	if err := s.w.taskMergerGate(ctx, s.snapshot.Issue); err != nil {
 		return err
 	}

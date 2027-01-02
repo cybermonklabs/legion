@@ -58,6 +58,15 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, write.tx, workflow, slot, a); err != nil {
 			return nil, err
 		}
+		if workflowstore.GeneratedMerger(a.TaskKey) {
+			approved, err := workflowstore.FirstDesignApprovalStands(ctx, write.tx, workflow.Issue)
+			if err != nil {
+				return nil, err
+			}
+			if !approved {
+				return nil, core.Errorf(apicode.RunReportConflict, "the merger waits for first design approval")
+			}
+		}
 	}
 	if input.Start != 0 || input.Session != "" && !text.IsSessionID(input.Session) ||
 		input.AgentKey != "" && !contracts.StepAgentTextHolds(input.AgentKey) {
