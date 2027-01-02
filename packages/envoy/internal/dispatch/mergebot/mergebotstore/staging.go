@@ -76,8 +76,8 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	}
 	return r, err
 }
-func (s *Store) stagings(ctx context.Context, query string, args ...any) ([]stagingRead, error) {
-	rows, err := s.pool.Query(ctx, query, args...)
+func (s Reader) stagings(ctx context.Context, query string, args ...any) ([]stagingRead, error) {
+	rows, err := s.q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +94,7 @@ func (s *Store) oneStaging(ctx context.Context, where string, args ...any) (stag
 }
 
 // stagingList collects the query's stagings without their read times.
-func (s *Store) stagingList(ctx context.Context, query string, args ...any) ([]mergebot.Staging, error) {
+func (s Reader) stagingList(ctx context.Context, query string, args ...any) ([]mergebot.Staging, error) {
 	rows, err := s.stagings(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -105,14 +105,14 @@ func (s *Store) stagingList(ctx context.Context, query string, args ...any) ([]m
 	}
 	return out, nil
 }
-func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
+func (s Reader) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
 	from, to := dayBounds(day)
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
 
 // StagingMembers is the pull requests of repo's stagings ids, each with the rank that the staging recorded.
-func (s *Store) StagingMembers(ctx context.Context, repo string, ids []uuid.UUID) ([]mergebot.Member, error) {
-	rows, err := s.pool.Query(ctx, `select members from merge_bot_stagings where repo=$1 and id=any($2)`, repo, ids)
+func (s Reader) StagingMembers(ctx context.Context, repo string, ids []uuid.UUID) ([]mergebot.Member, error) {
+	rows, err := s.q.Query(ctx, `select members from merge_bot_stagings where repo=$1 and id=any($2)`, repo, ids)
 	if err != nil {
 		return nil, err
 	}

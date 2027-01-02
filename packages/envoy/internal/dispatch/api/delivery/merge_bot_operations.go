@@ -2,10 +2,16 @@ package delivery
 
 import (
 	"context"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	mergebotops "github.com/sjawhar/envoy/dispatchops/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -16,6 +22,7 @@ func MergeBotOperations(server func() *core.Server) []routing.Binding {
 	handle := mergeBotHandlers{server}
 	return []routing.Binding{
 		routing.Bind(mergebotops.Shadow, handle.shadow, routing.Hooks{}),
+		routing.Bind(mergebotops.Stagings, handle.stagings, routing.Hooks{}),
 	}
 }
 
@@ -33,6 +40,70 @@ func (h mergeBotHandlers) shadow(ctx context.Context, in *mergebotops.DayInput) 
 		return nil, err
 	}
 	return &mergebotops.ShadowAnswer{Body: report}, nil
+}
+
+func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.StagingsInput) (*mergebotops.StagingsAnswer, error) {
+	s := &Server{Server: h.server()}
+	caller, err := admittedActor(in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	if core.LegionPublisher(caller) && (in.Repo != LegionPublisherStagingRepo || in.By != LegionPublisherStagingBy) {
+		return nil, apicode.Refuse(apicode.ReadOnlyToken, "%s", s.PublisherRefusal)
+	}
+	repo, day, err := s.mergeBotRecordDay(in.Repo, in.Day)
+	if err != nil {
+		return nil, err
+	}
+	page, err := mergebotops.StagingPaging.Open(in.Address(), in.Limit)
+	if err != nil {
+		return nil, err
+	}
+	answer := &mergebotops.StagingsAnswer{}
+	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+		records := mergebotstore.On(tx)
+		stagings, next, total, err := records.StagingPage(ctx, repo, day, in.By == "ended", page)
+		if err != nil {
+			return err
+		}
+		ids := make([]uuid.UUID, len(stagings))
+		for i, staging := range stagings {
+			ids[i] = staging.ID
+		}
+		left, err := records.LeftOfStagings(ctx, repo, ids)
+		if err != nil {
+			return err
+		}
+		answer.Body.Next, answer.Body.Total = next, total
+		answer.Body.Items, err = mergeBotStagingRows(ctx, tx, records, stagings, left, viewer, repo)
+		return err
+	})
+}
+
+func (s *Server) mergeBotRecordDay(rawRepo, rawDay string) (repo string, day time.Time, err error) {
+	if s.Deps.MergeBot == nil {
+		return "", time.Time{}, apicode.Refuse(apicode.FeatureOff, "this Dispatch holds no merge bot records")
+	}
+	repo, day, refused := mergeBotDayOf(rawRepo, rawDay)
+	if refused != nil {
+		return "", time.Time{}, refused
+	}
+	return repo, day, nil
+}
+
+// readRecords gives read one snapshot, from which the caller's projects are read too.
+func (s *Server) readRecords(ctx context.Context, caller model.Actor, read func(context.Context, pgx.Tx, model.Viewer) error) error {
+	if _, err := s.ReadyPool(); err != nil {
+		return err
+	}
+	ctx = core.WithRequestViewer(ctx, caller)
+	return s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return read(ctx, tx, viewer)
+	})
 }
 
 func admittedActor(callers routing.Callers) (model.Actor, error) {
