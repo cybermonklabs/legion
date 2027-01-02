@@ -25,7 +25,6 @@ import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
 import { landOnRow } from "../IssueTree";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
-import { nodeWords } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -39,6 +38,7 @@ import {
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { blocksKey } from "../tree-read-state";
+import { nodeWords } from "../tree-words";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 

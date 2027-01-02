@@ -21,7 +21,6 @@ import {
   buildIssueTree,
   type DocumentBlocks,
   type IssueTreeReads,
-  nodeWords,
   type TreeAsk,
   type TreeNode,
 } from "./issue-tree";
@@ -36,6 +35,7 @@ import {
   NO_FAILED_READS,
   SOURCE_LINES,
 } from "./tree-read-state";
+import { nodeWords } from "./tree-words";
 import { useLineRefusals } from "./useLineRefusals";
 
 export interface IssueTreeView {

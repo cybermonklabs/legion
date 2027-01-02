@@ -35,13 +35,7 @@ import { textSourceOf } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
-import {
-  buildIssueTree,
-  lineWordsRaw,
-  type NodeChip,
-  nodeWords,
-  type TreeNode,
-} from "./issue-tree";
+import { buildIssueTree, lineWordsRaw, type NodeChip, type TreeNode } from "./issue-tree";
 import { useNodeLine } from "./node-line";
 import { NODE_TYPE_NAMES, nodeStateWord, PRESET_NAMES } from "./page-words";
 import { filterSignals, presetView } from "./presets";
@@ -52,6 +46,7 @@ import { blockNodeId, checkStanding, nodeIdOf } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { treeRows } from "./tree-fold";
 import { decisionBehind, nodesInOrder } from "./tree-keys";
+import { nodeWords } from "./tree-words";
 import {
   statementCounts,
   statementStandings,

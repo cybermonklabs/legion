@@ -156,8 +156,6 @@ export interface IssueTreeReads {
   readonly viewer?: string;
 }
 
-export { nodeWords } from "./tree-words";
-
 export type LineReading =
   | { readonly key?: string; readonly tree: DisplayTree }
   | { readonly markdown: string }
