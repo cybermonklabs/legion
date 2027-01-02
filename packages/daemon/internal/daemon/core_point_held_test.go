@@ -228,7 +228,7 @@ func nativeCorePointReader(t *testing.T, w *workflowRuntime, issue string, unava
 				events = append(events, nativeStatusMove(issue, seq, gcPerson, "in_progress", map[string]any{"changed": []string{"title"}}))
 			}
 			t.Logf("ZZR log read %s", req.URL)
-			_ = json.NewEncoder(w).Encode(events)
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": events})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
