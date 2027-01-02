@@ -730,6 +730,11 @@ async function replyInThePane(page: Page, thread: string): Promise<Locator> {
     .getByRole("textbox", { exact: true, name: "Reply" });
   await box.click();
   await page.keyboard.type("It is ");
+  await expect(
+    inboxPane(page)
+      .locator("[data-held-foot-send-row]")
+      .getByRole("button", { exact: true, name: "Send" })
+  ).toBeEnabled();
   return box;
 }
 
@@ -1842,4 +1847,40 @@ test("Tab moves on from the text of a document that is only read, and shows no l
   expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
   await expect(documentEditor(page)).not.toBeFocused();
   await expect(wayOutLine(page)).toHaveCount(0);
+});
+
+test("TH case repaired, the read held", async ({
+  browser,
+}) => {
+  const seeded = await seedAThreadBetweenQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.route(/\/api\/v\d+\/comments\/[^/?]+(?:\?.*)?$/u, async (route) => {
+      if (route.request().method() === "GET") await new Promise((done) => setTimeout(done, 3_000));
+      await route.fallback();
+    });
+    const transport = await documentTransport(page);
+    const box = await replyInThePane(page, seeded.thread);
+    const sent = await holdFirstRequest(page, /\/api\/v1\/artifacts\/[^/]+\/comments$/u, {
+      method: "POST",
+    });
+    await page.keyboard.press("Control+Enter");
+    const route = await sent.held;
+    transport.hold();
+    await switchTheSchema(transport);
+    await expect(inboxPane(page).locator("[data-dispatch-thread-anchor]")).toHaveCount(0);
+    await route.fulfill(REFUSED_WRITE);
+    await expect(box).toHaveValue(/^It is ?$/u);
+    await expect(box).toBeEditable();
+    await expect(box).toBeFocused();
+    await page.keyboard.type(DISMISSES_AND_DECLINES);
+    await expect(box).toHaveValue(new RegExp(`^It is ?${DISMISSES_AND_DECLINES}$`, "u"));
+    await expect(heldLine(page)).toHaveCount(0);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.thread);
+    await expectUntouched(seeded.asks, seeded.root);
+  } finally {
+    await alice.close();
+  }
 });
