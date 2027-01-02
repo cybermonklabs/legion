@@ -2212,7 +2212,7 @@ func (q *taskIssueQueue) labelStopReplayChain(ctx context.Context, todo intake.D
 		chain[key] = record.DispatchIssueRow{Key: key, Parent: parent, Seq: seq}
 		key = parent
 	}
-	return nil, nil
+	return chain, nil
 }
 
 func (q *taskIssueQueue) canReplayLabelStop(ctx context.Context, tx pgx.Tx, todo intake.DispatchIssue,
