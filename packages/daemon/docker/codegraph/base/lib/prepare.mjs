@@ -713,7 +713,6 @@ export async function prepare(dir, env = process.env) {
               repositoryId: where.repositoryId,
               engineHash: engine.hash,
               candidate: c,
-              candidates: list,
               cached: c.aboveLimit ? [] : cachedLeft(),
               checkoutRoot: where.root,
               reserveBytes: reserve,
