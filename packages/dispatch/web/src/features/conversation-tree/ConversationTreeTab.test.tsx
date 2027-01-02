@@ -8,7 +8,7 @@ import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
@@ -1124,26 +1124,47 @@ test("an editor the reader opens right after a line closes keeps the focus, howe
     await pick(user, row(R3));
     await user.keyboard("{Enter}");
     await waitFor(() => expect(document.activeElement?.closest("[data-tree-line]")).not.toBeNull());
-    const held: FrameRequestCallback[] = [];
-    const frames = spyOn(globalThis, "requestAnimationFrame").mockImplementation((run) =>
-      held.push(run)
-    );
+    const releaseFrames = holdFrames();
+    let editor: HTMLElement;
     try {
       await user.keyboard("{Escape}");
       expect(document.querySelector("[data-tree-line]")).toBeNull();
       act(() => row(R3).focus());
       await user.keyboard("e");
-      const editor = within(row(R3)).getByRole("textbox");
-      expect(document.activeElement).toBe(editor);
-      expect(held.length, "the closed line asked for a frame").toBeGreaterThan(0);
-      act(() => {
-        for (const run of held.splice(0)) run(performance.now());
-      });
-      expect(within(row(R3)).queryByRole("textbox"), "the editor stays open").toBe(editor);
+      editor = within(row(R3)).getByRole("textbox");
       expect(document.activeElement).toBe(editor);
     } finally {
-      frames.mockRestore();
+      await releaseFrames();
     }
+    expect(within(row(R3)).queryByRole("textbox"), "the editor stays open").toBe(editor);
+    expect(document.activeElement).toBe(editor);
+  });
+});
+
+test("after Escape discards an empty draft, a second Escape leaves focus outside the tree through the next frame", async () => {
+  const given = server(
+    conversationPage([
+      treeNode({ id: IDS.post, kind: "comment", text: "The first post." }),
+      treeNode({ id: "c-post-2", kind: "comment", rank: "a1", text: "The last post." }),
+    ])
+  );
+  await withTree(given, async ({ row, user }) => {
+    const after = screen.getByRole("button", { name: TREE_WORDS.blankLine });
+    const previous = row(POST);
+    await pick(user, previous);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.activeElement?.closest("[data-tree-line]")).not.toBeNull());
+
+    const releaseFrames = holdFrames();
+    try {
+      await user.keyboard("{Escape}");
+      expect(document.activeElement).toBe(previous);
+      await user.keyboard("{Escape}");
+      expect(document.activeElement).toBe(after);
+    } finally {
+      await releaseFrames();
+    }
+    expect(document.activeElement).toBe(after);
   });
 });
 
