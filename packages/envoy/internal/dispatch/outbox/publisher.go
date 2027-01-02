@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -109,8 +109,8 @@ type Deps struct {
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
 	// roles.Buckets for both, reading on the connection the outbox publishes through (Publisher),
 	// so the publisher hold's test of that connection covers these reads too.
-	RoleClaims roles.ClaimStore
-	Sessions   roles.SessionLookup
+	RoleClaims roleresolution.ClaimStore
+	Sessions   roleresolution.SessionLookup
 	// WatchControllerClaims calls wake with a project whose controller role a session claims,
 	// until ctx ends or the watch does, so that project's pending controller feeds are sent at
 	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
@@ -249,7 +249,7 @@ type Deps struct {
 
 	snapshot        store.Queryer
 	mentionAttempts mentionAttempts
-	roleHolder      func(ctx context.Context, role string) (roles.Resolution, error)
+	roleHolder      func(ctx context.Context, role string) (roleresolution.Resolution, error)
 	counting        bool
 }
 
@@ -1432,10 +1432,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	args = append(args, stored...)
 	var recordedWarnings, leftOpen []int64
 	batch := &pgx.Batch{}
-	if deadline, ok := ctx.Deadline(); ok {
-		left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
-		batch.Queue(`select set_config('transaction_timeout', $1, true)`, strconv.FormatInt(left, 10))
-	}
 	batch.Queue(`select from events where id = any($1::bigint[]) order by id for no key update`, ids)
 	batch.Queue(`
 		with event_record_hold as (
@@ -1520,7 +1516,15 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	`, args...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &leftOpen, &events.updated)
 	})
-	if err := deps.lanes.statement(func() error { return deps.Store.Pool.SendBatch(ctx, batch).Close() }); err != nil {
+	if err := deps.lanes.statement(func() error {
+		if deadline, ok := ctx.Deadline(); ok {
+			left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
+			batch.QueuedQueries = slices.Insert(batch.QueuedQueries, 0, &pgx.QueuedQuery{
+				SQL: `select set_config('transaction_timeout', $1, true)`, Arguments: []any{strconv.FormatInt(left, 10)},
+			})
+		}
+		return deps.Store.Pool.SendBatch(ctx, batch).Close()
+	}); err != nil {
 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	deps.EventsPublished.Add(int64(len(events.closed.ids)))
@@ -1739,10 +1743,10 @@ func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs [
 	rows, err := db.Query(ctx, `
 		select distinct e.id, source.project_key, source.key
 		from events e
-		join pull_request_heads h on lower(h.repo) = lower(e.payload->>'repository') and h.base_ref = e.payload->>'base'
+		`+store.AttributedPullRequestMergeSourcesJoin("e.payload->>'repository'", "(e.payload->>'number')::int")+`
 		`+store.AttributedPullRequestMergeTargetJoin+`
 		join issues source on source.key = h.issue_key
-		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged'
+		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged' and h.base_ref = e.payload->>'base'
 		  and landed.issue_key = e.issue_key and landed.issue_key <> source.key
 		  and lower(landed.repo) = lower(e.payload->>'repository')
 		  and landed.number::text = e.payload->>'number'

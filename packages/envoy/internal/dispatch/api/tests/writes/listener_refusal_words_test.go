@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -139,7 +139,7 @@ func TestAnUnreadCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testing.T) {
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	logged := apitest.CaptureDebugLog(t)
 	s := testserver.DirectServer(core.Deps{Store: database, CIEvidence: plantedCIEvidence{canary: canary}})
-	var check issues.ResolvedCheckForTest
+	var check results.ResolvedCheckForTest
 	check.BlockID, check.Attributes.CICheck = "c1", "test"
 	subject := *checkkit.NewCheckStateSubjectForTest(checkkit.CheckStateSubjectFieldsForTest{Repo: "acme/widgets", Head: strings.Repeat("ab", 20)})
 	for _, pattern := range []string{"/api/v1/issues/{key}/results", "/api/v2/issues/{key}/results"} {
@@ -170,7 +170,7 @@ func TestAnUnreadListenerCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testi
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	logged := apitest.CaptureDebugLog(t)
 	s := testserver.DirectServer(core.Deps{Store: database, StagedCI: true, CIRecords: plantedCIRecords{canary: canary}})
-	var check issues.ResolvedCheckForTest
+	var check results.ResolvedCheckForTest
 	check.BlockID, check.Attributes.CICheck = "c1", "test"
 	subject := *checkkit.NewCheckStateSubjectForTest(checkkit.CheckStateSubjectFieldsForTest{Repo: "acme/widgets", Head: strings.Repeat("cd", 20), PullRequests: []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 7})}})
 	bucket := checkkit.ReadHeadCIRecordsForTest(context.Background(), api.ServerDepsForTest(s).CIRecords, *checkkit.NewCheckStateHeadForTest(checkkit.CheckStateHeadFieldsForTest{Repo: checkkit.CheckStateSubjectRepoForTest(&subject), Sha: checkkit.CheckStateSubjectHeadForTest(&subject), PullRequests: checkkit.CheckStateSubjectPullRequestsForTest(&subject)}))

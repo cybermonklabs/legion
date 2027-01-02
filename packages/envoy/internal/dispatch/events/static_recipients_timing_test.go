@@ -194,9 +194,9 @@ func TestTheWritesStatementStaysWithinItsBudgetOverALargeDocumentAndAWideThread(
 				t.Errorf("the write's statement of %s under %s runs on %.0f shared buffers, want at most %.0f:\n%s",
 					name, mode, buffers, budget, explaintest.Outline(t, plan))
 			}
-			if versions < largeSpecVersions || versions > 2*largeSpecVersions {
-				t.Errorf("the write's statement of %s under %s reads %.0f rows of artifact_versions, want from %d to %d, each of the spec's versions once or twice:\n%s",
-					name, mode, versions, largeSpecVersions, 2*largeSpecVersions, explaintest.Outline(t, plan))
+			if versions < specSessionLists || versions > 2*specSessionLists {
+				t.Errorf("the write's statement of %s under %s reads %.0f rows of artifact_versions, want from %d to %d, one for each of the spec's session lists once or twice:\n%s",
+					name, mode, versions, specSessionLists, 2*specSessionLists, explaintest.Outline(t, plan))
 			}
 		}
 	}

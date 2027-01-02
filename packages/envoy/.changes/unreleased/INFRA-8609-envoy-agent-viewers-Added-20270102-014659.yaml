@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-agent` can serve its agent to Dispatch over NATS (package `acprelay`): each viewer gets a connection of its own to the launcher, and still gets the agent's last lines when the agent ends. The program then registers the ability `acp`, by which Dispatch knows that it can open a view. One setting turns both on, and nothing sets it yet.
+time: 2027-01-02T01:46:59Z
+custom:
+  Issue: INFRA-8609

@@ -1,10 +1,10 @@
 import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { Agent, UserAgentStates } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { refuseToStore } from "../../__tests__/counting-storage";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
@@ -12,7 +12,6 @@ import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Agent, UserAgentStates } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { liveViewsOf } from "../agent-view/live-views";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -384,6 +383,14 @@ test("a rail row unpins its agent", async () => {
   expect(putAgentState.mock.calls.map(([session, input]) => [session, input])).toEqual([
     [REVIEWER, { pinned: false }],
   ]);
+});
+
+test("a rail row's Unpin is an action: it is not marked pressed, and its pin stays filled", async () => {
+  renderRail({ agentState: pins });
+
+  const unpin = await screen.findByRole("button", { name: "Unpin Reviewer from the sidebar" });
+  expect(unpin.getAttribute("aria-pressed")).toBeNull();
+  expect(unpin.querySelector('svg[data-icon="pin"]')?.getAttribute("fill")).toBe("currentColor");
 });
 
 test("Unpin hands the focus on at its press", async () => {
