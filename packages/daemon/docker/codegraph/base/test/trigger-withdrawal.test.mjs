@@ -8,7 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { indexName, ROLE_NAME, usableEntries } from "../lib/model.mjs";
 import { readJson } from "../lib/store.mjs";
-import { commitWithdrawn, withdrawnCommitName } from "../lib/withdraw.mjs";
+import { commitWithdrawn, generationRecorded, withdrawnCommitName } from "../lib/withdraw.mjs";
 import { withdrawalName } from "../trigger.mjs";
 import { env as toolEnv } from "./helpers.mjs";
 import {
@@ -155,6 +155,46 @@ test("a generation withdrawal is done in a bucket that holds no index of the eng
   );
   assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
   assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
+});
+
+// The withdrawal Job names of these rows, cgw-<repository ID>-<16 hex>-<attempt>, with the 16 hex from
+// printf '%s' '<engine>:<generation or commit>' | sha256sum, not from the trigger.
+const G1 = "0b5c6a52-5d1e-4c1a-9f7e-2d4b8c1e0f31";
+const E1_G1 = "cgw-1146927990-4f073d61fc4a8552-";
+
+test("a generation item is done only where its withdrawal record is written, though no bucket holds an index", async (t) => {
+  const w = await world(t);
+  const item = generationItem(G1);
+  assert.deepEqual(await w.pass([item]), {
+    made: [`${E1_G1}1`],
+    events: ["withdrawal-created"],
+  });
+  assert.deepEqual(await w.run(), ["Complete"]);
+  for (const bucket of REGIONS)
+    assert.equal(
+      await generationRecorded(w.backend, bucket, LEGION.repo, LEGION.repositoryId, E1, G1),
+      true,
+      `${bucket} holds the withdrawal record`
+    );
+  assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
+});
+
+test("a stored index that is not an index is a read error, not an empty index", async (t) => {
+  const w = await world(t);
+  const item = generationItem(G1);
+  assert.deepEqual((await w.pass([item])).made, [`${E1_G1}1`]);
+  assert.deepEqual(await w.run(), ["Complete"]);
+  assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
+  await w.backend.upload(
+    BUCKETS.west,
+    indexName(LEGION.repo, LEGION.repositoryId, E1),
+    { data: Buffer.from('{"unexpected":true}\n') },
+    { ifGenerationMatch: 0 }
+  );
+  assert.deepEqual(await w.pass([item]), {
+    made: [`${E1_G1}2`],
+    events: ["withdrawn-unreadable", "withdrawal-created"],
+  });
 });
 
 test("withdraw records the exact reason and requester of the item, through Kubernetes' argument expansion", async (t) => {

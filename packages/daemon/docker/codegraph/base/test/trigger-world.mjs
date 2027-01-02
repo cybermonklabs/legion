@@ -391,9 +391,17 @@ export function builderRunner({ engines, buckets, origin: source, env }) {
   };
 }
 
-// A stand-in for the builder's publish: both objects and an index entry of commit in bucket, as build writes them.
-export async function publishEntry(backend, bucket, source, engine, commit, runSequence) {
-  const generation = crypto.randomUUID();
+// A stand-in for the builder's publish: both objects and an index entry of commit in bucket, as build writes them, at
+// generation (a new one when not given).
+export async function publishEntry(
+  backend,
+  bucket,
+  source,
+  engine,
+  commit,
+  runSequence,
+  generation = crypto.randomUUID()
+) {
   const names = objectNames(source.repo, source.repositoryId, engine, generation);
   const manifest = await backend.upload(
     bucket,

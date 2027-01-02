@@ -8,8 +8,8 @@
 // marks the tip's commit withdrawn and no --withdrawal item names that repository and commit, it creates the builder
 // Job of (repository, engine, commit) unless one is active; the next attempt of that commit when none is. Each
 // withdrawal item that is not yet done in both buckets gets a Job that runs `codegraph-base withdraw` as the builder
-// (R20), by the same rules: an item is done in a bucket when that bucket's index of (repository, engine) lists no
-// usable entry of its generation or commit, and for a commit when the bucket also holds the commit's mark. Job names
+// (R20), by the same rules: an item is done in a bucket when the bucket holds its mark (the generation's withdrawal
+// record, or the commit's mark) and its index of (repository, engine) lists no usable entry of the item. Job names
 // are a function of what they do and the attempt, and the pass keeps no state, so a restart or a rerun over the same
 // state creates nothing (R17). Every engine named keeps its builds: the pass never drops one (R32).
 //
@@ -19,7 +19,7 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { indexName, usableEntries, validGeneration, validRepo } from "./lib/model.mjs";
 import { readJson } from "./lib/store.mjs";
-import { commitWithdrawn } from "./lib/withdraw.mjs";
+import { commitWithdrawn, generationRecorded } from "./lib/withdraw.mjs";
 
 export const BUILDER_LABEL = "builds.theorem.dev/codegraph-base-builder";
 export const REPOSITORY_LABEL = "codegraph-bases.theorem.dev/repository-id";
@@ -374,7 +374,8 @@ function bounded(read, ms) {
 // One pass over the withdrawal items and the listed repositories and engines. Each item and each (repository,
 // engine) stands alone: an unreadable tip, Job list or create counts one error and creates nothing for it; an
 // unreadable bucket counts one error and reads as one that lacks the tip, since the builder publishes to each bucket
-// on its own. withdrawn.commit(bucket, source, commit) reads whether a bucket holds a commit's mark, and
+// on its own. withdrawn.commit(bucket, source, commit) reads whether a bucket holds a commit's mark,
+// withdrawn.generation(bucket, source, engine, generation) whether it holds a generation's withdrawal record, and
 // withdrawn.usable(bucket, source, engine) the usable entries of its index of (repository, engine), each within
 // readDeadlineMs: an unreadable commit mark creates no builder Job, and an unreadable read of an item leaves the item
 // not done there, since withdraw is idempotent.
@@ -432,14 +433,19 @@ export function createTrigger({
     };
   }
 
-  // Whether item is done in bucket: the bucket's index of the item's repository and engine lists no usable entry of its
-  // generation or commit, and for a commit the bucket holds the commit's mark. A read error throws.
+  // Whether item is done in bucket: the bucket holds the item's mark (the generation's withdrawal record, or the
+  // commit's mark), and its index of the item's repository and engine lists no usable entry of the item. A read error
+  // throws.
   async function doneIn(bucket, source, item) {
     const [entries, marked] = await Promise.all([
       bounded(() => withdrawn.usable(bucket, source, item.engine), readDeadlineMs),
-      item.commit
-        ? bounded(() => withdrawn.commit(bucket, source, item.commit), readDeadlineMs)
-        : true,
+      bounded(
+        () =>
+          item.generation
+            ? withdrawn.generation(bucket, source, item.engine, item.generation)
+            : withdrawn.commit(bucket, source, item.commit),
+        readDeadlineMs
+      ),
     ]);
     const listed = item.generation
       ? (entry) => entry.generation === item.generation
@@ -777,17 +783,43 @@ export function createIndexReader({ backend, readJson }) {
   };
 }
 
-// The withdrawal state of the buckets, as createTrigger reads it: whether a bucket holds a commit's mark, and the
-// usable entries (usableEntries of lib/model.mjs) of a bucket's index of (repository, engine), none without an index.
+// Whether a stored index has the shape the trigger reads: an object whose entries are objects that name a generation
+// and a commit, and whose withdrawn list, when it has one, lists generations.
+function isIndex(value) {
+  const text = (field) => typeof field === "string";
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Array.isArray(value.entries) &&
+    value.entries.every(
+      (entry) =>
+        entry !== null && typeof entry === "object" && text(entry.generation) && text(entry.commit)
+    ) &&
+    (value.withdrawn === undefined ||
+      (Array.isArray(value.withdrawn) && value.withdrawn.every(text)))
+  );
+}
+
+// The withdrawal state of the buckets, as createTrigger reads it: whether a bucket holds a commit's mark or a
+// generation's withdrawal record, and the usable entries (usableEntries of lib/model.mjs) of a bucket's index of
+// (repository, engine): none without an index, and a read error for a stored index that is not an index.
 export function createWithdrawnReader({ backend }) {
   return {
     commit: (bucket, source, commit) =>
       commitWithdrawn(backend, bucket, source.repo, source.repositoryId, commit),
-    usable: async (bucket, source, engine) =>
-      usableEntries(
-        (await readJson(backend, bucket, indexName(source.repo, source.repositoryId, engine)))
-          ?.value
-      ),
+    generation: (bucket, source, engine, generation) =>
+      generationRecorded(backend, bucket, source.repo, source.repositoryId, engine, generation),
+    usable: async (bucket, source, engine) => {
+      const got = await readJson(
+        backend,
+        bucket,
+        indexName(source.repo, source.repositoryId, engine)
+      );
+      if (!got) return [];
+      if (!isIndex(got.value)) throw new Error("the stored index is not an index");
+      return usableEntries(got.value);
+    },
   };
 }
 
