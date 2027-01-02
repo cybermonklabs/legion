@@ -316,7 +316,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 		return err
 	}
 	labels := make(map[string]string)
-	for _, made := range facts.versions {
+	for _, made := range facts.Versions {
 		for _, task := range made.Plan.Tasks {
 			if label := contracts.FirstNonEmptyLine(task.Text); label != "" {
 				labels[task.ID] = label
@@ -324,14 +324,14 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 		}
 	}
 	var selected workflowstore.MadePlan
-	if facts.selectedPlan != nil {
-		selected = *facts.selectedPlan
+	if facts.SelectedPlan != nil {
+		selected = *facts.SelectedPlan
 	}
 	planDocument, overtaken, err := answer.readPlan(ctx, q, selected, labels, title)
 	if err != nil {
 		return err
 	}
-	index := answer.addRuns(facts.steps.Tasks, labels)
+	index := answer.addRuns(facts.Steps.Tasks, labels)
 	for _, task := range selected.Plan.Tasks {
 		if _, present := index[task.ID]; !present && overtaken[task.ID] && task.PullRequest > 0 && task.Repository != "" {
 			index[task.ID] = len(answer.Tasks)
@@ -344,8 +344,8 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 			addTimelinePull(pulls, i, task.Repository, task.PullRequest, true)
 		}
 	}
-	visibleRuns := make(map[string][]model.StepRecord, len(facts.steps.Tasks))
-	for _, task := range facts.steps.Tasks {
+	visibleRuns := make(map[string][]model.StepRecord, len(facts.Steps.Tasks))
+	for _, task := range facts.Steps.Tasks {
 		if i, ok := index[task.Task]; ok {
 			visibleRuns[task.Task] = task.Steps
 			for _, step := range task.Steps {
@@ -355,7 +355,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 			}
 		}
 	}
-	for task, hiddenPulls := range facts.privatePulls {
+	for task, hiddenPulls := range facts.PrivatePulls {
 		if i, ok := index[task]; ok {
 			for _, pull := range hiddenPulls {
 				addTimelinePull(pulls, i, pull.Repo, pull.Number, false)
@@ -366,11 +366,11 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	if err != nil {
 		return err
 	}
-	plannedTasks := retainedTimelinePlanTasks(selected.Plan, facts.versions)
+	plannedTasks := retainedTimelinePlanTasks(selected.Plan, facts.Versions)
 	for i := range answer.Tasks {
 		task := &answer.Tasks[i]
-		done, at := timelineCompletion(facts.passes[task.Key], facts.visiblePositionalPasses[task.Key], plannedTasks[task.Key],
-			facts.allRuns[task.Key], visibleRuns[task.Key], completion[i], issueDoneAt)
+		done, at := timelineCompletion(facts.Passes[task.Key], facts.VisiblePositionalPasses[task.Key], plannedTasks[task.Key],
+			facts.AllRuns[task.Key], visibleRuns[task.Key], completion[i], issueDoneAt)
 		task.Done, task.DoneAt = new(done), at
 	}
 	if err := answer.readDocuments(ctx, q, planDocument); err != nil {

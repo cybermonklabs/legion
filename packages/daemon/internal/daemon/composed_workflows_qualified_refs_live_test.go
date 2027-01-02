@@ -1307,7 +1307,7 @@ func (q *qrefsRun) read(read qrefsRead) {
 
 // readEvents pages the whole event log (GET /api/v1/events/log) and requires a plan.recorded event of
 // the committed issue whose payload names the qualified need. A plan.recorded event is owned by no
-// issue (api/issues/plans.go writes it with no issue key), so an issue's own event feed, which lists the
+// issue (api/issues/plans/plans.go writes it with no issue key), so an issue's own event feed, which lists the
 // events whose issue_key is that issue, never holds it.
 func (q *qrefsRun) readEvents() {
 	t := q.t

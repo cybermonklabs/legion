@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -74,14 +75,14 @@ func roleHoldersTourSteps() []TourStep {
 	}
 }
 
-func (tour *RouteTour) PublishRoleHolders(t *testing.T, issue apitest.TourIssue, holders []issues.IssueRoleHolderForTest) issues.IssueRoleHoldersForTest {
+func (tour *RouteTour) PublishRoleHolders(t *testing.T, issue apitest.TourIssue, holders []issues.IssueRoleHolderForTest) plans.IssueRoleHoldersForTest {
 	t.Helper()
 	published := tour.Send(t, tour.StepRoute(t, TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"}),
 		RoleHolderPublication(issue, holders), "")
 	if published.Code != http.StatusOK {
 		t.Fatalf("publish the role holders of %s: %d %s", issue.Key, published.Code, published.Body.String())
 	}
-	return apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, published)
+	return apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, published)
 }
 
 func (tour *RouteTour) AnswersWhileTheIssueLockIsHeld(t *testing.T, issueKey string, republished *http.Request) *httptest.ResponseRecorder {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -85,7 +86,7 @@ var ServerRelayBrokerResponseForTest = func(s *server, arg0 http.ResponseWriter,
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
 var ServerRecheckBrokerWriterForTest = func(s *server, arg0 *http.Request, arg1 model.Actor) error {
-	return (&apiissues.Server{Server: s.Server}).RecheckBrokerWriter(arg0, arg1)
+	return plans.Of(s.Server).RecheckBrokerWriter(arg0, arg1)
 }
 
 var ServerSignInLoginForTest = (*server).SignInLogin

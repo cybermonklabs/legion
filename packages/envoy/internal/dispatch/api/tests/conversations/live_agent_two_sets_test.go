@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -289,7 +289,7 @@ func TestStepsLinksALiveAgentBehindManySessionsThatNobodyServes(t *testing.T) {
 
 			linked := make(chan []string, 1)
 			go func() {
-				live, _ := issues.SessionsWithLiveReplayForTest(&issues.Server{Server: rig.served.Server}, t.Context(), sessions)
+				live, _ := plans.SessionsWithLiveReplayForTest(rig.served.Server, t.Context(), sessions)
 				linked <- live
 			}()
 			asked := 1

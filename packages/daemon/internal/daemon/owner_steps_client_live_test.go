@@ -354,7 +354,7 @@ func (l *ownerStepsClientLive) cancelledChecks(cancelled string) {
 		l.note("planRegister of version 2 with cancellations [{t}] with the architect's grant: %s; Dispatch holds t cancelled for %q", cancellation, *slot.CancelReason)
 	})
 	// Dispatch keeps a cancelled task's late report as authored evidence (historicalTaskReport in
-	// packages/envoy/internal/dispatch/api/issues/task_reports.go): the receipt says historical,
+	// packages/envoy/internal/dispatch/api/issues/plans/task_reports.go): the receipt says historical,
 	// Dispatch holds the report as it was sent, the task snapshot reads only accepted and applied
 	// reports, and the plan, the cancelled slot and a's standing result do not change.
 	l.check("client-cancelled-report-historical", func() {

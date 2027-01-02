@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -827,7 +827,7 @@ func TestIssueStepsKeepNativeRunWhenItsPositionalRecordBecomesPrivate(t *testing
 					http.MethodGet, path, nil, test.login), http.StatusOK)
 				var records []model.StepRecord
 				if version == "v1" {
-					records = issues.StepRecordsOf(apitest.DecodeBody[model.IssueSteps](t, response).Tasks)
+					records = plans.StepRecordsOf(apitest.DecodeBody[model.IssueSteps](t, response).Tasks)
 				} else {
 					page := apitest.DecodeBody[core.LogPage[model.StepRecord]](t, response)
 					records = page.Items

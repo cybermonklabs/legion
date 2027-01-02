@@ -24,6 +24,7 @@ go_library(
         "decisions.go",
         "dependency_lock_series.go",
         "dependency_locks.go",
+        "going_catalogue.go",
         "going_mutation.go",
         "issue_advances.go",
         "issue_as_of.go",
@@ -71,6 +72,8 @@ go_library(
         "parent_status_reopen_authority.go",
         "parent_status_rule.go",
         "plan_dependencies.go",
+        "plan_task_brief.go",
+        "plans.go",
         "project_controller.go",
         "project_named_people.go",
         "rank_order.go",
@@ -84,6 +87,7 @@ go_library(
         "status_change.go",
         "steps.go",
         "task_dependent_notices.go",
+        "v2_issues.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -147,6 +151,7 @@ go_test(
     srcs = [
         "dependency_locks_test.go",
         "own_repo_label_test.go",
+        "timeline_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/own-repo-label.json",  # keep
@@ -157,6 +162,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/treelocks",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/metrics",
     ],
 )

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -151,7 +152,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.ArtifactReview{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "the reviews reads", Only: nil},
 	{Row: model.Handoff{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "one handoff and the latest of a phase", Only: nil},
 	{Row: issues.HandoffBodyForTest{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "the bodies of an issue's handoffs", Only: nil},
-	{Row: issues.HandoffV2ForTest{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "include=body of GET /api/v2/issues/{key}/handoffs", Only: nil},
+	{Row: plans.HandoffV2ForTest{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "include=body of GET /api/v2/issues/{key}/handoffs", Only: nil},
 	{Row: model.IssueComponents{}, Field: "Reason", Form: apitest.TreeUpSibling, Mode: nil, Reads: "the issue reads and the issue lists", Only: nil},
 	{Row: displaymodel.Priority{}, Field: "Description", Form: apitest.TreeSibling, Mode: nil, Reads: "the priority lists", Only: nil},
 	{Row: displaymodel.PriorityAct{}, Field: "Value", Form: apitest.TreeSibling, Mode: nil, Reads: "the priority history and acts", Only: descriptionAct},
