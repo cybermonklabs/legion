@@ -91,6 +91,10 @@ hold() {
   while flock -n "$servers/$1" true; do sleep 0.05; done
 }
 
+start action-directory ""
+check "a server without a reservation keeps its files in the test's directory even with memory available" \
+  "$(is "$directory" "$work/action-directory/tmp")"
+
 start no-room 1001
 check "without room for it, the server keeps its files in the test's directory" \
   "$(is "$directory" "$work/no-room/tmp")"

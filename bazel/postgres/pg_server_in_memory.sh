@@ -3,7 +3,7 @@ set -euo pipefail
 
 : "${PORT:?pg_server_in_memory.sh: PORT names no port (the itest_service passes the one svcinit assigned)}"
 : "${PG_SHM:?pg_server_in_memory.sh: PG_SHM names no memory filesystem}"
-: "${PG_SHM_MIB:?pg_server_in_memory.sh: PG_SHM_MIB names no memory for a server to reserve, in MiB}"
+: "${PG_SHM_MIB?pg_server_in_memory.sh: PG_SHM_MIB is unset}"
 knob=shm_mib
 if [[ ${TEST_SIZE:-} == medium && -n ${PG_SHM_MEDIUM_MIB:-} ]]; then
   PG_SHM_MIB=$PG_SHM_MEDIUM_MIB
@@ -81,7 +81,9 @@ say() {
   printf 'PostgreSQL: %s\n' "$1" | tee -a -- ${outputs:+"$outputs/postgres-$PORT.log"} >&2
 }
 
-if [[ ${TEST_SIZE:-} == medium && $knob != medium_shm_mib ]]; then
+if [[ -z $PG_SHM_MIB ]]; then
+  reason="this service has no shared-memory reservation"
+elif [[ ${TEST_SIZE:-} == medium && $knob != medium_shm_mib ]]; then
   reason="TEST_SIZE is 'medium', and the server names no medium_shm_mib (bazel/postgres/defs.bzl)"
 elif [[ ${TEST_SIZE:-} != small && ${TEST_SIZE:-} != medium ]]; then
   reason="TEST_SIZE is '${TEST_SIZE:-}', not small or medium"
