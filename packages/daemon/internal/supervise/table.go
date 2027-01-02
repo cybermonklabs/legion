@@ -354,6 +354,7 @@ type RequestDeliver struct {
 	CheckLook            CheckLook
 	LookID               string
 	RetroRun             RetroRun
+	RetroCloseAt         *time.Time
 	PlanTask             string
 	WaitID               string
 	Row                  int64

@@ -55,7 +55,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, err
 	}
 	if fact.Kind == intake.ListenerWakeRole {
-		return intake.Result{}, e.retroWake(ctx, tx, named)
+		return intake.Result{}, e.retroWake(ctx, tx, named, fact.Kept)
 	}
 	return intake.Result{}, nil
 }
@@ -153,7 +153,7 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	return open
 }
 
-func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (retro *record.RunRetro, architect bool, err error) {
+func retroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (retro *record.RunRetro, architect bool, err error) {
 	open, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, false, err
@@ -170,6 +170,6 @@ func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	if err != nil || own != token {
 		return nil, false, err
 	}
-	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
+	architect, err = record.TreeTakesLegacyRetroWake(ctx, tx, issue.Tree, now)
 	return nil, architect, err
 }

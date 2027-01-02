@@ -10,6 +10,7 @@ go_library(
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/workerevent",
     ],
 )
 

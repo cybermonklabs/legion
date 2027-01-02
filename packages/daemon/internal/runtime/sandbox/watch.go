@@ -226,7 +226,7 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 				if !ok {
 					break
 				}
-				obs := r.evaluate(ctx, loc)
+				obs := r.evaluate(ctx, loc, true)
 				if current, ok := r.recorded(loc.Claim); !ok || current.Incarnation != loc.Incarnation {
 					continue
 				}

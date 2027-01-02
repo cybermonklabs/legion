@@ -74,18 +74,20 @@ type idleRigMessage struct {
 }
 
 type idleRigPlan struct {
-	HoldsTurn                   bool     `json:"holdsTurn"`
-	TakeTurn                    bool     `json:"takeTurn"`
-	Topics                      []string `json:"topics"`
-	Background                  []string `json:"background"`
-	HoldsStop                   bool     `json:"holdsStop"`
-	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
-	HoldTurn                    bool     `json:"holdTurn"`
-	WorkspaceChanged            bool     `json:"workspaceChanged"`
-	ExitBeforeReady             bool     `json:"exitBeforeReady"`
-	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
-	WithholdRole                bool     `json:"withholdRole,omitempty"`
-	ImageContract               int      `json:"imageContract,omitempty"`
+	HoldsTurn                   bool                    `json:"holdsTurn"`
+	TakeTurn                    bool                    `json:"takeTurn"`
+	Topics                      []string                `json:"topics"`
+	Background                  []string                `json:"background"`
+	HoldsStop                   bool                    `json:"holdsStop"`
+	ExitsAsReleasedInProduction bool                    `json:"exitsAsReleasedInProduction"`
+	HoldTurn                    bool                    `json:"holdTurn"`
+	WorkspaceChanged            bool                    `json:"workspaceChanged"`
+	ExitBeforeReady             bool                    `json:"exitBeforeReady"`
+	StayInTurn                  bool                    `json:"stayInTurn,omitempty"`
+	WithholdRole                bool                    `json:"withholdRole,omitempty"`
+	ImageContract               int                     `json:"imageContract,omitempty"`
+	RetroPublish                *nativeRetroPublication `json:"retroPublish,omitempty"`
+	RetroReply                  *nativeRetroReply       `json:"retroReply,omitempty"`
 }
 
 type idleRigWorkspaceAnswer struct {
@@ -306,7 +308,7 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Kind, ID, Delivery, Text, DuringTurn string }
+	var request struct{ Pod, Role, Kind, ID, Delivery, Text, DuringTurn, Session string }
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -330,6 +332,9 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 		seen.Turns = append(seen.Turns, message)
 	case "workspace_read":
 		seen.Reads = append(seen.Reads, message)
+	case "message":
+		message.Session = request.Session
+		seen.Messages = append(seen.Messages, message)
 	default:
 		seen.Messages = append(seen.Messages, message)
 	}
@@ -516,6 +521,7 @@ type idleRigRoleProcess struct {
 	taken          bool
 	turnReportsDue int
 	roleHeld       bool
+	publishedRetro string
 
 	refreshMu sync.Mutex
 	stopped   bool
@@ -877,9 +883,15 @@ func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
 	if p.firstSighting(sequence) {
 		if err := p.post(p.rig+"/agent/record", map[string]any{
 			"pod": p.pod, "role": p.role, "kind": "message", "id": item.EventID, "text": item.text(),
+			"session": p.session,
 		}, nil); err != nil {
 			p.forget(sequence)
 			fmt.Fprintf(os.Stderr, "idle rig role process: record a message for %s: %v\n", p.session, err)
+			return
+		}
+		if err := p.replyToRetroFinding(item); err != nil {
+			p.forget(sequence)
+			fmt.Fprintf(os.Stderr, "idle rig role process: reply to finding %s: %v\n", item.EventID, err)
 			return
 		}
 	}
@@ -1055,6 +1067,13 @@ func (p *idleRigRoleProcess) watchActivity() {
 	for range ticker.C {
 		p.reportMu.Lock()
 		plan, planErr := p.plan()
+		if planErr == nil && plan.RetroPublish != nil && p.publishedRetro != plan.RetroPublish.Key {
+			if err := p.publishRetroFinding(*plan.RetroPublish); err != nil {
+				fmt.Fprintf(os.Stderr, "idle rig role process: publish finding: %v\n", err)
+			} else {
+				p.publishedRetro = plan.RetroPublish.Key
+			}
+		}
 		ended := false
 		var endErr error
 		if planErr == nil && !plan.StayInTurn {

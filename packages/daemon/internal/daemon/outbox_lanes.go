@@ -490,9 +490,6 @@ func (r *outbox) expediteReleaseHeldStarts(ctx context.Context) {
 }
 
 func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx.Err() == nil {
-		return ctx, func() {}
-	}
 	return context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
 }
 

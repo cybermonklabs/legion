@@ -50,6 +50,21 @@ var acceptedMigrations = []acceptedMigration{{
 		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
 		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270102004629,
+	path:       daemon + "/internal/store/migrations/20270102004629_native_retros_at_close.up.sql",
+	fileSHA256: "3ae4a5121ff144da11f7ecfd6740dfd2b9bb6d3142cf5f88e296112817c1ca52",
+	previous: []string{"aa881450abce7e482aaa936ea63b1462a85ec31d", "328134a6d8647e883f0ed6560cbe0c73fed35528", "6c48533f6a292e43454aba4c2e46f4f546e9518e",
+		"a9f26de29089836a77baa2267f76c4c1cb16a728", "42f3fd732fbc027913c1fac3ba204dd153ce5044", "cb63b8edc4037a45c270577834f0541ec3c795d9",
+		"9e71d3661b588ca3ecb78eed556d68948f3106b9", "750766b914174612a2bb9614979a54d2dca9f76d"},
+	findings: []string{
+		"FOREIGN KEY public.native_retros_at_close REFERENCES public.issues (key)",
+		"CREATE TRIGGER native_retros_at_close_tree_fence ON public.native_retros_at_close",
+		"CREATE TRIGGER native_retros_at_close_truncate_fence ON public.native_retros_at_close",
+	},
+	reason: "the earlier releases never insert into the new table. Its foreign key does not prevent deleting an issue; the cascade only removes its new association. " +
+		"The two triggers call legion_tree_fence, which writes no row and accepts that cascade. The truncate trigger applies only to the new table. " +
+		"The reversal drops the association and removes only queued retrospective wake, exit and expiry work, not any issue, launch or report.",
 }}
 
 type recordMatch struct {

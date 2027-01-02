@@ -157,7 +157,7 @@ type plan struct {
 	waitHolds               func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
 	waitTaskCurrent         func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds               func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
-	retroWakeHolds          func(ctx context.Context, issue string) (bool, error)
+	retroWakeHolds          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	retroAfterCloseHolds    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)

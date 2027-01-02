@@ -15,6 +15,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Ordinary reread notices can be combined.
   Reports and other actionable events keep their receipt identities.
 
+- Dispatch decides verified close without waiting for the retrospective.
+  The verified close retains the affected root's original architect session and its current generated retrospective launches.
+  A kept finding can wake that session while a retained retrospective runs or until one hour after its recorded launcher exit.
+  The launcher's exit sets that deadline; it does not replace the execution-end record Dispatch uses.
+  A new close, an operator stop or expiry does not authorize a queued wake for the earlier close.
+
 - The daemon still applies intake facts from Envoy deliveries, API writes and supervision events.
   Handlers include admission (`internal/admit`), the blocker mirror (`internal/blockers`) and the retained phase workflow (`internal/workflow`, with its core in `internal/core`).
 

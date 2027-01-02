@@ -55,6 +55,7 @@ const (
 	OutboxKindPlanRecord               OutboxKind = "plan_record"
 	OutboxKindAttestationRecord        OutboxKind = "attestation_record"
 	OutboxKindTaskLaunchExecution      OutboxKind = workerevent.TaskLaunchExecutionKind
+	OutboxKindNativeRetroExitCheck     OutboxKind = workerevent.NativeRetroExitCheckKind
 	OutboxKindAgentMessage             OutboxKind = "agent_message"
 	OutboxKindCapPrompt                OutboxKind = "cap_prompt"
 	OutboxKindGatewayClass             OutboxKind = "gateway_class"
@@ -86,7 +87,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
-	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution, OutboxKindRoleFailure},
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution, OutboxKindNativeRetroExitCheck, OutboxKindRoleFailure},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
 	LaneCorePoint:    {OutboxKindCorePoint},
@@ -567,6 +568,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindTaskLaunchExecution:
 		value := TaskLaunchExecution{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindNativeRetroExitCheck:
+		value := NativeRetroExitCheck{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

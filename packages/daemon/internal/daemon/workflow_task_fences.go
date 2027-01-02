@@ -196,18 +196,18 @@ func (w *workflowRuntime) lookHolds(ctx context.Context, key string, role claim.
 	return holds, nil
 }
 
-func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool, error) {
+func (w *workflowRuntime) retroWakeHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	stands := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		root, err := w.records.Issue(ctx, tx, key)
+		root, err := w.records.Issue(ctx, tx, c.Issue)
 		if err != nil || root == nil {
 			return err
 		}
-		why, err := workflow.RetroWakeStands(ctx, w.records, tx, *root, w.clockNow())
+		why, err := workflow.RetroWakeStands(ctx, tx, *root, w.clockNow(), d.RetroCloseAt)
 		stands = why == ""
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read whether the tree of %s takes a retro's wake: %w", key, err)
+		return false, fmt.Errorf("read whether the tree of %s takes a retro's wake: %w", c.Issue, err)
 	}
 	return stands, nil
 }

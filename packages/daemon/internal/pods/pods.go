@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 const (
@@ -35,9 +36,49 @@ func secondsInterval(d time.Duration) string {
 }
 
 func RetroWakeHoldsSQL(root, now string) string {
-	return `exists (select 1 from retro_lifecycles rw where rw.tree = ` + root + ` and rw.opened_at is not null
-		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
+	return `(` + LegacyRetroWakeHoldsSQL(root, now) + ` or ` + nativeRetroWakeHoldsSQL(root, now) + `)`
 }
+
+func LegacyRetroWakeHoldsSQL(root, now string) string {
+	return `exists (select 1 from retro_lifecycles r
+		where r.tree = ` + root + ` and r.opened_at is not null
+		  and (r.ended_at is null or r.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
+}
+
+func nativeRetroWakeHoldsSQL(root, now string) string {
+	return `exists (select 1 from (` + NativeRetroLaunchesSQL(root) + `) launch
+		where launch.closed and ` + NativeRetroProcessTakesWakeSQL("launch.ended", now) + `)`
+}
+
+func NativeRetroProcessTakesWakeSQL(ended, now string) string {
+	return `(` + ended + ` is null or ` + ended + ` > ` + now + ` - ` + string(retroWakeInterval) + `)`
+}
+
+// NativeRetroLaunchesSQL returns the bound live and ended processes of the retained assignments.
+func NativeRetroLaunchesSQL(root string) string {
+	return `select r.closed_at, retro_root.generation, l.retro_exited_at as ended,
+		    l.retro_exited_at is null and not (l.ended_at is null and (` + nativeRetroProcessHeld + `) is true) as pending,
+		    (retro_root.status = 'done' and retro_root.dispatch_status = 'done' and retro_root.stopped_by = '') as closed
+		from native_retros_at_close r
+		join issues retro_root on retro_root.key = r.issue and retro_root.closed_on_checks_at = r.closed_at
+		join task_issue_custody team on team.issue = r.issue and team.team_run = r.team_run
+		join task_agent_launches l on l.issue = r.issue and l.attempt = r.attempt and l.team_run = r.team_run and l.task_key = r.task_key
+		join claims architect on architect.token = r.architect and architect.session = r.session
+			and architect.issue = retro_root.key and architect.tree = retro_root.tree
+		left join claims worker on worker.token = l.claim_token and worker.issue = retro_root.key and worker.tree = retro_root.tree
+		where retro_root.key = ` + root + ` and retro_root.key = retro_root.tree and retro_root.parent is null
+		  and l.session <> '' and l.process_locator is not null and l.process_generation > 0
+		  and not exists (select 1 from tree_lifecycles t
+			where t.tree = retro_root.key and t.project = lower(retro_root.project) and t.cleanup_started)
+		  and (l.retro_exited_at is not null or (l.ended_at is null and (
+		       (` + nativeRetroProcessHeld + `)
+		       or exists (select 1 from outbox owed where owed.issue = l.issue and owed.kind = '` + workerevent.NativeRetroExitCheckKind + `'
+		           and owed.payload->>'bindingID' = l.binding_id::text
+		           and owed.payload->>'generation' = l.process_generation::text))))`
+}
+
+const nativeRetroProcessHeld = `worker.session = l.session and worker.generation = l.process_generation
+	and worker.locator = l.process_locator and worker.process_ended_generation is distinct from worker.generation`
 
 type IdleClaim struct {
 	Token              claim.Token

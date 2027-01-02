@@ -1028,6 +1028,54 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	}
 }
 
+func TestRunSettlesACompletedRowWhenTheDaemonStopsDuringSettlement(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	clock := microClock()
+	entered := make(chan int64, 1)
+	unblock := make(chan struct{})
+	var release sync.Once
+	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client,
+		now: clock.Now, clock: clock, log: quietLogger(),
+		failFinish: func(row record.OutboxRow) error {
+			entered <- row.ID
+			<-unblock
+			return nil
+		}}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
+	id := outboxIDs(t, pool)[0]
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		runner.Run(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		release.Do(func() { close(unblock) })
+		testwait.Receive(t, "Run to return", done)
+	})
+	select {
+	case finishing := <-entered:
+		if finishing != id {
+			t.Fatalf("settling row %d, want %d", finishing, id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the lane did not start settling row %d", id)
+	}
+	if leased := rowStateOf(t, pool, id); leased.leaseToken == "" {
+		t.Fatalf("row %d started settling without its lease", id)
+	}
+	cancel()
+	release.Do(func() { close(unblock) })
+	testwait.Receive(t, "Run to finish settling the row", done)
+	if ids := outboxIDs(t, pool); len(ids) != 0 || client.count() != 1 {
+		t.Fatalf("after shutdown, outbox rows = %v and writes = %d; want row %d settled after exactly one write", ids, client.count(), id)
+	}
+}
+
 func heldWarnings(t *testing.T, logged string) [][2]int64 {
 	t.Helper()
 	var warnings [][2]int64

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After verified Close, a finding from the retained retrospective can wake the issue's original architect. This works while the retrospective is running and for one hour after its recorded exit, including after a daemon restart.
+time: 2027-01-01T18:28:03Z
+custom:
+  Issue: INFRA-3570

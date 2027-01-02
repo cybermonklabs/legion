@@ -2234,6 +2234,29 @@ func (w *workflowRuntime) recordObservedTaskLaunchExit(ctx context.Context, laun
 	return w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
 }
 
+func (w *workflowRuntime) checkNativeRetroExit(ctx context.Context, rt runtime.Runtime, issue string, check record.NativeRetroExitCheck) error {
+	launch, found, err := w.bootStore.NativeRetroExitLaunch(ctx, issue, check.BindingID, check.Generation)
+	if err != nil || !found {
+		return err
+	}
+	observer, ok := rt.(runtime.ProcessObserver)
+	if !ok {
+		return fmt.Errorf("the runtime cannot observe the recorded retrospective process of %s without changing it", issue)
+	}
+	observed, err := observer.ObserveProcess(ctx, *launch.ProcessLocator)
+	if err != nil {
+		return err
+	}
+	if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
+		return wait.Errorf("the runtime has not proved the end of retrospective launch %d of %s", launch.Launch, issue)
+	}
+	err = w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
+	if errors.Is(err, store.ErrTaskCustodyChanged) {
+		return nil
+	}
+	return err
+}
+
 // formerAgentNoticeAfter is how long a task waits for the end of its former agent before the architect
 // hears of it.
 const formerAgentNoticeAfter = 10 * time.Minute

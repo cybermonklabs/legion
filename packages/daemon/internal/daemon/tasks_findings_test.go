@@ -326,6 +326,18 @@ func startFindingRepair(r *tasksRig, client *dispatch.HTTPClient, received idleR
 func finishFindingMerge(r *tasksRig, client *dispatch.HTTPClient, listener *idleRigListener, merger attestationTask, branch, head string, number int) (string, int64) {
 	t := r.t
 	t.Helper()
+	merged, finalizationSeq := observeFindingMerge(r, listener, branch, head, number)
+	receipt := merger.submit(t, client, report.Facts{Summary: "Merged the change.", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number, MergeCommit: merged}})
+	merger.worker.endTurn()
+	t.Logf("the same merger finished attempt %s launch %d with receipt %s at protected head %s",
+		merger.start.Run, merger.start.Launch, receipt.ID, merged)
+	return merged, finalizationSeq
+}
+
+func observeFindingMerge(r *tasksRig, listener *idleRigListener, branch, head string, number int) (string, int64) {
+	t := r.t
+	t.Helper()
 	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number)
 	var pull map[string]any
 	r.hub("merge", http.MethodGet, pullPath, nil, http.StatusOK, &pull)
@@ -389,11 +401,6 @@ func finishFindingMerge(r *tasksRig, client *dispatch.HTTPClient, listener *idle
 		}
 		return false
 	})
-	receipt := merger.submit(t, client, report.Facts{Summary: "Merged the change.", Commit: head,
-		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number, MergeCommit: merged}})
-	merger.worker.endTurn()
-	t.Logf("the same merger finished attempt %s launch %d with receipt %s at protected head %s",
-		merger.start.Run, merger.start.Launch, receipt.ID, merged)
 	return merged, finalizationSeq
 }
 

@@ -124,13 +124,22 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	taskRootClose := taskClose && claim.IsTreeRoot(issue.Key, issue.Tree)
 	verifiedTaskClose := taskClose && fact.VerifiedCloseAt != nil
 	verifiedTaskRootClose := verifiedTaskClose && taskRootClose
-	if verifiedTaskClose || taskClose && issue.ClosedOnChecksAt != nil {
+	// A listing can report the same done status at the revision of a later task change.
+	// That revision is not evidence of another close.
+	sameListedClose := taskClose && fact.Listed && !fact.StatusChanged && fact.Parent == "" && issue.VerifiedClosedRoot() &&
+		max(fact.CancelledCloseSeq, fact.FoldedCloseSeq) <= issue.LastDispatchSeq
+	if verifiedTaskClose || taskClose && issue.ClosedOnChecksAt != nil && !sameListedClose {
 		issue.ClosedOnChecksAt = fact.VerifiedCloseAt
 		if verifiedTaskRootClose {
 			issue.NextChange = 0
 		}
 		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
+		}
+		if verifiedTaskRootClose && len(fact.TaskCloseRetros) != 0 {
+			if err := e.keepNativeRetrosAtClose(ctx, tx, *issue, fact.TaskCloseRetros); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	}
 	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
@@ -588,6 +590,32 @@ func (s *Store) TaskProcessLaunches(ctx context.Context, token claim.Token, gene
 	return taskLaunchList(ctx, s.pool, `where l.claim_token = $1 and l.process_generation = $2 and $2 > 0`, token, generation)
 }
 
+// The claim relinquishes its process before a release can prove its exit. The launch
+// still holds the process identity after that release or a daemon restart.
+func queueNativeRetroExitCheck(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token, old storedClaim) error {
+	_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select $6, l.issue, jsonb_build_object('bindingID', l.binding_id, 'generation', l.process_generation), 0, now(), ''
+		from task_agent_launches l join task_issue_custody t on t.issue = l.issue and t.team_run = l.team_run
+		where l.issue = $1 and l.claim_token = $2 and l.process_generation = $3
+		  and l.session = $4 and l.session <> '' and l.process_locator->>'incarnation' = $5
+		  and l.retro_exited_at is null and starts_with(l.task_key, $7)`,
+		issue, worker, old.generation, old.session, old.incarnation, workerevent.NativeRetroExitCheckKind, claim.RetroTaskPrefix)
+	return err
+}
+
+func (s *Store) NativeRetroExitLaunch(ctx context.Context, issue, binding string, generation uint64) (SavedTaskLaunch, bool, error) {
+	launch, err := ReadOnly(ctx, s.pool, "read the retrospective launch whose release waits for exit", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
+		return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`join task_issue_custody t on t.issue = l.issue and t.team_run = l.team_run
+			where l.issue = $1 and l.binding_id = $2::uuid and l.process_generation = $3
+			  and l.process_locator is not null and l.session <> '' and l.retro_exited_at is null
+			  and starts_with(l.task_key, $4)`, issue, binding, generation, claim.RetroTaskPrefix))
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SavedTaskLaunch{}, false, nil
+	}
+	return launch, err == nil, err
+}
+
 func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Token, generation uint64, unlocatedAbsent bool, absentPods map[string]*runtime.Locator) (bool, error) {
 	var cleared bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1141,10 +1169,16 @@ func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch
 			  and (l.ended_at is not null or (l.process_generation > 0 and l.process_generation = c.process_ended_generation
 			    and c.process_ended_at is not null and l.process_locator->>'incarnation' = c.process_ended_incarnation))`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Task, saved.TeamRun, saved.Claim)
-		if err == nil && tag.RowsAffected() != 1 {
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
-		return err
+		if strings.HasPrefix(saved.Task, claim.RetroTaskPrefix) {
+			return QueueNativeRetroExpiry(ctx, tx, saved.Issue)
+		}
+		return nil
 	})
 }
 
@@ -1215,7 +1249,7 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 		if session == "" {
 			session = c.Abandoned.Session
 		}
-		if err := recordTaskExecutionEnd(ctx, tx, c.Token, session, c.ProcessEnded.Generation, c.ProcessEnded.Incarnation, ended); err != nil {
+		if err := recordTaskExecutionEnd(ctx, tx, c.Token, session, c.ProcessEnded.Generation, c.ProcessEnded.Incarnation, ended, c.ProcessEnded.ExitedAt); err != nil {
 			return false, err
 		}
 	}
@@ -1241,17 +1275,35 @@ func recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token
 		Execution: report.LaunchExecution{BindingID: a.BindingID, TeamRun: a.TeamRun, ExecutionModel: &a.Model}})
 }
 
-func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, session string, generation uint64, incarnation string, ended time.Time) error {
-	ended = ended.UTC().Truncate(time.Microsecond)
+func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, session string, generation uint64, incarnation string, observedAt, exitedAt time.Time) error {
 	if session == "" {
 		return nil
+	}
+	observedAt = observedAt.UTC().Truncate(time.Microsecond)
+	if !exitedAt.IsZero() {
+		exitedAt = exitedAt.UTC().Truncate(time.Microsecond)
+		var issue string
+		err := tx.QueryRow(ctx, `update task_agent_launches l set retro_exited_at = $4
+			from task_issue_custody t where l.team_run = t.team_run and l.issue = t.issue
+			  and l.claim_token = $1 and l.session = $2 and l.process_generation = $3
+			  and l.process_locator->>'incarnation' = $5 and l.retro_exited_at is null
+			  and starts_with(l.task_key, $6)
+			returning l.issue`, worker, session, generation, exitedAt, incarnation, claim.RetroTaskPrefix).Scan(&issue)
+		switch {
+		case err == nil:
+			if err := QueueNativeRetroExpiry(ctx, tx, issue); err != nil {
+				return err
+			}
+		case !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
 	}
 	rows, err := tx.Query(ctx, `update task_agent_launches l set execution_ended_at = $4
 		from task_issue_custody t where l.team_run = t.team_run and t.issue = l.issue
 		  and l.claim_token = $1 and l.session = $2 and l.process_generation = $3
 		  and l.process_locator->>'incarnation' = $5 and l.execution_ended_at is null
 		returning t.issue, l.issue, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text`,
-		worker, session, generation, ended, incarnation)
+		worker, session, generation, observedAt, incarnation)
 	if err != nil {
 		return err
 	}
@@ -1262,7 +1314,7 @@ func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, 
 	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queuedExecution, error) {
 		var q queuedExecution
 		p := &q.payload
-		p.Execution.EndedAt = &ended
+		p.Execution.EndedAt = &observedAt
 		err := row.Scan(&q.teamIssue, &p.SourceIssue, &p.Attempt, &p.Launch, &p.Execution.TeamRun, &p.Execution.BindingID)
 		return q, err
 	})
@@ -1275,6 +1327,24 @@ func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, 
 		}
 	}
 	return nil
+}
+
+// QueueNativeRetroExpiry follows both a verified close and a bound process end. Neither write
+// depends on delivering the launch execution record to Dispatch.
+func QueueNativeRetroExpiry(ctx context.Context, tx pgx.Tx, root string) error {
+	_, err := tx.Exec(ctx, `with latest as (
+		select closed_at, generation, max(ended) as ended from (`+pods.NativeRetroLaunchesSQL("$1")+`) launches
+		group by closed_at, generation having max(ended) is not null
+	), expiry as (
+		select ended, jsonb_build_object('generation', generation, 'retroCloseAt', closed_at, 'retrosEnded', ended) as payload
+		from latest
+	)
+	insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+	select 'linger_close', $1, expiry.payload, 0, expiry.ended + ($2 * interval '1 second'), ''
+	from expiry where not exists (
+		select 1 from outbox where kind = 'linger_close' and issue = $1 and payload = expiry.payload
+	)`, root, int64(pods.RetroWakeWindow/time.Second))
+	return err
 }
 
 func queueTaskLaunchExecution(ctx context.Context, tx pgx.Tx, teamIssue string, payload workerevent.TaskLaunchExecution) error {
@@ -1348,7 +1418,7 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if err != nil || session == "" {
 			return err
 		}
-		return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At)
+		return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At, observed.ExitedAt)
 	})
 }
 
@@ -1395,7 +1465,10 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 			return recordOutsideTaskScopeEnd(ctx, tx, saved, session, observed.At)
 		}
 		if observed.Kind == runtime.Gone && !observed.Displaced && session != "" {
-			return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At)
+			return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At, observed.ExitedAt)
+		}
+		if saved.Issue != "" && strings.HasPrefix(saved.Task, claim.RetroTaskPrefix) {
+			return QueueNativeRetroExpiry(ctx, tx, saved.Issue)
 		}
 		return nil
 	})

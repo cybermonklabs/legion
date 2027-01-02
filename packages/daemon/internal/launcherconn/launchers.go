@@ -606,7 +606,9 @@ func (d *Launchers) StopAwaiting(awaiting, ctx context.Context, token claim.Toke
 		session.mu.Lock()
 		if child := session.state.Child; child != nil && child.Generation == command.Generation {
 			session.state.Child = nil
-			session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation, ScopeEnded: result.ScopeEnded}
+			if exit := session.state.LastExit; exit == nil || exit.Generation < command.Generation {
+				session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation, ScopeEnded: result.ScopeEnded, EndedAt: result.EndedAt}
+			}
 		}
 		session.mu.Unlock()
 	}

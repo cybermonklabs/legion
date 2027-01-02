@@ -271,6 +271,7 @@ func (c Claim) OpenTurn() (start time.Time, open bool) {
 type EndedProcess struct {
 	At            time.Time
 	ObservedAt    time.Time `json:"-"`
+	ExitedAt      time.Time `json:"-"`
 	Generation    uint64
 	Incarnation   string
 	TurnStart     time.Time
@@ -433,7 +434,7 @@ type Deps struct {
 	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
 	LookHolds               func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
-	RetroWakeHolds          func(ctx context.Context, issue string) (bool, error)
+	RetroWakeHolds          func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RetroAfterCloseHolds    func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RootHears               func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
@@ -3440,6 +3441,9 @@ const (
 )
 
 func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.SpawnSpec) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	if want := m.claim.Start.ResumeSession; want != "" && m.claim.Session != want {
+		return runtime.Locator{}, wayNone, ghrepo.Repository{}, ErrStartLeft
+	}
 	ctx = githubrate.WithCaller(ctx, LaunchCaller)
 	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false, prebuilt)
@@ -3447,6 +3451,9 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
 	if spec.TaskScope && (m.claim.Session != "" || m.claim.SessionFile != "") {
+		if m.claim.Start.ResumeSession != "" {
+			return runtime.Locator{}, wayNone, ghrepo.Repository{}, ErrStartLeft
+		}
 		m.forgetSession("the outside task requires a new session in its own workspace")
 		if err := m.persist(ctx); err != nil {
 			return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
@@ -3467,7 +3474,7 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	next := worksession.Launch{Backend: string(backend), Role: string(spec.Role)}
 	if change := worksession.ChangeOfLaunch(recorded, next, claude); change != "" {
 		if change == worksession.BackendChanged &&
-			(recorded.Backend == string(runtime.BackendCodex) || backend == runtime.BackendCodex) {
+			m.claim.Start.ResumeSession == "" && (recorded.Backend == string(runtime.BackendCodex) || backend == runtime.BackendCodex) {
 			m.claim.SessionRun.resetCodexHome(m.claim.Generation)
 		}
 		return m.startFresh(ctx, token, SessionLoss(change), nil,
@@ -3513,6 +3520,9 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 		return loc, wayID, spec.Repository, err
 	case m.claim.AgentResumeGeneration != 0:
 		return m.startFresh(ctx, token, SessionLossNotResumedByID, err)
+	}
+	if m.claim.Start.ResumeSession != "" {
+		return runtime.Locator{}, wayID, spec.Repository, err
 	}
 	spec, err = m.spawnSpec(ctx, token, true, nil)
 	if err != nil {
@@ -3620,6 +3630,9 @@ func (m *Machine) LaunchProfileAt(generation uint64) string {
 var errForgetUnwritten = errors.New("the session forget was not written before its replacement")
 
 func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	if m.claim.Start.ResumeSession != "" {
+		return runtime.Locator{}, wayNone, ghrepo.Repository{}, errors.Join(ErrStartLeft, answer)
+	}
 	line, kept := forgetLine(cause), ""
 	fields = append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
 	if answer != nil {
@@ -4278,11 +4291,19 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 
 func (m *Machine) markObservedProcessEnd(observation runtime.Observation) bool {
 	marked := m.markProcessEnded()
-	if observation.Kind == runtime.Gone && !observation.Displaced && !observation.At.IsZero() &&
-		m.claim.Locator != nil && observation.Locator.Claim == m.claim.Token &&
-		observation.Locator.Incarnation == m.claim.Locator.Incarnation && m.claim.ProcessEnded.ObservedAt.IsZero() {
-		m.claim.ProcessEnded.ObservedAt = observation.At
-		return true
+	if observation.Kind != runtime.Gone || observation.Displaced || observation.At.IsZero() ||
+		m.claim.Locator == nil || observation.Locator.Claim != m.claim.Token ||
+		observation.Locator.Incarnation != m.claim.Locator.Incarnation {
+		return marked
+	}
+	ended := &m.claim.ProcessEnded
+	if ended.ObservedAt.IsZero() {
+		ended.ObservedAt = observation.At
+		marked = true
+	}
+	if ended.ExitedAt.IsZero() && !observation.ExitedAt.IsZero() {
+		ended.ExitedAt = observation.ExitedAt
+		marked = true
 	}
 	return marked
 }
@@ -4301,7 +4322,7 @@ func (m *Machine) markProcessEnded() bool {
 
 func (m *Machine) persistEndedObservation(ctx context.Context) error {
 	observed, token := m.claim.ProcessEnded, m.claim.Token
-	ended := EndedProcess{At: observed.At, ObservedAt: observed.ObservedAt, Generation: observed.Generation, Incarnation: observed.Incarnation}
+	ended := EndedProcess{At: observed.At, ObservedAt: observed.ObservedAt, ExitedAt: observed.ExitedAt, Generation: observed.Generation, Incarnation: observed.Incarnation}
 	owed, owedGeneration := m.claim.OwedStartSince(), m.claim.StartOwedGeneration
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		stored, found, err := m.deps.Store.ReadClaim(ctx, token)
@@ -4319,6 +4340,7 @@ func (m *Machine) persistEndedObservation(ctx context.Context) error {
 		}
 		if already {
 			recorded.ObservedAt = ended.ObservedAt
+			recorded.ExitedAt = ended.ExitedAt
 			stored.ProcessEnded = recorded
 		}
 		stored.StartOwedSince, stored.StartOwedGeneration = owed, owedGeneration

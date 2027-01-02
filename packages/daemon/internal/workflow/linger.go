@@ -1429,8 +1429,14 @@ func receivedLeave(cause record.StopCause) string {
 
 func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.LingerExpired) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || issue.Generation != fact.Generation || !issue.Lingers() {
+	if err != nil || issue == nil || issue.Generation != fact.Generation {
 		return intake.Result{}, err
+	}
+	if fact.RetroCloseAt != nil && fact.RetrosEnded != nil {
+		return e.endArchitectAfterNativeRetros(ctx, tx, *issue, *fact.RetroCloseAt, *fact.RetrosEnded)
+	}
+	if !issue.Lingers() {
+		return intake.Result{}, nil
 	}
 	if fact.RetrosEnded != nil && record.Lingering(*issue, e.now()) {
 		return e.endArchitectAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)

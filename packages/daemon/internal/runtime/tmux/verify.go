@@ -353,6 +353,14 @@ func parseProcStatStartTicks(stat string) (uint64, error) {
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	return r.probe(ctx, loc, true)
+}
+
+func (r *Runtime) ObserveProcess(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	return r.probe(ctx, loc, false)
+}
+
+func (r *Runtime) probe(ctx context.Context, loc runtime.Locator, act bool) (runtime.Observation, error) {
 	if r.foreign(loc) {
 		return r.displacedObservation(loc), nil
 	}
@@ -379,10 +387,16 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 			obs.Kind = runtime.Uncertain
 			obs.Detail = fmt.Sprintf("pane %s runs its recorded process, and this daemon has not read that its worker shim runs as runtime.tmux.pane_user %s: the next orphan reconciliation reads it again", pane, r.pane.Account().Name)
 		}
-		if inc.launcher && r.agentEnded(loc) {
-			obs.Kind, obs.Detail = runtime.Gone, fmt.Sprintf("the agent of pane %s ended", pane)
-			if err := r.stop(ctx, loc); err != nil {
-				obs.Kind, obs.Detail = runtime.Uncertain, err.Error()
+		if inc.launcher {
+			observed, ok := r.paneLaunchers.State(loc.Claim, loc.LauncherID())
+			if ok && observed.Child == nil && observed.LastExit != nil && observed.LastExit.Generation == loc.Tmux.Generation {
+				obs.Kind, obs.Detail = runtime.Gone, fmt.Sprintf("the agent of pane %s ended", pane)
+				obs.ExitedAt = observed.LastExit.EndedAt
+				if act && r.agentEnded(loc) {
+					if err := r.stop(ctx, loc); err != nil {
+						obs.Kind, obs.Detail = runtime.Uncertain, err.Error()
+					}
+				}
 			}
 		}
 	case reasonPaneGone:

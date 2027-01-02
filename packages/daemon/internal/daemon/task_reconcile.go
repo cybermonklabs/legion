@@ -1349,6 +1349,7 @@ func (q *taskIssueQueue) judgeHeldCloseAgain(ctx context.Context, snapshot dispa
 	if issue.TaskCloseWorkers, err = q.work.heldTaskCloseWorkers(ctx, snapshot, issue.VerifiedCloseAt != nil); err != nil {
 		return err
 	}
+	issue.TaskCloseRetros = nativeRetrosOfVerifiedClose(snapshot, issue)
 	q.work.log.Info("issue worker: Dispatch shows a delivery for an agent's done the record kept in verifying, so the done is judged again",
 		"issue", issue.Key, "seq", issue.Seq, "revision", snapshot.Revision, "delivered", delivered)
 	id := fmt.Sprintf("held-close:%s:%d:%d", issue.Key, issue.Seq, snapshot.Revision)
@@ -1438,11 +1439,34 @@ func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispat
 				return err
 			}
 			closed.TaskCloseWorkers = workers
+			closed.TaskCloseRetros = nativeRetrosOfVerifiedClose(snapshot, closed)
 		}
 		closed.DeliveredCommits = taskDeliveredCommits(snapshot)
 		fact = closed
 	}
 	return q.applyTaskCloseFactFrom(ctx, "dispatch", id, fact)
+}
+
+func nativeRetrosOfVerifiedClose(snapshot dispatch.WorkflowSnapshot, closed intake.DispatchIssue) []record.NativeClosedRetro {
+	if closed.VerifiedCloseAt == nil || closed.Parent != "" || snapshot.Parent != nil ||
+		snapshot.Open || snapshot.Status != record.DoneStatus || !snapshot.Labeled {
+		return nil
+	}
+	var retros []record.NativeClosedRetro
+	for _, slot := range snapshot.Tasks {
+		if slot.Cancelled || slot.ReleaseRequired || slot.Serves == nil || *slot.Serves == "" ||
+			uuid.Validate(slot.Attempt) != nil || uuid.Validate(slot.TeamRun) != nil {
+			continue
+		}
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || !ownRetro(snapshot, slot, attempt) || !attempt.Current ||
+			attempt.TaskKey != slot.Key || attempt.TeamRun != slot.TeamRun || attempt.TeamProject != snapshot.Project ||
+			slot.ClosedAt != nil && attempt.Report == nil {
+			continue
+		}
+		retros = append(retros, record.NativeClosedRetro{Task: slot.Key, Attempt: attempt.ID, Team: attempt.TeamRun})
+	}
+	return retros
 }
 
 func taskDeliveredCommits(snapshot dispatch.WorkflowSnapshot) []string {
