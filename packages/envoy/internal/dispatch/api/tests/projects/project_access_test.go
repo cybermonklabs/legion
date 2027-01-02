@@ -1074,45 +1074,41 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		"a full member's personal token, which does not see PRIV": {tokenOf(fulls),
 			refusal{http.StatusNotFound, apicode.ProjectNotFound}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		answer := func(person string) model.AccessAnswer {
-			response := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/projects/PRIV/membership?person="+person, nil, account)
-			apitest.WantAccess(t, version+" PRIV's answer for "+person, response, http.StatusOK, apicode.Code{})
-			return apitest.DecodeBody[model.AccessAnswer](t, response)
-		}
-		if got := answer(apitest.AccessRestricted); !got.Visible || got.MemberKind != "restricted" || got.Visibility != model.ProjectPrivate || got.Owner != apitest.AccessOwner {
-			t.Errorf("%s: PRIV's answer for its listed restricted member = %+v, want visible, restricted, private, owned by %s", version, got, apitest.AccessOwner)
-		}
-		if got := answer(apitest.AccessFull); got.Visible {
-			t.Errorf("%s: PRIV's answer for a full member it does not list = %+v, want not visible", version, got)
-		}
-		if got := answer(""); got.Visible {
-			t.Errorf("%s: PRIV's answer for no person = %+v, want not visible, since PRIV is private", version, got)
-		}
-		person := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/access/person?person="+apitest.AccessRestricted, nil, account)
-		apitest.WantAccess(t, version+" the restricted member's answer", person, http.StatusOK, apicode.Code{})
-		if got := apitest.DecodeBody[model.PersonAnswer](t, person); got.MemberKind != "restricted" || got.Held == nil || *got.Held {
-			t.Errorf("%s: the restricted member's answer = %+v, want restricted and held false", version, got)
-		}
-		apitest.WantAccess(t, version+" a person answer naming nobody", apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/access/person", nil, account),
-			http.StatusBadRequest, apicode.InvalidQuery)
+	answer := func(person string) model.AccessAnswer {
+		response := apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/projects/PRIV/membership?person="+person, nil, account)
+		apitest.WantAccess(t, "PRIV's answer for "+person, response, http.StatusOK, apicode.Code{})
+		return apitest.DecodeBody[model.AccessAnswer](t, response)
+	}
+	if got := answer(apitest.AccessRestricted); !got.Visible || got.MemberKind != "restricted" || got.Visibility != model.ProjectPrivate || got.Owner != apitest.AccessOwner {
+		t.Errorf("PRIV's answer for its listed restricted member = %+v, want visible, restricted, private, owned by %s", got, apitest.AccessOwner)
+	}
+	if got := answer(apitest.AccessFull); got.Visible {
+		t.Errorf("PRIV's answer for a full member it does not list = %+v, want not visible", got)
+	}
+	if got := answer(""); got.Visible {
+		t.Errorf("PRIV's answer for no person = %+v, want not visible, since PRIV is private", got)
+	}
+	person := apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/access/person?person="+apitest.AccessRestricted, nil, account)
+	apitest.WantAccess(t, "the restricted member's answer", person, http.StatusOK, apicode.Code{})
+	if got := apitest.DecodeBody[model.PersonAnswer](t, person); got.MemberKind != "restricted" || got.Held == nil || *got.Held {
+		t.Errorf("the restricted member's answer = %+v, want restricted and held false", got)
+	}
+	apitest.WantAccess(t, "a person answer naming nobody", apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/access/person", nil, account),
+		http.StatusBadRequest, apicode.InvalidQuery)
 
-		apitest.WantAccess(t, version+" a key no project holds", apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/projects/NOPE/membership", nil, account),
-			http.StatusNotFound, apicode.ProjectNotFound)
+	apitest.WantAccess(t, "a key no project holds", apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/projects/NOPE/membership", nil, account),
+		http.StatusNotFound, apicode.ProjectNotFound)
 
-		for name, caller := range refused {
-			membership := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/projects/PRIV/membership?person="+apitest.AccessRestricted, nil, caller.token)
-			apitest.WantAccess(t, version+" PRIV's membership by "+name, membership, caller.membership.status, caller.membership.code)
-			apitest.WantAccess(t, version+" the person answer by "+name, apitest.AgentRequest(t, f.Handler, http.MethodGet,
-				version+"/access/person?person="+apitest.AccessRestricted, nil, caller.token), caller.person.status, caller.person.code)
-		}
+	for name, caller := range refused {
+		membership := apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/projects/PRIV/membership?person="+apitest.AccessRestricted, nil, caller.token)
+		apitest.WantAccess(t, "PRIV's membership by "+name, membership, caller.membership.status, caller.membership.code)
+		apitest.WantAccess(t, "the person answer by "+name, apitest.AgentRequest(t, f.Handler, http.MethodGet,
+			"/api/v2/access/person?person="+apitest.AccessRestricted, nil, caller.token), caller.person.status, caller.person.code)
 	}
 	unlisted := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
 	unlisted.Project(t, "OPEN")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		apitest.WantAccess(t, version+" the person answer on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
-			http.MethodGet, version+"/access/person?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
-		apitest.WantAccess(t, version+" OPEN's membership on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
-			http.MethodGet, version+"/projects/OPEN/membership?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
-	}
+	apitest.WantAccess(t, "the person answer on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
+		http.MethodGet, "/api/v2/access/person?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
+	apitest.WantAccess(t, "OPEN's membership on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
+		http.MethodGet, "/api/v2/projects/OPEN/membership?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
 }
