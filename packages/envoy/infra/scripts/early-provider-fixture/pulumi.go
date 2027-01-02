@@ -147,19 +147,19 @@ func digestGraphs(ctx context.Context, p *releasedPlugin, obs *observations) err
 
 func previewGate(ctx context.Context, p *releasedPlugin, fixture *censusfixturetest.Fixture, obs *observations) error {
 	dir, env, err := p.kubeconfigStack(ctx, "early-provider-gate", map[string]any{"resources": map[string]any{"gate": map[string]any{
-		"type": "envoy-infra:index:CensusGate",
+		"type": "envoy-infra:index:AccountGate",
 		"properties": map[string]any{
-			"source":    "live",
-			"dropKinds": []string{"example-kind"},
-			"live": map[string]any{
-				"kubeconfig":           "${kubeconfig}",
-				"hubNamespace":         "hub",
-				"censusNamespace":      "census",
-				"statefulSetName":      "hub",
-				"brokerUrl":            fixture.BrokerURL,
-				"credentialsFile":      fixture.CredentialsFile,
-				"readerServiceAccount": fixture.ReaderServiceAccount,
-				"brokerAudience":       fixture.BrokerAudience,
+			"kubeconfig":        "${kubeconfig}",
+			"namespace":         "hub",
+			"statefulSetName":   "hub",
+			"serviceName":       "hub",
+			"accounts":          baseGraphDigest,
+			"fileConfigMapName": "hub-config",
+			"chartValuesHash":   strings.Repeat("a", 64),
+			"compareJob": map[string]any{
+				"namespace":          "hub",
+				"serviceAccountName": "compare",
+				"image":              "example.invalid/envoy@sha256:" + strings.Repeat("a", 64),
 			},
 		},
 	}}}, fixture.Kubeconfig)
@@ -174,8 +174,6 @@ func previewGate(ctx context.Context, p *releasedPlugin, fixture *censusfixturet
 	after := fixture.Effects()
 	obs.PreviewSucceeded = err == nil
 	obs.PreviewJobs = after.Jobs - before.Jobs
-	obs.PreviewMints = after.Mints - before.Mints
-	obs.PreviewHoldReads = after.HoldReads - before.HoldReads
 	obs.PreviewDeletes = after.Deletes - before.Deletes
 	obs.PreviewRequests = len(fixture.Trace()) - requests
 	if err != nil {
@@ -188,7 +186,7 @@ func previewGate(ctx context.Context, p *releasedPlugin, fixture *censusfixturet
 		return fmt.Errorf("read the gate's preview: %w", err)
 	}
 	for _, step := range steps.Steps {
-		obs.PreviewHasGateCreate = obs.PreviewHasGateCreate || (step.Op == "create" && strings.HasSuffix(step.URN, "::envoy-infra:index:CensusGate::gate"))
+		obs.PreviewHasGateCreate = obs.PreviewHasGateCreate || (step.Op == "create" && strings.HasSuffix(step.URN, "::envoy-infra:index:AccountGate::gate"))
 	}
 	return nil
 }

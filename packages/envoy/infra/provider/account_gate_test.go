@@ -64,7 +64,7 @@ func accountGateCompareJob(image, label property.Value) property.Value {
 // keeps the Job that makes stores: a way back to one that has succeeded is compared for.
 func TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview(t *testing.T) {
 	t.Parallel()
-	hub, server := accountgatetest.Start(t), censusServer(t)
+	hub, server := accountgatetest.Start(t), providerServer(t)
 	text := hub.File(accountgatetest.Accounts)
 	digest := hub.Digest(text)
 	checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(hub.Kubeconfig, digest, hub.FileConfigMap(text)).Set("chartValuesHash", property.New(hub.ChartValues(text)))})
@@ -144,7 +144,7 @@ func TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview(t *testing.T) {
 // A stack that names the Job that makes its stores gets the look at the stores that this Job will make.
 func TestAccountGateReadersOfAStoreToComeFailTheUpdate(t *testing.T) {
 	t.Parallel()
-	hub, server := accountgatetest.Start(t), censusServer(t)
+	hub, server := accountgatetest.Start(t), providerServer(t)
 	text := hub.File(accountgatetest.Accounts)
 	hub.AddReader("example-reader-of-project-7", "example-kept.machine-9")
 	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text)).Set("chartValuesHash", property.New(hub.ChartValues(text)))
@@ -160,7 +160,7 @@ func TestAccountGateReadersOfAStoreToComeFailTheUpdate(t *testing.T) {
 // the image now goes on from it, in a preview and in an update, and the update compares again.
 func TestAccountGateReadersAreLookedForAfterAStateWithoutTheImage(t *testing.T) {
 	t.Parallel()
-	hub, server := accountgatetest.Start(t), censusServer(t)
+	hub, server := accountgatetest.Start(t), providerServer(t)
 	text := hub.File(accountgatetest.Accounts)
 	hub.MakeStores(accountgatetest.StoresJob("example"), batchv1.JobComplete)
 	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text)).Set("chartValuesHash", property.New(hub.ChartValues(text))).Set("storesJob", accountGateStores(property.New("example")))
@@ -188,7 +188,7 @@ func TestAccountGateReadersAreLookedForAfterAStateWithoutTheImage(t *testing.T) 
 // no property, since Pulumi prints the value of one. The schema keeps the kubeconfig secret.
 func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 	t.Parallel()
-	kube, server := accountgatetest.NewKube(t), censusServer(t)
+	kube, server := accountgatetest.NewKube(t), providerServer(t)
 	for _, row := range []struct {
 		input string
 		value property.Value

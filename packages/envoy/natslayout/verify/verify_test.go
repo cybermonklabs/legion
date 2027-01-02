@@ -537,9 +537,9 @@ func verifierRows() []verifierRow {
 		{"fanout-occupant-in-clients", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, fanoutOccupant, natslayout.ClientsAccount)
 		}, RuleClassification, "notifications.envoy.mailbox.session.>", false},
-		{"catchup-census-in-clients", firstHold, func(t *testing.T, in *Input) {
-			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindCatchupCensus, User: "service"}, natslayout.ClientsAccount)
-		}, RuleClassification, "catchup-census/service", false},
+		{"catchup-answer-in-clients", firstHold, func(t *testing.T, in *Input) {
+			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindCatchupAnswer, User: "catchup-answer"}, natslayout.ClientsAccount)
+		}, RuleClassification, "catchup-answer/catchup-answer", false},
 		{"non-writer-beside-role-storage", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, roleNonWriter, natslayout.RoleAccount)
 		}, RuleClassification, "notifications.envoy.kept.daemon.>", false},
@@ -711,9 +711,9 @@ func verifierRows() []verifierRow {
 		{"kind-in-system-account", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "service"}, natslayout.SystemAccount)
 		}, RuleSystemAccount, "daemon/service", false},
-		{"census-kind-in-system-account", firstHold, func(t *testing.T, in *Input) {
-			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindCatchupCensus, User: "hold-census"}, natslayout.SystemAccount)
-		}, RuleSystemAccount, "catchup-census/hold-census", false},
+		{"another-kind-as-hold-census-in-system-account", firstHold, func(t *testing.T, in *Input) {
+			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "hold-census"}, natslayout.SystemAccount)
+		}, RuleSystemAccount, "daemon/hold-census", false},
 		{"another-kind-as-connection-cut-in-system-account", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "connection-cut"}, natslayout.SystemAccount)
 		}, RuleSystemAccount, "daemon/connection-cut", false},

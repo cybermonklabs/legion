@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestEachCLIEnvelopeVectorJudgesAsTheGateJudgedIt(t *testing.T) {
+func TestEachCLIEnvelopeVectorDecodesToItsReadingOrReason(t *testing.T) {
 	t.Parallel()
 	verdicts := map[string]ReasonCode{
 		"released-row-yields-the-observed-reading":                          "",
@@ -45,13 +45,15 @@ func TestEachCLIEnvelopeVectorJudgesAsTheGateJudgedIt(t *testing.T) {
 			t.Parallel()
 			output, err := os.ReadFile(filepath.Join("testdata", "cli-envelopes", name+".json"))
 			require.NoError(t, err)
-			reason := JudgeOutput(string(output), provenance, []string{"dispatch"}, []string{"members"})
+			printed, result, err := DecodeEnvelope(string(output))
+			require.NoError(t, err)
+			require.Equal(t, provenance, printed)
 			if want == "" {
-				require.Nil(t, reason, "the gate passed %s", name)
+				require.NotNil(t, result.Reading, "%+v", result.NoReading)
 				return
 			}
-			require.NotNil(t, reason, "the gate refused %s", name)
-			require.Equal(t, want, reason.Code, reason.Message)
+			require.NotNil(t, result.NoReading)
+			require.Equal(t, want, result.NoReading.Code, result.NoReading.Message)
 		})
 	}
 }

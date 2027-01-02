@@ -342,7 +342,7 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	})
 }
 
-var undecidedPlacements = []string{"static", "catchup-census"}
+var undecidedPlacements = []string{"static"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
 // placements (natslayout/reviewed, written apart from the declaration) says: each kind config
@@ -919,8 +919,7 @@ func unknownPlacedKinds(placements []natslayout.Placement, known []string) []nat
 }
 
 // Each placement of each step's declaration names a kind this auth service knows: a kind config
-// declares (config.NATSServiceKinds), a kind natsgrant names that config does not admit,
-// ClickHouse's reader, a session, a program, a backup or a static user; a misspelt kind is caught. Each placement of a
+// declares (config.NATSServiceKinds), ClickHouse's reader, a session, a program, a backup or a static user; a misspelt kind is caught. Each placement of a
 // kind config declares names a CONNECT user that asks for an entry of that kind, so the occupant
 // it places is one a client can present.
 func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
@@ -928,7 +927,7 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
-		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession,
+		natsgrant.KindClickHouse, natslayout.KindSession,
 		natslayout.KindStatic, natslayout.KindBackup, natslayout.KindProgram,
 	}
 	for _, kind := range kinds {

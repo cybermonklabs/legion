@@ -83,7 +83,6 @@
     "clickhouse",
     "intake-receiver",
     "broker-wake",
-    "catchup-census",
     "measure",
     "audit-drill",
     "audit-drill-control",

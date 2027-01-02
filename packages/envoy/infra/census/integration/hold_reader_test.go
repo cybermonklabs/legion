@@ -268,7 +268,6 @@ func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 	t.Parallel()
 	binary := integrationCLI(t)
 	r := newRig(t)
-	gate := gateServer(t)
 	for _, tc := range []struct {
 		name         string
 		noRow        bool
@@ -341,7 +340,7 @@ func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 
 			requireRouteAnswer(t, answers, tc.wantReads, tc.wantStatus, tc.wantRefusal)
 			reason := requireCensusReason(t, stdout, tc.wantReason, tc.wantMessage)
-			requireCLIOutputConsumers(t, gate, tc.name, stdout, reason)
+			requireCLIOutputDecodes(t, tc.name, stdout, reason)
 
 			require.Len(t, answers, tc.wantReads)
 			for _, answer := range answers {

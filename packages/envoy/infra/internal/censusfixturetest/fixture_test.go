@@ -308,38 +308,6 @@ func TestHTTPFixtureEndsAnAddedJobAsTheJobControllerDoes(t *testing.T) {
 	}
 }
 
-func TestHTTPFixtureMovesTheHoldRowDuringTheNextJob(t *testing.T) {
-	fixture, err := New(t.TempDir())
-	require.NoError(t, err)
-	defer fixture.Close()
-	fixture.SetClock(func() time.Time { return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC) })
-	code, idToken := mintIDToken(t, fixture, fixture.ReaderServiceAccount, fixture.BrokerAudience, "not-a-secret-sts", true)
-	require.Equal(t, 200, code)
-	fixture.SetHoldDuringJob(200, json.RawMessage(`{"gen":3,"phase":"released"}`))
-	gens := func() any {
-		code, answer := readHold(t, fixture, idToken)
-		require.Equal(t, 200, code)
-		return answer["gen"]
-	}
-	require.EqualValues(t, 1, gens(), "before the Job's create the route answers its row")
-	jobs := fixtureClient(t, fixture, "").BatchV1().Jobs("census")
-	_, err = jobs.Create(t.Context(), censusJob("nats-census-read", ""), metav1.CreateOptions{})
-	require.NoError(t, err)
-	_, err = jobs.Get(t.Context(), "nats-census-read", metav1.GetOptions{})
-	require.NoError(t, err)
-	require.EqualValues(t, 3, gens(), "once the fixture ended the Job the route answers the ended row")
-	_, err = jobs.Create(t.Context(), censusJob("nats-census-later", ""), metav1.CreateOptions{})
-	require.NoError(t, err)
-	require.EqualValues(t, 3, gens(), "a later Job moves the row no further")
-	require.Equal(t, []HoldEvent{
-		{Generation: 1, Phase: "released", Read: true},
-		{Job: "job-1", Generation: 2, Phase: "prepare"},
-		{Job: "job-1", Generation: 3, Phase: "released"},
-		{Job: "job-1", Generation: 3, Phase: "released", Read: true},
-		{Job: "job-1", Generation: 3, Phase: "released", Read: true},
-	}, fixture.HoldEvents())
-}
-
 func TestHTTPFixtureKeepsAJobRunningOrFailsIt(t *testing.T) {
 	for _, row := range []struct {
 		name, failure string

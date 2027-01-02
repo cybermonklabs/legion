@@ -47,9 +47,7 @@ type Fixture struct {
 	readStatus                                                                                   map[string]int
 	trace                                                                                        []Request
 	holdStatus                                                                                   int
-	holdEvents                                                                                   []HoldEvent
 	holdBody                                                                                     json.RawMessage
-	holdMove                                                                                     *holdMove
 	jobFailure                                                                                   string
 	jobRunning                                                                                   bool
 	idTokenSigner, serviceAccountSigner                                                          Signer

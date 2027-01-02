@@ -52,7 +52,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "operatorcensus takes no words after its flags")
 		return 2
 	}
-	if refusal := census.ProvenanceRefusal(provenance, true); refusal != nil {
+	if refusal := census.ProvenanceRefusal(provenance); refusal != nil {
 		fmt.Fprintln(stderr, "operatorcensus:", refusal.Message)
 		return 2
 	}

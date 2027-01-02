@@ -11,60 +11,30 @@ import (
 	"testing"
 	"time"
 
-	"github.com/blang/semver"
-	p "github.com/pulumi/pulumi-go-provider"
-	"github.com/pulumi/pulumi-go-provider/integration"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
-	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/census"
-	"github.com/sjawhar/envoy/infra/provider"
 )
 
 var update = flag.Bool("update", false, "rewrite census/testdata/cli-envelopes from the CLI's outputs")
 
-const (
-	gateURN       resource.URN = "urn:pulumi:test::census-integration::envoy-infra:index:CensusGate::cli-output"
-	fixedLookback              = "2000000000"
-)
+const fixedLookback = "2000000000"
 
 var (
 	fixedInstant = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	rfc3339      = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
 )
 
-func gateServer(t *testing.T) integration.Server {
+func requireCLIOutputDecodes(t *testing.T, row string, stdout []byte, reason censusReason) {
 	t.Helper()
-	prov, err := provider.New()
-	require.NoError(t, err)
-	server, err := integration.NewServer(t.Context(), "envoy-infra", semver.MustParse("0.0.1"), integration.WithProvider(prov))
-	require.NoError(t, err)
-	return server
-}
-
-func requireCLIOutputConsumers(t *testing.T, gate integration.Server, row string, stdout []byte, reason censusReason) {
-	t.Helper()
-	identities := func(values ...string) property.Value {
-		items := make([]property.Value, len(values))
-		for index, value := range values {
-			items[index] = property.New(value)
-		}
-		return property.New(property.NewArray(items))
-	}
-	inputs := property.NewMap(map[string]property.Value{
-		"source": property.New("output"), "dropKinds": identities("dispatch"), "dropUsers": identities("members"),
-		"censusOutput": property.New(string(stdout)), "runId": property.New(runID), "attempt": property.New(attempt), "commit": property.New(commit),
-	})
-	_, created := gate.Create(p.CreateRequest{Urn: gateURN, Properties: inputs})
-	_, updated := gate.Update(p.UpdateRequest{ID: "cli-output", Urn: gateURN, State: inputs.Delete("censusOutput"), Inputs: inputs, OldInputs: inputs})
-	for _, err := range []error{created, updated} {
-		if reason.Code == "" {
-			assert.NoError(t, err, "the gate refused the CLI's reading %s", stdout)
-		} else {
-			assert.ErrorContains(t, err, reason.Code+": "+reason.Message, "the gate judged the CLI's no-reading %s", stdout)
-		}
+	provenance, result, err := census.DecodeEnvelope(string(stdout))
+	require.NoError(t, err, "%s", stdout)
+	assert.Equal(t, census.Provenance{RunID: runID, Attempt: attempt, Commit: commit}, provenance)
+	if reason.Code == "" {
+		assert.NotNil(t, result.Reading, "%s", stdout)
+	} else {
+		assert.Equal(t, census.Refused(census.ReasonCode(reason.Code), reason.Message), result)
 	}
 	assertVector(t, vectorName(row), stdout)
 	if t.Failed() {

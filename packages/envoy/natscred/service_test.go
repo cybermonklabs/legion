@@ -834,7 +834,6 @@ func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 		"catchup-store":           true,
 		"catchup-answer":          true,
 		"catchup":                 false,
-		"catchup-census":          false,
 		"Catchup-store":           false,
 		"fanout":                  true,
 		"fanout-answer":           true,

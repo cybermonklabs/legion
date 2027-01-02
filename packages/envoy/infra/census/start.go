@@ -298,7 +298,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		if req.HoldID != "" {
 			holdListing = &deps.rule
 		}
-		reason = evaluate(reading, req.DropKinds, req.DropUsers, holdListing)
+		reason = evaluate(reading, holdListing)
 	}
 	if reason == nil {
 		reason = endedClientsLost(reading, deps.rule)

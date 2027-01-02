@@ -207,9 +207,9 @@ func checkSchema(schema []byte, version string) error {
 	if _, ok := served.Functions["envoy-infra:index:declaredGraphDigest"]; !ok {
 		return errors.New("the plugin's schema has no function envoy-infra:index:declaredGraphDigest")
 	}
-	gate, ok := served.Resources["envoy-infra:index:CensusGate"]
+	gate, ok := served.Resources["envoy-infra:index:AccountGate"]
 	if !ok || gate.IsComponent {
-		return errors.New("the plugin's schema has no custom resource envoy-infra:index:CensusGate")
+		return errors.New("the plugin's schema has no custom resource envoy-infra:index:AccountGate")
 	}
 	return nil
 }
@@ -259,8 +259,6 @@ type observations struct {
 	PreviewSucceeded      bool            `json:"previewSucceeded"`
 	PreviewHasGateCreate  bool            `json:"previewHasGateCreate"`
 	PreviewJobs           int             `json:"previewJobs"`
-	PreviewMints          int             `json:"previewMints"`
-	PreviewHoldReads      int             `json:"previewHoldReads"`
 	PreviewDeletes        int             `json:"previewDeletes"`
 	PreviewRequests       int             `json:"previewRequests"`
 	CLIExit               int             `json:"cliExit"`
@@ -287,11 +285,11 @@ func checkObservations(obs observations, digest string) error {
 		add("declaredGraphDigest answered %q for the mutated graph, want %q", obs.MutatedDigest, mutatedGraphDigest)
 	}
 	if !obs.PreviewSucceeded || !obs.PreviewHasGateCreate {
-		add("the CensusGate preview succeeded=%t and planned its create=%t", obs.PreviewSucceeded, obs.PreviewHasGateCreate)
+		add("the AccountGate preview succeeded=%t and planned its create=%t", obs.PreviewSucceeded, obs.PreviewHasGateCreate)
 	}
-	if obs.PreviewJobs+obs.PreviewMints+obs.PreviewHoldReads+obs.PreviewDeletes+obs.PreviewRequests != 0 {
-		add("the CensusGate preview made %d Jobs, %d mints, %d hold reads, %d deletes and %d fixture requests, want none",
-			obs.PreviewJobs, obs.PreviewMints, obs.PreviewHoldReads, obs.PreviewDeletes, obs.PreviewRequests)
+	if obs.PreviewJobs+obs.PreviewDeletes+obs.PreviewRequests != 0 {
+		add("the AccountGate preview made %d Jobs, %d deletes and %d fixture requests, want none",
+			obs.PreviewJobs, obs.PreviewDeletes, obs.PreviewRequests)
 	}
 	if obs.CLIExit != 0 || obs.CLIEnvelopeProblem != "" {
 		add("census read exited %d with envelope problem %q, want exit 0 and hold_unreadable", obs.CLIExit, obs.CLIEnvelopeProblem)

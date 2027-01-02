@@ -11,4 +11,4 @@
 +		if true {
  			holdListing = &deps.rule
  		}
- 		reason = evaluate(reading, req.DropKinds, req.DropUsers, holdListing)
+ 		reason = evaluate(reading, holdListing)

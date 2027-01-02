@@ -8,21 +8,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCensusEvaluatorMatchesOnlyAuthorizedKindsAndUsers(t *testing.T) {
+func TestCensusEvaluatorTakesEachConsistentIdentity(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		connection   Connection
-		kinds, users []string
-		want         ReasonCode
+		name       string
+		connection Connection
 	}{
-		{"actual kind", Connection{AuthorizedUser: "daemon/real", Class: ClassAuthService, Kind: "daemon"}, []string{"daemon"}, nil, ReasonClosedRecent},
-		{"other kind", Connection{AuthorizedUser: "daemon/real", Class: ClassAuthService, Kind: "daemon"}, []string{"session"}, nil, ""},
-		{"members session", Connection{AuthorizedUser: "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I", Class: ClassSessionUser, User: "members"}, nil, []string{"members"}, ReasonClosedRecent},
-		{"listed static", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: ClassStaticUser, User: "dispatch"}, nil, []string{"dispatch"}, ReasonClosedRecent},
-		{"literal static", Connection{AuthorizedUser: "legacy", Class: ClassStaticUser, User: "legacy"}, nil, []string{"legacy"}, ReasonClosedRecent},
-		{"unlisted nkey", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: ClassStaticUser}, nil, []string{"not in the hub's configuration"}, ""},
-		{"never signed in", Connection{State: "closed", AuthorizedUser: "session/refused", Class: ClassNoUser, Reason: "Authentication Timeout"}, []string{"session"}, nil, ""},
-		{"failed authentication", Connection{State: "closed", AuthorizedUser: "arbitrary client-chosen name", Class: ClassNoUser, Reason: "Authentication Failure"}, []string{"session"}, nil, ""},
+		{"actual kind", Connection{AuthorizedUser: "daemon/real", Class: ClassAuthService, Kind: "daemon"}},
+		{"members session", Connection{AuthorizedUser: "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I", Class: ClassSessionUser, User: "members"}},
+		{"listed static", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: ClassStaticUser, User: "dispatch"}},
+		{"literal static", Connection{AuthorizedUser: "legacy", Class: ClassStaticUser, User: "legacy"}},
+		{"unlisted nkey", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: ClassStaticUser}},
+		{"never signed in", Connection{State: "closed", AuthorizedUser: "session/refused", Class: ClassNoUser, Reason: "Authentication Timeout"}},
+		{"failed authentication", Connection{State: "closed", AuthorizedUser: "arbitrary client-chosen name", Class: ClassNoUser, Reason: "Authentication Failure"}},
 	} {
 		states := []string{"open", "closed"}
 		if tc.connection.State != "" {
@@ -40,16 +37,7 @@ func TestCensusEvaluatorMatchesOnlyAuthorizedKindsAndUsers(t *testing.T) {
 					connection.Stop = "2026-12-23T11:59:59Z"
 				}
 				reading.Servers[0].Connections = []Connection{connection}
-				reason := evaluate(reading, tc.kinds, tc.users, nil)
-				if tc.want == "" {
-					require.Nil(t, reason)
-				} else {
-					require.NotNil(t, reason)
-					require.Equal(t, tc.want, reason.Code)
-					require.Contains(t, reason.Message, "123")
-					require.Contains(t, reason.Message, connection.AuthorizedUser)
-					require.Contains(t, reason.Message, "hub-2")
-				}
+				require.Nil(t, evaluate(reading, nil))
 			})
 		}
 	}
@@ -66,16 +54,16 @@ func TestCensusCompletenessPrecedesOldRowFiltering(t *testing.T) {
 	recent := reading.Servers[0].Connections[2]
 	rows = append(rows, recent)
 	reading.Servers[0].Connections = rows
-	require.Nil(t, evaluate(reading, nil, nil, nil))
+	require.Nil(t, evaluate(reading, nil))
 	retained := retainRecent(reading)
 	require.Equal(t, []Connection{recent}, retained.Servers[0].Connections)
 	reading.Servers[0].ClosedWindow = ClosedWindow{Complete: false, Since: "2026-12-23T11:59:00Z"}
-	reason := evaluate(reading, nil, nil, nil)
+	reason := evaluate(reading, nil)
 	require.NotNil(t, reason)
 	require.Equal(t, ReasonClosedWindow, reason.Code)
 	reading.GuardLookbackNanos = fmt.Sprint(int64(3 * time.Minute))
 	reading.Servers[0].ClosedWindow.Since = "2026-12-23T11:57:00Z"
-	reason = evaluate(reading, nil, nil, nil)
+	reason = evaluate(reading, nil)
 	require.NotNil(t, reason)
 	require.Equal(t, ReasonClosedWindow, reason.Code)
 }
@@ -101,7 +89,7 @@ func TestCensusEvaluatorJudgesStartAndReloadOnTheServersOwnClock(t *testing.T) {
 			}
 			server.ClosedWindow.Since = row.start
 			server.Connections = []Connection{{CID: "1", State: "open", AuthorizedUser: "daemon/real", Class: ClassAuthService, Kind: "daemon", Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z"}}
-			reason := evaluate(reading, nil, nil, nil)
+			reason := evaluate(reading, nil)
 			if row.want == "" {
 				require.Nil(t, reason)
 				return

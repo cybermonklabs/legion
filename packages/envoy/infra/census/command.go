@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // Usage writes the census command's help, which the top-level help shows without a census envelope.
@@ -16,7 +18,7 @@ func Usage(w io.Writer) {
 
 const censusUsage = `usage: envoy-infra census read --kubeconfig <file> --hub-namespace <namespace> --census-namespace <namespace> --statefulset <name> --broker-url <url> --credentials-file <file> --reader-service-account <email> --broker-audience <audience> --run-id <id> --attempt <attempt> --commit <sha>
   Reads one census using the explicit Kubernetes and Google reader credentials.
-  Prints one JSON reading-or-reason envelope. Every outcome exits zero; only a reading can authorize a gate.
+  Prints one JSON reading-or-reason envelope. Every outcome exits zero, so read the envelope to tell a reading from a reason.
   --help prints this help and a no-reading envelope.
 `
 
@@ -83,7 +85,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return invalid("--"+name+" is required and has no default", false)
 		}
 	}
-	if refusal := ProvenanceRefusal(provenance, true); refusal != nil {
+	if refusal := ProvenanceRefusal(provenance); refusal != nil {
 		return invalid(refusal.Message, false)
 	}
 	request, reason, _ := inputs.Request()
@@ -99,4 +101,29 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		result = Refused(ReasonReadFailed, err.Error())
 	}
 	return writeResult(result)
+}
+
+// InputRefusal names the input a rule refuses, and why.
+type InputRefusal struct{ Field, Message string }
+
+// ProvenanceRefusal is the one rule for a census's provenance: runId is decimal text, attempt positive
+// decimal text and commit a whole lowercase commit id. It names the first field that breaks it.
+func ProvenanceRefusal(provenance Provenance) *InputRefusal {
+	for _, field := range []struct {
+		name, value, message string
+		valid                func(string) bool
+	}{
+		{"runId", provenance.RunID, "runId must be decimal text", decimal},
+		{"attempt", provenance.Attempt, "attempt must be positive decimal text", positiveDecimal},
+		{"commit", provenance.Commit, "commit must be a whole commit id: " + commitid.Words, commitid.Valid},
+	} {
+		if !field.valid(field.value) {
+			return &InputRefusal{Field: field.name, Message: field.message}
+		}
+	}
+	return nil
+}
+
+func positiveDecimal(value string) bool {
+	return decimal(value) && strings.TrimLeft(value, "0") != ""
 }

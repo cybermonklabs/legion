@@ -1,6 +1,5 @@
-# nats-catchup-uncaptured-publish-accepted: a put or stored publish is declared whatever its target's stream captures, so envoy.catchup.census aimed at ENVOY_MAILBOXES crosses.
+# nats-catchup-uncaptured-publish-accepted: a put or stored publish is declared whatever its target's stream captures, so layout.catchup.other.x aimed at ENVOY_MAILBOXES crosses.
 # package: ./natslayout/
-# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/census-publish
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/uncaptured-publish
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/another-buckets-put
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/a-put-on-a-stream

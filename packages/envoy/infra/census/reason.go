@@ -19,7 +19,6 @@ const (
 	ReasonCensusOutput       ReasonCode = "census_output"
 	ReasonServerMissing      ReasonCode = "server_missing"
 	ReasonServerRecentChange ReasonCode = "server_recent_change"
-	ReasonClosedRecent       ReasonCode = "closed_recent"
 	ReasonClosedWindow       ReasonCode = "closed_window"
 	ReasonServerBuild        ReasonCode = "server_build"
 )

@@ -2,7 +2,6 @@ package census
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -10,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-func evaluate(reading Reading, dropKinds, dropUsers []string, holdListing *natsversion.HubRule) *Reason {
+func evaluate(reading Reading, holdListing *natsversion.HubRule) *Reason {
 	refuse := func(code ReasonCode, message string) *Reason { return &Reason{Code: code, Message: message} }
 	started, err := utc(reading.StartedAt)
 	if err != nil {
@@ -99,14 +98,13 @@ func evaluate(reading Reading, dropKinds, dropUsers []string, holdListing *natsv
 			if _, err := utc(connection.Start); err != nil {
 				return refuse(ReasonCensusOutput, fmt.Sprintf("server %s connection %s has no valid start", server.Name, connection.CID))
 			}
-			var stop time.Time
 			switch connection.State {
 			case "open":
 				if connection.Stop != "" {
 					return refuse(ReasonCensusOutput, "open connection carries a stop time")
 				}
 			case "closed":
-				stop, err = utc(connection.Stop)
+				stop, err := utc(connection.Stop)
 				if err != nil || stop.After(now) {
 					return refuse(ReasonCensusOutput, "closed connection carries an invalid stop time")
 				}
@@ -115,10 +113,6 @@ func evaluate(reading Reading, dropKinds, dropUsers []string, holdListing *natsv
 			}
 			if !validIdentity(connection) {
 				return refuse(ReasonCensusOutput, fmt.Sprintf("server %s connection %s has inconsistent authorized identity", server.Name, connection.CID))
-			}
-			matched := connection.Class == ClassAuthService && slices.Contains(dropKinds, connection.Kind) || connection.User != "" && slices.Contains(dropUsers, connection.User)
-			if matched && (connection.State == "open" || !stop.Before(cutoff)) {
-				return refuse(ReasonClosedRecent, fmt.Sprintf("server %s connection %s authorized as %s (kind=%s user=%s) is %s inside the guarded interval", server.Name, connection.CID, connection.AuthorizedUser, connection.Kind, connection.User, connection.State))
 			}
 		}
 	}
