@@ -2116,7 +2116,7 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 		rig.Rewrite(subject.Ask)
 		apitest.WaitUntil(t, "the model call of the Rewrite of "+subject.Name, func() bool { return len(rig.RewriteRequests()) > calls })
 		apitest.MarkDeleted(t, rig.Database, subject.Document, 1)
-		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+subject.Document, nil, "alice")
+		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+subject.Document, nil, "alice")
 		apitest.RequireDeletedAnswer(t, "the read of the document of "+subject.Name, read)
 		words := apitest.DecodeBody[apitest.RefusalAnswer](t, read).Error
 		if reason := rig.WaitRewrite(subject.Ask, model.RewriteFailed); reason != words {

@@ -159,7 +159,7 @@ func TestAnIndexedExcerptIsTheBlockTheRouteServedForEachBlockKind(t *testing.T) 
 	}
 	assertExcerpts("seeded spec")
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+citing+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+citing+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "today", "with": "tomorrow"}},
 		"summary": "Reword the close",
 		"actor":   apitest.SessionActor(),
@@ -218,7 +218,7 @@ func TestAnOwedEditedExcerptFallsBackToTheDocumentNameUntilReconciled(t *testing
 	if previous == nil || !strings.Contains(previous.Text, "old plan") {
 		t.Fatalf("excerpt before the edit = %#v; want the old plan", previous)
 	}
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+design.ID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "old", "with": "new"}},
 		"summary": "Refresh the plan",
 		"actor":   apitest.SessionActor(),
