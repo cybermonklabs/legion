@@ -14,7 +14,11 @@ With the setting off, Dispatch reads no record, as before.
 **Left out: the lists do not send `unknown` as an agent's state.** The pages on `main` take every state but `unresponsive` for running, so a silent agent would look as if it were at work, also in a tab that stays open over the release. Without it, a released `dispatch priorities` can still print `takeable at ...` for a claim while nobody can tell whether its holder runs. The server refuses that claim.
 
 **Proven by:**
-RUNS
+- **At this head:** RUNS-AT-HEAD
+- **At `64bea8c7e366`, before the join with the change of who holds a role.** `Role` did not read the presence first there yet.
+  - `go vet` of the three Go packages that this changes, in five tag sets (`20270102T115333Z-64bea8c7e366-d9cc`).
+  - The reads in Dispatch, the listener's test server, and the Gazelle and changelog checks: 5 of 5 (`20270102T120933Z-64bea8c7e366-ff01`).
+  - The listener, all 20 shards: 20 of 20 (`20270102T121807Z-64bea8c7e366-2ede`).
 
 **Not proven:** a running stack. None sets `DISPATCH_NATIVE_FOLLOWERS`, and none runs the read service yet.
 
