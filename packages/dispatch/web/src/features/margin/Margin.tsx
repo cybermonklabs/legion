@@ -13,8 +13,11 @@ import { armOnPress } from "../../components/focus-place";
 import { ResizeHandle } from "../../components/ResizeHandle";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { DIALOG_SCOPE, useKeymap } from "../../hooks/keymap";
 import { useCloseOnLink } from "../../hooks/useCloseOnLink";
 import { useColumnSide } from "../../hooks/useColumnEdges";
+import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../../hooks/useDialog";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { detailsBackdrop25, pagePaperBg } from "../../theme/classes";
 import {
   pageInkText,
@@ -24,9 +27,6 @@ import {
   railText,
 } from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
-import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";

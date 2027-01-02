@@ -5,7 +5,7 @@ import {
   type ResizeHandleProps,
   widthAfterArrow,
 } from "../../components/ResizeHandle";
-import { useKeymap } from "../shell/keymap";
+import { useKeymap } from "../../hooks/keymap";
 
 export function WorkspaceSeparator({
   id,
