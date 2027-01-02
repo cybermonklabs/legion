@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -330,6 +334,64 @@ func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 		"/api/v2/going-requests/"+live+"/cancellation", map[string]string{"reason": "stopped"}, "alice"), http.StatusOK)
 	if got, want := stored.Frames(t, live), []string{`1 text {"text":"Wait. "}`, `2 error {"code":"` + going.AnswerStopped + `"}`}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the cancelled answer has the parts %q, want %q", got, want)
+	}
+}
+
+// TestAShortAnswerIsReadByItsKey asks for one answer while 200 others stand that the planner's statistics
+// do not know. A statement that looks for the answer among those that stand reads each of them.
+func TestAShortAnswerIsReadByItsKey(t *testing.T) {
+	t.Parallel()
+	sent := &storetest.StatementArgsRecorder{}
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Answerer: &fakeAnswerer{frames: []going.Event{going.Text("This one."), going.End(2, 0)}}, Tracer: sent, Clock: clocktest.Held()})
+	rig := testserver.GoingRoutesRig{Handler: handler, Server: testserver.DirectServer(deps), Database: database}
+	pool := database.Pool
+	issue := apitest.CreateInteractionIssue(t, handler, "KEY", "One", "")
+	nodes := func(kind, state, attributes string, count int) {
+		t.Helper()
+		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+			mustExecOneSource(t, tx, `set local session_replication_role = replica`)
+			mustExecOneSource(t, tx, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, attributes)
+				select $1, gen_random_uuid()::text, $1, 'author', $2, now() - interval '1 minute', '{"kind":"user","id":"bob"}', 0, $3::jsonb from generate_series(1, $4)`,
+				kind, state, attributes, count)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nodes(graphstore.KindComment, graphstore.StateLive, `{}`, 5000)
+	if err := testdb.ExecSetupMaintenance(t.Context(), pool, `analyze graph_nodes`); err != nil {
+		t.Fatal(err)
+	}
+	nodes(graphstore.KindInteraction, graphstore.StateLive, `{"source":"going_requests","words":"why","ends_at":"2026-12-01T10:01:00Z"}`, 200)
+
+	asked := rig.Ask(t, "alice", map[string]any{"words": "Which answer is it?"})
+	apitest.WantStatus(t, "ask", asked, http.StatusCreated)
+	run := apitest.DecodeBody[apitest.AskedRun](t, asked).ID
+	rig.AwaitTerminal(t, run)
+	if stream := rig.Stream(t, run, "alice", ""); !strings.Contains(stream.Body.String(), "This one.") {
+		t.Fatalf("the stream answers %d %s", stream.Code, stream.Body)
+	}
+	apitest.WantStatus(t, "write for the answer", apitest.RequestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "Written for the answer."}, "alice", run), http.StatusCreated)
+
+	for _, read := range []struct{ name, part string }{
+		{"the read of the answer", "reading.viewer"},
+		{"the state of its stream", "interval '1000 milliseconds'"},
+		{"the check for a newer answer", "newer.card_person"},
+		{"the read of the answer that a write names", "select author, now() < ends_at"},
+	} {
+		statements := slices.Concat(sent.Matching("going_request_nodes", read.part), sent.Matching("going_request_facts", read.part))
+		if len(statements) == 0 {
+			t.Errorf("%s was not sent", read.name)
+			continue
+		}
+		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), pool, statements[0].SQL, nil, statements[0].Args...)
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			if scan.Relation == "graph_nodes" && scan.RowsRead > 1 {
+				t.Errorf("%s: %s, want the one node of the answer", read.name, scan)
+			}
+		}
 	}
 }
 
