@@ -216,7 +216,6 @@ going_run_grants actor | the right of one run of the command bar to act for a pe
 going_run_steps text | the steps of a run of the command bar, in order: what the model said and called, and what the person decided on a plan
 going_runs node | each run of the command bar: the words, their author, and how it ended
 graph_backfill_horizon duty | for each rule of filling the graph, the place in the event log where the newest filling began; nothing reads or writes it | until no running release reads it, then INFRA-10507 deletes it
-graph_copies_run duty | how far the one run came that took the stored project and the stored visibility out of the links of document blocks | until production's key fill has ended, then INFRA-10507 deletes it
 graph_nodes node | every thing that has a name and a state in the graph, such as a comment, a question, a decision or a session
 graph_tuples link | every link from a thing of the graph to another, and every value that a thing was given, with who set it, when, and its history
 handoffs text | each version of what one phase of an issue's work hands to the next
@@ -292,7 +291,6 @@ merge_group_cancel_events observation | the reports of GitHub that decide whethe
 merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until ci_workflow_runs holds its rows, then INFRA-10510 deletes it | into ci_workflow_runs
 merge_window_base_force_pushes observation | when each base branch was last replaced, made or deleted, or may have been, so that older file lists no longer count
 merge_window_base_moves_owed duty | the branches whose move could not be stored when GitHub reported it, so that older file lists still have to be marked as out of date
-merge_window_code_owners observation | the file that says who must review which paths of a repository
 merge_window_decision_inputs judgement | for each repository, a digest of the facts on which the merge window's last decisions rest, with their number and time
 merge_window_decisions judgement | whether the merge window lets a pull request merge, and who holds it
 merge_window_dispatch_changes duty | the changes of an issue, or of the issue of a pull request, that are not in merge_window_events yet
@@ -300,8 +298,6 @@ merge_window_event_gaps duty | each time that the merge window may have missed e
 merge_window_event_positions duty | how far in Envoy's stream the merge window is for each repository
 merge_window_event_stream duty | which stream of Envoy the merge window reads, and when it last had read all of it
 merge_window_events event | each change that could alter a decision of the merge window, with the times by which its delay is measured
-merge_window_file_bootstrap_budget duty | how many catch-up requests for file lists went to GitHub since the last whole hour without one
-merge_window_file_failures duty | when the reading of a pull request's list of files last failed, also where a later reading worked
 merge_window_label_writes event | each try of the merge window to set its label on a pull request or take it off, and how it ended
 merge_window_merge_groups observation | the merge groups that GitHub's queue made, and when each ended
 merge_window_mergeable_attempts duty | when an extra reading of whether a pull request can merge was last tried
@@ -450,7 +446,6 @@ suggestion_outcome_cursor duty | how far in the event log it is judged whether a
 table_copies duty | how far each one-time copy from an old table into a new one is, and whether both were equal at its end | nearest key_fills: each row there is a step of the key fill, so a copy there would keep that fill open
 table_copy_open duty | each text or row that such a copy does not have right yet, and why | nearest refs_forms_owed: it asks for a text to be read again, and a copy that differs must wait for a person
 task_progress_owed duty | the issues whose count of done tasks has to be made again
-task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error | until no running release asks it, then INFRA-7175 deletes it
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples

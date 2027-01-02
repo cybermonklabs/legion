@@ -14960,7 +14960,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText"]]
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestAPriorityDescriptionTreeSaysWhetherItIsExact"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAPriorityDescriptionTreeSaysWhetherItIsExact"]]
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestAProjectCreateCarriesItsVisibilityOnItsEvent"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAProjectCreateCarriesItsVisibilityOnItsEvent"]]
-//packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestAProjectCreateInsertsItsRankOrderRow"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAProjectCreateInsertsItsRankOrderRow"]]
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson"]]
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestAProjectScopedTokenCommentsOnAnotherProjectsIssue"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAProjectScopedTokenCommentsOnAnotherProjectsIssue"]]
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestAProjectScopedTokenCreatesAnIssueInAnotherProject"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAProjectScopedTokenCreatesAnIssueInAnotherProject"]]
@@ -20443,7 +20442,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestALiveRowsHeartbeatChecksNoPeer"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestAProcessRecordsThatItReadsDeltaRows"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestAProcessRegistersThisBuildsLegionStateIntake"]	300	["//packages/envoy/internal/dispatch/processes:processes_test","go",["TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned"]]
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestARefreshAndALapsedHeartbeatAtOnceBothFinish"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestARefreshWritesTheSchemaNumbersTheProcessServesNow"]	300	-
