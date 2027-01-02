@@ -230,6 +230,7 @@ func (s *Server) claimCycle(
 	actor model.Actor,
 	rule issuekit.PersonRule,
 	decide func(before model.Issue, judged issuekit.Judgement) (claimChange, error),
+	answer func(claimApplied) any,
 ) {
 	applied, err := core.ResolveThenLock(r.Context(),
 		func(ctx context.Context) (issuekit.Judgement, error) {
@@ -254,7 +255,11 @@ func (s *Server) claimCycle(
 		s.Publish(r.Context(), append([]model.Event{applied.event}, applied.checkInEvents...)...)
 	}
 	issuekit.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &applied.issue)
-	routing.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
+	routing.WriteJSON(w, http.StatusOK, answer(applied))
+}
+
+func claimAnswer(applied claimApplied) any {
+	return core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus}
 }
 
 type ClaimIssueInput struct {
@@ -268,10 +273,10 @@ func (s *Server) claimIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.claimIssueAs(w, r, input)
+	s.claimIssueAs(w, r, input, claimAnswer)
 }
 
-func (s *Server) claimIssueAs(w http.ResponseWriter, r *http.Request, input ClaimIssueInput) {
+func (s *Server) claimIssueAs(w http.ResponseWriter, r *http.Request, input ClaimIssueInput, answer func(claimApplied) any) {
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -303,7 +308,7 @@ func (s *Server) claimIssueAs(w http.ResponseWriter, r *http.Request, input Clai
 			reason:   reason,
 			changed:  true,
 		}, nil
-	})
+	}, answer)
 }
 
 func ClaimTakeRefusal(before model.Issue, actor model.Actor, rule issuekit.PersonRule, judged issuekit.Judgement, now time.Time) error {
@@ -350,10 +355,10 @@ func (s *Server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.releaseIssueClaimAs(w, r, actor)
+	s.releaseIssueClaimAs(w, r, actor, claimAnswer)
 }
 
-func (s *Server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+func (s *Server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, actor model.Actor, answer func(claimApplied) any) {
 	key := r.PathValue("key")
 	rule := ReleaseRule(s.CallerHoldsScope(r, model.ScopePerson))
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged issuekit.Judgement) (claimChange, error) {
@@ -369,5 +374,5 @@ func (s *Server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, act
 			reason:   "released",
 			changed:  true,
 		}, nil
-	})
+	}, answer)
 }

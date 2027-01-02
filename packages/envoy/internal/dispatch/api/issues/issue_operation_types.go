@@ -7,6 +7,7 @@ type (
 	CheckInView           = ops.CheckInView
 	IssueChangeAnswer     = ops.IssueChangeAnswer
 	IssueCheckInAnswer    = ops.IssueCheckInAnswer
+	IssueClaimInput       = ops.IssueClaimInput
 	IssueMilestoneAnswer  = ops.IssueMilestoneAnswer
 	IssueStateAnswer      = ops.IssueStateAnswer
 	MilestoneAsk          = ops.MilestoneAsk

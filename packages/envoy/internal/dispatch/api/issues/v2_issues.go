@@ -470,21 +470,32 @@ func (s *Server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	if !human {
+	s.releaseIssueClaimBy(w, r, releaser{actor: actor, human: human, named: core.V2Body[core.ActorInput](r).Actor}, claimAnswer)
+}
+
+type releaser struct {
+	actor model.Actor
+	human bool
+	named *model.Actor
+}
+
+func (s *Server) releaseIssueClaimBy(w http.ResponseWriter, r *http.Request, by releaser, answer func(claimApplied) any) {
+	actor := by.actor
+	if !by.human {
 		var err error
-		if actor, err = s.BearerSessionActor(r, actor, core.V2Body[core.ActorInput](r).Actor); err != nil {
+		if actor, err = s.BearerSessionActor(r, actor, by.named); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	s.releaseIssueClaimAs(w, r, actor)
+	s.releaseIssueClaimAs(w, r, actor, answer)
 }
 
 func (s *Server) claimIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.claimIssueAs(w, r, core.V2Body[ClaimIssueInput](r))
+	s.claimIssueAs(w, r, core.V2Body[ClaimIssueInput](r), claimAnswer)
 }
 
 func (s *Server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request) {
