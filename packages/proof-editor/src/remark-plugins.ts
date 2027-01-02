@@ -72,18 +72,14 @@ type InlineBreakNode = {
   children?: InlineBreakNode[];
 };
 
-const LINE_ENDING = /\r?\n|\r/g;
-
-const HOLDS_LINE_ENDING = /[\n\r]/;
-
 function pushWithInlineBreaks(value: string, into: InlineBreakNode[]): void {
   let start = 0;
-  for (const ending of value.matchAll(LINE_ENDING)) {
+  for (const ending of value.matchAll(/\n/g)) {
     let end = ending.index;
     while (end > start && (value[end - 1] === " " || value[end - 1] === "\t")) end--;
     if (end > start) into.push({ type: "text", value: value.slice(start, end) });
     into.push({ type: "break", data: { isInline: true } });
-    start = ending.index + ending[0].length;
+    start = ending.index + 1;
   }
   if (start < value.length) into.push({ type: "text", value: value.slice(start) });
 }
@@ -93,11 +89,7 @@ function splitAtLineEndings(node: InlineBreakNode): void {
   if (children === undefined) return;
   let split: InlineBreakNode[] | undefined;
   for (const [index, child] of children.entries()) {
-    if (
-      child.type === "text" &&
-      typeof child.value === "string" &&
-      HOLDS_LINE_ENDING.test(child.value)
-    ) {
+    if (child.type === "text" && typeof child.value === "string" && child.value.includes("\n")) {
       split ??= children.slice(0, index);
       pushWithInlineBreaks(child.value, split);
       continue;
