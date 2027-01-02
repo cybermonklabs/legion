@@ -512,8 +512,9 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
-	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loop that
-	// observes the horizon for it, which ends with the server's lifetime (startHorizonObserver).
+	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loops that
+	// observe the live pages' horizon for it and the requests' horizon for the readers of that one, which
+	// end with the server's lifetime (startHorizonObserver).
 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()

@@ -2348,6 +2348,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The safe horizon that requests read and the one that live pages read are two (`Horizon`, `LiveHorizon`), each on a pool of its own, because a reader waits for the observation that is under way, and that one waits for a connection of whoever began it.
   The live event readers and the relay share the live one, and both horizons share one set of observation marks, so the readers of each can reuse proof that earlier event writers have ended.
+  The observer asks each of them every five seconds in a loop of its own, so a request that meets an older event write still answers up to what was final a moment ago, and a full pool of one does not stop the other.
   The API supplies that shared state to the relay in `internal/dispatch/events`.
   The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
