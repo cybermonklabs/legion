@@ -82,6 +82,10 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteUnansweredRoster(w, r, roster)
 		return
 	}
+	if roster, err = apiaccess.Of(s.Server).ListingRoster(r.Context(), roster); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	ctx, answer, err := s.agentsPageOf(r.Context(), w, roster, query, position)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -121,7 +125,7 @@ func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster
 	}
 	withPods := query.includes(agentsIncludePods) && s.Deps.PodView != nil
 	var pods map[string]*apilegion.AgentPod
-	if running := slices.DeleteFunc(slices.Clone(page.Items), func(id string) bool { return !roster.Lists(id) }); withPods && len(running) > 0 {
+	if running := slices.DeleteFunc(slices.Clone(page.Items), func(id string) bool { return !runs(roster, id) }); withPods && len(running) > 0 {
 		var waited bool
 		if pods, waited = s.readPods(ctx, w, &visibility, running); waited {
 			if ctx, err = s.CallerAfterWait(ctx); err == nil {
@@ -140,7 +144,7 @@ func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster
 	for index, agent := range told {
 		pod, read := pods[agent.SessionID]
 		rows[index] = agentRow{AgentResponse: agent, Pod: pod}
-		podUnread = podUnread || withPods && !read && roster.Lists(agent.SessionID)
+		podUnread = podUnread || withPods && !read && runs(roster, agent.SessionID)
 	}
 	answer.Page = core.NewPage(rows, page.Total, query.PageQuery)
 	if !roster.Answered {
@@ -153,6 +157,12 @@ func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster
 		answer.Unread = append(answer.Unread, agentsIncludePods)
 	}
 	return ctx, answer, nil
+}
+
+// runs is whether roster lists session as one that may run in a pod: listed, and not suspended.
+func runs(roster core.RouteRoster, session string) bool {
+	_, suspended := roster.SuspendedSince(session)
+	return roster.Lists(session) && !suspended
 }
 
 // decideAgents answers the sessions of the page for the caller that ctx carries. before is what an earlier decision held,

@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:       routing.SightOpenOnly,
-		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
+		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics, store.OwnerListsSuspendedSessions},
 		Read:        core.ReadNoHistoryNoted("Writes nothing, except with include=pod, which GET /api/v2/agents/pods answers too: " + apilegion.AgentPodsRead.WriteNote),
 		Description: agentsV2Description,
 		Handler:     (&Server{Server: s}).listAgentsV2,
@@ -48,10 +48,11 @@ var agentsV2Description = fmt.Sprintf("The agent sessions that the caller may re
 	"open asks it asked on open issues and on documents that the caller can open, and last_activity, the time of its "+
 	"newest event other than a check-in reminder (check_in.reminded, which Dispatch records under the session that it "+
 	"reminds), null for none. "+core.AgentFromRecordText+" "+core.SessionHeldText+" "+
-	"state is live or unresponsive for a session that runs, as the listener judges its last registration; gone for one "+
+	"state is live or unresponsive for a session that runs, as the listener judges its last registration; suspended for "+
+	"one that its actor's owner holds suspended; gone for one "+
 	"that has ended, which the copy no longer holds; and unknown where the listener has not answered, so Dispatch cannot "+
 	"tell. A session that is gone or unknown has its last title, last_seen 0, and no dir, machine, host, role or "+
-	"capability. include=pod, only with ids and not for a read-only or a delegated token, gives each item whose session "+
+	"capability. "+core.AgentSuspendedText+" "+core.AgentSuspendedSinceText+" include=pod, only with ids and not for a read-only or a delegated token, gives each item whose session "+
 	"runs in a pod its pod, with the fields of GET /api/v2/agents/pods. include=asks, only with the person scope, gives "+
 	"each item asks: waiting_on_you, waiting_on_agent and issue_keys, as GET /api/v2/me/asks/by-session counts them for "+
 	"the caller. Where one source fails, the list still answers and unread names the part that it lacks: state, role, pod "+

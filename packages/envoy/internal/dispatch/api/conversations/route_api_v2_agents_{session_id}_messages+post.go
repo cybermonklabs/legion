@@ -5,12 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightFiltered,
+		Sight:      routing.SightFiltered,
+		OwnerRules: []store.OwnerRule{store.OwnerListsSuspendedSessions},
 		Description: "Send an issue-less targeted message to a session" +
 			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
 			"of this session's conversation in in_reply_to. Answers 201 the message with its attempt " +
@@ -18,7 +20,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"stores the message and hands it over when that session runs again, and the attempt is recorded queued; one " +
 			"the listener knows nothing about is queued by Dispatch itself on that session's " +
 			"own subject, the attempt " +
-			"recorded queued too, and its attempt fails with \"no live session <id>\" only where Dispatch cannot publish " +
+			"recorded queued too. A session that the caller sees suspended by the record of its actor's owner (GET /api/v2/agents) takes the write as one that the listener knows nothing about. Its attempt" +
+			" fails with \"no live session <id>\" only where Dispatch cannot publish " +
 			"that copy or the send asks for a session running now. A publish that gets no answer goes out again, while " +
 			"the attempt may still be sent, before the attempt fails. connected_only asks for a " +
 			"session running now and fails the attempt with \"the session is stopped\", nothing stored, as a person's own " +

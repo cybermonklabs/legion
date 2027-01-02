@@ -37,6 +37,8 @@ type RouteRoster struct {
 	settled    bool
 	Err        error `json:"-" dispatch:"private"`
 	sent       time.Time
+	suspended  map[string]time.Time
+	hidden     map[string]bool
 }
 
 // SessionIDsIn answers the ids of every listed session in order, in a slice of the caller's own: every

@@ -171,21 +171,26 @@ func (s *Server) SeesAgent(ctx context.Context, w http.ResponseWriter, session s
 var addressedSessionStatement = `select ` + access.AddressedSessionClause("$1::text", "$2")
 
 // MayWriteToAgent is whether the caller of ctx may write to session: a full member to an agent that they see, and a limited
-// member to an agent whose answers they then read (access.AddressedSessionClause). It answers the context to go on with too,
-// as SeesAgent does.
+// member to an agent whose answers they then read (access.AddressedSessionClause). Either may also write to a session
+// whose owner's record holds it suspended and shows it to them (SeesSuspendedSession): the message then waits for the
+// session as for one that the listener does not know. It answers the context to go on with too, as SeesAgent does.
 func (s *Server) MayWriteToAgent(ctx context.Context, w http.ResponseWriter, session string) (context.Context, bool, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return ctx, false, err
 	}
-	if viewer.Open {
-		return s.SeesAgent(ctx, w, session)
-	}
 	var may bool
-	if err := s.Database().QueryRow(ctx, addressedSessionStatement, session, access.VisibilityArgument(viewer)).Scan(&may); err != nil {
+	if viewer.Open {
+		if ctx, may, err = s.SeesAgent(ctx, w, session); err != nil {
+			return ctx, false, err
+		}
+	} else if err := s.Database().QueryRow(ctx, addressedSessionStatement, session, access.VisibilityArgument(viewer)).Scan(&may); err != nil {
 		return ctx, false, fmt.Errorf("read whether a limited member may write to session %q: %w", session, err)
 	}
-	return ctx, may, nil
+	if !may {
+		may, err = s.SeesSuspendedSession(ctx, session)
+	}
+	return ctx, may, err
 }
 
 // SeesAgentsAfterWait is which of sessions the caller of ctx sees by the same rule, with the caller's projects read again

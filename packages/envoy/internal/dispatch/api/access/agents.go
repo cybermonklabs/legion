@@ -104,6 +104,11 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	roster, err := s.ListingRoster(r.Context(), roster)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	ctx, sessionIDs, err := s.SeenAgents(r.Context(), w, roster, newestHeartbeatFirst)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -115,6 +120,20 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, rows)
+}
+
+// ListingRoster answers the roster that a list of agents reads for the caller of ctx: roster with the owners' records
+// of suspended sessions over its rows, as the caller sees them now (core.RouteRoster.WithSuspended). A roster that is not
+// answered stays as it is. Only a list of agents reads the answer; nothing stores it.
+func (s *Server) ListingRoster(ctx context.Context, roster core.RouteRoster) (core.RouteRoster, error) {
+	if !roster.Answered {
+		return roster, nil
+	}
+	records, err := s.SuspendedRecords(ctx, nil)
+	if err != nil {
+		return roster, err
+	}
+	return roster.WithSuspended(records), nil
 }
 
 // SeenAgents answers the sessions of roster that the caller of ctx sees with the fields of their rows (shownRosterRows),
@@ -133,7 +152,9 @@ func (s *Server) SeenAgents(ctx context.Context, w http.ResponseWriter, roster c
 }
 
 // ShownAgents answers those of ids that visibility shows the caller of ctx, in their order: each that roster lists
-// only where the caller also sees the fields of its row (shownRosterRows), and each that it does not list.
+// only where the caller also sees the fields of its row (shownRosterRows), and each that it does not list. A session
+// that an owner's record lists suspended is shown, since the record's own rule decided that (ListingRoster), and one
+// whose record the caller does not see is not.
 func (s *Server) ShownAgents(ctx context.Context, roster core.RouteRoster, ids []string, visibility core.RosterVisibility) ([]string, error) {
 	shown, err := s.shownRosterRows(ctx, roster.SessionsOf(ids), visibility)
 	if err != nil {
@@ -144,23 +165,30 @@ func (s *Server) ShownAgents(ctx context.Context, roster core.RouteRoster, ids [
 		fields[session.SessionID] = true
 	}
 	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
-		return !visibility.Seen[id] || roster.Lists(id) && !fields[id]
+		if _, suspended := roster.SuspendedSince(id); suspended {
+			return false
+		}
+		return roster.Hides(id) || !visibility.Seen[id] || roster.Lists(id) && !fields[id]
 	}), nil
 }
 
 // shownRosterRows keeps the roster rows the viewer may see with their current fields. The
 // session's identity must pass visibility (core.Server.AgentRosterVisibility). The row's verified
 // projects must pass access.RosterFieldsClause, except for the viewer's own pod session while its
-// registration names no project (core.AgentRosterScope).
+// registration names no project (core.AgentRosterScope). A suspended row of a listing roster stays:
+// the owner's record that made it suspended showed it to the viewer (ListingRoster).
 func (s *Server) shownRosterRows(ctx context.Context, sessions []envoy.Session, visibility core.RosterVisibility) ([]envoy.Session, error) {
-	admitted := slices.DeleteFunc(slices.Clone(sessions), func(session envoy.Session) bool { return !visibility.Seen[session.SessionID] })
-	fields, err := s.rosterFieldsVisible(ctx, rosterCandidates(admitted))
+	suspended := func(session envoy.Session) bool { return session.State == core.AgentStateSuspended }
+	admitted := slices.DeleteFunc(slices.Clone(sessions), func(session envoy.Session) bool {
+		return !suspended(session) && !visibility.Seen[session.SessionID]
+	})
+	fields, err := s.rosterFieldsVisible(ctx, rosterCandidates(slices.DeleteFunc(slices.Clone(admitted), suspended)))
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(admitted, func(session envoy.Session) bool {
 		ownUnprojected := visibility.Owned[session.SessionID] && session.Projects == nil
-		return !fields[session.SessionID] && !ownUnprojected
+		return !suspended(session) && !fields[session.SessionID] && !ownUnprojected
 	}), nil
 }
 
@@ -310,6 +338,9 @@ func (s *Server) AgentRows(ctx context.Context, roster core.RouteRoster, session
 		if session.State == envoy.StateLive {
 			row.HeldMessages = held[session.SessionID]
 		}
+		if since, suspended := roster.SuspendedSince(session.SessionID); suspended {
+			row.SuspendedSince = new(since.Format(time.RFC3339Nano))
+		}
 		rows = append(rows, row)
 	}
 	return rows, nil
@@ -378,6 +409,11 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	}
 	roster, ok := s.AnsweredRoster(w, r)
 	if !ok {
+		return
+	}
+	roster, err := s.ListingRoster(r.Context(), roster)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ids := make(map[string]struct{}, len(query.ID))

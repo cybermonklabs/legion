@@ -61,8 +61,8 @@ const AgentRosterScope = "Project-based visibility fails closed while private pr
 	"the owner attested by the pod."
 
 const AgentFromRecordText = "from_record is true on a session that the listener knows by its stored record alone, with " +
-	"no registration, and is left out of every other row; such a session takes every delivery mode where its " +
-	"capabilities are empty."
+	"no registration, and on a suspended session that Dispatch lists from the record of its actor's owner alone, and is " +
+	"left out of every other row; such a session takes every delivery mode where its capabilities are empty."
 
 // OwnedPodSessionsStatement answers the sessions of $1 that no project shows and that are the caller's own, by their owner or their
 // pod's. A pod_owner of null stands for bindings that are not read yet, and rules no session out.
