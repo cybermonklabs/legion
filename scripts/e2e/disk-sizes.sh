@@ -174,8 +174,9 @@ if [ -z "${DISK_SIZES_POD:-}" ]; then
   DISK_SIZES_POD=$root/scripts/e2e/lib/disk-sizes-pod.sh
 fi
 [ -x "$DISK_SIZES_POD" ] || unknown "DISK_SIZES_POD names no executable"
-dirs=${DISK_SIZES_DIRS:-1000000} links=20 percent=${DISK_SIZES_PERCENT:-92}
-[[ $dirs =~ ^[1-9][0-9]*$ && $percent =~ ^[1-9][0-9]$ ]] || unknown "DISK_SIZES_DIRS or DISK_SIZES_PERCENT is no number that fits"
+dirs=${DISK_SIZES_DIRS:-1000000} links=${DISK_SIZES_LINKS:-20} percent=${DISK_SIZES_PERCENT:-92}
+[[ $dirs =~ ^[1-9][0-9]*$ && $links =~ ^[1-9][0-9]*$ && $percent =~ ^[1-9][0-9]$ ]] ||
+  unknown "DISK_SIZES_DIRS, DISK_SIZES_LINKS or DISK_SIZES_PERCENT is no number that fits"
 
 self_test >/dev/null || unknown "the judge does not see its own faults"
 trap - EXIT

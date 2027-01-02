@@ -195,6 +195,7 @@ if [ "$case" = disk-sizes ]; then
   mkfs.ext4 -q -F -m 0 -N 2500000 "$work/disk.img"
   sudo -n mount -o loop "$work/disk.img" "$work/storage"
   sudo -n chmod 0777 "$work/storage"
+  export DISK_SIZES_DIRS=250000 DISK_SIZES_LINKS=80
 fi
 note "the cluster"
 kind_sandbox_install_kind "$work"
@@ -339,6 +340,7 @@ case $run in
   sandbox | sandbox-paused | microvm-sandbox | create-refused | old-pod-stays) sed -i 's/^worker_boot_timeout_seconds: .*/worker_boot_timeout_seconds: 120/' "$work/legion.yaml" ;;
   six-saves-fail) sed -i 's/^\( *issue: .*memory: \)3Gi,/\16Gi,/' "$work/legion.yaml" ;;
 esac
+[ "$case" != disk-sizes ] || sed -i 's/^\( *issue: .*memory: \)3Gi,/\16Gi,/' "$work/legion.yaml"
 cp "$work/legion.yaml" "$evidence/legion.yaml"
 kind_k_within 60 -n legion create configmap legion-config --from-file=legion.yaml="$work/legion.yaml" --dry-run=client -o yaml |
   kind_k_within 60 apply -f - >/dev/null
