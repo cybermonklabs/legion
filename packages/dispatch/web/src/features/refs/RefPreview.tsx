@@ -21,6 +21,8 @@ import { StatusPill } from "../../components/list/status";
 import { PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { statusText } from "../../lib/issue-status";
+import * as previewCard from "../../lib/ref-preview-card";
+import { REF_PREVIEW_CARD_ID, refPreviewCardContains } from "../../lib/ref-preview-card";
 import { valueStore } from "../../lib/value-store";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -37,8 +39,6 @@ import { renderWithEngine } from "./markdown-engine";
 import { PostPreview } from "./PostBody";
 import { EditedMark } from "./PostMarks";
 import { type PostDeletion, postDeletion } from "./post-marks";
-import * as previewCard from "./ref-preview-card";
-import { REF_PREVIEW_CARD_ID, refPreviewCardContains } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { ReferenceHostIs } from "./reference-host";
 import {

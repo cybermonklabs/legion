@@ -6,11 +6,12 @@ import {
   type ReactNode,
   useContext,
 } from "react";
-import { closestMatching } from "../../features/shell/roving";
-import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { closestMatching } from "../../lib/roving";
+import { listFocusRing, textMutedOnSurface } from "../../theme/shell-classes";
 import { CompactAge, Timestamp } from "./age";
 import type { PriorityView } from "./issue-priority";
 import { WindowSlotContext } from "./ListFrame";
+import { listRow } from "./list-row";
 import { usePaintMark } from "./paint-mark";
 import { PriorityTag } from "./priority";
 import { compactAgeWords } from "./relative-time";
@@ -19,7 +20,7 @@ import { UrgencyBadge } from "./urgency";
 
 const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
 
-const AGE_CLASS = `ml-auto shrink-0 text-xs ${textMutedOnSurfaceMuted}`;
+const AGE_CLASS = `ml-auto shrink-0 text-xs ${textMutedOnSurface}`;
 
 export function compactInboxRowAge(at: string | undefined, clock: number): string | undefined {
   return at === undefined ? undefined : compactAgeWords(at, clock);
@@ -53,13 +54,15 @@ export function InboxRowShell({
       : (event: FocusEvent<HTMLLIElement>) => {
           if (!event.currentTarget.contains(event.relatedTarget)) onRelease();
         };
+  const look = onSelect === undefined ? { className: `group ${listFocusRing}` } : listRow(selected);
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows); the click is the pointer's way to that same selection.
     <li
+      {...look}
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      className={`group rounded-lg ${listFocusRing} ${selected ? surfaceMutedBg : ""}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
+      className={`rounded-lg ${look.className}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
