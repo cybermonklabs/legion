@@ -16,7 +16,7 @@
 +		s.WriteAuthenticationError(w, r, err)
 +		return
 +	}
-+	if err := workkit.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, caller, strings.TrimSpace(input.Project), false, false, false); err != nil {
++	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, caller, strings.TrimSpace(input.Project), false, false, false); err != nil {
 +		s.WriteHandlerError(w, r, err)
 +		return
 +	}
