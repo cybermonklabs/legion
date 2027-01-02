@@ -202,13 +202,21 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 		{"legacy alias after a second pass", "", "pass", "", "", 2, 1, true, true, true, false, true, http.StatusOK},
 		{"canonical duty rejects the superseded pass", "previous", "pass", "", "", 2, 1, false, true, true, false, true, http.StatusConflict},
 		{"sealed earlier legacy alias already reported", "", "pass", "passed", "", 2, 1, true, true, true, true, false, http.StatusOK},
+		{"sealed legacy report waits for the original end record", "", "pass", "", "late retro end", 2, 1, true, true, true, true, false, http.StatusOK},
+		{"sealed canonical report waits for the original end record", "work", "pass", "", "late retro end", 2, 1, false, true, true, true, false, http.StatusOK},
+		{"accepted legacy report keeps its duty while application is pending", "", "pass", "", "pending retro application", 2, 1, true, true, true, false, false, http.StatusOK},
+		{"legacy report cannot claim another session's end", "", "pass", "passed", "wrong retro session", 2, 1, true, true, true, true, false, http.StatusConflict},
 		{"legacy alias beside newer work without pull IDs", "", "pass", "", "newer work", 2, 1, true, true, true, false, false, http.StatusOK},
 		{"canonical import beside newer work without pull IDs", "work", "pass", "", "newer work", 2, 1, false, true, true, false, false, http.StatusOK},
+		{"canonical import cannot substitute the result for an unseen anchored pull", "work", "pass", "", "anchored newer work", 2, 1, false, true, true, false, false, http.StatusOK},
 		{"canonical import uses the observed moved pull head", "work", "pass", "", "moved pull", 1, 1, false, true, true, false, false, http.StatusOK},
 		{"legacy alias replays a launch with no assigned pull", "", "pass", "", "unassigned launch", 1, 1, true, true, true, false, false, http.StatusOK},
 		{"legacy alias registers one replacement at its retained moved head", "", "pass", "", "moved alias", 1, 1, true, true, true, false, false, http.StatusOK},
+		{"legacy alias keeps its checkout when an anchored pull moves after import", "", "pass", "", "alias head moves after import", 1, 1, true, true, true, false, false, http.StatusOK},
+		{"canonical replay keeps its checkout when the assigned pull moves", "work", "pass", "", "canonical head moves after import", 1, 1, false, true, true, false, false, http.StatusOK},
 		{"legacy alias without a qualifying run", "", "", "", "", 1, 1, true, true, false, false, false, http.StatusOK},
 		{"fabricated legacy alias", "", "pass", "", "", 1, 1, true, false, true, false, false, http.StatusOK},
+		{"an unproved alias cannot suppress the later merge of an anchored pull", "", "pass", "", "merge after import", 1, 1, true, false, true, false, false, http.StatusOK},
 		{"legacy alias written by another daemon", "", "pass", "", "other writer", 1, 1, true, true, true, false, false, http.StatusOK},
 		{"fabricated generated duty", "work", "pass", "", "", 1, 1, false, false, false, false, false, http.StatusConflict},
 		{"stopped legacy alias", "", "pass", "stopped", "", 2, 1, true, true, true, false, false, http.StatusOK},
@@ -219,8 +227,12 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			newerWork := tc.mode == "newer work"
-			aliasRetry := tc.mode == "moved alias"
+			anchoredNewer := tc.mode == "anchored newer work"
+			newerWork := tc.mode == "newer work" || anchoredNewer
+			aliasMovesLater := tc.mode == "alias head moves after import"
+			canonicalMovesLater := tc.mode == "canonical head moves after import"
+			aliasRetry := tc.mode == "moved alias" || aliasMovesLater
+			mergeLater := tc.mode == "merge after import"
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
 			team, importID, planID := uuid.NewString(), uuid.New(), uuid.NewString()
@@ -237,7 +249,7 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 			}
 			placement := map[string]any{"workspace": "issue", "place_key": "legion/" + issue, "revision": apitest.TaskWorkflowHead}
 			pullHead := apitest.TaskWorkflowHead
-			if tc.mode == "moved pull" || aliasRetry {
+			if tc.mode == "moved pull" || tc.mode == "moved alias" {
 				pullHead = strings.Repeat("c", 40)
 			}
 			var heldBinding string
@@ -246,17 +258,20 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 				apitest.SeedExec(t, rig.Database, "the protected default branch",
 					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 					values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
-				if tc.mode == "moved pull" {
-					apitest.WriteHead(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, pullHead, "open", issue)
-				} else {
-					apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, pullHead, issue, "main", apitest.MergeCommit)
+				if !anchoredNewer {
+					if tc.mode == "moved pull" || aliasMovesLater || canonicalMovesLater || mergeLater {
+						apitest.WriteHead(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, pullHead, "open", issue)
+					} else {
+						apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, pullHead, issue, "main", apitest.MergeCommit)
+					}
+					apitest.SeedExec(t, rig.Database, "attribute the verified pull",
+						`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
+						apitest.SettlementRepo, apitest.SettlementPull, issue)
+					apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
 				}
-				apitest.SeedExec(t, rig.Database, "attribute the verified pull",
-					`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
-					apitest.SettlementRepo, apitest.SettlementPull, issue)
-				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
 				placement["repository"], placement["pull_request"] = apitest.SettlementRepo, apitest.SettlementPull
-				if !newerWork && !aliasRetry && tc.mode != "moved pull" && tc.mode != "unassigned launch" {
+				if tc.mode != "newer work" && tc.mode != "moved alias" && tc.mode != "moved pull" &&
+					tc.mode != "unassigned launch" && !canonicalMovesLater {
 					placement["repository_id"], placement["pull_id"] = apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 				}
 			}
@@ -282,6 +297,9 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 					record["ended_at"], record["result"], record["session"] = apitest.At(3), tc.retroResult, worker.Token
 					if tc.retroResult == "passed" {
 						record["rating"], record["rating_reason"] = rating, ratingReason
+					}
+					if tc.mode == "wrong retro session" {
+						record["session"] = rig.Worker(t, "session-not-the-retro").Token
 					}
 				}
 				rig.WriteStep(t, rig.Issue, retro, record)
@@ -328,15 +346,23 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 			if tc.mode == "other writer" {
 				duty["launches"] = []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(), "placement": placement}}
 			}
-			if tc.mode == "unassigned launch" || aliasRetry {
+			if tc.mode == "unassigned launch" || aliasRetry || canonicalMovesLater {
 				heldBinding = uuid.NewString()
 				prior := map[string]any{"workspace": "issue", "place_key": "legion/" + issue,
 					"repository": apitest.SettlementRepo, "revision": strings.Repeat("b", 40)}
-				if aliasRetry {
+				if aliasRetry || canonicalMovesLater {
 					prior["revision"], prior["pull_request"] = pullHead, apitest.SettlementPull
+				}
+				if aliasMovesLater {
+					prior["repository_id"], prior["pull_id"] = placement["repository_id"], placement["pull_id"]
 				}
 				duty["launches"] = []map[string]any{{"number": 1, "session": worker.Token, "binding_id": heldBinding,
 					"agent_key": worker.Token, "placement": prior}}
+			}
+			if tc.mode == "pending retro application" {
+				heldBinding = uuid.NewString()
+				duty["launches"] = []map[string]any{{"number": 1, "session": worker.Token, "binding_id": heldBinding,
+					"agent_key": worker.Token, "placement": placement}}
 			}
 			attempts := []map[string]any{source, duty}
 			if tc.priorPass {
@@ -386,6 +412,18 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 			put := func() *httptest.ResponseRecorder {
 				return rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input)
 			}
+			if tc.mode == "late retro end" {
+				apitest.WantStatus(t, "refuse the report before its positional end arrives", put(), http.StatusConflict)
+				if n := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_imports where issue_key = $1`, issue); n != 0 {
+					t.Fatalf("an unproved completion sealed %d imports", n)
+				}
+				rig.WriteStep(t, rig.Issue, retro, map[string]any{
+					"task": "work", "step": 0, "kind": "retro", "role": "implementer",
+					"generation": 1, "agent": "legion-worker", "started_at": apitest.At(2),
+					"ended_at": apitest.At(3), "result": "passed", "session": worker.Token,
+					"rating": rating, "rating_reason": ratingReason,
+				})
+			}
 			answer := apitest.WantStatus(t, "receive the retrospective import", put(), tc.want)
 			if tc.want != http.StatusOK {
 				if n := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_imports where issue_key = $1`, issue); n != 0 {
@@ -422,6 +460,11 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 				}
 				if tc.protectedPull && !newerWork && tc.mode != "other writer" {
 					next := fmt.Sprintf("generated/retro/%d/default/work", tc.planGeneration)
+					if mergeLater {
+						apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, pullHead, issue, "main", apitest.MergeCommit)
+						apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
+						view = f.Workflow(t)
+					}
 					slot := apitest.TaskSlotIn(t, view, next)
 					if !slot.Ready {
 						t.Fatal("the unproved alias suppressed the real protected merge's retrospective")
@@ -441,6 +484,21 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 					t.Fatalf("expected only the original positional evidence to stand beside newer work: %+v", original)
 				}
 			}
+			if tc.mode == "pending retro application" {
+				r, reason := rating, ratingReason
+				receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the original worker's retrospective",
+					f.Serve(f.ReportRequest(t, retro, worker, report.Submission{
+						Launch: 1, BindingID: heldBinding, Facts: report.Facts{Summary: "Done.", Rating: &r, RatingReason: &reason},
+					}, uuid.NewString())), http.StatusOK))
+				if receipt.Status != report.Accepted || receipt.Session != worker.Token {
+					t.Fatalf("expected a pending receipt belonging to the original worker: %+v", receipt)
+				}
+				rig.WriteStep(t, rig.Issue, retro, map[string]any{
+					"task": "work", "step": 0, "kind": "retro", "role": "implementer",
+					"generation": 1, "agent": "legion-worker", "started_at": apitest.At(2),
+					"ended_at": apitest.At(3), "result": "passed", "session": worker.Token,
+				})
+			}
 			if newerWork || tc.mode == "moved pull" {
 				binding := report.Binding{
 					TeamRun: team, BindingID: uuid.NewString(), AgentKey: worker.Token,
@@ -448,29 +506,34 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 					Revision: pullHead, ReadinessRevision: f.LaunchRevision(t, retro),
 				}
 				url := "/runs/" + retro + "/launches/1" + apitest.DurableReportBind
-				wrong := binding
-				wrong.Revision = strings.Repeat("e", 40)
-				if !tc.oldAlias {
-					apitest.WantStatus(t, "refuse a checkout other than the authorized revision",
+				if anchoredNewer {
+					apitest.WantStatus(t, "refuse a checkout whose recorded pull identity is unavailable",
+						f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusConflict)
+				} else {
+					wrong := binding
+					wrong.Revision = strings.Repeat("e", 40)
+					if !tc.oldAlias {
+						apitest.WantStatus(t, "refuse a checkout other than the authorized revision",
+							f.Call(t, http.MethodPut, url, f.Daemon, wrong), http.StatusConflict)
+					}
+					confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t,
+						"reserve the retrospective at the authorized revision",
+						f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusOK))
+					if p := confirmation.Placement; p == nil || p.Revision != pullHead ||
+						p.RepositoryID != 0 || p.PullID != 0 {
+						t.Fatalf("confirmation changed the authorized revision or assigned a pull identity: %+v", p)
+					}
+					binding.Session = worker.Token
+					binding.ReadinessRevision = f.LaunchRevision(t, retro)
+					wrong.Session, wrong.ReadinessRevision = binding.Session, binding.ReadinessRevision
+					apitest.WantStatus(t, "refuse a revision change on the existing reservation",
 						f.Call(t, http.MethodPut, url, f.Daemon, wrong), http.StatusConflict)
+					apitest.WantStatus(t, "register the session on the original retrospective launch",
+						f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusOK)
 				}
-				confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t,
-					"reserve the retrospective at the authorized revision",
-					f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusOK))
-				if p := confirmation.Placement; p == nil || p.Revision != pullHead ||
-					p.RepositoryID != 0 || p.PullID != 0 {
-					t.Fatalf("confirmation changed the authorized revision or assigned a pull identity: %+v", p)
-				}
-				binding.Session = worker.Token
-				binding.ReadinessRevision = f.LaunchRevision(t, retro)
-				wrong.Session, wrong.ReadinessRevision = binding.Session, binding.ReadinessRevision
-				apitest.WantStatus(t, "refuse a revision change on the existing reservation",
-					f.Call(t, http.MethodPut, url, f.Daemon, wrong), http.StatusConflict)
-				apitest.WantStatus(t, "register the session on the original retrospective launch",
-					f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusOK)
-			} else if heldBinding != "" {
+			} else if heldBinding != "" && tc.mode != "pending retro application" {
 				head, number := strings.Repeat("b", 40), 0
-				if aliasRetry {
+				if aliasRetry || canonicalMovesLater {
 					head, number = pullHead, apitest.SettlementPull
 				}
 				bind := report.Binding{
@@ -487,12 +550,20 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 					}
 				}
 				route := "/runs/" + retro + "/launches/"
+				movedHead := strings.Repeat("d", 40)
+				if aliasMovesLater || canonicalMovesLater {
+					apitest.WriteHead(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, movedHead, "open", issue)
+					apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
+				}
 				confirm("replay the original launch", route+"1")
-				if aliasRetry {
+				if aliasRetry || canonicalMovesLater {
 					apitest.WantStatus(t, "retire the original launch", f.Call(t, http.MethodDelete, route+"1", f.Daemon, nil), http.StatusOK)
 					replacement := rig.Worker(t, "replacement-retro-session")
 					bind.BindingID, bind.AgentKey, bind.Session = uuid.NewString(), replacement.Token, ""
-					confirm("reserve the replacement at the retained revision", route+"2")
+					if canonicalMovesLater {
+						head, bind.Revision = movedHead, movedHead
+					}
+					confirm("reserve the replacement at the authorized revision", route+"2")
 					confirm("replay the replacement reservation", route+"2")
 					bind.Session = replacement.Token
 					confirm("register the replacement's session", route+"2")
