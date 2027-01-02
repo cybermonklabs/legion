@@ -107,12 +107,14 @@ function markHandler(write: Handle, fence: string): Handle {
     const words = settled(written.slice(fence.length, -fence.length));
     const decided = within.attentionEncodeSurroundingInfo;
     state.attentionEncodeSurroundingInfo = {
-      before: isCoded(
-        textBeside(parent, state, -1).slice(-2),
-        info.before.slice(-1),
-        words.slice(0, 2),
-        decided?.before ?? false
-      ),
+      before:
+        info.before !== "" &&
+        isCoded(
+          textBeside(parent, state, -1).slice(-2),
+          info.before.slice(-1),
+          words.slice(0, 2),
+          decided?.before ?? false
+        ),
       after: isCoded(
         textBeside(parent, state, 1).slice(0, 2),
         info.after.slice(0, 1),

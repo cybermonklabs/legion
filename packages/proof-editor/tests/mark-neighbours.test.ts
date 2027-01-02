@@ -228,6 +228,41 @@ test("a control character beside a mark stays plain, since its reference reads a
   });
 });
 
+test.each([
+  ["##### x", ""],
+  ["| h |\n| - |\n| x |", " "],
+])(
+  "a break that is written as nothing in %j leaves the text before a mark as it is",
+  async (block, leadingBreak) => {
+    const holding = (content: readonly unknown[]): DocumentJSON =>
+      JSON.parse(JSON.stringify(parsed(block)), (_, value) =>
+        value?.[0]?.text === "x" ? content : value
+      );
+    const marked: readonly (readonly [string, readonly unknown[]])[] = [
+      ["**(b)**", words("(b)", { type: "strong" })],
+      ["**`b`**", words("b", { type: "strong" }, { type: "inlineCode" })],
+      ["*(b)*", words("(b)", { type: "emphasis" })],
+      ["~~(b)~~", words("(b)", { type: "strike_through" })],
+    ];
+    const lineBreak = { type: "hardbreak" };
+    await onThePage((written) => {
+      for (const [text, mark] of marked) {
+        for (const [start, before] of [
+          ["a ", [...words("a "), lineBreak]],
+          ["a ", [...words("a"), lineBreak, lineBreak]],
+          [leadingBreak, [lineBreak]],
+        ] as const) {
+          const line = written(holding([...before, ...mark]))
+            .trim()
+            .split("\n")
+            .at(-1);
+          expect(line).toBe(block.replace(/^[^]*\n/, "").replace("x", `${start}${text}`));
+        }
+      }
+    });
+  }
+);
+
 test("a heading's underline is as long as its last line", async () => {
   await onThePage((written) => {
     for (const text of ["x\\\n🐂\n==", "x\\\n[🐂](u)\n=======", "x\\\n𠮷b𠮷\n-----"]) {
