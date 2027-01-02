@@ -386,15 +386,19 @@ func TestAnotherIssueCommitsWhileTheCoveringTotalsWriterWaitsForItsLaunch(t *tes
 func requireProgressWithBlockedWriter(r *ownerStepsRig, waiter lockWaiter, event eventProgressChange, applied <-chan error) {
 	t := r.t
 	t.Helper()
-	var revision int64
-	var title, status, stoppedBy string
-	var receipt bool
 	pool := r.st.Pool()
-	if !testwait.Holds(2*time.Second, 20*time.Millisecond, func() bool {
+	committed := func(reading blockedWriterReading) bool {
+		return reading.Title == event.title && reading.Revision >= event.LastSeq && (event.source == "" || reading.Receipt) &&
+			(event.status == "" || reading.Status == event.status && reading.StoppedBy == event.Key)
+	}
+	what := fmt.Sprintf("%s to commit %s at revision %d with title %q, or writer %d to stop waiting on row holder %d",
+		event.Key, event.id, event.LastSeq, event.title, waiter.pid, waiter.lock.pid)
+	reading := testwait.Until(t, what, func() (blockedWriterReading, bool) {
+		var reading blockedWriterReading
 		recorded, err := store.ReadOnly(t.Context(), pool, "read the event while the totals writer waits", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 			if event.source != "" {
 				if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
-					event.source, event.id).Scan(&receipt); err != nil {
+					event.source, event.id).Scan(&reading.Receipt); err != nil {
 					return nil, err
 				}
 			}
@@ -404,14 +408,14 @@ func requireProgressWithBlockedWriter(r *ownerStepsRig, waiter lockWaiter, event
 			t.Fatal(err)
 		}
 		if recorded != nil {
-			title, revision, status, stoppedBy = recorded.Title, recorded.LastDispatchSeq, recorded.DispatchStatus, recorded.StoppedBy
+			reading.Title, reading.Revision, reading.Status, reading.StoppedBy = recorded.Title, recorded.LastDispatchSeq, recorded.DispatchStatus, recorded.StoppedBy
 		}
-		return title == event.title && revision >= event.LastSeq && (event.source == "" || receipt) &&
-			(event.status == "" || status == event.status && stoppedBy == event.Key)
-	}) {
-		blocked, err := waiter.stillWaits(t.Context(), pool)
-		t.Fatalf("Dispatch event %s on %s did not commit revision %d while writer %d waited on row holder %d (still waiting: %t, error: %v); saw %q at %d, status %q, receipt %t",
-			event.id, event.Key, event.LastSeq, waiter.pid, waiter.lock.pid, blocked, err, title, revision, status, receipt)
+		reading.WriterWaits, reading.WaitError = waiter.stillWaits(t.Context(), pool)
+		return reading, committed(reading) || !reading.WriterWaits || reading.WaitError != nil
+	})
+	if !committed(reading) {
+		t.Fatalf("Dispatch event %s on %s did not commit revision %d while writer %d waited on row holder %d: last read %+v",
+			event.id, event.Key, event.LastSeq, waiter.pid, waiter.lock.pid, reading)
 	}
 	if blocked, err := waiter.stillWaits(t.Context(), pool); err != nil || !blocked {
 		t.Fatalf("event %s committed after writer %d stopped waiting on row holder %d: blocked %t, error %v", event.id, waiter.pid, waiter.lock.pid, blocked, err)
@@ -420,7 +424,14 @@ func requireProgressWithBlockedWriter(r *ownerStepsRig, waiter lockWaiter, event
 		requireEventProgressApply(t, applied)
 	}
 	t.Logf("Dispatch event %s on %s committed revision %d while writer %d still waited on row holder %d",
-		event.id, event.Key, revision, waiter.pid, waiter.lock.pid)
+		event.id, event.Key, reading.Revision, waiter.pid, waiter.lock.pid)
+}
+
+type blockedWriterReading struct {
+	Title, Status, StoppedBy string
+	Revision                 int64
+	Receipt, WriterWaits     bool
+	WaitError                error
 }
 
 func newEventProgressRig(t *testing.T, watch *atomic.Pointer[eventProgressRequest], tune func(*overrides)) *ownerStepsRig {
