@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -784,7 +787,14 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 					return true
 				})
 
-				r.boot()
+				var admission *c14AdmissionLog
+				if tc.moved && tc.late {
+					admission = &c14AdmissionLog{child: child, root: root, done: make(chan struct{})}
+					log := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, admission), nil))
+					r.d = startDaemonLogging(t, r.cfg, r.bootOverrides(), log)
+				} else {
+					r.boot()
+				}
 				testwait.Eventually(t, "the boot's first task roster pass", func() bool {
 					return strings.Contains(r.logs.String(), bootPassLine)
 				})
@@ -880,6 +890,7 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 					// The native parent-only hint preserves a running root's Legion tree. It can
 					// wake queued roots under the edited issue without applying an issue lifecycle fact.
 					r.handled(echo)
+					admission.wait(t, r, inOrder)
 				} else if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
 					got := read()
 					return !got.Root.HandedOver && got.Root.Phase == phase.Done && got.Child.Phase == phase.Done &&
@@ -910,13 +921,97 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 				return
 			}
 			var inOrder outcome
-			inOrderPassed := t.Run("in_order", func(t *testing.T) { inOrder = run(t, true) })
+			var ranInOrder bool
+			inOrderPassed := t.Run("in_order", func(t *testing.T) {
+				ranInOrder = true
+				inOrder = run(t, true)
+			})
 			t.Run("child_first", func(t *testing.T) {
+				reference := "sibling"
+				if tc.moved && !ranInOrder {
+					reference = "in_order_reference"
+					inOrderPassed = t.Run(reference, func(t *testing.T) {
+						ranInOrder = true
+						inOrder = run(t, true)
+					})
+				}
+				if tc.moved && (!ranInOrder || !inOrderPassed) {
+					t.Fatal("in-order reference failed")
+				}
 				if childFirst := run(t, false); inOrderPassed && childFirst != inOrder {
 					t.Fatalf("outcomes differ\nchild-first: %+v\nin-order:    %+v", childFirst, inOrder)
 				}
+				if tc.moved {
+					if inOrder.Child.Status != "in_progress" {
+						t.Fatalf("R48: the readmitted child must settle at local in_progress, got %q", inOrder.Child.Status)
+					}
+					t.Logf("C14 COMPARE: child-first equals in-order from %s", reference)
+				}
 			})
 		})
+	}
+}
+
+type c14AdmissionLog struct {
+	child, root string
+	done        chan struct{}
+	once        sync.Once
+	reentered   bool
+	slotTakes   []string
+	promotedAt  string
+	slotsAtTake string
+}
+
+func (a *c14AdmissionLog) Write(p []byte) (int, error) {
+	var entry struct {
+		Message string `json:"msg"`
+		Issue   string `json:"issue"`
+		Tree    string `json:"tree"`
+		Time    string `json:"time"`
+		Slots   int    `json:"slots"`
+	}
+	if json.Unmarshal(p, &entry) != nil {
+		return len(p), nil
+	}
+	switch entry.Message {
+	case "admission: slot taken":
+		if entry.Issue == a.root || entry.Issue == a.child {
+			a.slotTakes = append(a.slotTakes, fmt.Sprintf("%s at %s (%d slots)", entry.Issue, entry.Time, entry.Slots))
+		}
+	case "workflow: a child runs again":
+		if entry.Issue == a.child && entry.Tree == a.root {
+			a.reentered = true
+		}
+	case "admission: a child was admitted and its architect is queued":
+		if a.reentered && entry.Issue == a.child && entry.Tree == a.root {
+			a.once.Do(func() {
+				a.promotedAt = entry.Time
+				a.slotsAtTake = strings.Join(a.slotTakes, ", ")
+				close(a.done)
+			})
+		}
+	}
+	return len(p), nil
+}
+
+func (a *c14AdmissionLog) wait(t *testing.T, r *busRig, inOrder bool) {
+	t.Helper()
+	order := "child_first"
+	if inOrder {
+		order = "in_order"
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	select {
+	case <-a.done:
+		t.Logf("C14 SETTLE %s: admitted %s in %s at %s, slot takes: %s", order, a.child, a.root, a.promotedAt, a.slotsAtTake)
+	case <-ctx.Done():
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		var reservation json.RawMessage
+		err := r.st.Pool().QueryRow(ctx, `select to_jsonb(r) from admission_slot_reservations r where issue = $1`, a.child).Scan(&reservation)
+		t.Fatalf("SETTLE: the child's admission never committed (%s), reservation: %s (read: %v)\n%s",
+			order, reservation, err, r.logs.String())
 	}
 }
 
