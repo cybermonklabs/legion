@@ -637,9 +637,9 @@ func (s *manyStopRig) seed(title string) (key string) {
 	t := s.t
 	t.Helper()
 	var made createdIssue
-	s.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": s.cfg.Project, "title": title, "spec": "The case's issue.\n", "force": true},
+	s.person(http.MethodPost, "/api/v2/issues", map[string]any{"project": s.cfg.Project, "title": title, "spec": "The case's issue.\n", "force": true},
 		http.StatusCreated, &made)
-	s.person(http.MethodPatch, "/api/v1/issues/"+made.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}},
+	s.person(http.MethodPatch, "/api/v2/issues/"+made.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}},
 		http.StatusOK, &made)
 	ctx := context.Background()
 	if err := store.Transact(ctx, s.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -1029,7 +1029,7 @@ func manyStopCase(t *testing.T, standins, want int, drop bool) {
 
 	moved := time.Now()
 	s.moved.Store(&moved)
-	s.person(http.MethodPatch, "/api/v1/issues/"+s.stopped, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	s.person(http.MethodPatch, "/api/v2/issues/"+s.stopped, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 	answered := time.Since(moved)
 	var gone time.Time
 	for time.Since(moved) < manyStopWatch {

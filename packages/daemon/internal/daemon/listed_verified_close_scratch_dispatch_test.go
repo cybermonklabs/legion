@@ -82,7 +82,7 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 					t.Fatalf("Dispatch's second close = %+v, %v", again, err)
 				}
 			} else {
-				dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+				dispatchCall(t, board.base, http.MethodPost, issueCommentsPath(issue),
 					map[string]string{"body": "The end of a task, posted on its issue."}, nil)
 			}
 			row, err := client.IssueRow(ctx, issue)
