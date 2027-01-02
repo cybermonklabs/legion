@@ -4,15 +4,20 @@ package natscallout
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -241,4 +246,124 @@ func TestASetLetsInTheSessionsOfItsPathsAlone(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheOnlySetAsksForTheStoredPath has sessions sign in where the new servers are the only ones. A token that was
+// told native alone is that of a program which can run it, and the first token of each new session is one. So it
+// gets in with nothing stored too, and the sign-in stores native.
+func TestTheOnlySetAsksForTheStoredPath(t *testing.T) {
+	t.Parallel()
+	dsn := storetest.URL(t)
+	parsed, err := url.Parse(dsn)
+	require.True(t, err == nil, "the test database's URL does not parse")
+	paths := sessionpath.Store{Pool: openPool(t, dsn), Schema: parsed.Query().Get("search_path")}
+	offered := sessionpath.Rules{Offer: sessionpath.Offered}
+	both, legacyAlone, tooOld := []string{"legacy", "native"}, []string{"legacy"}, string(sessionpath.ProgramTooOld)
+	const in, twoSubscribes, notHere, newToken, tryAgain = "in", "the two subscribes alone", "path_not_here", "path_get_new_token", "path_try_again"
+	sessions := 0
+	for name, row := range map[string]struct {
+		told           oauthwire.SessionPath
+		asked          int
+		native, legacy string
+		none           string
+	}{
+		"native":             {oauthwire.SessionPath{Path: "native", Programs: both}, 0, in, newToken, in},
+		"native and too old": {oauthwire.SessionPath{Path: "native", Problem: tooOld, Programs: legacyAlone}, 1, twoSubscribes, notHere, notHere},
+		"too old alone":      {oauthwire.SessionPath{Problem: tooOld, Programs: legacyAlone}, 1, newToken, notHere, notHere},
+		"nothing":            {oauthwire.SessionPath{}, 1, twoSubscribes, notHere, notHere},
+		"legacy":             {oauthwire.SessionPath{Path: "legacy", Programs: both}, 1, newToken, notHere, notHere},
+	} {
+		for stored, want := range map[string]string{"native": row.native, "legacy": row.legacy, "none": row.none, "an error": tryAgain, "a restore": tryAgain} {
+			sessions++
+			id := fmt.Sprintf("ses_%d", sessions)
+			t.Run("told "+name+", stored "+stored, func(t *testing.T) {
+				if path := sessionpath.Path(stored); path.Known() {
+					_, refused, err := paths.Admit(t.Context(), offered, sessionpath.Login{Session: id, Told: sessionpath.Told{Path: path},
+						Programs: []sessionpath.Path{sessionpath.Legacy, sessionpath.Native}})
+					require.NoError(t, err)
+					require.Nil(t, refused)
+				}
+				before, err := paths.Read(t.Context(), id)
+				require.NoError(t, err)
+				rules, unread := offered, error(nil)
+				switch stored {
+				case "an error":
+					unread = errors.New("no answer")
+				case "a restore":
+					rules.Offer = sessionpath.Restoring
+				}
+				asked, judged := 0, 0
+				r := newRigOfTheOnlySet(t, id, row.told)
+				r.deps.Stored = func(ctx context.Context, login sessionpath.Login) (sessionpath.Standing, error) {
+					asked++
+					if unread != nil {
+						return sessionpath.Standing{}, unread
+					}
+					return paths.Stored(ctx, rules, login)
+				}
+				r.deps.Paths = func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+					judged++
+					if unread != nil {
+						return sessionpath.Admission{}, nil, unread
+					}
+					return paths.Admit(ctx, rules, login)
+				}
+
+				decision, _, refused := r.placed(t, sessionOccupant, nativeTag)
+
+				after, err := paths.Read(t.Context(), id)
+				require.NoError(t, err)
+				got := in
+				switch {
+				case refused != nil:
+					got = refused.Label
+					require.Equal(t, before, after, "the refusal changed what is stored")
+				case slices.Equal(decision.Grant.PublishDeny, []string{">"}):
+					got = twoSubscribes
+					require.ElementsMatch(t, []string{"notifications.envoy.deliver." + id, "agentstream." + id + ".control"}, decision.Grant.Subscribe)
+				}
+				if refused == nil {
+					require.Equal(t, "native", after.Path)
+				}
+				require.Equal(t, want, got)
+				require.Equal(t, row.asked, asked)
+				if got == notHere {
+					require.Zero(t, judged, "the session was judged, which stores a first path")
+				}
+			})
+		}
+	}
+	t.Run("the question gets no turn", func(t *testing.T) {
+		r := newRigOfTheOnlySet(t, "ses_waits", oauthwire.SessionPath{})
+		r.deps.Stored = func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {
+			t.Error("the stored path was asked for while other sign-ins had every turn")
+			return sessionpath.Standing{Path: "native"}, nil
+		}
+		r.deps.Paths = onPath(sessionpath.Native)
+		taken := make(chan struct{})
+		ctx := context.WithValue(t.Context(), turnKey{}, &turn{deciding: taken, committing: taken, ends: time.Now()})
+		_, err := Decide(ctx, r.deps, r.services, r.request(t, sessionOccupant, []string{nativeTag}))
+		refused := asRefusal(err)
+		require.NotNil(t, refused)
+		require.Equal(t, tryAgain, refused.Label)
+	})
+	t.Run("the path changes after the question", func(t *testing.T) {
+		r := newRigOfTheOnlySet(t, "ses_changes", oauthwire.SessionPath{})
+		r.deps.Stored = func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {
+			return sessionpath.Standing{Path: "native"}, nil
+		}
+		r.deps.Paths = onPath(sessionpath.Legacy)
+		r.refusedAs(t, notHere, sessionOccupant, nativeTag)
+	})
+}
+
+func newRigOfTheOnlySet(t *testing.T, session string, told oauthwire.SessionPath) *placementRig {
+	t.Helper()
+	r := newPlacementRig(t)
+	r.session = newSession(t, session, 15*time.Minute)
+	r.session.answer.Path = told
+	r.deps.Introspect, r.deps.Hold = introspector(r.session), nil
+	r.deps.LetsIn, r.deps.NeedsLayout = []sessionpath.Path{sessionpath.Native}, true
+	r.deps.NativeGrant, r.deps.Lists = natsgrant.NativeSession, listAnswer(strings.Repeat("ab", 32), nil, nil)
+	return r
 }
