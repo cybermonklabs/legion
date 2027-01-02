@@ -44,9 +44,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"records the state too. A body equal to the ask's present state and fields, from the caller who set them, " +
 			"answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a " +
 			"decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's " +
-			"proxy for a person's approvals) may send state answered of an approval request and no other declared " +
-			"state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's " +
-			"own answer included, and each other state this route declares (open, resolved, retracted, declined) are 403 " +
+			"proxy for a person's approvals) may send state answered of an approval request, and state open of an approval " +
+			"request to take back its person's answer, and no other declared state: its answer or take-back of any other " +
+			"ask, a saved answer under an Idempotency-Key and a repeat of the person's own answer or take-back included, and " +
+			"each other state this route declares (resolved, retracted, declined) are 403 " +
 			"APPROVE_ONLY_TOKEN. A token the secrets broker minted for a person's pod acts for its person but makes " +
 			"none of the person's decisions: its state open, answered or declined, and its state resolved or retracted of an " +
 			"approval request another session asked for, are 403 PERSON_POD_TOKEN, and write nothing. " +
@@ -74,7 +75,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
 		Authorities: []routing.AuthorityRule{askAnsweredAuthority, askDeclinedAuthority, askWithdrawAnswerAuthority},
-		ApproveOnly: true, ApproveStates: []string{"answered"}, ApproveApprovalAsks: true,
+		ApproveOnly: true, ApproveStates: []string{"answered", "open"}, ApproveApprovalAsks: true,
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathAsk, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
