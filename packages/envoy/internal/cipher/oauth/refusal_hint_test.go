@@ -39,14 +39,15 @@ func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 	unparsed.Set("member_kind", "full")
 
 	for _, row := range []struct {
-		name string
-		form url.Values
-		says string
+		name         string
+		form         url.Values
+		says         string
+		replyAddress string
 	}{
-		{"a trade the library cannot parse", unparsed, "subject_token_type"},
+		{"a trade the library cannot parse", unparsed, "subject_token_type", ""},
 		{"a trade the exchange refuses on policy",
 			exchangeForm(token, oauthwire.SubjectTokenTypeAccessToken, oauthwire.LegionDaemonSessionPrefix+project),
-			oauthwire.LegionDaemonSessionPrefix},
+			oauthwire.LegionDaemonSessionPrefix, person},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			status, headers, body := postWithProof(t, server.URL+"/token", row.form, key)
@@ -66,8 +67,20 @@ func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 			}
 			hint, _ := line["hint"].(string)
 			description, _ := body["error_description"].(string)
-			if hint == "" || !strings.HasSuffix(description, " "+hint) || !strings.Contains(hint, row.says) {
-				t.Fatalf("the line's hint = %q, want the sentence the error_description %q ends with, naming %s", hint, description, row.says)
+			replyHint := hint
+			if row.replyAddress != "" {
+				if !strings.Contains(hint, "[addr] named a session") {
+					t.Errorf("the log hint = %q, want the address masked", hint)
+				}
+				replyHint = strings.Replace(hint, "[addr]", row.replyAddress, 1)
+			}
+			if hint == "" || !strings.HasSuffix(description, " "+replyHint) || !strings.Contains(hint, row.says) {
+				t.Errorf("the log hint %q and error_description %q disagree, want the log hint to name %q and the error_description to end with %q", hint, description, row.says, replyHint)
+			}
+			raw, err := json.Marshal(line)
+			logged := strings.ToLower(string(raw))
+			if err != nil || strings.Contains(logged, person) || strings.Contains(logged, "unverified@example.com") {
+				t.Fatalf("cannot confirm the refusal excludes the fixture addresses: %s (%v)", raw, err)
 			}
 		})
 	}
