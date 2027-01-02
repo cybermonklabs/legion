@@ -78,8 +78,32 @@ live_rig_pin() {
   awk -F'"' -v name="$1" '$0 ~ "^\t" name " +=" {print $2; exit}' "$root/packages/daemon/internal/testenvoy/pinned.go"
 }
 
+# Remove a directory within a bound. coreutils `timeout` does this in one word, but only the
+# teardown wants it, so a proof must not refuse to start on a host without it. Fall back to a
+# background remove that this shell kills itself once the bound is spent.
+live_rig_bounded_rm() {
+  local seconds=$1 target=$2 pid ticks=0
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --signal=KILL "$seconds" rm -rf -- "$target"
+    return $?
+  fi
+  rm -rf -- "$target" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$ticks" -ge "$((seconds * 10))" ]; then
+      kill -KILL "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 137
+    fi
+    sleep 0.1
+    ticks=$((ticks + 1))
+  done
+  wait "$pid"
+}
+
 live_rig_cleanup() {
   local status=$?
+  local remove_wait=${live_rig_remove_wait:-20} removal_log removed attempt
   trap '' HUP
   if [ -n "$work" ] && [ "${LEGION_E2E_RUN:-}" = "$work" ]; then
     stop_marked_processes "$work" || {
@@ -88,7 +112,30 @@ live_rig_cleanup() {
     }
   fi
   if [ -n "$work" ]; then
-    rm -rf -- "$work" || echo "the run could not remove its work directory $work" >&2
+    removal_log=$evidence/work-removal.log
+    if IFS= read -r -t "$remove_wait" removed < <(
+      trap - EXIT
+      unset LEGION_E2E_RUN
+      exec </dev/null 2>/dev/null
+      exec 2>"$removal_log"
+      for attempt in 1 2 3; do
+        printf 'remove %s: attempt %s\n' "$work" "$attempt" >&2
+        if live_rig_bounded_rm 5 "$work" >&2; then
+          printf 'removed\n'
+          exit 0
+        else
+          printf 'removal exited %s\n' "$?" >&2
+        fi
+      done
+      printf 'failed\n'
+    ); then
+      if [ "$removed" != removed ]; then
+        printf 'warning: could not remove work directory %s; see %s\n' "$work" "$removal_log" >&2
+      fi
+    else
+      printf 'warning: did not confirm removal of work directory %s within %ss; it may remain; see %s\n' \
+        "$work" "$remove_wait" "$removal_log" >&2
+    fi
   fi
   run_verdict "$status" \
     "$proof_label e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
@@ -150,10 +197,12 @@ live_rig_proof() {
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   proof_label=$1
-  evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
+  local scratch_base
+  scratch_base=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
+  evidence=${4:-$(mktemp -d "$scratch_base/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
   transcript_to "$evidence/transcript.log"
-  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
+  work=$(mktemp -d "$scratch_base/legion-e2e-$slug.$$.XXXXXXXX")
   export LEGION_E2E_RUN="$work"
   driver=$work/$slug.test
   started=$SECONDS
@@ -314,6 +363,7 @@ EOF
     LEGION_E2E_RIG_GRANTS="$evidence/grants.json" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     LEGION_E2E_RIG_MODEL="$choice" \
+    LEGION_E2E_RIG_WORK="$work" \
     LEGION_E2E_RIG_LEAVE_OUT="${LEGION_E2E_RIG_LEAVE_OUT:-}" \
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="${LIVE_RIG_TEST_TIMEOUT:-90m}" -test.v -test.run "$pattern" 2>&1 |

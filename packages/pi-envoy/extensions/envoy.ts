@@ -5942,6 +5942,13 @@ function installDelivery(
     if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, Math.min(at ?? since, since));
     return true;
   };
+  const followSaved = (subject: string, saved: SavedFollows | undefined): void => {
+    const since = saved?.position?.follows[subject] ?? 0;
+    followOnly(subject, since);
+    const askedAt = saved?.lastAskAt.get(subject);
+    if (askedAt !== undefined)
+      topicTurns.follow([subject], Math.max(since, Math.min(askedAt, Date.now())));
+  };
   const followNew = (topic: string): readonly string[] =>
     expandSubscriptionTopics([topic]).filter((subject) => followOnly(subject));
   const follow = (topic: string): boolean => followNew(topic).length > 0;
@@ -7100,6 +7107,7 @@ function installDelivery(
     drainingFollows,
     askedFollowSince,
     followOnly,
+    followSaved,
     followAnew,
     followNew,
     follow,
@@ -10089,7 +10097,7 @@ function installReconcile(
     registrationFollows,
     drainingFollows,
     askedFollowSince,
-    followOnly,
+    followSaved,
     dropFollow,
     unfollow,
     ledger,
@@ -10322,9 +10330,8 @@ function installReconcile(
     const { unlisted } = relay;
     if (unlisted === undefined) return;
     handle.check();
-    const followedAt = relay.restored.position?.follows;
     for (const topic of unlisted.topics) {
-      followOnly(topic, followedAt?.[topic] ?? 0);
+      followSaved(topic, relay.restored);
       roleTopicFollows.claimOwn(topic);
     }
     followed.ask(unlisted.asked ?? []);
@@ -10423,18 +10430,19 @@ function installReconcile(
       );
     }
     handle.check();
+    const restored =
+      native === undefined ? vars.relay?.restored : savedFollows(await native.records.view());
     const still = await savedNow();
     handle.check();
     const stillOwn = new Set(rememberedTopics(still?.topics).map(normalizeSubscriptionTopic));
     const notRememberedAsOwn = new Set(still?.unfollowed);
-    const followedAt = vars.relay?.restored.position?.follows;
     for (const [topic, decided] of fates) {
       if (decided !== "follow" || released.includes(topic)) continue;
       const isGone = own.has(topic) || notRememberedAsOwn.has(topic) || isLeft(topic);
       if (isGone && !stillOwn.has(topic)) continue;
       if (childTopicHeld(topic) && !parentTopicHeld(topic, stillOwn) && !parentTopicHeld(topic))
         continue;
-      if (!followed.has(topic)) followOnly(topic, followedAt?.[topic] ?? 0);
+      if (!followed.has(topic)) followSaved(topic, restored);
       roleTopicFollows.claimOwn(topic);
     }
     followed.ask(still?.asked ?? []);
@@ -12307,9 +12315,15 @@ function installSessionLifecycle(
     notifyAskNudgeProblems({ notify, askNudge, askNudgeState, askNudgeEnvironmentError, context });
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
     if (!inbound) return;
+    const session = context.sessionManager.getSessionId();
     const releasing = Promise.withResolvers<boolean>();
     const registering = registerAtStart(context, () => releasing.resolve(false));
-    if (await Promise.race([registering.then(() => true), releasing.promise])) return;
+    try {
+      if (await Promise.race([registering.then(() => true), releasing.promise])) return;
+    } finally {
+      if (!vars.shuttingDown && context.sessionManager.getSessionId() === session)
+        later.cardWake.resumed(context, session);
+    }
     void registering.catch((error: unknown) =>
       logger.warn("envoy: the start's registration failed after the start ended", {
         error: messageFor(error),
@@ -12360,6 +12374,7 @@ function installSessionLifecycle(
       continuedBy(host)
     );
     if (!inbound) return;
+    if (reason === "resume") cardWake.resumed(context, host);
     const { session } = registrations.visit();
     const releasing = Promise.withResolvers<void>();
     let released = false;
