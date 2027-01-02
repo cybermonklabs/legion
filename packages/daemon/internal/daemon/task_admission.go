@@ -402,11 +402,7 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 }
 
 func (w *workflowRuntime) stopHoldsListedTodo(ctx context.Context, records map[string]*record.Issue, shown ancestry, recorded *record.Issue, todo *intake.DispatchIssue, below map[string]string) bool {
-	unseen := logSpan{through: todo.Seq}
-	if recorded != nil {
-		unseen.after = recorded.LastDispatchSeq
-	}
-	unread, stopped, err := w.stopAboveTodo(ctx, records, shown, recorded, todo, unseen)
+	unread, stopped, err := w.stopAboveTodo(ctx, records, shown, recorded, todo)
 	if err != nil {
 		w.log.Warn("could not read whether a stop above a listed todo holds it; the issue reconcile reads it again", "issue", todo.Key, "error", err)
 		w.taskIssues.deferAdmissionRead(todo.Key)
@@ -419,9 +415,7 @@ func (w *workflowRuntime) stopHoldsListedTodo(ctx context.Context, records map[s
 	return stopped
 }
 
-type logSpan struct{ after, through int64 }
-
-func (w *workflowRuntime) stopAboveTodo(ctx context.Context, records map[string]*record.Issue, shown ancestry, recorded *record.Issue, todo *intake.DispatchIssue, unseen logSpan) (unread string, stopped bool, err error) {
+func (w *workflowRuntime) stopAboveTodo(ctx context.Context, records map[string]*record.Issue, shown ancestry, recorded *record.Issue, todo *intake.DispatchIssue) (unread string, stopped bool, err error) {
 	if recorded != nil && treeEnded(records[recorded.Tree]) {
 		return "", false, nil
 	}
@@ -433,11 +427,6 @@ func (w *workflowRuntime) stopAboveTodo(ctx context.Context, records map[string]
 	for _, key := range chain {
 		above := records[key]
 		if leftUnread(above, shown[key]) {
-			if recorded != nil {
-				if stops, err := w.stopsIn(ctx, todo.Key, unseen); err != nil || stops {
-					return "", false, err
-				}
-			}
 			return key, false, nil
 		}
 		runs = runs || !treeEnded(above)
@@ -449,20 +438,7 @@ func (w *workflowRuntime) stopAboveTodo(ctx context.Context, records map[string]
 	return "", stopped, err
 }
 
-func (w *workflowRuntime) stopsIn(ctx context.Context, issue string, span logSpan) (bool, error) {
-	if span.after >= span.through {
-		return false, nil
-	}
-	events, _, err := intake.ReadTaskMissedStops(ctx, w.dispatch.EventsPage, issue, span.after, span.through, intake.IssueHint{})
-	if errors.Is(err, intake.ErrTaskLogUnusable) {
-		return false, nil
-	}
-	return slices.ContainsFunc(events, func(event intake.TaskMissedEvent) bool {
-		return event.Notice != nil || event.Lifecycle != nil && (event.Lifecycle.Change.Parked || event.Lifecycle.Change.RemovedLabel)
-	}), err
-}
-
-func (w *workflowRuntime) todoWaitsForStopAbove(ctx context.Context, todo *intake.DispatchIssue, through int64) (bool, error) {
+func (w *workflowRuntime) todoWaitsForStopAbove(ctx context.Context, todo *intake.DispatchIssue) (bool, error) {
 	records, shown, err := w.listingAncestry(ctx, nil)
 	if err != nil {
 		return false, err
@@ -471,7 +447,7 @@ func (w *workflowRuntime) todoWaitsForStopAbove(ctx context.Context, todo *intak
 	if recorded != nil && claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		return false, nil
 	}
-	above, _, err := w.stopAboveTodo(ctx, records, shown, recorded, todo, logSpan{after: todo.Seq, through: through})
+	above, _, err := w.stopAboveTodo(ctx, records, shown, recorded, todo)
 	if err != nil || above == "" {
 		return false, err
 	}
