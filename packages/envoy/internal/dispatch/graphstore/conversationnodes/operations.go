@@ -1,5 +1,6 @@
 // Package conversationnodes writes the requirement and check nodes of an issue's conversation
-// tree, and moves its asks and root comments in it: the ops of POST
+// tree, moves its asks and root comments in it, and writes the state and the pointers of the
+// issue's other nodes, which a FindNode finds: the ops of POST
 // /api/v2/issues/{key}/node-operations, applied in one transaction under the issue's owner lock.
 // The store's writer holds each write to the rules of the requirement and check kinds
 // (graphstore.ConversationStateRefusal and the source check) and judges the end of the whole batch

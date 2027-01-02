@@ -270,12 +270,7 @@ func placesUnderAuthorOnly(kind, toKind, toID string) bool {
 	return admitted
 }
 
-func Retarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) error {
-	return RetargetThrough(ctx, tx, Writing(ctx, tx), pointer, toKind, toID)
-}
-
-// RetargetThrough is Retarget with write making its one write.
-func RetargetThrough(ctx context.Context, tx pgx.Tx, write WriteFunc, pointer Tuple, toKind, toID string) error {
+func Retarget(ctx context.Context, tx pgx.Tx, write WriteFunc, pointer Tuple, toKind, toID string) error {
 	moved, err := planRetarget(ctx, tx, pointer, toKind, toID)
 	if err != nil || len(moved) == 0 {
 		return err
