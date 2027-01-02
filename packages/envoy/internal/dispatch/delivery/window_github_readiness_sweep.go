@@ -693,6 +693,7 @@ func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowRea
 	}
 	observations := make([]windowReadinessSubject, 0, len(numbers))
 	missing = map[int]error{}
+	var unanswered []int
 	for i, number := range numbers {
 		alias := "p" + strconv.Itoa(i)
 		p := data.Repository.Pulls[alias]
@@ -701,6 +702,7 @@ func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowRea
 			if failure := data.Repository.failures[alias]; failure != nil {
 				cost.leftUnreadError(repo.full, number, "GitHub refused the read of the pull request", windowReadFailure{failure}, "github_readiness_pull")
 			}
+			unanswered = append(unanswered, number)
 			continue
 		}
 		if failure := data.Repository.stackFailures[alias]; failure != nil {
@@ -721,7 +723,7 @@ func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowRea
 	}
 	uncovered, err := r.storeReadinessSubjects(ctx, repo, observations, cost)
 	maps.Copy(missing, uncovered)
-	return missing, late, err
+	return missing, late, errors.Join(err, r.recordReadinessUnanswered(ctx, repo.full, unanswered, started))
 }
 
 func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) (map[int]error, error) {
@@ -992,23 +994,48 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
 	owed := invalidated != nil || settled != nil
 	pending := covered && o != nil && o.MergeabilityPending && !o.NonCandidate
-	if o != nil && (!covered && owed || pending) && fence == nil {
+	landing, baseMoved, err := landingUnknown(ctx, tx, repo.full, p, o, held)
+	if err != nil {
+		return false, err
+	}
+	if o != nil && (!covered && owed || pending || landing) && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}
 	}
 	if fence != nil {
-		wait := windowReadinessRetry
-		if pending {
-			wait = windowConflictRetry
-			if held == nil || held.Base != o.Base || !held.MergeabilityPending {
-				fence.Retries = 0
+		fence.answered()
+		switch {
+		case landing && newerHeld && fence.LandingUnknown > 0:
+			// The newer read counted its answer already.
+		case landing:
+			// The waits grow only while GitHub keeps computing the same test merge: a new head,
+			// target branch or base, or a move of the default branch since the stored read, also one
+			// back to the same commit, starts them again (windowLandingUnknownRetry).
+			if fence.LandingUnknown > 0 && held != nil && held.Conflict == "UNKNOWN" && !baseMoved &&
+				held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base {
+				fence.LandingUnknown++
+			} else {
+				fence.LandingUnknown = 1
 			}
-		}
-		fence.Retry = pending || !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
-		if fence.Retry {
-			fence.Retries++
-			fence.RetryAt = r.clock.Now().Add(wait.Ceiling(fence.Retries)).Truncate(time.Microsecond)
-		} else {
-			fence.Retries, fence.RetryAt = 0, time.Time{}
+			fence.Retry, fence.Retries = true, fence.LandingUnknown
+			fence.RetryAt = r.clock.Now().Add(windowLandingUnknownRetry.Ceiling(fence.LandingUnknown)).Truncate(time.Microsecond)
+		default:
+			if fence.LandingUnknown > 0 {
+				fence.LandingUnknown, fence.Retries = 0, 0
+			}
+			wait := windowReadinessRetry
+			if pending {
+				wait = windowConflictRetry
+				if held == nil || held.Base != o.Base || !held.MergeabilityPending {
+					fence.Retries = 0
+				}
+			}
+			fence.Retry = pending || !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
+			if fence.Retry {
+				fence.Retries++
+				fence.RetryAt = r.clock.Now().Add(wait.Ceiling(fence.Retries)).Truncate(time.Microsecond)
+			} else {
+				fence.Retries, fence.RetryAt = 0, time.Time{}
+			}
 		}
 	}
 	if p.State == "OPEN" && o != nil && o.BaseRef != "" && baseTip != "" {
@@ -1054,4 +1081,74 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	return covered, tx.Commit(ctx)
+}
+
+// landingUnknown answers whether o, GitHub's answer for p, leaves the conflict result of a landing
+// pull request unknown: p is a member, at the head it lands, of a staging that passed or lands, into
+// the default branch. moved is whether the default branch moved after held, the stored read, began.
+func landingUnknown(ctx context.Context, tx pgx.Tx, full string, p windowGitHubPull, o, held *mergewindow.GitHubReadiness) (landing, moved bool, err error) {
+	if o == nil || o.Conflict != "UNKNOWN" || p.State != "OPEN" {
+		return false, false, nil
+	}
+	var heldAt *time.Time
+	if held != nil {
+		heldAt = &held.ReadAt
+	}
+	err = tx.QueryRow(ctx, `select exists (select from (`+windowReadinessLandingMembers+`) l
+			join merge_window_repositories w on w.repo = $1 and w.default_branch = $4
+			where l.number = $2 and l.head = $3),
+		coalesce((select w.base_moved_at > $5::timestamptz from merge_window_repositories w where w.repo = $1), false)`,
+		full, p.Number, o.Head, o.BaseRef, heldAt).Scan(&landing, &moved)
+	return landing, moved, err
+}
+
+// started is on the database's clock, as the invalidations and policy fences that end the wait
+// early are; the wait's end is on the repair's clock, as the time it selects the due reads by.
+func (r *WindowReconcile) recordReadinessUnanswered(ctx context.Context, full string, numbers []int, started time.Time) error {
+	if len(numbers) == 0 {
+		return nil
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	rows, err := tx.Query(ctx, `select f.number, h.head_sha, f.github_readiness_fence from pull_request_window_facts f
+		cross join lateral (select head_sha, state from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
+			order by event_at desc nulls last, checked_at desc nulls last, repo collate "C" limit 1) h
+		where f.repo = $1 and f.number = any($2) and h.state = 'open'
+		order by f.number for update of f`, full, numbers)
+	if err != nil {
+		return err
+	}
+	type unanswered struct {
+		number int
+		head   string
+		fence  *windowReadinessFence
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (unanswered, error) {
+		var u unanswered
+		err := row.Scan(&u.number, &u.head, &u.fence)
+		return u, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, u := range found {
+		fence := u.fence
+		if fence == nil {
+			fence = &windowReadinessFence{Head: u.head}
+		}
+		if fence.UnansweredHead != u.head {
+			fence.Unanswered = 0
+		}
+		fence.Unanswered++
+		fence.UnansweredHead, fence.UnansweredRead = u.head, started
+		fence.UnansweredUntil = r.clock.Now().Add(windowUnansweredRetry.Ceiling(fence.Unanswered)).Truncate(time.Microsecond)
+		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness_fence = $3
+			where repo = $1 and number = $2`, full, u.number, fence); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }

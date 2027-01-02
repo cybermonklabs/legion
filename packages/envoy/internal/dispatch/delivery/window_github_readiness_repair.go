@@ -27,31 +27,57 @@ const windowReadinessLandingMembers = `select (member->>'number')::int as number
 	where st.repo = $1 and st.ended_at is null and st.verdict in ('passed', 'lands')`
 
 type windowReadinessRepair struct {
-	number  int
-	landing bool
-	trunk   string
+	number int
+	trunk  string
+	due    bool
 }
 
-// windowReadinessDue selects the facts rows of repository $1 the readiness repair owes a read at $2:
-// the open pull requests whose facts an invalidation or a ruleset wake made unread, those whose read
-// stayed uncovered or got no conflict result and whose asked time (retry_at) has come, and the landing
-// members whose read is behind the base, answered at an older commit than it saw, or left their
-// conflict unknown.
+// windowReadinessDue selects, with its columns number, landing, trunk, read_at, due and
+// unanswered_until, the facts rows of repository $1 that the readiness repair owes a read at $2 or
+// that wait for one. Owed are the open pull requests whose facts an invalidation or a ruleset wake
+// made unread, those whose read stayed uncovered or got no conflict result and whose asked time
+// (retry_at) has come, and the landing members whose read is behind the base or answered at an
+// older commit than it saw. A landing member whose conflict is unknown is owed too, but after a
+// read that got UNKNOWN at its head, target branch and base, with no move of the default branch
+// since, it waits for the asked time of that read (windowLandingUnknownRetry). A row whose last
+// read GitHub did not answer at its head waits for unanswered_until (windowUnansweredRetry) unless
+// an invalidation, a ruleset wake or, for a landing member, a move of the default branch came after
+// that read. due marks the rows owed and not waiting; the others, which are read where they take a
+// spare place of a batch, have due false, and unanswered_until where only that wait holds them.
 const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers + `)
-	select f.number, l.number is not null as landing, coalesce(w.default_branch, '') from pull_request_window_facts f
+	select f.number, l.number is not null as landing, coalesce(w.default_branch, '') as trunk, r.read_at,
+		(o.owed or o.unknown_conflict and not o.landing_waits) and not o.unanswered_waits as due,
+		case when (o.owed or o.unknown_conflict and not o.landing_waits) and o.unanswered_waits
+			then (f.github_readiness_fence->>'unanswered_until')::timestamptz end as unanswered_until
+	from pull_request_window_facts f
 	join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 	left join merge_window_repositories w on w.repo = f.repo
 	left join landing l on l.number = f.number and l.head = h.head_sha
-	where f.repo = $1 and (
-		f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
-		or (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
-			>= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
-		or f.github_readiness_fence->>'retry' = 'true'
-			and coalesce((f.github_readiness_fence->>'retry_at')::timestamptz, '-infinity') <= $2
-		or l.number is not null and h.base_ref = w.default_branch and (
-			f.github_readiness->>'base' is distinct from w.base_sha
-			or f.github_readiness->>'base_behind_read' = 'true'
-			or f.github_readiness->>'conflict' = 'UNKNOWN'))`
+	cross join lateral (select (f.github_readiness->>'read_at')::timestamptz as read_at,
+		(select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo) as policy_at,
+		(f.github_readiness_fence->>'unanswered_read')::timestamptz as unanswered_read,
+		coalesce(l.number is not null and h.base_ref = w.default_branch, false) as landing_trunk) r
+	cross join lateral (select
+		coalesce(f.github_readiness_invalidated_at >= coalesce(r.read_at, '-infinity')
+			or r.policy_at >= coalesce(r.read_at, '-infinity')
+			or f.github_readiness_fence->>'retry' = 'true'
+				and coalesce((f.github_readiness_fence->>'retry_at')::timestamptz, '-infinity') <= $2
+			or r.landing_trunk and (
+				f.github_readiness->>'base' is distinct from w.base_sha
+				or f.github_readiness->>'base_behind_read' = 'true'), false) as owed,
+		coalesce(r.landing_trunk and f.github_readiness->>'conflict' = 'UNKNOWN', false) as unknown_conflict,
+		coalesce((f.github_readiness_fence->>'landing_unknown')::int > 0
+			and f.github_readiness_fence->>'head' = h.head_sha
+			and f.github_readiness->>'head' = h.head_sha
+			and f.github_readiness->>'base_ref' = h.base_ref
+			and not coalesce(w.base_moved_at > r.read_at, false), false) as landing_waits,
+		coalesce((f.github_readiness_fence->>'unanswered')::int > 0
+			and f.github_readiness_fence->>'unanswered_head' = h.head_sha
+			and (f.github_readiness_fence->>'unanswered_until')::timestamptz > $2
+			and not coalesce(f.github_readiness_invalidated_at > r.unanswered_read, false)
+			and not coalesce(r.policy_at > r.unanswered_read, false)
+			and not (r.landing_trunk and coalesce(w.base_moved_at > r.unanswered_read, false)), false) as unanswered_waits) o
+	where f.repo = $1 and (o.owed or o.unknown_conflict)`
 
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
 	ordinary, readiness := make(chan struct{}, 1), make(chan struct{}, 1)
@@ -100,14 +126,15 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 }
 
 // refreshGitHubReadiness reads again the GitHub facts each repository owes, and answers when to run
-// again: soon where more stays owed than one run reads, or a landing member's read did not cover
-// it; at the end of the settle margin of a ruleset wake (mergewindow.RulesSettle) where one waits
-// for it, since no read stores facts until then (storeReadinessSubject); at the earliest time a pull
-// request asked for (Retry) whose read stayed uncovered after an invalidation or got no conflict
-// result, whose facts stay owed with no wake to come, later after each such read in a row
-// (windowReadinessRetry, windowConflictRetry);
+// again: soon where more stays owed than one run reads; at the end of the settle margin of a ruleset
+// wake (mergewindow.RulesSettle) where one waits for it, since no read stores facts until then
+// (storeReadinessSubject); at the earliest time a pull request asked for (Retry) whose read stayed
+// uncovered after an invalidation or got no conflict result, whose facts stay owed with no wake to
+// come, later after each such read in a row (windowReadinessRetry, windowConflictRetry,
+// windowLandingUnknownRetry), or whose read GitHub did not answer (windowUnansweredRetry);
 // windowReadinessRetryAfter after a run that failed, or whose read of facts it owes stored nothing;
-// and never (zero) where nothing is owed.
+// and never (zero) where nothing is owed. Rows that wait for their time take the spare places of
+// the last batch a run sends for the owed ones, and cause no batch themselves.
 func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time, error) {
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
@@ -136,22 +163,26 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 		// One time judges which facts are due and which asked time is later (readinessRetryAt), so
 		// a time that falls while the run reads is not due at the selection and is asked for.
 		now := r.clock.Now()
-		rows, err := r.pool.Query(ctx, windowReadinessDue+`
-			order by landing desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number limit $3`, full, now, windowRepairReads+1)
+		rows, err := r.pool.Query(ctx, `select number, trunk, due from (`+windowReadinessDue+`) d
+			order by due desc, landing desc, read_at nulls first, number limit $3`, full, now, windowRepairReads+1)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
 			var p windowReadinessRepair
-			err := row.Scan(&p.number, &p.landing, &p.trunk)
+			err := row.Scan(&p.number, &p.trunk, &p.due)
 			return p, err
 		})
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		n := min(len(due), windowRepairReads)
+		ready := slices.IndexFunc(due, func(p windowReadinessRepair) bool { return !p.due })
+		if ready < 0 {
+			ready = len(due)
+		}
+		n := min(len(due), windowRepairReads, (ready+windowReadinessCheckBatch-1)/windowReadinessCheckBatch*windowReadinessCheckBatch)
 		if n == 0 {
 			if err := r.readinessRetryAt(ctx, full, now, &settleAt); err != nil {
 				errs = append(errs, err)
@@ -183,21 +214,19 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", full, err))
 				if errors.Is(err, errReadinessIncomplete) {
-					more = more || due[start].landing
 					continue
 				}
 				break
 			}
-			more = more || due[start].landing
 		}
-		more = more || len(due) > n
+		more = more || ready > windowRepairReads
 		if err := r.readinessRetryAt(ctx, full, now, &settleAt); err != nil {
 			errs = append(errs, err)
 		}
-		// A read that stored nothing, as where GitHub's batch did not answer the pull request or a
-		// check landed during the read, leaves its facts due with no later asked time.
+		// A read that stored nothing, as where a check landed during the read, leaves its facts due
+		// with no later asked time. One that GitHub did not answer waits for its own time.
 		var owed bool
-		if err := r.pool.QueryRow(ctx, `select exists (`+windowReadinessDue+`)`, full, now).Scan(&owed); err != nil {
+		if err := r.pool.QueryRow(ctx, `select exists (select from (`+windowReadinessDue+`) d where d.due)`, full, now).Scan(&owed); err != nil {
 			errs = append(errs, err)
 		} else if owed {
 			settleAt = earlierOf(settleAt, r.clock.Now().Add(windowReadinessRetryAfter))
@@ -221,16 +250,18 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 
 // readinessRetryAt moves settleAt to the earliest time after since, the time the run selected the
 // facts it owes by, that an open pull request of full whose read stayed uncovered after an
-// invalidation, or got no conflict result, asked to be read again (windowReadinessFence.RetryAt). A
+// invalidation, or got no conflict result, asked to be read again (windowReadinessFence.RetryAt), or
+// that one whose read GitHub did not answer waits for (windowReadinessFence.UnansweredUntil). A
 // time not after since was due at the selection: the run read that pull request, or it stays due
 // (windowReadinessRetryAfter, windowWakeGap).
 func (r *WindowReconcile) readinessRetryAt(ctx context.Context, full string, since time.Time, settleAt *time.Time) error {
 	var at *time.Time
-	if err := r.pool.QueryRow(ctx, `select min((f.github_readiness_fence->>'retry_at')::timestamptz)
+	if err := r.pool.QueryRow(ctx, `select least((select min((f.github_readiness_fence->>'retry_at')::timestamptz)
 		from pull_request_window_facts f
 		join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 		where f.repo = $1 and f.github_readiness_fence->>'retry' = 'true'
-			and (f.github_readiness_fence->>'retry_at')::timestamptz > $2`, full, since).Scan(&at); err != nil {
+			and (f.github_readiness_fence->>'retry_at')::timestamptz > $2),
+		(select min(d.unanswered_until) from (`+windowReadinessDue+`) d))`, full, since).Scan(&at); err != nil {
 		return err
 	}
 	if at != nil {
@@ -247,9 +278,20 @@ var windowReadinessRetry = retry.Backoff{Base: time.Minute, Cap: time.Hour}
 
 var windowConflictRetry = retry.Backoff{Base: 5 * time.Second, Cap: windowReadinessSweepInterval}
 
+// windowLandingUnknownRetry is how long the readiness repair waits to read again a landing pull
+// request whose read got no conflict result, by the count of such reads in a row at the same head,
+// target branch and base: GitHub computes the test merge in seconds to a minute, and the landing
+// waits for the answer, so the waits stay short.
+var windowLandingUnknownRetry = retry.Backoff{Base: 15 * time.Second, Cap: time.Minute}
+
+// windowUnansweredRetry is how long the readiness repair waits to read again a pull request whose
+// read GitHub did not answer, as where it left the pull request's alias out of the batch or failed
+// it, by the count of such reads in a row at the same head.
+var windowUnansweredRetry = retry.Backoff{Base: 30 * time.Second, Cap: 10 * time.Minute}
+
 // windowReadinessRetryAfter is how long the readiness repair waits to run again after a run that
-// failed, as where a query failed, or whose read of facts it owes stored nothing, as where GitHub's
-// batch did not answer the pull request or a check landed during the read.
+// failed, as where a query failed, or whose read of facts it owes stored nothing, as where a check
+// landed during the read.
 const windowReadinessRetryAfter = time.Minute
 
 func earlierOf(a, b time.Time) time.Time {

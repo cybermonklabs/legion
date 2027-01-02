@@ -232,22 +232,36 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 // GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, or with
 // no conflict result, which the readiness repair reads again with no event to come: Retries counts
 // such reads in a row, and RetryAt, on the repair's clock, is the earliest time the repair reads them
-// again (windowReadinessRetry, windowConflictRetry).
+// again (windowReadinessRetry, windowConflictRetry, windowLandingUnknownRetry). LandingUnknown counts
+// the reads in a row of a landing pull request that got no conflict result at the same head, target
+// branch and base with no move of the default branch between them. Unanswered counts the reads in a
+// row at UnansweredHead that GitHub did not answer (an alias it left out or failed), the last begun
+// at UnansweredRead on the database's clock; the repair waits for UnansweredUntil, on its own clock,
+// to read them again (windowUnansweredRetry), and any stored answer ends the count.
 type windowReadinessFence struct {
-	Head       string                         `json:"head,omitempty"`
-	Review     bool                           `json:"review,omitempty"`
-	Dismissals []windowReadinessReviewRef     `json:"dismissals,omitempty"`
-	Requests   []windowReadinessChangeRequest `json:"change_requests,omitempty"`
-	Statuses   []windowReadinessStatus        `json:"statuses,omitempty"`
-	Retry      bool                           `json:"retry,omitempty"`
-	Retries    int                            `json:"retries,omitempty"`
-	RetryAt    time.Time                      `json:"retry_at,omitzero"`
+	Head            string                         `json:"head,omitempty"`
+	Review          bool                           `json:"review,omitempty"`
+	Dismissals      []windowReadinessReviewRef     `json:"dismissals,omitempty"`
+	Requests        []windowReadinessChangeRequest `json:"change_requests,omitempty"`
+	Statuses        []windowReadinessStatus        `json:"statuses,omitempty"`
+	Retry           bool                           `json:"retry,omitempty"`
+	Retries         int                            `json:"retries,omitempty"`
+	RetryAt         time.Time                      `json:"retry_at,omitzero"`
+	LandingUnknown  int                            `json:"landing_unknown,omitempty"`
+	Unanswered      int                            `json:"unanswered,omitempty"`
+	UnansweredHead  string                         `json:"unanswered_head,omitempty"`
+	UnansweredRead  time.Time                      `json:"unanswered_read,omitzero"`
+	UnansweredUntil time.Time                      `json:"unanswered_until,omitzero"`
 }
 
 func (f *windowReadinessFence) atHead(head string) {
 	if f.Head != head {
-		f.Head, f.Review, f.Statuses, f.Retries, f.RetryAt = head, false, nil, 0, time.Time{}
+		f.Head, f.Review, f.Statuses, f.Retries, f.RetryAt, f.LandingUnknown = head, false, nil, 0, time.Time{}, 0
 	}
+}
+
+func (f *windowReadinessFence) answered() {
+	f.Unanswered, f.UnansweredHead, f.UnansweredRead, f.UnansweredUntil = 0, "", time.Time{}, time.Time{}
 }
 
 func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness, p windowGitHubPull, verified map[windowReadinessReviewProof]bool) {
