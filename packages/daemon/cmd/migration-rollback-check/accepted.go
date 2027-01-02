@@ -158,21 +158,22 @@ func staleRecords(previousLabel, previousCommit, candidate string) (refusals, st
 		if err != nil {
 			return nil, nil, err
 		}
-		if !held {
+		released, err := regularFileAt(previousCommit, record.path)
+		if err != nil {
+			return nil, nil, err
+		}
+		switch {
+		case !held:
 			refusals = append(refusals, fmt.Errorf("record %d names %s, which candidate %s does not have as a regular file: delete the record from %s", record.version, record.path, candidate, recordsFile))
-		} else {
+		case !released:
 			sql, err := git("cat-file", "blob", candidate+":"+record.path)
 			if err != nil {
 				return nil, nil, err
 			}
 			if got := sha256Hex(sql); got != record.fileSHA256 {
-				refusals = append(refusals, fmt.Errorf("record %d names %s, whose SHA-256 at candidate %s is %s, not the record's %s: delete the record from %s",
-					record.version, record.path, candidate, got, record.fileSHA256, recordsFile))
+				refusals = append(refusals, fmt.Errorf("record %d names %s, whose SHA-256 at candidate %s is %s, not the record's %s, and previous release %s lacks it: audit the migration at these bytes against that release and, if the audit accepts them, set the record's fileSHA256 to %s and list %s in its previous in %s",
+					record.version, record.path, candidate, got, record.fileSHA256, previousLabel, got, previousCommit, recordsFile))
 			}
-		}
-		released, err := regularFileAt(previousCommit, record.path)
-		if err != nil {
-			return nil, nil, err
 		}
 		if released {
 			stale = append(stale, fmt.Errorf("record %d names %s, which previous release %s already has: delete the record from %s", record.version, record.path, previousLabel, recordsFile))

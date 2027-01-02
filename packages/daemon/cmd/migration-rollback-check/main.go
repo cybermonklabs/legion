@@ -26,7 +26,7 @@ func main() {
 	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make; with --records: check the records as a pull request's static check, which also refuses a record whose file the previous release already has")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
 	records := flag.Bool("records", false, "check only the accepted-migration records; with --release or --static, against the previous release and the candidate")
-	release := flag.Bool("release", false, "with --records: check the records as a release of main, which refuses a record when the candidate lacks its file or its exact bytes, and names in a warning a record whose file the previous release already has")
+	release := flag.Bool("release", false, "with --records: check the records as a release of main, which refuses a record when the candidate lacks its file, or lacks its exact bytes where the previous release lacks the file, and names in a warning a record whose file the previous release already has")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay | --static] PREVIOUS_RELEASE CANDIDATE")
 		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release | --static] PREVIOUS_RELEASE CANDIDATE")
