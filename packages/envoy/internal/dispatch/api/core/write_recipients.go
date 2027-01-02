@@ -400,7 +400,8 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 		for index := range item.Attempts {
 			attempt := &item.Attempts[index]
-			if untold(attempt.SessionID) || attempt.OfMessage && !access.ReadsMessageDelivery(viewer, attempt.Target, Deref(attempt.SessionID), attempt.State, addressed) {
+			of := access.Attempt{AsMessage: attempt.OfMessage, Target: attempt.Target, Session: Deref(attempt.SessionID), State: attempt.State}
+			if untold(attempt.SessionID) || !of.ReadBy(viewer, addressed) {
 				attempt.State, attempt.Kept = model.DeliveryStateQueued, true
 			}
 			if unnamed(attempt.SessionID) {

@@ -110,14 +110,57 @@ func TestWhatBecameOfAMessageIsReadByThoseWhoseOwnTheAgentIs(t *testing.T) {
 			if err := database.Pool.QueryRow(ctx, "select "+ReceiptClause("$2::boolean", "$3::text", "$4::text", "$5::text", "$1"), VisibilityArgument(viewer), message, row.target, row.session, row.state).Scan(&sql); err != nil {
 				t.Fatalf("%s for %s: %v", row.name, name, err)
 			}
-			reads := ReadsDelivery(viewer, row.target, row.session)
-			if message {
-				reads = ReadsMessageDelivery(viewer, row.target, row.session, row.state, agents)
-			}
+			reads := Attempt{AsMessage: message, Target: row.target, Session: row.session, State: row.state}.ReadBy(viewer, agents)
 			if reads != row.read[name] || sql != row.read[name] {
 				t.Errorf("%s: %s reads what became of it %t in Go and %t in SQL, want %t", row.name, name, reads, sql, row.read[name])
 			}
 		}
+	}
+}
+
+func TestAPostOfWhichNothingTellsHowItWasSentCountsAsAMessage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := seedAccess(t)
+	var post string
+	if err := database.Pool.QueryRow(ctx, `
+		with issue as (
+			insert into issues (key, project_key, number, title, created_by, rank) values ('PUB-1', 'PUB', 1, 'One', '{"kind":"user","id":"carol@example.com"}', 'U') returning key, created_by
+		) insert into comments (issue_key, author, body) select key, created_by, 'On the issue' from issue returning id::text
+	`).Scan(&post); err != nil {
+		t.Fatalf("seed the post: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, queues_unknown_session) values
+			($1, 'session:ses_written', 1, 'steer', 'queued', true), ($1, 'session:ses_named', 1, 'steer', 'failed', false),
+			($1, 'session:ses_both', 1, 'steer', 'failed', false), ($1, 'session:ses_both', 2, 'steer', 'queued', true)
+	`, post); err != nil {
+		t.Fatalf("seed the attempts: %v", err)
+	}
+	sent, err := ReadSentPosts(ctx, database.Pool, []string{post})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, post, target string
+		asMessage          bool
+	}{
+		{"a message", post, "session:ses_written", true},
+		{"a comment that names an agent", post, "session:ses_named", false},
+		{"a comment that was sent as a message later", post, "session:ses_both", true},
+		{"a recipient without an attempt", post, "session:ses_nobody", true},
+		{"a post that nobody has", "00000000-0000-4000-8000-000000000000", "session:ses_named", true},
+	} {
+		var sql bool
+		if err := database.Pool.QueryRow(ctx, "select "+SentAsMessageSQL("$1::uuid", "$2::text"), row.post, row.target).Scan(&sql); err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if read := sent.AsMessage(row.post, row.target); read != row.asMessage || sql != row.asMessage {
+			t.Errorf("%s counts as a message %t in Go and %t in SQL, want %t", row.name, read, sql, row.asMessage)
+		}
+	}
+	if unread := (SentPosts{}); !unread.AsMessage(post, "session:ses_named") {
+		t.Error("a post that was not read counts as a comment, want a message")
 	}
 }
 

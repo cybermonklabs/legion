@@ -48,10 +48,10 @@ func (r Reader) knowsSession(id string) bool {
 // HideSessions takes out of the payload of an event what it says of a session that seesSession refuses, for a reader of Dispatch's
 // event lists or of a page's live socket, and reports whether that changed it. It takes what Cut takes for a session that reads the
 // event from the listener, with these differences: a hidden session is blank where Cut leaves the member out, a list of sessions keeps
-// those that seesSession takes, a delivery keeps the ids of its session and its envelope and loses its title and its errors alone, also
-// where ownsAgent refuses its session. One to a role that names no session loses its title, which can be that of any session that holds
-// the role. One that readsDelivery (access.ReadsDelivery, access.ReadsMessageDelivery) refuses reads as KeptForRole, and a failed one of
-// a comment to an agent that ownsAgent refuses as FailedToNobody. The authors of the event are not its to judge.
+// those that seesSession takes, and a delivery keeps the ids of its session and its envelope and loses its title and its errors alone.
+// ownsAgent is asked of deliveries only: one that reached a session it refuses loses the same, and a failed one of a comment to an
+// agent it refuses reads as FailedToNobody. A delivery to a role that names no session loses its title, which can be that of any
+// session that holds the role. One that readsDelivery refuses reads as KeptForRole. The authors of the event are not its to judge.
 func HideSessions(
 	kind string, payload map[string]json.RawMessage, sees, seesSession, ownsAgent func(string) bool, readsDelivery func(target, session, state string) bool,
 ) (bool, error) {

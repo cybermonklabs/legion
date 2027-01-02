@@ -4249,7 +4249,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A `role.undelivered` also goes only to a full member who sees every project, because it names a role, which can belong to another project than its event.
   A `result.superseded` does too, because it names two results and not the issue that recorded each.
   So does an event of a type that the row rule does not judge (`store.JudgesEventType`), because nobody has settled which items its payload can name.
-  One statement answers for all events of a page that need it (`hiddenEvents`, `internal/dispatch/api/access/live_events.go`), and a view that gets no answer ends, so no event is left out in silence.
+  All events of a page that need it are judged together (`hiddenEvents`, `internal/dispatch/api/access/live_events.go`), with as many statements for a long page as for a short one, and a view that gets no answer ends, so no event is left out in silence.
   The one exception is a `plan.recorded` that does not decode: a reader who may not see every row does not get it, and only the server's log says so.
   The server cannot take out of such a plan what that reader may not see, and a view that ended there would meet the same event again each time its page subscribed again.
 

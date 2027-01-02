@@ -154,10 +154,7 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 		return err
 	}
 	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession, names.Agents.Own, func(target, session, state string) bool {
-		if names.isMessage(cut.event.Type, cut.text("id"), target) {
-			return access.ReadsMessageDelivery(viewer, target, session, state, names.Agents)
-		}
-		return access.ReadsDelivery(viewer, target, session)
+		return names.attempt(cut.event.Type, cut.text("id"), target, session, state).ReadBy(viewer, names.Agents)
 	})
 	if err != nil {
 		return err

@@ -25,17 +25,28 @@ func ReadsDelivery(viewer model.Viewer, target, session string) bool {
 		!slices.ContainsFunc(legionclaim.RoleProjects(role), func(project string) bool { return !viewer.Reads(project) })
 }
 
-// ReadsMessageDelivery is ReadsDelivery for a message. What became of one to an agent tells whether anybody has the agent, so those
-// alone whose own it is read it whole, and who else may write to the agent reads that a message arrived. state is the state of the
-// attempt, and empty for an event without one, which follows an attempt that arrived. Where target is empty, since nothing tells whom
-// the message was for, a full member reads what became of it, and the session that it reached.
-func ReadsMessageDelivery(viewer model.Viewer, target, session, state string, agents AddressedAgents) bool {
-	if target == "" {
-		return agents.every || session != "" && session == viewer.Session
+// Attempt is an attempt to deliver a post to Target. Session is the session that it reached, and empty where it reached nobody. State is
+// empty for an event without one, which follows an attempt that arrived. AsMessage says that the post was sent to Target as a message is
+// (SentPosts).
+type Attempt struct {
+	AsMessage              bool
+	Target, Session, State string
+}
+
+// ReadBy says that viewer may read what became of the attempt: as ReadsDelivery says, and for a message by what its agent is to viewer
+// too. What became of a message to an agent tells whether anybody has the agent, so those alone whose own it is read it whole, and who
+// else may write to the agent reads that the message arrived. Where Target is empty, since nothing tells whom the message was for, a
+// full member reads what became of it, and the session that it reached.
+func (attempt Attempt) ReadBy(viewer model.Viewer, agents AddressedAgents) bool {
+	if !attempt.AsMessage {
+		return ReadsDelivery(viewer, attempt.Target, attempt.Session)
 	}
-	agent, direct := strings.CutPrefix(target, directTarget)
-	return ReadsDelivery(viewer, target, session) &&
-		(!direct || agents.Own(agent) || agents.mayWrite[agent] && (state == "" || state == model.DeliveryStateSent))
+	if attempt.Target == "" {
+		return agents.every || attempt.Session != "" && attempt.Session == viewer.Session
+	}
+	agent, direct := strings.CutPrefix(attempt.Target, directTarget)
+	return ReadsDelivery(viewer, attempt.Target, attempt.Session) &&
+		(!direct || agents.Own(agent) || agents.mayWrite[agent] && (attempt.State == "" || attempt.State == model.DeliveryStateSent))
 }
 
 const directTarget = "session:"
@@ -74,44 +85,53 @@ func ReadAddressedAgents(ctx context.Context, q store.Queryer, ids []string, vie
 	return agents, nil
 }
 
-// PostRecipient is a post and one of those whom it was sent to.
-type PostRecipient struct{ Post, Target string }
+type postRecipient struct{ post, target string }
 
-// SentAsMessageSQL is true where the post postExpr was sent to targetExpr as a message is. An attempt at a message waits where nobody
-// has the agent, and an attempt to tell an agent of a comment fails.
-func SentAsMessageSQL(postExpr, targetExpr string) string {
-	return `exists (select 1 from comment_deliveries sent where sent.comment_id = ` + postExpr + ` and sent.target = ` + targetExpr + `
-		and sent.queues_unknown_session)`
+// SentPosts tells whether a post was sent to a recipient as a message is, or to tell them of a comment. An attempt at a message waits
+// where nobody has the agent, and an attempt to tell an agent of a comment fails. The zero value knows no post.
+type SentPosts struct{ asMessage map[postRecipient]bool }
+
+// AsMessage is also true where it isn't known, since of a message a reader learns the least.
+func (sent SentPosts) AsMessage(post, target string) bool {
+	asMessage, known := sent.asMessage[postRecipient{post, target}]
+	return asMessage || !known
 }
 
-// ReadSentAsMessage reads whom each post of ids was sent to as a message is (SentAsMessageSQL). An id that is no post's has none.
-func ReadSentAsMessage(ctx context.Context, q store.Queryer, ids []string) (map[PostRecipient]bool, error) {
+// SentAsMessageSQL is SentPosts.AsMessage for the post postExpr and the recipient targetExpr.
+func SentAsMessageSQL(postExpr, targetExpr string) string {
+	return `coalesce((select bool_or(sent.queues_unknown_session) from comment_deliveries sent
+		where sent.comment_id = ` + postExpr + ` and sent.target = ` + targetExpr + `), true)`
+}
+
+// ReadSentPosts reads how each post of ids was sent to each of its recipients. An id that is no post's has none.
+func ReadSentPosts(ctx context.Context, q store.Queryer, ids []string) (SentPosts, error) {
 	posts := make([]uuid.UUID, 0, len(ids))
 	for _, id := range ids {
 		if post, err := uuid.Parse(id); err == nil {
 			posts = append(posts, post)
 		}
 	}
-	messages := map[PostRecipient]bool{}
+	sent := SentPosts{asMessage: map[postRecipient]bool{}}
 	if len(posts) == 0 {
-		return messages, nil
+		return sent, nil
 	}
-	rows, err := q.Query(ctx, `select distinct comment_id::text, target from comment_deliveries where comment_id = any($1::uuid[]) and queues_unknown_session`, posts)
+	rows, err := q.Query(ctx, `select comment_id::text, target, bool_or(queues_unknown_session) from comment_deliveries
+		where comment_id = any($1::uuid[]) group by comment_id, target`, posts)
 	if err != nil {
-		return nil, fmt.Errorf("read which posts were sent as messages: %w", err)
+		return SentPosts{}, fmt.Errorf("read how posts were sent: %w", err)
 	}
-	var sent PostRecipient
-	if _, err := pgx.ForEachRow(rows, []any{&sent.Post, &sent.Target}, func() error {
-		messages[sent] = true
+	var to postRecipient
+	var asMessage bool
+	if _, err := pgx.ForEachRow(rows, []any{&to.post, &to.target, &asMessage}, func() error {
+		sent.asMessage[to] = asMessage
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("read which posts were sent as messages: %w", err)
+		return SentPosts{}, fmt.Errorf("read how posts were sent: %w", err)
 	}
-	return messages, nil
+	return sent, nil
 }
 
-// ReceiptClause passes what became of an attempt in the state stateExpr. It is ReadsMessageDelivery where messageExpr says that the
-// attempt is one at a message, or where nothing tells whom it was for, and ReadsDelivery for every other.
+// ReceiptClause is Attempt.ReadBy, where an attempt of which nothing tells whom it was for counts as one at a message.
 func ReceiptClause(messageExpr, targetExpr, sessionExpr, stateExpr, viewerParam string) string {
 	agent := `substr(` + targetExpr + `, ` + fmt.Sprint(len(directTarget)+1) + `)`
 	return clause("ReceiptClause", `(`+DeliveryClause(targetExpr, sessionExpr, viewerParam)+`

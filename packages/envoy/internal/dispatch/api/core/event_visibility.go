@@ -423,11 +423,11 @@ func withhold(event *model.Event) {
 }
 
 // AttemptRules is what decides how much a reader reads of the attempts to deliver posts: what the agents that they were for are to the
-// reader, which of the attempts are at a message (access.SentAsMessageSQL), and whom a post was for whose event does not tell. The
-// zero value knows no agent, and takes each attempt for one at a message.
+// reader, how the posts were sent, and whom a post was for whose event does not tell. The zero value knows no agent, and takes each
+// attempt for one at a message.
 type AttemptRules struct {
 	Agents     access.AddressedAgents
-	messages   map[access.PostRecipient]bool
+	sent       access.SentPosts
 	recipients map[string]string
 }
 
@@ -437,7 +437,7 @@ func ReadAttemptRules(ctx context.Context, q Queryer, agents, posts []string, vi
 	if rules.Agents, err = access.ReadAddressedAgents(ctx, q, agents, viewer); err != nil || viewer.Open || viewer.All || len(agents) == 0 {
 		return rules, err
 	}
-	rules.messages, err = access.ReadSentAsMessage(ctx, q, posts)
+	rules.sent, err = access.ReadSentPosts(ctx, q, posts)
 	return rules, err
 }
 
@@ -477,12 +477,15 @@ func ReadReceiptRules(ctx context.Context, q Queryer, events []model.Event, view
 	return rules, err
 }
 
-func (rules AttemptRules) isMessage(eventType, post, target string) bool {
-	return rules.messages == nil || strings.HasPrefix(eventType, "message.") || rules.messages[access.PostRecipient{Post: post, Target: target}]
+func (rules AttemptRules) attempt(eventType, post, target, session, state string) access.Attempt {
+	return access.Attempt{
+		AsMessage: target == "" || strings.HasPrefix(eventType, "message.") || rules.sent.AsMessage(post, target),
+		Target:    target, Session: session, State: state,
+	}
 }
 
-// ReadsReceipt says that viewer may read event where it tells what became of an attempt (access.ReadsDelivery, or for a message
-// access.ReadsMessageDelivery). It is true of every other event.
+// ReadsReceipt says that viewer may read event where it tells what became of an attempt (access.Attempt.ReadBy). It is true of every
+// other event.
 func (rules AttemptRules) ReadsReceipt(viewer model.Viewer, event model.Event) bool {
 	if !contracts.IsDispatchReceiptEvent(event.Type) {
 		return true
@@ -492,10 +495,7 @@ func (rules AttemptRules) ReadsReceipt(viewer model.Viewer, event model.Event) b
 		return false
 	}
 	target := cmp.Or(told.Target, rules.recipients[told.post()])
-	if target == "" || rules.isMessage(event.Type, told.post(), target) {
-		return access.ReadsMessageDelivery(viewer, target, Deref(told.Session), told.State, rules.Agents)
-	}
-	return access.ReadsDelivery(viewer, target, Deref(told.Session))
+	return rules.attempt(event.Type, told.post(), target, Deref(told.Session), told.State).ReadBy(viewer, rules.Agents)
 }
 
 type receipt struct {
