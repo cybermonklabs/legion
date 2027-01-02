@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -202,6 +203,12 @@ func TestDispatchSignsInToNATSAsItsTaskRole(t *testing.T) {
 		named[c.Name] = c
 	}
 	dispatch, writer := named["dispatch"], named["dispatch-nats-token"]
+	seeded, _, err := constructDispatchFrom(t, "dispatch", inputs(t, *minimalDispatchArgs(), fromUpstream))
+	require.NoError(t, err)
+	grace := func(made map[string]pulumitest.Registration) float64 {
+		return made["dispatch-service"].Inputs["healthCheckGracePeriodSeconds"].NumberValue()
+	}
+	require.InDelta(t, grace(childrenOf(t, seeded))+rendering.RoleTokenWaitSeconds, grace(children), 0, "ECS lets the start wait for its token")
 	require.Equal(t, children["dispatch-task"].Inputs["taskRoleArn"].StringValue(), out.State.Get("taskRoleArn").AsString(), "the role that BROKER_NATS_SERVICES names")
 
 	file := dispatch.env(t)["NATS_SERVICE_TOKEN_FILE"]
@@ -280,6 +287,12 @@ func TestDispatchRefusesALoginInAnAddressBesideItsRole(t *testing.T) {
 			require.NotContains(t, err.Error(), "fixture-password")
 		})
 	}
+	in := inputs(t, *minimalDispatchArgs(), fromUpstream)
+	in["natsAudience"] = property.New("fixture-nats-login")
+	in["natsUrl"] = fromUpstream("nats://legacy:123/fixture-password@hub.internal.example:4222")
+	_, _, err := constructDispatchFrom(t, "dispatch", in)
+	require.ErrorContains(t, err, "natsUrl must name a NATS server without URL credentials", "a password that holds a slash")
+	require.NotContains(t, err.Error(), "fixture-password")
 }
 
 func TestDispatchRefusesASeedOrWildcardInsteadOfASecretARN(t *testing.T) {

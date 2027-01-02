@@ -114,6 +114,7 @@ Give `aws:Dispatch` the NATS address and one identity of its own at the message 
 For a broker-backed hub, set `natsAudience` and `ownReplyInbox`.
 Dispatch then signs in as its task role, with a token that its task keeps current.
 Register `dispatch/<component name>/*` with its task role's ARN in the broker's `BROKER_NATS_SERVICES` before you set `natsAudience`.
+A broker with `BROKER_NATS_LISTENER_MACHINE_IDS` needs the component's name in that list too, in the same update, or it does not start.
 The broker compares the whole ARN, and you know it before the role exists: `arn:aws:iam::<account>:role<iamPath><namePrefix><component name>-task-role`.
 Without the input `iamPath`, the path is `/<component name>/`, so the role of a Dispatch called `dispatch` is `arn:aws:iam::<account>:role/dispatch/dispatch-task-role`.
 The output `taskRoleArn` holds it.

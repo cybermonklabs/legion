@@ -16,6 +16,11 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 	if s.natsInCluster && bus.LocalNATSURL(url) {
 		return nil, core.InputErrorf("natsUrl", "natsUrl names a local NATS server; with natsInCluster the pods dial it directly, so the URL must name the hub's in-cluster Service")
 	}
+	if s.natsAudience != "" {
+		if err := core.RefuseNATSURLLogin("natsUrl", "natsUrl", url); err != nil {
+			return nil, err
+		}
+	}
 	env, err := (core.ListenerConfig{
 		MachineID:               s.hostname,
 		Port:                    core.DefaultListenerPort,

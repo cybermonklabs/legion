@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  With `natsAudience`, `gcp:Dispatch` refuses a user, password or token in `natsUrl` and `nativeNatsUrls`,
+  as `aws:Dispatch` does. Dispatch would sign in with that login and never with its service account.
+  Take the login out of the address before the update. Both components, and both listener components with a
+  token, now also refuse a password that holds a `/`, `?` or `#`, which used to pass unseen.
+time: 2027-01-02T07:10:00Z
+custom:
+  Issue: INFRA-10180

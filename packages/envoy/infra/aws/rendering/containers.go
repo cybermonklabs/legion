@@ -56,7 +56,7 @@ func EcsExecLabels(enabled bool) []core.Field {
 	return []core.Field{{Key: "dockerLabels", Value: core.Object{{Key: "envoy-infra.ecs-exec", Value: "off"}}}}
 }
 
-// RoleTokenWaitSeconds is how long StartAfterRoleTokens waits for one file.
+// RoleTokenWaitSeconds is how long StartAfterRoleTokens waits for all the files together.
 const RoleTokenWaitSeconds = 120
 
 // StartAfterRoleTokens is the entry point and the command that start program once each of files holds a token.
