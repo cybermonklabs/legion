@@ -131,6 +131,27 @@ test("the tree of a fetched commit is read from the object store with no token: 
   assert.equal(await trees.treeOf(1418087578, c3), null, "another repository's store");
 });
 
+test("an annotated tag's ID names no commit, though it peels to one: it has no tree here", async () => {
+  const { c3 } = up.commits;
+  await trees.ensureCommit({ repo: REPO, repositoryId: ID, commit: c3, token: TOKEN });
+  const objects = store.objectsPath(ID);
+  git(objects, "tag", "-a", "-m", "a tag of c3", "cgq-annotated", c3);
+  const tag = git(objects, "rev-parse", "refs/tags/cgq-annotated");
+  // The control: the ID is a tag object of its own, and it peels to c3 and c3's tree.
+  assert.equal(git(objects, "cat-file", "-t", tag), "tag");
+  assert.notEqual(tag, c3);
+  assert.equal(
+    git(objects, "rev-parse", `${tag}^{tree}`),
+    git(up.bare, "rev-parse", `${c3}^{tree}`)
+  );
+  assert.equal(
+    await trees.treeOf(ID, tag),
+    null,
+    "a base that names a tag's ID as its commit is not the commit's"
+  );
+  assert.equal(await trees.treeOf(ID, c3), git(up.bare, "rev-parse", `${c3}^{tree}`));
+});
+
 test("no token is written anywhere under the data root", () => {
   const hits = [];
   const walk = (dir) => {
