@@ -337,6 +337,7 @@ type WorkflowLaunch struct {
 	RoleType         string            `json:"role_type,omitempty"`
 	EndResult        string            `json:"result,omitempty"`
 	ReportWriteRoute string            `json:"report_write_route,omitempty"`
+	WorkerKeyBound   bool              `json:"worker_key_bound,omitempty"`
 }
 
 type WorkflowFailureRound = report.TaskFailureRound
@@ -674,7 +675,11 @@ func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt strin
 	if err := c.requireDurableReportRoute(ctx); err != nil {
 		return result, err
 	}
-	path := workflowLaunchPath(issue, attempt, launch) + durableReportLaunchQuery
+	query := durableReportLaunchQuery
+	if binding.WorkerKey != nil {
+		query = "?report_write_route=" + report.WorkerKeyWriteRoute
+	}
+	path := workflowLaunchPath(issue, attempt, launch) + query
 	if err := c.request(ctx, http.MethodPut, path, binding, &result); err != nil {
 		return report.Confirmation{}, err
 	}
