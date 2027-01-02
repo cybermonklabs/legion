@@ -47,13 +47,13 @@ func (d displayDefinitions) spelledByDrawn(body []byte, spans []textRange, mode 
 	}
 	budget, labels := NewWriteBudget(), map[string]bool{}
 	for _, span := range spans {
-		part := body[span.start:span.stop]
+		part := body[span.Start:span.Stop]
 		root, context, err := displayRoot(part, false, budget, d)
 		if err != nil {
 			continue
 		}
 		uses := definitionUsesIn(root, part)
-		if _, err := displayChildren(part, root, context, d, span.start, mode); err == nil {
+		if _, err := displayChildren(part, root, context, d, span.Start, mode); err == nil {
 			maps.Copy(labels, uses.labels)
 		}
 	}
