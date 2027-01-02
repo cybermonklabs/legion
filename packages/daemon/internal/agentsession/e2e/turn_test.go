@@ -1206,7 +1206,9 @@ func auditHostMember(t *testing.T, nsInit, pid int) auditMember {
 			if start, err := auditStartTime(fmt.Sprintf("/proc/%d/stat", host)); err != nil || start != inside {
 				continue
 			}
-			if start, live := toolwrap.StartTime(host); live {
+			// toolwrap.StartTime reads the same stat field, in the same clock ticks after boot, so the
+			// live reading must still be that start: a pid reused between the reads is refused.
+			if start, live := toolwrap.StartTime(host); live && start == inside {
 				found = append(found, auditMember{host, start})
 			}
 		}

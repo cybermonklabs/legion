@@ -202,7 +202,7 @@ func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 		var resumeOnce sync.Once
 		release := func() { resumeOnce.Do(func() { close(resume) }) }
 		t.Cleanup(release)
-		r.log.setAfterConsume(func(attempt uuid.UUID) {
+		r.log.setAfterGrant(func(attempt uuid.UUID) {
 			consumed <- attempt
 			<-resume
 		})
@@ -216,7 +216,7 @@ func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("the call's right was never consumed")
 		}
-		r.log.setAfterConsume(nil)
+		r.log.setAfterGrant(nil)
 		// The control: the log holds the right consumed, and the reaper holds its claim and has
 		// cloned nothing. Without both, this case would test a right nobody was about to use.
 		if state := openTicketState(t, r, incarnation, attempt); state != "consumed" {

@@ -33,9 +33,13 @@ type pgLog struct {
 	// failClose, when set, is asked before a launch right is handed off or aborted, and a
 	// non-nil answer is returned in place of the close, so a test can hold a right open.
 	failClose func(reason, detail string) error
-	// afterConsume, when set, runs after the log granted a launch right and before the consume
-	// returns, so a test can hold a consumer paused past its consume and before its fork.
-	afterConsume func(attempt uuid.UUID)
+	// afterConsume, when set, runs after the log granted a consume, so a test can close the
+	// executor while a consumed attempt is about to be answered.
+	afterConsume func(sid uuid.UUID)
+	// afterGrant, when set, runs after the log granted a launch right and before the consume
+	// returns, with the granted attempt, so a test can hold a consumer paused past its consume
+	// and before its fork.
+	afterGrant func(attempt uuid.UUID)
 	// beforeResult, when set, runs before any tool_result reaches the log, through either result
 	// door, so a test can read the call's launch right as it stood when its result was sent.
 	beforeResult func(sid uuid.UUID, call string)
@@ -43,22 +47,11 @@ type pgLog struct {
 	adopted map[uuid.UUID]string
 }
 
-// setAfterConsume sets or clears the afterConsume hook.
-func (p *pgLog) setAfterConsume(hook func(attempt uuid.UUID)) {
+// setAfterGrant sets or clears the afterGrant hook.
+func (p *pgLog) setAfterGrant(hook func(attempt uuid.UUID)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.afterConsume = hook
-}
-
-func (p *pgLog) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error) {
-	granted, err := p.PG.ConsumeLaunchTicket(ctx, sid, reporter, attemptID, launcherID, f)
-	p.mu.Lock()
-	hook := p.afterConsume
-	p.mu.Unlock()
-	if hook != nil && err == nil && granted {
-		hook(attemptID)
-	}
-	return granted, err
+	p.afterGrant = hook
 }
 
 // adoptedAs is the reason of the adoption close the log took for an attempt, or "" when it took
@@ -206,6 +199,23 @@ func (p *pgLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...ev
 		hook(ctx, sid)
 	}
 	return p.PG.Write(ctx, sid, epoch, evs...)
+}
+
+func (p *pgLog) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error) {
+	granted, err := p.PG.ConsumeLaunchTicket(ctx, sid, reporter, attemptID, launcherID, f)
+	p.mu.Lock()
+	hook, grant := p.afterConsume, p.afterGrant
+	p.mu.Unlock()
+	if err != nil || !granted {
+		return granted, err
+	}
+	if hook != nil {
+		hook(sid)
+	}
+	if grant != nil {
+		grant(attemptID)
+	}
+	return granted, err
 }
 
 func (p *pgLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {

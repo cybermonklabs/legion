@@ -556,6 +556,76 @@ func TestARestartEndsADeadStartingCallWithItsGateProof(t *testing.T) {
 	restartSettles(t, r, call)
 }
 
+// A Close that begins while a Run's consumed attempt is about to get a proven no-fork answer
+// keeps that proof before the Run ends, while Close still waits for the Run and the directory is
+// intact. The Run leaves its starting record, which names no toolwrap, as a process that stopped
+// there would, and the next executor ends the call with the kept proof: one not_started. The
+// right itself is closed as an abort before the Run ends: the launch's close is detached from the
+// closing Run, and the reaper proves that nothing was cloned. Without the proof kept at Close, the
+// restart could only drop that record and leave the call with no result. The no-fork answer comes
+// from a directory put where the call's log is opened, once the call's right is consumed.
+func TestACloseKeepsTheNoForkProofOfAConsumedAttempt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "closed-no-fork"
+	closing := r.e
+	closed := make(chan struct{})
+	blocked := logPath(r.dir, r.sid, call)
+	hooked := false
+	var hookErr error
+	r.log.mu.Lock()
+	r.log.afterConsume = func(sid uuid.UUID) {
+		// The reaper's own right is consumed before the call's is reserved, so the first consume
+		// that finds a right of the call is the call's.
+		if sid != r.sid || hooked || len(r.log.LaunchTicketsForTest(t, ctx, r.sid, call)) == 0 {
+			return
+		}
+		hooked = true
+		if err := os.Remove(blocked); err != nil && !os.IsNotExist(err) {
+			hookErr = err
+		} else {
+			hookErr = os.MkdirAll(filepath.Join(blocked, "not-a-log"), 0o700)
+		}
+		go func() {
+			_ = closing.Close()
+			close(closed)
+		}()
+		testwait.Eventually(t, "the executor to begin closing", func() bool { return closing.closed() != nil })
+	}
+	r.log.mu.Unlock()
+	err := closing.Run(ctx, r.command(call, shellArgs{Command: `echo ran >> ran`}))
+	r.log.mu.Lock()
+	r.log.afterConsume = nil
+	r.log.mu.Unlock()
+	if !hooked || hookErr != nil || !errors.Is(err, errClosed) || !errors.Is(err, ErrNoFork) {
+		t.Fatalf("the Run answered %v (closed after the consume: %v, %v); want errClosed with its no-fork cause", err, hooked, hookErr)
+	}
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("Close did not return after the Run ended")
+	}
+	if res, n, _ := r.log.result(t, r.sid, call); n != 0 {
+		t.Fatalf("the closed Run wrote %d results (%+v)", n, res)
+	}
+	if kept, ok := closing.keptAttempt(r.sid, call); !ok || kept.proven() == nil {
+		t.Fatalf("the closed Run kept %+v, %v; want its consumed attempt with the no-fork proof", kept, ok)
+	}
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"closed/abort"}) {
+		t.Fatalf("call %s's rights are %v after the closed Run; want its one right closed as an abort on the reaper's proof", call, rights)
+	}
+	if err := os.RemoveAll(blocked); err != nil {
+		t.Fatal(err)
+	}
+
+	r.reopenWith(r.log)
+	restartSettles(t, r, call)
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"closed/abort"}) {
+		t.Fatalf("call %s's rights are %v after the restart; want its one right, closed as an abort", call, rights)
+	}
+}
+
 // closeAtToolStarted runs call and closes the executor while the call's tool_started is in
 // flight, so the write fails as the executor closes, never before. atClose, when given, runs first
 // with the path of the call's record. It checks that the Run answered errClosed, that the log got

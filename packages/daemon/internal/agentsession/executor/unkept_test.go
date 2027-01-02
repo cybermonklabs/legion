@@ -44,7 +44,7 @@ func TestAnUnkeptAttemptEndsOnTheReapersProof(t *testing.T) {
 	var consumedAs string
 	var claimedAs reaper.Attempt
 	var claimErr error
-	r.log.setAfterConsume(func(granted uuid.UUID) {
+	r.log.setAfterGrant(func(granted uuid.UUID) {
 		attempt = granted
 		consumedAs = openTicketState(t, r, incarnation, granted)
 		claimedAs, claimErr = attemptIn(gen.launcher, granted)
@@ -54,7 +54,7 @@ func TestAnUnkeptAttemptEndsOnTheReapersProof(t *testing.T) {
 		}
 	})
 	err = r.e.Run(ctx, r.command(call, shellArgs{Command: "touch " + r.file("ran")}))
-	r.log.setAfterConsume(nil)
+	r.log.setAfterGrant(nil)
 	if attempt == uuid.Nil {
 		t.Fatalf("the log never granted the call's right; Run answered %v", err)
 	}

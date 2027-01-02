@@ -490,13 +490,22 @@ func (r *rig) awaitStopComplete(sid uuid.UUID, what string) event.Event {
 // executor on a new boot and fences the old incarnation by that reboot, and checks that sid was
 // fenced. The rig has no delegated cgroup subtree, so its executor can give no reaper evidence,
 // and once a tool of the session ran, a stop completes only after such a fence. A stop before any
-// tool ran owes no evidence and needs none.
+// tool ran owes no evidence and needs none. The new boot is a row in the log only: the running
+// executor is not rebound to it, because the driver may be calling that executor at this moment
+// and a rebind would change the incarnation under a request already in flight.
 func (r *rig) fenceByNewBoot(sid uuid.UUID) {
 	r.t.Helper()
 	ctx := testwait.Context(r.t)
 	old := r.incarnation
 	fencer := sessionlog.OpenLoginForTest(r.t, ctx, r.log, r.dsn, "agentsession_executor")
-	r.registerExecutorOn("http://127.0.0.1:1", execToken, strings.TrimSuffix(r.hostRef, ":boot-1")+":boot-2")
+	if _, err := r.log.RegisterExecutor(ctx, sessionlog.Registration{
+		Executor:    sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: execToken, Incarnation: uuid.New()},
+		HostRef:     strings.TrimSuffix(r.hostRef, ":boot-1") + ":boot-2",
+		Evidence:    r.evidence,
+		RecordDirID: r.recordDirID,
+	}); err != nil {
+		r.t.Fatal(err)
+	}
 	fence := sessionlog.Fence{ExecutorID: r.ws.ExecutorID, Incarnation: old, HostRef: r.hostRef, Method: "host_rebooted", Proof: execToken}
 	fenced, sessions, err := fencer.FenceExecutor(ctx, fence)
 	if err != nil || fenced == 0 || !slices.Contains(sessions, sid) {
