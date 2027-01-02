@@ -4,6 +4,7 @@ package issuelists_test
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -356,6 +357,22 @@ func TestTheNextPagesInDeliveryRankReadTheWholeOrderOnce(t *testing.T) {
 	if last, _ := reader.list(t, *page.Next); !slices.Equal(last.keys(), whole[5:]) || last.Next != nil {
 		t.Errorf("the page behind it holds %v with the next page %v, want %v and none", last.keys(), last.Next, whole[5:])
 	}
+	for _, sort := range []string{"delivery_rank", "-delivery_rank"} {
+		for _, form := range []string{
+			fmt.Sprintf("limit=1&offset=%d", len(whole)),
+			fmt.Sprintf("limit=1&offset=%d", math.MaxInt),
+			fmt.Sprintf("limit=250&offset=%d", math.MaxInt),
+			fmt.Sprintf("limit=250&offset=%d", math.MaxInt-207),
+			fmt.Sprintf("route_status=no_holder&limit=1&offset=%d", math.MaxInt),
+		} {
+			t.Run("past the end, sort="+sort+"&"+form, func(t *testing.T) {
+				past, body := reader.list(t, "/api/v2/issues?label=walked&sort="+sort+"&"+form)
+				if len(past.Items) != 0 || *past.Total != len(whole) || past.Next != nil {
+					t.Errorf("the page is %s, want no issue, no next page and the total %d", body, len(whole))
+				}
+			})
+		}
+	}
 }
 
 // TestTheV2IssueListInDeliveryRankRefusesWhatItCannotOrder holds the forms of the list that
@@ -482,16 +499,16 @@ func TestTheFirstReadyIssueInDeliveryRankIsTheNextIssue(t *testing.T) {
 	}
 
 	asks := apitest.DecodeBody[struct {
-		Asks []struct {
+		Items []struct {
 			Owner struct {
 				Issue *struct {
 					Key string `json:"key"`
 				} `json:"issue"`
 			} `json:"owner"`
-		} `json:"asks"`
-	}](t, get("/api/v1/asks/open?project=NEXT"))
+		} `json:"items"`
+	}](t, get("/api/v2/asks?project=NEXT"))
 	waits := map[string]bool{}
-	for _, ask := range asks.Asks {
+	for _, ask := range asks.Items {
 		if ask.Owner.Issue != nil {
 			waits[ask.Owner.Issue.Key] = true
 		}

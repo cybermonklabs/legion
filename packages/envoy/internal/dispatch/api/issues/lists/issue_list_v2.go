@@ -45,7 +45,7 @@ type IssueListPageV2 struct {
 	Next                          *string    `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0. On a page read with changed_after it is null where changed_complete is true."`
 	ChangedThrough                *int64     `json:"changed_through,omitempty" description:"Present only on a page read with changed_after, which it is the caller's next cursor for: the last_event_id of the page's last item where the page filled; otherwise the largest last_event_id the read examined, or the commit-safe horizon where it examined every issue up to the horizon. The largest last_event_id of a page that changed_after did not order is no cursor."`
 	ChangedComplete               *bool      `json:"changed_complete,omitempty" description:"Present only on a page read with changed_after: true where the read examined every issue up to the commit-safe horizon (changed_through is then the horizon), so the caller waits for its next poll; false where more issues changed after changed_through, so the caller reads again from it at once."`
-	ReadAt                        *time.Time `json:"read_at,omitempty" description:"Present only on a page of sort=delivery_rank: the time of the snapshot that its issues and their ranks were read in."`
+	ReadAt                        *time.Time `json:"read_at,omitempty" description:"Present only on a page of sort=delivery_rank, and not with limit=0: the time of the snapshot that its issues and their ranks were read in."`
 }
 
 func newIssueListPageV2(items []issueListItemV2, total int, query core.PageQuery, next *string) IssueListPageV2 {

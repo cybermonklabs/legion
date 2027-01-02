@@ -88,10 +88,10 @@ func (s *Server) readDeliveryRankPage(ctx context.Context, tx pgx.Tx, read v2Iss
 	for index := range candidates {
 		candidates[index].place = keyset.Place{keyset.TextValue(loaded.SortKey(candidates[index].key))}
 	}
-	window := read.window
-	window.Limit += read.page.Offset
+	window, skipped := read.window, min(read.page.Offset, len(candidates))
+	window.Limit += skipped
 	listed, next := keyset.Sort(window, candidates, placeOfCandidate)
-	keys := routeCandidateKeys(listed[min(read.page.Offset, len(listed)):])
+	keys := routeCandidateKeys(listed[min(skipped, len(listed)):])
 	page.next, page.readAt = next, readAt
 	if page.items, err = s.readFirstPageItems(ctx, tx, read, keys); err != nil {
 		return deliveryRankPage{}, err
