@@ -141,7 +141,7 @@ function regionsOfThePage(): Element[] {
 
 function line(): HTMLElement {
   const document = screen.getByRole("region", { name: "Document editor" });
-  const found = document.querySelector<HTMLElement>(':scope > [aria-live="polite"]');
+  const found = document.querySelector<HTMLElement>(':scope > div[aria-live="polite"]');
   if (found === null) throw new Error("the document has no line for held keys");
   return found;
 }

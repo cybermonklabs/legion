@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A document page that is loaded again with several unsent edits no longer goes on saying that some of them are not confirmed after the server has confirmed each one.
+time: 2027-01-02T10:15:00Z
+custom:
+  Issue: INFRA-7430

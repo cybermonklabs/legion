@@ -248,13 +248,16 @@ html[data-issue-page-drawn] {
 }
 
 [data-filter-row] :is(a[href], button, input, select, textarea, [tabindex]) {
-  scroll-margin-top: calc(-1 * var(--issue-view-row-height, 0px));
+  scroll-margin-top: calc(-1 * var(--document-line-room, var(--issue-view-row-height, 0px)));
 }
 
 [data-identity-block] :is(a[href], button, input, select, textarea, [tabindex]) {
   scroll-margin-top: calc(
     -1 *
-    max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px))
+    var(
+      --document-line-room,
+      max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px))
+    )
   );
 }
 
@@ -262,7 +265,10 @@ html[data-issue-page-drawn] {
   [data-issue-page] [data-issue-header] :is(a[href], button, input, select, textarea, [tabindex]) {
     scroll-margin-top: calc(
       -1 *
-      max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px))
+      var(
+        --document-line-room,
+        max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px))
+      )
     );
   }
 }
