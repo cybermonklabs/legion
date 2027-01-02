@@ -111,6 +111,7 @@ func TestPreviouslyStoredTasksReceiveOnlyTheirCurrentStepInstructions(t *testing
 	const stored = "retained-task-marker"
 	const head = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
 	standard := workerTaskGuidance + phaseWaitGuidance + firstCommitGuidance + outsideJobGuidance
+	retained := standard + neutralCleanupGuidance
 	for _, tc := range []struct {
 		name   string
 		at     phase.Phase
@@ -121,8 +122,8 @@ func TestPreviouslyStoredTasksReceiveOnlyTheirCurrentStepInstructions(t *testing
 	}{
 		{name: "implementation", at: phase.Implementing, role: claim.RoleImplementer, want: standard},
 		{name: "custom step", at: phase.Step, role: "package-worker", want: standard},
-		{name: "retained test", at: phase.Testing, role: claim.RoleTester, want: standard + neutralCleanupGuidance},
-		{name: "retained review", at: phase.Reviewing, role: claim.RoleReviewer, want: standard + neutralCleanupGuidance},
+		{name: "retained test", at: phase.Testing, role: claim.RoleTester, want: retained},
+		{name: "retained review", at: phase.Reviewing, role: claim.RoleReviewer, want: retained},
 		{name: "launch-bound test", at: phase.Testing, role: claim.RoleTester,
 			launch: &claim.TaskLaunch{Issue: "LEGION-208", Task: "test", Attempt: "attempt-1"}},
 		{name: "launch-bound review", at: phase.Reviewing, role: claim.RoleReviewer,

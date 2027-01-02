@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Testers and reviewers in retained rounds leave neutral cleanup as inline pull request comments
+  for the implementer to take with its next push. They report the commit named in their brief.
+  A neutral cleanup suggestion alone does not fail the round or request changes.
+time: 2027-01-02T13:56:36Z
+custom:
+    Issue: INFRA-3570
