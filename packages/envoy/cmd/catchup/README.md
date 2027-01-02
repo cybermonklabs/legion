@@ -250,7 +250,7 @@ The replicas share this call and those [of the mail](#the-mail-of-a-session) thr
 
 1. A request that cannot be read is refused with `bad_request`. Without a valid `request_id` it gets no answer. It is counted and logged all the same.
 2. The header `Envoy-Role-Authority` states the caller's rights. It counts only if the context of the subject is the hash of these rights. Without exactly one that fits, the answer is `unavailable` with a wait of 60 seconds, and the log names a session but never the header.
-3. Every other answer comes within 9 seconds of the call. Where nothing could be decided by then the call is `unavailable`, with a wait between 5 and 30 seconds, between 2 and 10 for a sign-in that waited behind others, or between 1 and 2 while the session's list is being written and where a store gave no answer to the end of the call.
+3. Every other answer comes within 9 seconds of the call. Where nothing could be decided by then the call is `unavailable`, with a wait between 5 and 30 seconds, between 2 and 10 for a sign-in that waited behind others, or between 1 and 2 while the session's list is being written. A `list` or a `mail` that failed after one of its reads had waited more than a second for a silent store also names 1 to 2 seconds. A `list` that found no free place among those reads does not.
 
 A replica reads each call of `list` as it comes, and only then lets it wait for a place, so calls of one kind hold up none of the other:
 
@@ -306,7 +306,7 @@ Each call has its own bound, so reads of mail that hang hold up no receipt.
 After the sudden death of a server, a store that it led has no leader for 4 to 10 seconds, and nobody answers a question for it.
 A question from that time never gets an answer, so the service asks again each second, once for all calls of one kind, and goes on as soon as the new leader has answered.
 A `mail` waits for that, and for a free place among the reads, until its 9 seconds are almost over.
-If it then still has no answer or no place, it is `unavailable` with a wait of 1 to 2 seconds, since the session gets no new mail before its first page.
+If it then still has no answer or no place, or if its connection breaks after more than a second of waiting, it is `unavailable` with a wait of 1 to 2 seconds, since the session gets no new mail before its first page.
 A page names the same short wait where the answer came, but too late to read all copies.
 Each replica writes one line when a store has given no answer for a second, `catch-up gets no answer from a store`, and one when its leader answers again, `catch-up gets answers from a store again`, with the time between in `silent_for`.
 
@@ -358,6 +358,8 @@ Where that copy is [old mail](#old-mail), only the replica that holds the duty `
 | Texts that a replica reads by their numbers for its pages | 1 |
 | Texts that a replica reads for single CI events | 1, beside that of the pages |
 | Calls of `read` in a replica | 256 |
+
+A text without an answer is asked for again after 1, 3 and 7 seconds, while the earlier questions for it can still be at work. So a server can have several questions at one time for a text that takes longer than a second.
 
 Where no reader is free, or the session has a search or such a CI event under way already, the call is `unavailable`, is counted as `busy`, and the session asks again.
 A call beyond the 256 waits until one of them has ended, and every later `read` of that replica waits behind it. The 257th call's wait counts toward its 18 seconds. Later calls wait in the subscription before their time begins.

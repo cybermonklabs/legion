@@ -53,9 +53,10 @@ const (
 // What the session's last move lost on the old side is judged before the copies, by the reader and the private projects of
 // this page. Where one of these losses cannot be judged now, all of them wait for a later page, and this one goes out.
 //
-// A call that got no page because a store stayed silent or no place became free may come again after Wait's shortest time:
-// it has waited long, and until its first page the session gets no new mail either. So may one whose page lacks mail after
-// such a wait, since the wait has taken the time of its reads.
+// A failed call may come again after Wait's shortest time where one of its reads waited long for its store, whatever the
+// error says, or where no place became free: until its first page the session gets no new mail either. So may one whose
+// page lacks mail after such a wait, since the wait has taken the time of its reads. That holds for a page that is handed
+// on too, since it goes out as it is where the other replica gives no word.
 func (c *Calls) Mail(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
 	store, err := stores.New(conns, c.settings.Places, stores.Mail, new(bus.LeaderAsks))
 	if err != nil {
@@ -65,18 +66,17 @@ func (c *Calls) Mail(ctx context.Context, conns stores.Conns, caller Caller, req
 	ctx, end := inTimeToSayWhy(ctx)
 	defer end()
 	page, err := readAnew(func() (native.SessionMailPage, error) { return call.try(ctx) })
-	switch {
-	case err != nil:
-		err = waitedFor(err, stores.ErrStoreSilent, stores.ErrNoPlace)
-	case call.needsAnother(page):
-		err = ErrElsewhere
-	default:
-		if page.RetryAfterMs != 0 && store.MetSilence() {
-			page.RetryAfterMs = uint64(between(shortRetryMin, shortRetryMax).Milliseconds())
-		}
-		call.putsBack(ctx)
+	if err != nil {
+		return page, againSoon(err, store.MetSilence() || errors.Is(err, stores.ErrNoPlace))
 	}
-	return page, err
+	if page.RetryAfterMs != 0 && store.MetSilence() {
+		page.RetryAfterMs = uint64(between(shortRetryMin, shortRetryMax).Milliseconds())
+	}
+	if call.needsAnother(page) {
+		return page, ErrElsewhere
+	}
+	call.putsBack(ctx)
+	return page, nil
 }
 
 type mailCall struct {

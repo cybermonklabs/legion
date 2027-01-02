@@ -88,7 +88,7 @@ func (s *Store) beforeInfo(ctx context.Context, stream string) (bus.StreamInfo, 
 		flight.waiters++
 	}
 	p.snapshotMu.Unlock()
-	info, err := s.awaitSnapshot(ctx, stream, flight)
+	info, err := s.awaitSnapshot(ctx, flight)
 	if err == nil || ctx.Err() != nil || flight.sharesConnectionWith(s) {
 		return info, err
 	}
@@ -106,7 +106,7 @@ func (s *Store) afterInfo(ctx context.Context, stream string) (bus.StreamInfo, e
 		p.snapshotMu.Lock()
 		flight := s.queueSnapshot(ctx, stream, p.snapshotsFor(stream))
 		p.snapshotMu.Unlock()
-		info, err := s.awaitSnapshot(ctx, stream, flight)
+		info, err := s.awaitSnapshot(ctx, flight)
 		if err == nil || ctx.Err() != nil || flight.sharesConnectionWith(s) {
 			return info, err
 		}
@@ -138,7 +138,7 @@ func (p *Places) runSnapshots(stream string, state *storeSnapshots, of *kindSnap
 			continue
 		}
 		p.snapshotMu.Unlock()
-		info, err := p.askState(stream, flight)
+		info, err := p.askState(stream, of, flight)
 		p.snapshotMu.Lock()
 		flight.info, flight.err = info, err
 		if err == nil {
@@ -151,7 +151,7 @@ func (p *Places) runSnapshots(stream string, state *storeSnapshots, of *kindSnap
 	p.snapshotMu.Unlock()
 }
 
-func (p *Places) askState(stream string, flight *snapshotFlight) (bus.StreamInfo, error) {
+func (p *Places) askState(stream string, of *kindSnapshots, flight *snapshotFlight) (bus.StreamInfo, error) {
 	type answer struct {
 		info bus.StreamInfo
 		err  error
@@ -188,30 +188,34 @@ func (p *Places) askState(stream string, flight *snapshotFlight) (bus.StreamInfo
 			}
 		}
 		p.hearsNothing(stream, began, !flight.store.conns.lost())
-		if !p.isAwaited(flight) {
+		if p.endsUnawaited(of, flight) {
 			return bus.StreamInfo{}, context.Canceled
 		}
 	}
 }
 
-func (p *Places) isAwaited(flight *snapshotFlight) bool {
+func (p *Places) endsUnawaited(of *kindSnapshots, flight *snapshotFlight) bool {
 	p.snapshotMu.Lock()
 	defer p.snapshotMu.Unlock()
-	return flight.waiters != 0
+	if flight.waiters != 0 {
+		return false
+	}
+	of.current = nil
+	return true
 }
 
-func (s *Store) awaitSnapshot(ctx context.Context, stream string, flight *snapshotFlight) (bus.StreamInfo, error) {
+func (s *Store) awaitSnapshot(ctx context.Context, flight *snapshotFlight) (bus.StreamInfo, error) {
 	defer func() {
 		s.places.snapshotMu.Lock()
 		flight.waiters--
 		s.places.snapshotMu.Unlock()
 	}()
-	began := time.Now()
+	defer s.notesWait(time.Now())
 	select {
 	case <-flight.done:
-		return flight.info, s.afterWait(ctx, stream, began, flight.err)
+		return flight.info, flight.err
 	case <-ctx.Done():
-		return bus.StreamInfo{}, s.afterWait(ctx, stream, began, ctx.Err())
+		return bus.StreamInfo{}, ctx.Err()
 	}
 }
 

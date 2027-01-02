@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	mathrand "math/rand/v2"
-	"slices"
 	"sync"
 	"time"
 
@@ -129,15 +128,15 @@ func (e *Refused) Error() string {
 	return "calls: refused with " + e.Code
 }
 
-type waitedToItsEnd struct{ error }
+type soonAgain struct{ error }
 
-func (w waitedToItsEnd) Unwrap() error { return w.error }
+func (s soonAgain) Unwrap() error { return s.error }
 
-func waitedFor(err error, reasons ...error) error {
-	if slices.ContainsFunc(reasons, func(reason error) bool { return errors.Is(err, reason) }) {
-		return waitedToItsEnd{err}
+func againSoon(err error, soon bool) error {
+	if err == nil || !soon {
+		return err
 	}
-	return err
+	return soonAgain{err}
 }
 
 func inTimeToSayWhy(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -150,22 +149,20 @@ func inTimeToSayWhy(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // Wait is when the caller of a failed call may ask again, and whether the record has no room for a gap. The time is
 // drawn at random between Min and Max. It is shorter for a sign-in that waited behind others. It is shortest where the
-// list is being written, since that is soon over, and where the call has waited to its end for a store or a place.
+// list is being written, since that is soon over, and where the call has waited long for a store, or for Mail a place.
 func Wait(err error) (after time.Duration, gapsFull bool) {
-	if errors.As(err, new(waitedToItsEnd)) {
-		return between(shortRetryMin, shortRetryMax), false
-	}
 	var again *lists.TryAgain
-	if !errors.As(err, &again) {
-		return between(RetryMin, RetryMax), false
+	decidesLater := errors.As(err, &again)
+	gapsFull = decidesLater && again.GapsFull
+	switch {
+	case errors.As(err, new(soonAgain)):
+		return between(shortRetryMin, shortRetryMax), gapsFull
+	case decidesLater && again.Crowded:
+		return between(SignInRetryMin, SignInRetryMax), gapsFull
+	case decidesLater && errors.Is(err, lists.ErrBeingWritten):
+		return between(shortRetryMin, shortRetryMax), gapsFull
 	}
-	if again.Crowded {
-		return between(SignInRetryMin, SignInRetryMax), again.GapsFull
-	}
-	if errors.Is(err, lists.ErrBeingWritten) {
-		return between(shortRetryMin, shortRetryMax), again.GapsFull
-	}
-	return between(RetryMin, RetryMax), again.GapsFull
+	return between(RetryMin, RetryMax), gapsFull
 }
 
 func overtaken(err error) bool {

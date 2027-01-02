@@ -108,12 +108,12 @@ func TestAKindHasAtMostTwoOpenQuestionsForEachPlace(t *testing.T) {
 	member := playStream(t)
 	conn, places := dial(t, member), mailPlaces(most)
 	member.fallsSilent(readQuestions)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 	defer cancel()
 	ended := make(chan error, 10)
 	for range cap(ended) {
 		go func() {
-			_, err := bus.ReadExactValue(ctx, newCall(t, conn, places, Mail).api, recordsStream, 7)
+			_, err := newCall(t, conn, places, Mail).RequestWithContext(ctx, readQuestions, []byte(`{"seq":7}`))
 			ended <- err
 		}()
 	}
@@ -135,7 +135,7 @@ func TestAKindHasAtMostTwoOpenQuestionsForEachPlace(t *testing.T) {
 	})
 }
 
-func TestAReadSaysThatItsStoreGaveNoAnswer(t *testing.T) {
+func TestAStoreKnowsThatAReadGotNoAnswer(t *testing.T) {
 	t.Parallel()
 	member := playStream(t)
 	conn := dial(t, member)
@@ -158,10 +158,10 @@ func TestAReadSaysThatItsStoreGaveNoAnswer(t *testing.T) {
 	} {
 		member.fallsSilent(row.silent...)
 		ctx, cancel := context.WithTimeout(t.Context(), 3*askAgain/2)
-		err := row.read(ctx, newCall(t, conn, NewPlaces(), Mail))
+		store := newCall(t, conn, NewPlaces(), Mail)
+		err := row.read(ctx, store)
 		cancel()
-		require.ErrorIs(t, err, ErrStoreSilent, row.of)
 		require.ErrorIs(t, err, context.DeadlineExceeded, row.of)
-		require.NotErrorIs(t, err, ErrNoPlace, row.of)
+		require.True(t, store.MetSilence(), row.of)
 	}
 }

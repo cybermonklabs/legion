@@ -50,8 +50,8 @@ func (s *Store) readExact(ctx context.Context, stream string, seq uint64) (bus.E
 	return got, err
 }
 
-// ReadCIEvent asks once for the CI event at seq. The login may ask that store for nothing else, so no identity and no
-// bounds come with it: the caller compares what it gets with the reference that named seq.
+// ReadCIEvent reads the CI event at seq, and asks again while nobody answers. The login may ask that store for nothing
+// else, so no identity and no bounds come with it: the caller compares what it gets with the reference that named seq.
 func (s *Store) ReadCIEvent(ctx context.Context, seq uint64) (bus.StreamValue, error) {
 	got, err := bus.ReadExactValue(ctx, s.api, cievidence.CopiesStream, seq)
 	return got.Value, err

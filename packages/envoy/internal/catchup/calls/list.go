@@ -21,6 +21,9 @@ import (
 // the first write that this request makes for its list. A sign-in asks Queue first, and reads on a share of its own, so
 // that sign-ins leave the reads of a change and of an end alone.
 //
+// A failed call whose reads met a silent store may come again after Wait's shortest time, whatever its error says. One
+// that found no place may not: the wait for that place alone is long enough to look like a silence.
+//
 // The record of a move names the log by its own id alone, so the first list after the move takes the rest of the log's
 // name from the time of the move: the earlier of its opening and its change. A restore of the sign-in service renews the
 // time of a change, and a later move that was given up has an opening of its own.
@@ -61,7 +64,7 @@ func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, req
 		if !request.Start {
 			err = notCrowded(err)
 		}
-		return result, waitedFor(err, stores.ErrStoreSilent)
+		return result, againSoon(err, store.MetSilence() && !errors.Is(err, stores.ErrNoPlace))
 	}
 }
 

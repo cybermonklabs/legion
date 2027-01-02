@@ -5,6 +5,7 @@ package calls
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -874,26 +875,43 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 }
 
 func TestACallThatWaitedForASilentStoreComesBackSoon(t *testing.T) {
-	r := startRig(t)
-	s := stock(r)
-	const session = "ses_a"
-	s.signIn(session, ownTopic)
-	url, relays := s.cluster.URLs()[0], []*testnats.UnansweredRelay{}
-	for _, question := range []string{valueRead, "$JS.API.STREAM.INFO."} {
-		relay := testnats.StartUnansweredRelayOn(t, url, question+"KV_"+native.FanoutBucket)
-		url, relays = relay.URL(), append(relays, relay)
+	for _, row := range []struct {
+		name   string
+		within time.Duration
+		breaks bool
+	}{
+		{"the_store_stays_silent", 3 * time.Second, false},
+		{"the_connection_breaks_meanwhile", time.Minute, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRig(t)
+			s := stock(r)
+			const session = "ses_a"
+			s.signIn(session, ownTopic)
+			value := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], valueRead+"KV_"+native.FanoutBucket)
+			state := testnats.StartUnansweredRelayOn(t, value.URL(), "$JS.API.STREAM.INFO.KV_"+native.FanoutBucket)
+			silent := s.equips(s.startReplica(state.URL()))
+			value.Arm(math.MaxInt)
+			state.Arm(math.MaxInt)
+			ctx, cancel := context.WithTimeout(s.context(), row.within)
+			defer cancel()
+			failed := make(chan error, 1)
+			go func() {
+				_, err := s.mailOf(ctx, silent, session, nil)
+				failed <- err
+			}()
+			if row.breaks {
+				testwait.Until(t, "the store to be asked a third time", func() (int, bool) { return state.Sent(), state.Sent() >= 3 })
+				state.Drop()
+			}
+			err := testwait.Receive(t, "the end of the call", failed)
+			require.NoError(t, ctx.Err(), "the reason comes before the end of the call")
+			require.Error(t, err)
+			require.Equal(t, row.breaks, !errors.Is(err, context.DeadlineExceeded), "%v", err)
+			after, _ := Wait(err)
+			require.LessOrEqual(t, after, shortRetryMax)
+		})
 	}
-	silent := s.equips(s.startReplica(url))
-	for _, relay := range relays {
-		relay.Arm(math.MaxInt)
-	}
-	ctx, cancel := context.WithTimeout(s.context(), 3*time.Second)
-	defer cancel()
-	_, err := s.mailOf(ctx, silent, session, nil)
-	require.NoError(t, ctx.Err(), "the reason comes before the end of the call")
-	require.ErrorIs(t, err, stores.ErrStoreSilent)
-	after, _ := Wait(err)
-	require.LessOrEqual(t, after, shortRetryMax)
 }
 
 func TestAPageWhoseTimeWentToASilentStoreComesAgainSoon(t *testing.T) {
