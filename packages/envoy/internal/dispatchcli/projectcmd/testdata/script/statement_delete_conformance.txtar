@@ -1,0 +1,87 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch POST /api/v2/issues/DSP-1/node-operations written.route
+
+# leaf: statement delete help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 statement delete --help
+stdout 'statement delete'
+dispatch-exit 0 __complete statement delete dispatch://requirement/01234567-0000-4000-8000-000000000001 --revi
+stdout '--revision'
+dispatch-exit 2 statement delete dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1 --text x
+! stdout .
+stderr 'statement update'
+dispatch-exit 2 statement delte
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'delete'
+fake-idle dispatch
+
+# leaf: statement delete output,whole
+dispatch-exit 0 statement delete dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1
+cmp stdout written.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-field dispatch POST /api/v2/issues/DSP-1/node-operations /ops 1 '^\[\{"node":"dispatch://requirement/01234567-0000-4000-8000-000000000001","op":"delete"\}\]$'
+fake-field dispatch POST /api/v2/issues/DSP-1/node-operations /actor/kind 1 '^"session"$'
+
+# leaf: statement delete json
+dispatch-exit 0 statement delete dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1 --json
+cmp stdout written.json
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: statement delete fields
+dispatch-exit 0 statement delete dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1 --fields /nodes/0/address
+stdout 'dispatch://requirement/01234567-0000-4000-8000-000000000001'
+
+# leaf: statement delete refused-field
+fake-mark dispatch
+dispatch-exit 2 statement delete dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1 --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: statement delete dry-run
+fake-mark dispatch
+dispatch-exit 0 statement delete dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1 --dry-run
+cmp stdout dry.txt
+fake-idle dispatch
+
+# leaf: statement delete stderr
+fake-mark dispatch
+dispatch-exit 2 statement delete dispatch://check/01234567-0000-4000-8000-000000000002 --issue DSP-1
+! stdout .
+stderr 'NODE must be a dispatch://requirement/'
+fake-idle dispatch
+
+# leaf: statement delete stderr
+fake-route dispatch POST /api/v2/issues/DSP-1/node-operations refused.route
+dispatch-exit 1 statement delete dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1
+! stdout .
+stderr 'REQUIREMENT_HAS_CHECKS'
+stderr 'dispatch check update'
+fake-fed dispatch stderr
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/issues/{key}/node-operations": {"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"actor": {}, "ops": {}}}}}}}}, "/api/v2/issues": {"get": {"parameters": [{"in": "query", "name": "ref"}]}}}}
+-- written.route --
+[{"body_file": "written.json"}]
+-- written.json --
+{"nodes":[{"address":"dispatch://requirement/01234567-0000-4000-8000-000000000001","state":"gone","revision":"41"}]}
+-- written.txt --
+dispatch://requirement/01234567-0000-4000-8000-000000000001
+State: gone.
+Revision: 41
+-- dry.txt --
+{
+  "issue": "DSP-1",
+  "node": "dispatch://requirement/01234567-0000-4000-8000-000000000001",
+  "delete": true
+}
+-- refused.route --
+[{"status": 400, "body_file": "refused.json", "headers": {"Content-Type": ["application/problem+json"]}}]
+-- refused.json --
+{"type": "about:blank", "status": 400, "title": "Bad Request", "code": "REQUIREMENT_HAS_CHECKS", "detail": "Dispatch refused the write."}
