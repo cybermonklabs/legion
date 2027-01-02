@@ -18,11 +18,13 @@ export function ReviewGroup({
   fold,
   issue,
   reading,
+  specVersion,
 }: {
   documentArtifact: Artifact | undefined;
   fold: PropertyGroupFold;
   issue: IssueDetails;
   reading: boolean;
+  specVersion?: number | undefined;
 }): ReactNode {
   const review = useRef<HTMLDivElement>(null);
   useFocusKeeper(review, REVIEW_FOCUS_FALLBACKS);
@@ -52,7 +54,13 @@ export function ReviewGroup({
         marks={rowMarks(PROPERTY_LABELS.approval)}
       >
         <div className="contents" ref={review}>
-          {reading ? <ReviewRows documentArtifact={documentArtifact} issue={issue} /> : null}
+          {reading ? (
+            <ReviewRows
+              documentArtifact={documentArtifact}
+              issue={issue}
+              specVersion={specVersion}
+            />
+          ) : null}
         </div>
       </Property>
     </PropertyGroup>
@@ -62,9 +70,11 @@ export function ReviewGroup({
 function ReviewRows({
   documentArtifact,
   issue,
+  specVersion,
 }: {
   documentArtifact: Artifact | undefined;
   issue: IssueDetails;
+  specVersion: number | undefined;
 }): ReactNode {
   const waiting = useWaitingItems(issue.key, { trees: true }).items;
   const requested = waiting.flatMap((item) =>
@@ -88,6 +98,7 @@ function ReviewRows({
             artifact={documentArtifact}
             keepActionsTogether
             layout="contents"
+            pageVersion={specVersion}
             quietActions
             showActions={requested.includes(documentArtifact.id)}
             size="compact"
@@ -104,6 +115,7 @@ function ReviewRows({
           entries={entries}
           layout="contents"
           primaryArtifactId={issue.primary_artifact_id}
+          primaryPageVersion={specVersion}
           quietActions
           reasons
           size="compact"

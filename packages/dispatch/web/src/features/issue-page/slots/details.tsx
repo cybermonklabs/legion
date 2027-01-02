@@ -20,13 +20,17 @@ import { useIssueWrites } from "../useIssueHeaderWrites";
 
 const LABELS_CONTROL_NAME = "Edit labels";
 
-export function DetailsSlot({ issue }: SlotProps): ReactNode {
-  return <DetailsContents issue={issue} />;
+export function DetailsSlot({
+  issue,
+  specVersion,
+}: SlotProps & { readonly specVersion?: number | undefined }): ReactNode {
+  return <DetailsContents issue={issue} specVersion={specVersion} />;
 }
 
 const DetailsContents = memo(function DetailsContents({
   issue,
-}: Pick<SlotProps, "issue">): ReactNode {
+  specVersion,
+}: Pick<SlotProps, "issue"> & { readonly specVersion: number | undefined }): ReactNode {
   const state = useQuery(userStateQuery()).data;
   const writes = useIssueWrites();
   const [editingField, setEditingField] = useState<IssueField | null>(null);
@@ -86,6 +90,7 @@ const DetailsContents = memo(function DetailsContents({
             isClosed={issue.closed_at !== null}
             issue={issue}
             onEditingField={setEditingField}
+            specVersion={specVersion}
             state={state}
             writes={writes}
           />

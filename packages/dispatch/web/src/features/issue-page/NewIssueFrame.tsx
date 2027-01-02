@@ -39,7 +39,7 @@ function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNod
       {issue === undefined || over === null ? null : (
         <IssueWritesProvider issue={issue}>
           {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
-          <DetailsSlot issue={issue} route={route} />
+          <DetailsSlot issue={issue} route={route} specVersion={head?.specVersion} />
         </IssueWritesProvider>
       )}
     </>

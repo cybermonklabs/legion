@@ -1,0 +1,5 @@
+kind: Fixed
+body: On the new issue page, Approve and Request changes in the Review part of Details review nothing while the page shows an old version of the spec, and say how to review the current version.
+time: 2027-01-02T08:49:39Z
+custom:
+  Issue: INFRA-1253
