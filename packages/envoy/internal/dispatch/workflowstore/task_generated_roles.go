@@ -543,18 +543,18 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 	included := make(map[string]bool)
 	var add func(PlanTask)
 	add = func(task PlanTask) {
-		if included[task.ID] {
+		if included[task.ID] || task.ID != source.ID && task.ChildIssue != "" {
 			return
 		}
 		included[task.ID] = true
 		for _, input := range plan.sameIssueNeeds(task) {
-			if input.ChildIssue == "" && !workflow.SeparatelyMerges(input) {
+			if !workflow.SeparatelyMerges(input) {
 				add(input)
 			}
 		}
 		if task.HasProducerRole() {
 			for _, id := range task.Attests {
-				if input, ok := byID[id]; ok && input.ChildIssue == "" && input.HasProducerRole() && !workflow.SeparatelyMerges(input) {
+				if input, ok := byID[id]; ok && input.HasProducerRole() && !workflow.SeparatelyMerges(input) {
 					add(input)
 				}
 			}

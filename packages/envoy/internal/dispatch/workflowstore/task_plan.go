@@ -291,7 +291,8 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(issue, tasks)
+	plan := &Plan{Issue: issue, Tasks: tasks}
+	return validateTaskMergeWaits(plan, plan.SeparatelyMerges, nil)
 }
 
 // ValidateTaskPlanModels refuses two named models for the same explicit agent key.
@@ -539,22 +540,115 @@ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
 	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
 }
 
-func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
-	workflow := TaskWorkflow{Plan: &Plan{Issue: issue, Tasks: tasks}}
-	graph := make(map[taskWait][]taskWait, len(tasks))
-	for _, task := range tasks {
+// ValidateRecordedMergeWaits refuses the selected plan of w, a workflow read after the plan was
+// written, when the gate would hold a merge for a check that waits for that merge. For each task, it
+// first asks whether the report of the task's current attempt will give the task's result, or whether
+// the task is taken again (readyForTaskInputs). The attempt gives the result while its pass stands,
+// while its reported pass waits for its checks on inputs that still stand (SettleReviewChecks), and
+// while it has not reported and either its confirmed launch runs on inputs that still stand or it may
+// launch. Such an attempt gives both the task's duty to merge and the work that the merge holds: the
+// duty that its report will give (EffectiveSeparatelyMerges), and the work of its recorded inputs
+// (MergeEvidence). For a task that is taken again or not taken yet, both come from the plan: from the
+// task's definition, and from its inputs, each of which that does not merge on its own answers the
+// same question. A plan version can drop recorded work from a task's inputs, or change the definition
+// that gives the task its merge, so the plan's own graph does not show those waits.
+func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
+	if w.Plan == nil {
+		return nil
+	}
+	duty := make(map[string]bool, len(w.Plan.Tasks))
+	recorded := make(map[string][]PlanTask)
+	for _, task := range w.Plan.Tasks {
+		duty[task.ID] = w.mergesOnItsOwn(task)
+		slot := w.Slot(task.TaskKey())
+		if !duty[task.ID] || slot == nil || slot.Cancelled || slot.DeliveryReady != nil && *slot.DeliveryReady {
+			continue
+		}
+		var checks []PlanTask
+		switch source := w.TaskResultAttempt(slot); {
+		case source != nil && source.Delivered:
+			continue
+		case source != nil && w.givesResult(source):
+			checks = w.sourceMergeChecks(task, source)
+		default:
+			checks = w.mergeEvidenceChecks(task, w.plannedContributors(task, make(map[string]*TaskAttempt)), "", 0)
+		}
+		if len(checks) != 0 {
+			recorded[task.ID] = checks
+		}
+	}
+	if len(recorded) == 0 {
+		return nil
+	}
+	merges := func(task PlanTask) bool { return duty[task.ID] }
+	if err := validateTaskMergeWaits(w.Plan, merges, recorded); err != nil {
+		return fmt.Errorf("%w. A task that has not merged waits also for the checks of the work that its result holds or will hold", err)
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) givesResult(a *TaskAttempt) bool {
+	if a.Report != nil {
+		return a.PassStands || w.reviewAwaitsChecks(a) && w.InputsCurrent(a)
+	}
+	launch := a.LatestLaunch()
+	return a.Current && (launch != nil && launch.Session != "" && !launch.Retired && w.InputsCurrent(a) || w.LaunchAllowed(a))
+}
+
+func (w *TaskWorkflow) mergesOnItsOwn(task PlanTask) bool {
+	a := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+	if a == nil || a.Delivered {
+		return w.EffectiveSeparatelyMerges(task)
+	}
+	switch {
+	case !w.givesResult(a):
+		return w.plannedSeparatelyMerges(task)
+	case a.Report == nil && len(task.Attests) != 0:
+		definition := w.TaskForAttempt(a)
+		definition.Merges = task.Merges
+		return w.SeparatelyMerges(definition)
+	}
+	return w.EffectiveSeparatelyMerges(task)
+}
+
+func (w *TaskWorkflow) plannedContributors(task PlanTask, contributors map[string]*TaskAttempt) map[string]*TaskAttempt {
+	contributors[task.TaskKey()] = &TaskAttempt{TaskKey: task.TaskKey()}
+	w.visitLocalTaskInputs(task, func(input *PlanTask, _ bool) bool {
+		a := w.TaskResultAttempt(w.Slot(input.TaskKey()))
+		if contributors[input.TaskKey()] != nil || input.ChildIssue != "" || a != nil && a.Delivered {
+			return true
+		}
+		if a != nil && w.givesResult(a) {
+			if definition := w.TaskForAttempt(a); definition.ProducesWork() && !w.SeparatelyMerges(definition) {
+				for key, contributor := range w.MergeContributors(a) {
+					if contributors[key] == nil {
+						contributors[key] = contributor
+					}
+				}
+			}
+		} else if input.ProducesWork() && !w.SeparatelyMerges(*input) {
+			w.plannedContributors(*input, contributors)
+		}
+		return true
+	})
+	return contributors
+}
+
+func validateTaskMergeWaits(plan *Plan, merges func(PlanTask) bool, recorded map[string][]PlanTask) error {
+	graph := make(map[taskWait][]taskWait, len(plan.Tasks))
+	for _, task := range plan.Tasks {
 		ready := taskWait{id: task.ID}
-		for _, input := range workflow.Plan.sameIssueNeeds(task) {
-			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && workflow.SeparatelyMerges(input)})
+		for _, input := range plan.sameIssueNeeds(task) {
+			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && merges(input)})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
 		}
-		if workflow.SeparatelyMerges(task) {
+		if merges(task) {
 			delivered := taskWait{id: task.ID, delivered: true}
-			_, checks := mergePlanTasks(workflow.Plan, task)
+			_, checks := mergePlanTasks(plan, task)
 			graph[delivered] = append(graph[delivered], ready)
-			for _, check := range checks {
+			for _, check := range slices.Concat(checks, recorded[task.ID]) {
 				graph[delivered] = append(graph[delivered], taskWait{id: check.ID})
 			}
 		}
@@ -587,7 +681,7 @@ func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
 		visited[wait] = true
 		return nil
 	}
-	for _, task := range tasks {
+	for _, task := range plan.Tasks {
 		if err := visit(taskWait{id: task.ID}); err != nil {
 			return err
 		}

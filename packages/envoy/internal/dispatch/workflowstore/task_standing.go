@@ -286,8 +286,8 @@ func (w *TaskWorkflow) applyNextChangeHold() {
 // A task that merges on its own finishes at its delivery, which DeliveryReady also gives work with no
 // changes, and a delegated task at its child's verified close (R10).
 // It also returns the next-change tasks that run while the change is held: the checks that an
-// undelivered current merge waits for, with their next-change inputs, since that merge cannot finish
-// before them.
+// undelivered current merge waits for, planned or asked for by the work that its result holds, with
+// their next-change inputs, since that merge cannot finish before them.
 func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 	next, open := make(map[string]bool), make(map[string]bool)
 	for i := range w.Tasks {
@@ -312,7 +312,7 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 		}
 	}
 	held := false
-	var merging []PlanTask
+	var checks []PlanTask
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || next[slot.Key] {
@@ -335,7 +335,8 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 		case a == nil || !a.PassStands:
 			held = true
 		case w.EffectiveSeparatelyMerges(*task):
-			held, merging = true, append(merging, *task)
+			held = true
+			checks = append(checks, w.pendingMergeChecks(*task, a)...)
 		}
 	}
 	if !held {
@@ -346,15 +347,16 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 	add = func(task PlanTask) {
 		if key := task.TaskKey(); next[key] && !early[key] {
 			early[key] = true
-			for _, input := range w.planTaskInputs(task) {
-				add(input)
-			}
+			w.visitLocalTaskInputs(task, func(input *PlanTask, attests bool) bool {
+				if _, ready := w.localTaskInput(task, *input, attests); !ready {
+					add(*input)
+				}
+				return true
+			})
 		}
 	}
-	for _, task := range merging {
-		for _, check := range w.MergePlanChecks(task) {
-			add(check)
-		}
+	for _, check := range checks {
+		add(check)
 	}
 	return true, early
 }
@@ -590,18 +592,23 @@ func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {
 
 // EffectiveSeparatelyMerges reports the selected task's merge duty after applying its saved attestation result.
 func (w *TaskWorkflow) EffectiveSeparatelyMerges(task PlanTask) bool {
-	legacyDelivery := func(task PlanTask) bool {
-		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
-		return attempt != nil && attempt.Delivered && legacyProtectedProducer(attempt, w.DeliveryPull(attempt))
-	}
-	if len(task.Attests) != 0 && !legacyDelivery(task) {
+	if len(task.Attests) != 0 && !w.legacyDelivery(task) {
 		if attempt := w.TaskResultAttempt(w.Slot(task.TaskKey())); attempt != nil && attempt.Report != nil {
 			return w.sourceSeparatelyMerges(task)
 		}
 	}
+	return w.plannedSeparatelyMerges(task)
+}
+
+func (w *TaskWorkflow) plannedSeparatelyMerges(task PlanTask) bool {
 	return w.Plan.separatelyMerges(task, func(task PlanTask) bool {
-		return task.ProducesWork() || len(task.Attests) != 0 && legacyDelivery(task)
+		return task.ProducesWork() || len(task.Attests) != 0 && w.legacyDelivery(task)
 	})
+}
+
+func (w *TaskWorkflow) legacyDelivery(task PlanTask) bool {
+	attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+	return attempt != nil && attempt.Delivered && legacyProtectedProducer(attempt, w.DeliveryPull(attempt))
 }
 
 func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
@@ -610,22 +617,9 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 	}
 	inputs := make([]AttemptInput, 0, len(taskNeeds(task))+len(task.Attests))
 	add := func(p *PlanTask, attests bool) bool {
-		if p.ChildIssue != "" {
-			return w.dependencies[p.TaskKey()].delegated != nil
-		}
-		slot := w.Slot(p.TaskKey())
-		if w.completedWithoutCommitSatisfies(task, *p, slot, attests) {
-			return true
-		}
-		a := w.TaskResultAttempt(slot)
-		if a == nil || !a.PassStands && !a.Delivered {
-			return false
-		}
-		if !w.reviewReadyForSuccessor(a) {
-			return false
-		}
-		if w.needsTaskDelivery(task, *p) && !a.Delivered {
-			return false
+		a, ready := w.localTaskInput(task, *p, attests)
+		if !ready || a == nil {
+			return ready
 		}
 		if i := slices.IndexFunc(inputs, func(in AttemptInput) bool { return in.Attempt == a.ID }); i >= 0 {
 			inputs[i].Attests = inputs[i].Attests || attests
@@ -638,6 +632,22 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 		return nil, false
 	}
 	return inputs, true
+}
+
+func (w *TaskWorkflow) localTaskInput(task, input PlanTask, attests bool) (*TaskAttempt, bool) {
+	if input.ChildIssue != "" {
+		return nil, w.dependencies[input.TaskKey()].delegated != nil
+	}
+	slot := w.Slot(input.TaskKey())
+	if w.completedWithoutCommitSatisfies(task, input, slot, attests) {
+		return nil, true
+	}
+	a := w.TaskResultAttempt(slot)
+	if a == nil || !a.PassStands && !a.Delivered || !w.reviewReadyForSuccessor(a) ||
+		w.needsTaskDelivery(task, input) && !a.Delivered {
+		return nil, false
+	}
+	return a, true
 }
 
 func (w *TaskWorkflow) completedWithoutCommitSatisfies(task, input PlanTask, slot *TaskSlot, attests bool) bool {
