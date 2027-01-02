@@ -121,7 +121,7 @@ func newOrderWorld(t *testing.T) *orderWorld {
 	})
 	w.outbox = w.deps(t)
 	w.outbox.Publisher, w.outbox.RoleSender = orderStream{w.published, w}, w
-	w.outbox.RoleClaims, w.outbox.Sessions = holders, holders
+	w.outbox.RoleHolders, w.outbox.Sessions = holders, holders
 	return w
 }
 

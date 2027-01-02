@@ -201,7 +201,7 @@ type RewriteRigOptions struct {
 	DocsTestOptions DocsTestOptions
 	Metrics         *metrics.Registry
 	Tracer          pgx.QueryTracer
-	EnvoyDirectory  func(*envoy.Client) envoy.Directory
+	EnvoyDirectory  envoy.Directory
 }
 
 func WaitAskRewrite(t *testing.T, database *store.Store, id, state string) string {

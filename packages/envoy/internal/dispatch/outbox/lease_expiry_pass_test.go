@@ -105,82 +105,6 @@ func (g gatedLanes) gated(ctx context.Context, subject string, read func() error
 	return read()
 }
 
-type gatedClaims struct {
-	roleresolution.ClaimStore
-	role string
-	gate *passGate
-}
-
-func (c gatedClaims) RoleClaim(ctx context.Context, role string) (_ roleresolution.RoleClaim, err error) {
-	if role == c.role && c.gate.takes() {
-		defer func() { c.gate.ended <- err }()
-		if err := c.gate.wait(ctx); err != nil {
-			return roleresolution.RoleClaim{}, err
-		}
-	}
-	return c.ClaimStore.RoleClaim(ctx, role)
-}
-
-type gatedKeeps struct {
-	Publisher
-	subject string
-	gate    *passGate
-}
-
-func (p gatedKeeps) WindowUntil(deadline func() time.Time) envoybustest.Sender {
-	return gatedKeepWindow{Sender: p.Publisher.WindowUntil(deadline), keeps: p}
-}
-
-type gatedKeepWindow struct {
-	envoybustest.Sender
-	keeps gatedKeeps
-}
-
-func (w gatedKeepWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
-	if subject != w.keeps.subject || !w.keeps.gate.takes() {
-		return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
-	}
-	answer := make(chan error, 1)
-	go func() {
-		<-w.keeps.gate.open
-		answer <- <-w.Sender.PublishStoredAsync(subject, item, msgID, identity)
-	}()
-	return answer
-}
-
-type expiryPassCall struct {
-	name     string
-	gateOn   func(deps *Deps, gate *passGate)
-	recorded bool
-	keep     bool
-	stored   bool
-}
-
-var expiryPassCalls = []expiryPassCall{
-	{
-		name: "the read of the expiry notices",
-		gateOn: func(deps *Deps, gate *passGate) {
-			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: keptExpiryNotices, gate: gate}
-		},
-		stored: true,
-	},
-	{
-		name: "the read of a role's holder",
-		gateOn: func(deps *Deps, gate *passGate) {
-			deps.RoleHolders = gatedClaims{ClaimStore: deps.RoleHolders, role: expiryPassRole, gate: gate}
-		},
-		recorded: true,
-	},
-	{
-		name: "the send of a keep",
-		gateOn: func(deps *Deps, gate *passGate) {
-			deps.Publisher = gatedKeeps{Publisher: deps.Publisher, subject: envoybustest.KeptRoleSubject(expiryPassRole), gate: gate}
-		},
-		recorded: true,
-		keep:     true,
-	},
-}
-
 type expiryPassRow struct {
 	proxy    *testnats.Proxy
 	database *store.Store
@@ -194,7 +118,7 @@ type expiryPassRow struct {
 	window   *probeClock
 }
 
-func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *clocktest.Fake, silent bool) *expiryPassRow {
+func startExpiryPassRow(t *testing.T, name string, fake *clocktest.Fake, silent bool) *expiryPassRow {
 	t.Helper()
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -210,8 +134,9 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	row.held = startProcessWith(t, name, row.database, row.proxy.URL(), row.counter, func(client *envoybustest.Client, deps *Deps) {
 		row.client = client
 		holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
-		deps.RoleHolders, deps.Sessions, deps.KeptLanes = holders, holders, client
-		call.gateOn(deps, row.gate)
+		deps.RoleHolders, deps.Sessions = holders, holders
+		*deps = withRoleService(*deps)
+		deps.KeptLanes = gatedLanes{KeptLaneReader: client, subject: keptExpiryNotices, gate: row.gate}
 		deps.Publisher = &probeHook{Publisher: deps.Publisher, probing: func() { row.probes.Add(1) }}
 	}, func(o *Outbox) {
 		if silent {
@@ -234,89 +159,70 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	})
 	lane := keptLane(t, reader, expiryPassRole)
 	if len(lane) != 1 {
-		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", expiryPassRole, len(lane))
+		t.Fatalf("role %s's kept lane holds %d copies, want the role service's one", expiryPassRole, len(lane))
 	}
 	row.gate.arm()
 	expire(t, reader, expiryPassRole, lane[0])
 	writeMessage(t, row.held, "wakes the holder's expiry pass")
-	testwait.Receive(t, "the holder's expiry pass reaching "+call.name, row.gate.reached)
-	if call.recorded {
-		if rows := expiryRows(t, row.database, routed.ID, expiryPassRole); len(rows) != 1 || rows[0].settled {
-			t.Fatalf("event %d's expiries are %+v while %s is held, want the notice's one recorded and owed its keep", routed.ID, rows, call.name)
-		}
-	}
-	t.Logf("the holder's expiry pass is held at %s", call.name)
+	testwait.Receive(t, "the holder's expiry pass reaching the read of the expiry notices", row.gate.reached)
 	return row
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
-	for _, call := range expiryPassCalls {
-		t.Run(call.name, func(t *testing.T) {
-			fake := clocktest.New(time.Time{})
-			row := startExpiryPassRow(t, "cut", call, fake, false)
-			row.proxy.Cut()
-			graceEnd := fake.Now().Add(natsLossGrace)
-			waitFor(t, "the cut process's client reporting itself disconnected", func() bool { return !row.client.Connected() })
-			row.gate.release()
-			if !call.keep {
-				err := testwait.Receive(t, "the held read ending at the cut", row.gate.ended)
-				if errors.Is(err, context.DeadlineExceeded) ||
-					(!errors.Is(err, context.Canceled) && !errors.Is(err, envoybustest.ErrReconnecting)) {
-					t.Fatalf("held read ended with %v, want cancellation by the pass or reconnect refusal, not its deadline", err)
-				}
-			}
-			fake.AwaitArmedAt(t, "the grace after the expiry pass ended at the cut", graceEnd)
-			crossDeadline(fake, graceEnd, func() {
-				if row.held.outbox.hold.Load() == nil {
-					t.Fatal("the cut process released the hold before the grace ended")
-				}
-			})
-			waitFor(t, "the cut process releasing the publisher hold at the grace deadline", func() bool {
-				return row.held.outbox.hold.Load() == nil
-			})
-			row.gate.requireHeld(t)
-			t.Logf("the cut process released the publisher hold at the grace deadline inside %s", call.name)
-			event := writeMessage(t, row.working, "after the cut")
-			requireTakenOverAfterCut(t, row.recorder, row.held, row.working, event)
-		})
+	fake := clocktest.New(time.Time{})
+	row := startExpiryPassRow(t, "cut", fake, false)
+	row.proxy.Cut()
+	graceEnd := fake.Now().Add(natsLossGrace)
+	waitFor(t, "the cut process's client reporting itself disconnected", func() bool { return !row.client.Connected() })
+	row.gate.release()
+	err := testwait.Receive(t, "the held read ending at the cut", row.gate.ended)
+	if errors.Is(err, context.DeadlineExceeded) ||
+		(!errors.Is(err, context.Canceled) && !errors.Is(err, envoybustest.ErrReconnecting)) {
+		t.Fatalf("held read ended with %v, want cancellation by the pass or reconnect refusal, not its deadline", err)
 	}
+	fake.AwaitArmedAt(t, "the grace after the expiry pass ended at the cut", graceEnd)
+	crossDeadline(fake, graceEnd, func() {
+		if row.held.outbox.hold.Load() == nil {
+			t.Fatal("the cut process released the hold before the grace ended")
+		}
+	})
+	waitFor(t, "the cut process releasing the publisher hold at the grace deadline", func() bool {
+		return row.held.outbox.hold.Load() == nil
+	})
+	row.gate.requireHeld(t)
+	event := writeMessage(t, row.working, "after the cut")
+	requireTakenOverAfterCut(t, row.recorder, row.held, row.working, event)
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther(t *testing.T) {
-	for _, call := range expiryPassCalls {
-		t.Run(call.name, func(t *testing.T) {
-			fake := clocktest.New(time.Time{})
-			row := startExpiryPassRow(t, "silent", call, fake, true)
-			row.proxy.Freeze()
-			t.Cleanup(row.proxy.Restore)
-			due := fake.Now().Add(probeTimeout)
-			event := writeMessage(t, row.working, "after the silence")
-			fake.AwaitArmedAt(t, "the expiry watcher's first probe", due)
-			crossDeadline(fake, due, func() {
-				if probes := row.probes.Load(); probes != 0 {
-					t.Fatalf("the expiry watcher made %d probes before its first probe was due", probes)
-				}
-				row.requireStillHeld(t, event)
-				row.gate.release()
-				if call.stored {
-					row.window.awaitConfirmedReadFlush(t)
-				}
-			})
-			probeEnd := due.Add(probeTimeout)
-			waitFor(t, "the watcher's probe proceeding from the connection wait to the flush", func() bool {
-				return row.window.flushingSince(due)
-			})
-			fake.AwaitArmedAt(t, "the expiry watcher's probe flush", probeEnd)
-			crossDeadline(fake, probeEnd, func() { row.requireStillHeld(t, event) })
-			waitFor(t, "the working process publishing the event at the failed probe's deadline", func() bool {
-				return row.working.outbox.Publishing() && publishedAt(t, row.database, event.ID) != nil
-			})
-			row.gate.requireHeld(t)
-			requireNoTakeBackWhileSilent(t, row.recorder, row.held, row.working, row.window)
-		})
-	}
+	fake := clocktest.New(time.Time{})
+	row := startExpiryPassRow(t, "silent", fake, true)
+	row.proxy.Freeze()
+	t.Cleanup(row.proxy.Restore)
+	due := fake.Now().Add(probeTimeout)
+	event := writeMessage(t, row.working, "after the silence")
+	fake.AwaitArmedAt(t, "the expiry watcher's first probe", due)
+	crossDeadline(fake, due, func() {
+		if probes := row.probes.Load(); probes != 0 {
+			t.Fatalf("the expiry watcher made %d probes before its first probe was due", probes)
+		}
+		row.requireStillHeld(t, event)
+		row.gate.release()
+		row.window.awaitConfirmedReadFlush(t)
+	})
+	probeEnd := due.Add(probeTimeout)
+	waitFor(t, "the watcher's probe proceeding from the connection wait to the flush", func() bool {
+		return row.window.flushingSince(due)
+	})
+	fake.AwaitArmedAt(t, "the expiry watcher's probe flush", probeEnd)
+	crossDeadline(fake, probeEnd, func() { row.requireStillHeld(t, event) })
+	waitFor(t, "the working process publishing the event at the failed probe's deadline", func() bool {
+		return row.working.outbox.Publishing() && publishedAt(t, row.database, event.ID) != nil
+	})
+	row.gate.requireHeld(t)
+	requireNoTakeBackWhileSilent(t, row.recorder, row.held, row.working, row.window)
 }
 
 func (r *expiryPassRow) requireStillHeld(t *testing.T, event model.Event) {

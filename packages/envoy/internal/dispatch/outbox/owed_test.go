@@ -158,7 +158,7 @@ func TestACopyBesideAMentionKeptForItsSessionsRoleIsNotOwed(t *testing.T) {
 	requireOldestOwed(t, counted, "before the batch", nil)
 	requireUnsent(t, counted, "before the batch", map[string]int64{})
 	unread := counted
-	unread.RoleClaims = unreadableRoleClaims{}
+	unread.RoleHolders = unreadableRoleClaims{}
 	if got, err := OldestOwed(t.Context(), unread); got != nil || !errors.Is(err, errRoleBucketUnreachable) {
 		t.Errorf("with the role's holder unread the count answered %+v and %v, want the failed read alone", got, err)
 	}

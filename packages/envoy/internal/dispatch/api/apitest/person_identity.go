@@ -4,10 +4,10 @@ package apitest
 
 import (
 	"context"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 const (

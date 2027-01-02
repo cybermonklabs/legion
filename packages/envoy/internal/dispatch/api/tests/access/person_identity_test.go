@@ -34,7 +34,7 @@ type identityRow struct {
 // that person's session held, which needs a claim store this pod's fake Envoy does not have.
 // Here the session is proved through the server's own broker-token path, with an ES256 key the
 // test makes (ciphertokentest.NewCaller), and the role's holder comes from a claim store the
-// outbox is handed (outbox.Deps.RoleClaims), so both rows are written through the real paths.
+// outbox is handed (outbox.Deps.RoleHolders), so both rows are written through the real paths.
 //
 // The test carries its own table of identities, each row naming the person it must resolve to
 // before anything is read, and reads every row back through the server:

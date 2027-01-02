@@ -70,7 +70,7 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 	leases := &toldLeases{}
 	var deps Deps
 	rig := newServedRig(t, func(changed *Deps) {
-		changed.RoleClaims = leaseReader(t, leases)
+		changed.RoleHolders = leaseReader(t, leases)
 		deps = *changed
 	})
 	rig.told.tell(rolesend.Answer{Outcome: rolesend.Stored})

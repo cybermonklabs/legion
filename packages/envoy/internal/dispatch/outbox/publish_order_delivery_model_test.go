@@ -1043,7 +1043,7 @@ func (r *deliveryModelReplay) checkRows() error {
 		return fmt.Errorf("the real outbox handed off copies past unsettled predecessors: %v", failures)
 	}
 	if (r.mode == "role" || r.mode == "controller") && (r.roles.reads.Load() == 0 || r.roles.sessions.Load() == 0) {
-		return errors.New("the real role path did not read both RoleClaims and Sessions")
+		return errors.New("the real role path did not read both RoleHolders and Sessions")
 	}
 	if len(r.pending) != 0 || len(r.publisher.handed) != 0 || len(r.flights) != 0 {
 		return errors.New("the delivery replay left sends outside the model")

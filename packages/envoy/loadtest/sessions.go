@@ -20,7 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
+	sessionrow "github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsconn"
@@ -356,7 +356,7 @@ func readListenerPopulation(path string, live int, duration time.Duration) (*lis
 	if live < max(r.LiveSessions.Min, 1) || live > r.LiveSessions.Max || listed < r.ListedRows.Min || listed > r.ListedRows.Max {
 		return nil, fmt.Errorf("%s: -sessions %d plus %d unresponsive sessions does not fit the live/listed ranges", path, live, p.unresponsive)
 	}
-	if p.unresponsive > 0 && duration+contracts.SessionLiveWindow+time.Minute >= session.GoneHorizon {
+	if p.unresponsive > 0 && duration+contracts.SessionLiveWindow+time.Minute >= sessionrow.GoneHorizon {
 		return nil, fmt.Errorf("%s: the unresponsive sessions would be gone by the end of this window", path)
 	}
 	if !finite(census.EndsPerMinute) || census.EndsPerMinute < 0 || (census.EndsPerMinute == 0 && r.EndedRows.Min > 0) {
@@ -441,7 +441,7 @@ func (r *censusRegistrar) start(ctx context.Context, stopped seedIssue) error {
 		go r.rotate(ctx, slots)
 	}
 	if p.stopped != 0 {
-		warmup = max(warmup, session.GoneHorizon+6*time.Minute)
+		warmup = max(warmup, sessionrow.GoneHorizon+6*time.Minute)
 	}
 	stall := time.Duration(0)
 	if p.unresponsive != 0 {

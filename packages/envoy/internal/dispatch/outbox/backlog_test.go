@@ -396,7 +396,7 @@ func TestAnIncompleteBacklogReadServesNoSample(t *testing.T) {
 	whole("the read after the lock", 3)
 
 	unreadable := deps
-	unreadable.RoleClaims = unreadableRoleClaims{}
+	unreadable.RoleHolders = unreadableRoleClaims{}
 	read.readAt(t.Context(), unreadable, fake.Now())
 	requireBacklogSample(t, registry, "a role read that decides an event", false, 4)
 	whole("the read after it answered", 4)

@@ -68,7 +68,7 @@ func TestTheBacklogCountsRoleClaimsTheBusRefuses(t *testing.T) {
 		},
 	})
 	unreadable := deps
-	unreadable.RoleClaims = unreadableRoleClaims{}
+	unreadable.RoleHolders = unreadableRoleClaims{}
 	read.readAt(t.Context(), unreadable, read.clock.Now())
 	requireBacklogSample(t, registry, "with an ordinary failed claim read", false, 1)
 }

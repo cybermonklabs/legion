@@ -193,7 +193,7 @@ func newLongRoles(t *testing.T) *longRoles {
 	}
 	rig.unheld = rig.held
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
-	rig.unheld.RoleClaims, rig.unheld.Sessions = holders, holders
+	rig.unheld.RoleHolders, rig.unheld.Sessions = holders, holders
 	conn := testnats.Connect(t, url)
 	envoybustest.Fixture(conn)
 	rig.claims = roleresolutiontest.OpenRoleRegistry(t, conn)

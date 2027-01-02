@@ -5944,7 +5944,8 @@
             "samples": 300,
             "steps": 40,
             "main": "publish_order_delivery_replay.qnt",
-            "module": "publish_order_delivery_ci"
+            "module": "publish_order_delivery_ci",
+            "trace_module": "publish_order_delivery_kept_replay"
           }
         },
         "deep": {
@@ -5952,7 +5953,8 @@
             "samples": 20000,
             "steps": 60,
             "main": "publish_order_delivery_replay.qnt",
-            "module": "publish_order_delivery_ci"
+            "module": "publish_order_delivery_ci",
+            "trace_module": "publish_order_delivery_kept_replay"
           }
         }
       },
