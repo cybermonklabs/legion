@@ -31,7 +31,8 @@ Very large documents take about as long as before: nine shapes of 24,000 to 312,
 
 - Two other kinds of lost spacing stay until #22544 lands, which carries their repair: an inner item that opens with a block below text, such as `- a` over `  - > q`, and two blocks in a panel or a footnote of a tight item. They are causes 40 and 41 of the plan. Joined with the next commit of #22544, `966d582603`, 2,400 of the 2,406 texts that still lose only spacing here read back right.
 - An item that opens with a block is cause 43, which a later pull request of the plan carries. An empty item, and an item that opens with a rule or a list, are of #22544. With #22544 merged too, 64 generated texts that read back right get one more blank line and still read back right.
-- A few lists still lose their spacing where only blank lines just before a panel's closing line showed it (about 20 of 7,500 random nests).
+- An item whose only block is a panel, with a blank line before the panel's closing line, still loses its spacing. #22544 at `d5c5fe5a8f` repairs it, also where a footnote stands between the item and the panel.
+- A numbered list that passes 999999999 is written with a number that Markdown does not read as an item, as before this change.
 - The branch also carries #22261. With its reader, four of the 113,638 texts that hold a link definition in an item that opens with a block read back differently. This change writes them byte for byte as the writer without it does. They are cause 43 of the plan.
 - One of the 113,638 texts is now refused by Go: a tight list that ends a footnote in a quote, with a quote right below. The page writes it right, and Go's own writer then spreads the list and refuses the result. Before, the page spread that list itself. The repair belongs to Go's writer.
 - All texts run once more after the next merge of #22303, and the counts follow as a comment.

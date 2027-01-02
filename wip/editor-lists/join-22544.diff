@@ -1,0 +1,107 @@
+diff -r src/lib.ts src-j9/lib.ts
+--- src/lib.ts	2027-01-02 08:40:04.572967746 +0000
++++ src-j9/lib.ts	2027-01-02 10:31:36.978880716 +0000
+@@ -159,7 +159,7 @@
+   linkedImageSchemas,
+   milkdownRemarkPlugins,
+   proofMarkPlugins,
+-  sublistOnMarkerLineSchema,
++  writtenListItemSchema,
+ } from "./milkdown-plugins";
+ import { nestingRoomPlugin } from "./nesting-room";
+ import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
+@@ -602,7 +602,7 @@
+     // each transfer came before any other reads it (./transfers.ts).
+     .use(transfersPlugin)
+     .use(blockIdPlugins)
+-    .use(sublistOnMarkerLineSchema)
++    .use(writtenListItemSchema)
+     .use(liveTableCellSchemas)
+     .use(noneInHeaderCells)
+     .use(history)
+diff -r src/markdown-writer.ts src-j9/markdown-writer.ts
+--- src/markdown-writer.ts	2027-01-02 07:57:33.658000465 +0000
++++ src-j9/markdown-writer.ts	2027-01-02 10:31:37.056880716 +0000
+@@ -3,7 +3,7 @@
+ import { codedNeighbourHandlers, withCodedNeighboursSettled } from "./coded-neighbours.js";
+ import { directiveLikeLineHandlers } from "./directive-like-lines.js";
+ import { dispatchMarkHandler } from "./dispatch-marks.js";
+-import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
++import { listSpacingJoins } from "./empty-list-paragraph.js";
+ import { forgetWrittenHtml, hardBreakHandlers } from "./hard-break-before-html.js";
+ import { proofMarkHandler } from "./proof-mark-writer.js";
+ import {
+@@ -109,7 +109,7 @@
+     ),
+     heading: plainWhereItReadsRight(withCodedNeighboursSettled(directiveLikeLineHandlers.heading)),
+   },
+-  join: [nonInterruptingSublistJoin, quotedListJoin],
++  join: [...listSpacingJoins, quotedListJoin],
+   unsafe: [
+     { character: "\r", inConstruct: "phrasing" as const, notInConstruct: "reference" as const },
+   ],
+diff -r src/milkdown-plugins.ts src-j9/milkdown-plugins.ts
+--- src/milkdown-plugins.ts	2027-01-02 06:55:16.000000000 +0000
++++ src-j9/milkdown-plugins.ts	2027-01-02 10:31:36.965880717 +0000
+@@ -19,7 +19,7 @@
+   withoutImageLinkMarks,
+ } from "./editor/schema/linked-image";
+ import { proofMarkSpecs } from "./editor/schema/proof-marks";
+-import { sublistOnMarkerLine } from "./empty-list-paragraph";
++import { writtenListItem } from "./empty-list-paragraph";
+ import {
+   type ParseRemarkOptions,
+   parseRemarkSteps,
+@@ -37,8 +37,8 @@
+ 
+ export const dispatchMarkPlugins = $markSchema("dispatchAsk", () => dispatchAskSpec);
+ 
+-export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchema(
+-  (previous) => (ctx) => sublistOnMarkerLine(previous(ctx))
++export const writtenListItemSchema = extendListItemSchemaForTask.extendSchema(
++  (previous) => (ctx) => writtenListItem(previous(ctx))
+ );
+ 
+ export function linkedImageSchemas(nativePath?: NativeLinkPath): MilkdownPlugin[] {
+diff -r src/proof-schema.ts src-j9/proof-schema.ts
+--- src/proof-schema.ts	2027-01-02 06:55:16.000000000 +0000
++++ src-j9/proof-schema.ts	2027-01-02 10:31:36.974880717 +0000
+@@ -17,7 +17,7 @@
+ } from "./editor/schema/headless-schemas";
+ import { linkedImageLinkSpec, linkedImageNodeSpec } from "./editor/schema/linked-image";
+ import { proofMarkSpecs } from "./editor/schema/proof-marks";
+-import { sublistOnMarkerLine } from "./empty-list-paragraph";
++import { writtenListItem } from "./empty-list-paragraph";
+ 
+ export const DISPLAY_HIGHLIGHT_MARK = "searchHighlight";
+ 
+@@ -62,7 +62,7 @@
+     const entry = nodes.find(([known]) => known === name);
+     if (entry !== undefined) upsert(nodes, [name, withBlockIdSpec(entry[1])]);
+   }
+-  upsert(nodes, ["list_item", sublistOnMarkerLine(taskListItemSpec)]);
++  upsert(nodes, ["list_item", writtenListItem(taskListItemSpec)]);
+   return nodes;
+ }
+ 
+diff -r src/quoted-list-spacing.ts src-j9/quoted-list-spacing.ts
+--- src/quoted-list-spacing.ts	2027-01-02 11:00:50.070860992 +0000
++++ src-j9/quoted-list-spacing.ts	2027-01-02 11:02:22.680859838 +0000
+@@ -1,6 +1,7 @@
+-import { defaultHandlers, type Handle, type State } from "mdast-util-to-markdown";
++import type { Handle, State } from "mdast-util-to-markdown";
+ import type { Options } from "remark-stringify";
+ 
++import { listHandlers } from "./empty-list-paragraph.js";
+ import { engineReader } from "./engine-reader.js";
+ 
+ type Join = NonNullable<Options["join"]>[number];
+@@ -219,7 +220,7 @@
+   };
+ }
+ 
+-export const quotedListHandlers = { list: keepingItsSpacing(defaultHandlers.list) };
++export const quotedListHandlers = { list: keepingItsSpacing(listHandlers.list as Handle) };
+ 
+ export function keepSpacingBelowFootnotes({ handlers }: State): void {
+   const { footnoteDefinition } = handlers as Record<string, Handle | undefined>;
