@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,15 +55,15 @@ func TestEveryServerThatHoldsTheStreamMustBeAmongTheMonitoredOnes(t *testing.T) 
 	cluster, builds := monitoredCluster(t)
 	nc := testnats.Connect(t, cluster.URL())
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream(testnats.MaxWait(t))
+	js, err := jetstream.New(nc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.AddStream(&nats.StreamConfig{Name: "PLACED", Subjects: []string{"placed.>"}, Replicas: 3}); err != nil {
+	if _, err := js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: "PLACED", Subjects: []string{"placed.>"}, Replicas: 3}); err != nil {
 		t.Fatal(err)
 	}
-	info := testwait.Until(t, "stream PLACED to have a leader and 2 replicas", func() (*nats.StreamInfo, bool) {
-		info, err := js.StreamInfo("PLACED")
+	info := testwait.Until(t, "stream PLACED to have a leader and 2 replicas", func() (*jetstream.StreamInfo, bool) {
+		info, err := streamInfo(testwait.Context(t), js, "PLACED")
 		return info, err == nil && hasCopies(info, 3)
 	})
 	leader, replica := info.Cluster.Leader, info.Cluster.Replicas[0].Name

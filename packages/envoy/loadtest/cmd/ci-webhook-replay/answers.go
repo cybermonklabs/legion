@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -116,7 +117,7 @@ const (
 	copiesPosition     = "dispatch-ci-copies"
 )
 
-func readAnswerSample(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext) (answerSample, error) {
+func readAnswerSample(ctx context.Context, conn *pgx.Conn, js jetstream.JetStream) (answerSample, error) {
 	var s answerSample
 	var copies, answers int64
 	if err := conn.QueryRow(ctx, `select coalesce(max(last_applied_seq) filter (where durable = $1), 0),
@@ -125,32 +126,33 @@ func readAnswerSample(ctx context.Context, conn *pgx.Conn, js nats.JetStreamCont
 		return s, err
 	}
 	s.Time, s.CopiesApplied, s.AnswersApplied = time.Now().UTC(), uint64(copies), uint64(answers)
-	dispatch, err := js.ConsumerInfo(notificationStream, answersDurable)
+	dispatch, err := js.Consumer(ctx, notificationStream, answersDurable)
 	if err != nil {
 		return s, err
 	}
-	listener, err := js.ConsumerInfo(notificationStream, listenerDurable)
+	listener, err := js.Consumer(ctx, notificationStream, listenerDurable)
 	if err != nil {
 		return s, err
 	}
-	stream, err := js.StreamInfo(notificationStream)
+	stream, err := js.Stream(ctx, notificationStream)
 	if err != nil {
 		return s, err
 	}
-	s.DispatchPending = dispatch.NumPending + uint64(dispatch.NumAckPending)
-	s.ListenerPending, s.ListenerFloor = listener.NumPending+uint64(listener.NumAckPending), listener.AckFloor.Stream
-	s.StreamBytes = stream.State.Bytes
+	answering, repairing := dispatch.CachedInfo(), listener.CachedInfo()
+	s.DispatchPending = answering.NumPending + uint64(answering.NumAckPending)
+	s.ListenerPending, s.ListenerFloor = repairing.NumPending+uint64(repairing.NumAckPending), repairing.AckFloor.Stream
+	s.StreamBytes = stream.CachedInfo().State.Bytes
 	return s, nil
 }
 
-func publishAnswers(ctx context.Context, js nats.JetStreamContext, from, to int, boundary uint64, epoch int64) (last uint64, err error) {
+func publishAnswers(ctx context.Context, js jetstream.JetStream, from, to int, boundary uint64, epoch int64) (last uint64, err error) {
 	for i := from; i < to; i++ {
 		item := answerObjectAt(i).envelope(boundary, epoch, time.Now())
 		data, err := json.Marshal(item)
 		if err != nil {
 			return last, err
 		}
-		ack, err := js.Publish(item.Topic, data, nats.MsgId(item.SourceEventID), nats.Context(ctx))
+		ack, err := js.Publish(ctx, item.Topic, data, jetstream.WithMsgID(item.SourceEventID))
 		if err != nil {
 			return last, fmt.Errorf("publish answer %d: %w", i, err)
 		}
@@ -183,11 +185,11 @@ func answers(ctx context.Context, args []string) error {
 		return err
 	}
 	defer nc.Close()
-	js, err := nc.JetStream()
+	js, err := jetstream.New(nc)
 	if err != nil {
 		return err
 	}
-	copies, err := js.StreamInfo(copyStream)
+	copies, err := js.Stream(ctx, copyStream)
 	if err != nil {
 		return err
 	}
@@ -208,7 +210,7 @@ func answers(ctx context.Context, args []string) error {
 	defer sampleFile.Close()
 	samples := json.NewEncoder(sampleFile)
 
-	epoch, boundary := copies.Created.UnixMicro(), uint64(*receipts)
+	epoch, boundary := copies.CachedInfo().Created.UnixMicro(), uint64(*receipts)
 	done := make([]*answerPass, *passes)
 	var mu sync.Mutex
 	failed := make(chan error, *passes)

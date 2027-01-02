@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/testport",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )
@@ -27,6 +28,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
