@@ -50,12 +50,11 @@ func (cut EventCut) text(field string) (value string) {
 }
 
 // EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, of the check
-// results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell.
-// Agents tells what the agents that a delivery was for are to the reader. Attempts holds the attempt of each run of a step, counted
-// among the runs that the reader sees. The zero value shows none, and gives each run the attempt 1.
+// results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell. Attempts
+// holds the attempt of each run of a step, counted among the runs that the reader sees. The zero value shows none, and gives each run the
+// attempt 1.
 type EventNames struct {
 	SeesSession func(session string) bool
-	Agents      access.AddressedAgents
 	Results     map[string]string
 	Answered    map[string]bool
 	Cited       map[string]bool
@@ -89,9 +88,6 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	if err != nil {
 		return err
 	}
-	if names.Agents, err = access.ReadAddressedAgents(asof.WithoutCut(ctx), s.Database(), named, viewer); err != nil {
-		return err
-	}
 	hides := AgentsHiddenFrom(viewer, sessions)
 	names.SeesSession = func(session string) bool {
 		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
@@ -105,21 +101,14 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	return nil
 }
 
-// SessionsNamedIn lists the agents that the events of cuts name beside their authors, those that gave the reason of a failure and those
-// that a delivery was for.
+// SessionsNamedIn lists the agents that the events of cuts name beside their authors, and those that gave the reason of a failure.
 func SessionsNamedIn(cuts []EventCut) ([]string, error) {
 	named := map[string]bool{}
-	name := func(session string) bool {
-		named[session] = true
-		return true
-	}
 	for _, cut := range cuts {
-		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, name, name, func(target, _, _ string) bool {
-			if agent, direct := strings.CutPrefix(target, "session:"); direct {
-				name(agent)
-			}
+		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, func(session string) bool {
+			named[session] = true
 			return true
-		}); err != nil {
+		}, func(string, string) bool { return true }); err != nil {
 			return nil, fmt.Errorf("read the agents that event %d names: %w", cut.event.ID, err)
 		}
 		if session := cut.gaveReason(); session != "" {
@@ -144,10 +133,7 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	if err != nil {
 		return err
 	}
-	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession, names.Agents.Own, func(target, session, state string) bool {
-		if strings.HasPrefix(kind, "message.") {
-			return access.ReadsMessageDelivery(viewer, target, session, state, names.Agents)
-		}
+	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession, func(target, session string) bool {
 		return access.ReadsDelivery(viewer, target, session)
 	})
 	if err != nil {

@@ -374,16 +374,9 @@ func TestADeliveryToARoleOfAHiddenProjectReadsAsKept(t *testing.T) {
 		ofHidden = `{"target":"role:legion-priv-tester"`
 		ofOthers = `{"target":"role:legion-acme-tester"` + holder + `,{"target":"session:ses_v"` + holder
 	)
-	const (
-		ofAnother      = `{"target":"session:ses_others","attempt":1,`
-		failed         = `"state":"failed","session_id":"ses_others","envelope_id":"env-7","title":"Another","error":"no live session","resolve_error":"no live session","first_tried_at":"now","stopped_at":"now"}`
-		failedToNobody = `"state":"failed","session_id":null,"envelope_id":null,"title":"","error":"` + contracts.HiddenDeliveryCause + `","resolve_error":null,"stopped_at":"now"}`
-		sent           = `"state":"sent","session_id":"ses_others","envelope_id":"env-7","title":"","error":null}`
-	)
-	reads := func(target, session, _ string) bool {
+	reads := func(target, session string) bool {
 		return !strings.Contains(target, "-priv-") || session == "ses_reader"
 	}
-	owns := func(session string) bool { return session != "ses_others" }
 	for _, row := range []struct {
 		name, kind, target, member, entries, want string
 		changed                                   bool
@@ -395,11 +388,9 @@ func TestADeliveryToARoleOfAHiddenProjectReadsAsKept(t *testing.T) {
 		{"a message that waits", "message.created", "role:legion-priv-tester", "deliveries", waiting, waiting, false},
 		{"the session that a mentioned role was resolved to", "comment.created", "", "mentions", ofHidden + holder + "," + ofOthers, ofHidden + nobody + "," + ofOthers, true},
 		{"a mentioned role that was not resolved", "comment.created", "", "mentions", ofHidden + nobody, ofHidden + nobody, false},
-		{"a mention that failed for somebody else's agent", "comment.created", "", "deliveries", ofAnother + failed, ofAnother + failedToNobody, true},
-		{"a mention that reached somebody else's agent", "comment.created", "", "deliveries", ofAnother + sent, ofAnother + sent, false},
 	} {
 		payload := map[string]json.RawMessage{"target": json.RawMessage(strconv.Quote(row.target)), row.member: json.RawMessage("[" + row.entries + "]")}
-		changed, err := HideSessions(row.kind, payload, only("ACME").Sees, func(string) bool { return true }, owns, reads)
+		changed, err := HideSessions(row.kind, payload, only("ACME").Sees, func(string) bool { return true }, reads)
 		if err != nil || changed != row.changed || string(payload[row.member]) != "["+row.want+"]" {
 			t.Errorf("%s: changed %t, %v, and the %s are\n%s\nwant %t and\n[%s]", row.name, changed, err, row.member, payload[row.member], row.changed, row.want)
 		}

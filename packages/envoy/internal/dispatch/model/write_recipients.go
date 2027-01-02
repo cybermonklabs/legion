@@ -24,7 +24,6 @@ type WriteRecipientAttempt struct {
 	Kept      bool    `json:"kept"`
 	Attempt   int     `json:"attempt"`
 	Delivery  string  `json:"delivery"`
-	OfMessage bool    `json:"-" dispatch:"private"`
 }
 
 type WriteEventDestinations struct {

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -29,16 +28,6 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 	if access.SeesEveryRow(viewer) && access.SeesEveryRow(planViewer) {
 		return nil
 	}
-	var addressed []string
-	for i := range events {
-		if agent := MessagedAgent(events[i]); agent != "" {
-			addressed = append(addressed, agent)
-		}
-	}
-	agents, err := access.ReadAddressedAgents(asof.WithoutCut(ctx), s.Database(), addressed, viewer)
-	if err != nil {
-		return err
-	}
 	var cuts []EventCut
 	var plans []recordedPlan
 	for i := range events {
@@ -53,7 +42,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 		sees := func(project string) bool { return slices.Contains(reader.Sees, project) }
 		hideWorkflowEventActor(event, reader)
 		switch {
-		case !ReadsReceipt(reader, *event, agents):
+		case !ReadsReceipt(reader, *event):
 			withhold(event)
 		case isPlan:
 			plan, err := decodeRecordedPlan(event)
@@ -82,7 +71,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 	if err := s.cutEventPayloads(ctx, viewer, cuts); err != nil {
 		return err
 	}
-	_, err = s.projectRecordedPlans(ctx, plans, planViewer)
+	_, err := s.projectRecordedPlans(ctx, plans, planViewer)
 	return err
 }
 
@@ -421,47 +410,21 @@ func withhold(event *model.Event) {
 	}
 }
 
-// ReadsReceipt says that viewer may read event where it tells what became of a delivery (access.ReadsDelivery), by what the agent that
-// its message was for is to viewer (access.ReadsMessageDelivery). It is true of every other event.
-func ReadsReceipt(viewer model.Viewer, event model.Event, agents access.AddressedAgents) bool {
+// ReadsReceipt says that viewer may read event where it tells what became of a delivery (access.ReadsDelivery), and is true of every
+// other event.
+func ReadsReceipt(viewer model.Viewer, event model.Event) bool {
 	if !contracts.IsDispatchReceiptEvent(event.Type) {
 		return true
 	}
-	told, err := receiptOf(event)
+	payload, err := json.Marshal(event.Payload)
 	if err != nil {
 		return false
 	}
-	if strings.HasPrefix(event.Type, "message.") {
-		return access.ReadsMessageDelivery(viewer, told.Target, Deref(told.Session), told.State, agents)
+	var delivery struct {
+		Target  string  `json:"target"`
+		Session *string `json:"session_id"`
 	}
-	return access.ReadsDelivery(viewer, told.Target, Deref(told.Session))
-}
-
-// MessagedAgent is the agent that the message was for of which event tells what became, and empty for every other event.
-func MessagedAgent(event model.Event) string {
-	if !contracts.IsDispatchReceiptEvent(event.Type) || !strings.HasPrefix(event.Type, "message.") {
-		return ""
-	}
-	told, err := receiptOf(event)
-	agent, direct := strings.CutPrefix(told.Target, "session:")
-	if err != nil || !direct {
-		return ""
-	}
-	return agent
-}
-
-type receipt struct {
-	Target  string  `json:"target"`
-	Session *string `json:"session_id"`
-	State   string  `json:"state"`
-}
-
-func receiptOf(event model.Event) (told receipt, err error) {
-	payload, err := json.Marshal(event.Payload)
-	if err != nil {
-		return told, err
-	}
-	return told, json.Unmarshal(payload, &told)
+	return json.Unmarshal(payload, &delivery) == nil && access.ReadsDelivery(viewer, delivery.Target, Deref(delivery.Session))
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {
