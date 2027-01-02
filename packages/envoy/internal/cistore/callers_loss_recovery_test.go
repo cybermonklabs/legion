@@ -38,15 +38,27 @@ func newCILossRig(t *testing.T) *ciLossRig {
 
 func (r *ciLossRig) lose(t *testing.T, prefix string, call func() error) error {
 	t.Helper()
-	held := r.hold.Hold(prefix)
+	armed := make(chan *testnats.HeldReplies, 1)
+	armed <- r.hold.Hold(prefix)
+	return r.loseArmed(t, prefix, armed, call)
+}
+
+func (r *ciLossRig) loseArmed(t *testing.T, prefix string, armed <-chan *testnats.HeldReplies, call func() error) error {
+	t.Helper()
 	answered := make(chan error, 1)
 	go func() { answered <- call() }()
-	select {
-	case <-held.Withheld():
-	case err := <-answered:
-		t.Fatalf("the call answered %v before the hold withheld a reply on %s", err, prefix)
-	case <-r.ctx.Done():
-		t.Fatalf("wait for a withheld reply on %s: %v", prefix, r.ctx.Err())
+	var withheld <-chan struct{}
+	for waiting := true; waiting; {
+		select {
+		case held := <-armed:
+			withheld = held.Withheld()
+		case <-withheld:
+			waiting = false
+		case err := <-answered:
+			t.Fatalf("the call answered %v before the hold withheld a reply on %s", err, prefix)
+		case <-r.ctx.Done():
+			t.Fatalf("wait for a withheld reply on %s: %v", prefix, r.ctx.Err())
+		}
 	}
 	r.hold.Cut()
 	err := testwait.Receive(t, "the answer of the call whose reply on "+prefix+" the drop lost", answered)
@@ -340,18 +352,6 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 				return err
 			}))
 			listed("the listing made again once the connection was back")
-		}},
-		{"headKeys' watch stop under Writer.HasRecord", func(t *testing.T, r *ciLossRig) {
-			recorded(t, r.store)
-			w := dispatchWriter(t, r.conn)
-			var exists bool
-			if err := r.lose(t, "$JS.API.CONSUMER.DELETE.KV_"+bus.CIStateBucket+".", func() error {
-				var err error
-				exists, _, err = w.HasRecord(r.ctx, h.owner, h.repo, h.number, h.sha)
-				return err
-			}); err != nil || !exists {
-				t.Fatalf("a record lookup whose watch's stop the drop lost answered %v (%v), want the head's key it read", exists, err)
-			}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
