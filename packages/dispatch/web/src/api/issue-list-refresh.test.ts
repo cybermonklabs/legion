@@ -48,6 +48,8 @@ const numbered = (number: number, over: Partial<IssueSummary> = {}): IssueSummar
 const rowsTo = (count: number): IssueSummary[] =>
   Array.from({ length: count }, (_, index) => numbered(index + 1));
 
+const closedRow = { closed_at: "2026-09-10T00:00:00Z", status: "done" } as const;
+
 function write(key: string, over: Partial<IssueSummary>): void {
   server = server.map((row) =>
     row.key === key ? { ...row, ...over, last_seq: row.last_seq + 1 } : row
@@ -163,8 +165,14 @@ beforeEach(() => {
         return rows;
       }),
       spyOn(api, "listIssuePage").mockImplementation((query, { signal } = {}) => {
-        named.push([...(query.key ?? [])]);
-        return answerLater(routeUrl("/api/v2/issues", {}, query), namedMs, signal);
+        const whole = query.key === undefined && query.ancestor === undefined;
+        if (whole) wholes.push(Date.now());
+        else named.push([...(query.key ?? [])]);
+        return answerLater(
+          routeUrl("/api/v2/issues", {}, query),
+          whole ? wholeMs : namedMs,
+          signal
+        );
       }),
       spyOn(api, "nextIssuePage").mockImplementation((address, { signal } = {}) =>
         answerLater(address, namedMs, signal)
@@ -306,7 +314,7 @@ function waitingFeed(client: DispatchQueryClient): (event: DispatchEvent) => voi
 
 const oneChange = {
   closes: () => {
-    write("CORE-100", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
+    write("CORE-100", closedRow);
     return issueEvent("CORE-100", ["status", "closed_at"]);
   },
   opens: () => {
@@ -335,6 +343,7 @@ test.each(oneChangeReads)(
       }));
       const client = pageClient();
       const hear = waitingFeed(client);
+      wholeMs = 400;
       namedMs = 400;
       const stop = show(client, query);
       if (during !== "the first load") {
@@ -477,7 +486,7 @@ test("a project list reads the issues below one whose inherited fields changed",
   tell(client, issueEvent("CORE-1", ["advances"]));
   await advance(300);
 
-  expect(named).toEqual([["CORE-1"], ["CORE-1"], []]);
+  expect(named).toEqual([["CORE-1"], []]);
   expect(api.listIssuePage).toHaveBeenLastCalledWith(
     { ancestor: "CORE-1", limit: 250, project: ["CORE"], sort: "created" },
     { signal: expect.any(AbortSignal) }
@@ -591,6 +600,81 @@ test("a failed read of named rows is made good by the next whole read, with no e
   await advance(WHOLE_REREAD_INTERVAL_MS, 100);
   expect(titleOf(client, "CORE-1")).toBe("Renamed");
   expect(wholes).toHaveLength(2);
+});
+
+test("while an issue opens or closes each second, the next whole read repairs all that no event named", async () => {
+  server = rowsTo(600).map((row) => (row.key === "CORE-3" ? { ...row, ...closedRow } : row));
+  wholeMs = 400;
+  namedMs = 400;
+  const client = pageClient();
+  const list = projectIssuesQuery("CORE", [], true);
+  const held = () => new Map(shown(client, list.queryKey).map((row) => [row.key, row.title]));
+  show(client, list);
+  await advance(5_000, 50);
+  wholes = [];
+  const pages = spyOn(api, "nextIssuePage");
+  pages.mockClear();
+  write("CORE-1", { title: "Renamed" });
+  write("CORE-2", closedRow);
+  write("CORE-3", { closed_at: null, status: "todo" });
+  for (let second = 0; second < 70; second += 1) {
+    if (second % 2 === 0) {
+      write(`CORE-${second + 100}`, closedRow);
+      tell(client, issueEvent(`CORE-${second + 100}`, ["status", "closed_at"]));
+    } else {
+      server = [...server, numbered(second + 601)];
+      tell(client, issueEvent(`CORE-${second + 601}`, [], { type: "issue.created" }));
+    }
+    await advance(1_000, 50);
+    if (second === 50) {
+      expect(wholes).toHaveLength(0);
+      expect([held().get("CORE-1"), held().has("CORE-2"), held().has("CORE-3")]).toEqual([
+        "Issue 1",
+        true,
+        false,
+      ]);
+    }
+  }
+  expect(wholes).toHaveLength(1);
+  expect(pages).toHaveBeenCalledTimes(2);
+  expect([held().get("CORE-1"), held().has("CORE-2"), held().has("CORE-3")]).toEqual([
+    "Renamed",
+    false,
+    true,
+  ]);
+  await advance(3_000, 50);
+  expect(shown(client, list.queryKey)).toEqual(freshList({ open: true, project: ["CORE"] }));
+  expect(wholes).toHaveLength(1);
+});
+
+test("an issue that its event took out of the list does not come back with a whole read that had read it before", async () => {
+  server = rowsTo(600);
+  wholeMs = 400;
+  namedMs = 400;
+  const client = pageClient();
+  const list = projectIssuesQuery("CORE", [], true);
+  show(client, list);
+  await advance(5_000, 50);
+  readingAs(
+    backgroundRead(),
+    () => void client.refetchQueries({ exact: true, queryKey: list.queryKey })
+  );
+  await advance(450);
+  write("CORE-1", closedRow);
+  tell(client, issueEvent("CORE-1", ["status", "closed_at"]));
+  await advance(450);
+  const isShown = () => shown(client, list.queryKey).some(({ key }) => key === "CORE-1");
+  expect(client.isFetching({ exact: true, queryKey: list.queryKey })).toBe(1);
+  expect(isShown()).toBe(false);
+  let cameBack = false;
+  stops.push(
+    client.getQueryCache().subscribe(() => {
+      cameBack ||= isShown();
+    })
+  );
+  await advance(5_000, 50);
+  expect(client.isFetching()).toBe(0);
+  expect(cameBack).toBe(false);
 });
 
 test("one change a second for two minutes shows each within 1.5 seconds and reads the whole list once a minute", async () => {
@@ -825,7 +909,7 @@ test.each(readInPages)(
     write("CORE-300", { status: "in_progress" });
     const events = [issueEvent("CORE-300", ["status"])];
     if (filters.open === true || filters.status !== undefined) {
-      write("CORE-301", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
+      write("CORE-301", closedRow);
       events.push(issueEvent("CORE-301", ["status", "closed_at"], { type: "issue.closed" }));
     } else {
       server = [...server, numbered(601)];

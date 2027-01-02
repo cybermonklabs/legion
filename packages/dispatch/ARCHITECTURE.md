@@ -84,6 +84,11 @@ Each concern goes through one module (paths under `web/src/`):
   These reads take none of the walks' page slots.
   A row leaves the list only after every request of that read answered without it.
   While a whole read is out, the named rows are also read beside it and shown at once, and they are read again after it lands, so that it cannot put older rows over them.
+  In the background, the whole read of a list that is shown is one walk in creation order.
+  Parts would take more of the budget of background reads, and while issues open and close, their number of rows would hardly ever agree with a total.
+  The walk takes over each row that it reads, and the rows that the list shows and the walk did not find are read again by key, because they have left the list or came in behind the walk.
+  So this read compares no total and never starts over.
+  An answer by name that came during the walk wins, also one that took an issue out of the list.
   A priority's list and a document's table show a change that cannot bring an issue into them, such as a new title or claim, only after the whole read, because its answer says whether they hold the issue.
   No event names the descendants whose inherited strategic priorities change.
   So a change of an issue's strategic priorities, parent, repository or components also reads everything below it, with one `ancestor` read of up to 250 rows a page for each changed issue that has children, because the route takes one ancestor in a request.
