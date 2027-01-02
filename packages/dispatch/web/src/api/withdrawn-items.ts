@@ -21,11 +21,12 @@ export interface WithdrawnItems<Row> {
 
 /** The rows a page still holds after they left its data, each read by its own item, and
  *  withdrawn while that read is refused (403 or 404). Nothing is kept across mounts. When a
- *  held row's item is refused, the page's own list reads are asked for again, which cancels a
- *  list read that is out, so no list answer from before the refusal lands after it. When the
- *  page goes while the read of a held row is out, its list reads are cancelled and marked old
- *  with no read, so the next mount reads them again. `lists` are the keys, or key prefixes, of
- *  the reads the page's rows come from. */
+ *  held row's item is refused, the page's own list reads are cancelled and then asked for again,
+ *  so no list answer from before the refusal lands after it, also where a list has no answer yet
+ *  and a read would otherwise join the one that is out. When the page goes while the read of a
+ *  held row is out, its list reads are cancelled and marked old with no read, so the next mount
+ *  reads them again. `lists` are the keys, or key prefixes, of the reads the page's rows come
+ *  from. */
 export function useWithdrawnItems<Row>({
   idOf,
   itemQuery,
@@ -63,7 +64,9 @@ export function useWithdrawnItems<Row>({
     if (toAsk.size === 0) return;
     for (const item of toAsk) asked.add(item);
     toAsk.clear();
-    for (const queryKey of listsNow.current) void client.invalidateQueries({ queryKey });
+    const lists = listsNow.current;
+    for (const queryKey of lists) void client.cancelQueries({ queryKey });
+    for (const queryKey of lists) void client.invalidateQueries({ queryKey });
   });
   useEffect(
     () => () => {

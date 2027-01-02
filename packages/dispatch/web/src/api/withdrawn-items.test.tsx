@@ -469,6 +469,54 @@ test("a held row's refusal asks the page's list reads again once, and a list ans
   }
 });
 
+test.each([{ status: 403 }, { status: 404 }])(
+  "a held row's refusal ($status) while the list's first read is out cancels that read, and one fresh read answers the list with no error",
+  async ({ status }) => {
+    const page = drawn([ROW]);
+    const list = listOf(page.client);
+    try {
+      await waitFor(() => expect(list.answers.length).toBe(1));
+      expect(list.data(), "the list has no answer yet").toBeUndefined();
+      await waitFor(() => expect(page.reads.length).toBe(1));
+      await page.refuse(status);
+      await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+      await waitFor(() => expect(list.answers.length, "a fresh list read").toBe(2));
+      expect(list.state()?.status, "the cancelled first read").toBe("pending");
+      await act(async () => list.answers[0]?.resolve("rows from before the refusal"));
+      await settle();
+      expect(list.data(), "the answer from before the refusal").toBeUndefined();
+      await act(async () => list.answers[1]?.resolve("rows after the refusal"));
+      expect(list.state()?.status).toBe("success");
+      expect(list.data()).toBe("rows after the refusal");
+      page.view.rerender({ rows: [ROW] });
+      await settle();
+      expect(list.answers.length, "one fresh read for one refusal").toBe(2);
+    } finally {
+      list.stop();
+      page.view.unmount();
+    }
+  }
+);
+
+test("a held row's read that fails with 500 while the list's first read is out withdraws nothing, and that list read is neither cancelled nor asked again", async () => {
+  const page = drawn([ROW]);
+  const list = listOf(page.client);
+  try {
+    await waitFor(() => expect(list.answers.length).toBe(1));
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await page.refuse(500);
+    await settle();
+    expect(page.withdrawn(ROW.id), "the row after a 500").toBe(false);
+    expect(list.state()?.fetchStatus, "the first list read").toBe("fetching");
+    await act(async () => list.answers[0]?.resolve("rows of the first read"));
+    expect(list.data()).toBe("rows of the first read");
+    expect(list.answers.length, "no list read of its own").toBe(1);
+  } finally {
+    list.stop();
+    page.view.unmount();
+  }
+});
+
 test("a page that goes while a held row's read is out cancels its list reads and marks them old with no read", async () => {
   const page = drawn([ROW]);
   const list = listOf(page.client);
