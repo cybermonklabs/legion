@@ -34,7 +34,7 @@ import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import { ownDocumentRefs, showsWork } from "../timeline/own-documents";
-import { Timeline } from "../timeline/Timeline";
+import { Timeline, TimelineLate } from "../timeline/Timeline";
 import type { FailedRead } from "../tree-read-state";
 import { estimateWords, planTaskRows } from "./gantt-rows";
 import { planOrder, taskDocumentIds, writtenOrder } from "./plan-order";
@@ -320,6 +320,9 @@ export function PlanFilterBody({
             role="tree"
             tabIndex={-1}
           />
+          {drawsRows && !filtered && timeline !== undefined && !chartsWork ? (
+            <TimelineLate read={timeline} />
+          ) : null}
           {saysEmpty ? (
             <p className={`py-1 text-sm ${textMutedOnCanvas}`} id={emptyLineId} {...pageChrome}>
               {emptyLine}

@@ -254,6 +254,32 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   );
 }
 
+/** The red Late line of an open issue past its due day, where the Plan view draws no timeline. */
+export function TimelineLate({ read }: { readonly read: IssueTimeline }): ReactNode {
+  const open = instant(read.closed_at) === undefined;
+  const now = useMinute(open);
+  const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
+  const clock = useMemo(() => wallClock(timeZone), [timeZone]);
+  const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
+  if (!open || due === undefined || now < due) return null;
+  return (
+    <p className="m-0 py-1 text-sm" data-timeline-finish="" {...pageChrome}>
+      <LateWords day={dayWords(timeZone)(due - 1)} />
+    </p>
+  );
+}
+
+function LateWords({ day }: { readonly day: string }): ReactNode {
+  return (
+    <span className="whitespace-nowrap text-page-failed">{TIMELINE_WORDS.finish_late(day)}</span>
+  );
+}
+
+function dayWords(timeZone: string): (at: number) => string {
+  const format = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone });
+  return (at) => format.format(at);
+}
+
 const ZOOM_PARTS = [
   { label: TIMELINE_WORDS.zooms.all, value: "all" },
   { label: TIMELINE_WORDS.zooms.two_weeks, value: "two_weeks" },
@@ -429,10 +455,7 @@ function TimelineChart({
   const finishId = `timeline-finish-${read.issue_key}`;
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
   const clock = useMemo(() => wallClock(timeZone), [timeZone]);
-  const day = useMemo(() => {
-    const format = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone });
-    return (at: number) => format.format(at);
-  }, [timeZone]);
+  const day = useMemo(() => dayWords(timeZone), [timeZone]);
   const days = useMemo(() => {
     const format = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone });
     return (from: number, to: number) => format.formatRange(from, to);
@@ -586,9 +609,7 @@ function TimelineChart({
   const dueDay = due === undefined ? "" : day(due - 1);
   const verdict =
     overdue || finish?.lateness === "late" ? (
-      <span className="whitespace-nowrap text-page-failed">
-        {TIMELINE_WORDS.finish_late(dueDay)}
-      </span>
+      <LateWords day={dueDay} />
     ) : finish?.lateness === "may_be_late" ? (
       TIMELINE_WORDS.finish_may_be_late(dueDay)
     ) : undefined;
