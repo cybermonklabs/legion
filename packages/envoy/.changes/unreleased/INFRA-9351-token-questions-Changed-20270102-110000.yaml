@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Requests that ask the auth service about the same person and the same project at the same moment share one
+  question to Dispatch and one write of its answer, as they already do for a person. Each keeps its own deadline
+  and its own way on where Dispatch does not answer. A request that comes two seconds after such a question began,
+  or later, no longer waits for it and is answered at once as where Dispatch does not answer.
+time: 2027-01-02T11:00:00.000000Z
+custom:
+  Issue: INFRA-9351
