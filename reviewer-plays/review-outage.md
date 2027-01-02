@@ -1,10 +1,12 @@
-**Approved at `783164637e57fdfa527f1a575f844c8919bcd3f7`.** I have no open finding.
+**Approved at `19aa71f57bd366d033912760db67198d58724dad`.** I have no open finding.
 
 ## What I read
 - The whole change against `main` `29ce478f1fe3`: the module `nats-outage.ts`, `onFailedRedial`, the three places of use, the tests, the guide and the two changelog fragments. Beside it the redial loop of the patched NATS library, and who closes each connection.
 - Applied from the base at 29ce478f1fe3: AGENTS.md, CONTRIBUTING.md, docs/testing.md, packages/envoy-client/ARCHITECTURE.md, packages/claude-envoy/AGENTS.md, packages/claude-envoy/ARCHITECTURE.md, packages/pi-envoy/AGENTS.md, packages/pi-envoy/ARCHITECTURE.md
+- **The join:** `78e15b67cc17` joins `783164637e57` with `main` `2e1c8059f6b4`. The join was clean, and the change has the same added and removed lines as before it.
+- **The last commit** (`19aa71f57bd3`) changes `packages/claude-envoy/BUILD.bazel` alone. `claude-native-mail.test.ts` gets a target of its own, `bun_test_native_mail`, and the two other files stay in `bun_test_native`. Each of the three files is still in exactly one target. It is there because `bun_test_native` ran out of its 55 seconds in `ci` at `78e15b67cc17`. That target took 39.6 and 48.4 seconds in two pull requests without this change, so it was close to its limit on `main` too.
 - The base has no pull request template.
-- Two audits at `67b928062afc`: one for security and correctness, one for structure. The two commits after it change one test and two sentences of the guide. I read them and did not run the audits again.
+- Two audits at `67b928062afc`: one for security and correctness, one for structure. The two commits after it change one test and two sentences of the guide, the join brings only `main`, and the last commit changes one build file. I read them and did not run the audits again.
 
 ## What was asked for
 The log lines of `dispatch://INFRA-9352/comment/26c1f0bf-394c-4fae-adad-1de6ef43355a`: one after 60 seconds without a connection, the same every 10 minutes, and one at the return. Each part is there, and the agent is told nothing by it. The dialing does not change.
@@ -18,10 +20,10 @@ The log lines of `dispatch://INFRA-9352/comment/26c1f0bf-394c-4fae-adad-1de6ef43
 - **Two more orders end the same way,** where the host opens a new connection on the same path: Envoy changes the session's rights during the loss on the native path, or the hub refuses a seed two times in a row. The description names both, and the architect accepted them: `dispatch://INFRA-9352/comment/99cd8b2b-7e48-455f-8f3b-9600ca1eb839`. No wrong line is written. Only the last line is missing. Read, not run.
 
 ## The terms of an approval
-- **Conflicts:** None with `main` `6c544c329557`.
-- **`ci`:** CI_LINE
-- **The tester:** TESTER_LINE
-- **The architect** accepted this head: `dispatch://INFRA-9352/comment/48832c4b-f4c8-4529-824c-e176bda9bfee`.
+- **Conflicts:** None with `main` `8e8e81edb7c6`. Two pull requests there touch the same packages. #22253 removed helpers from `envoy-client`, also from `nats-connection.ts`, and this change uses none of them. #15742 changed the notice about expired messages. It does not touch the connection or its log lines.
+- **`ci`:** CI_LINE One live-view test of Oh My Pi was red once at `67b928062afc`. Nobody could bring that back, and this change does not touch its way ([the implementer's runs](https://github.com/cybermonklabs/legion/pull/22116#issuecomment-8298575608)).
+- **The tester:** Passed, and carried to this head: `dispatch://INFRA-9352/comment/cf44e2fe-6e65-4546-8a70-06d8c1c2cb51`. The scenes ran at earlier states of this branch, `67b928062afc` and `783164637e57`. What came after them is one test, the guide, `main` and the build file.
+- **The architect** accepted the change: `dispatch://INFRA-9352/comment/48832c4b-f4c8-4529-824c-e176bda9bfee`.
 
 ## Smaller, as known limits
 No message is lost in any of them, and none needs a later change.
