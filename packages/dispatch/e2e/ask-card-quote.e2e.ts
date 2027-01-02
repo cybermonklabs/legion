@@ -730,14 +730,14 @@ async function deferAskQuote(
   ).toBe(false);
 
   phase = "fail";
-  const followed = await page.request.put(`${targetPath}/followers/${followerId}`, {
+  const followed = await page.request.put(`/api/v2/asks/${seed.askId}/followers/${followerId}`, {
     data: {},
     headers: { Origin: dashboardOrigin },
   });
   expect(
     followed.status(),
     "SETUP: alice's person-authenticated request must add the new follower"
-  ).toBe(204);
+  ).toBe(200);
   expect(
     (await getIssueEvents(seed.issueKey)).some(
       (event) =>

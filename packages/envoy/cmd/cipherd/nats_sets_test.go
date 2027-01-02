@@ -199,6 +199,10 @@ func TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone(t *testing.T) {
 			t.Errorf("no %s was refused, so this test says nothing about it", kind)
 		}
 	}
+	s.requireOneMoreRefusal(t, onNewServersLabel, "program", "a program that follows topics", "no_credential", "on the new servers", func() (*nats.Conn, error) {
+		token := s.platformToken(t, "system:serviceaccount:billing:billing-watch")
+		return nats.Connect(s.native.url(), nats.UserInfo(natscred.ProgramUser, token), nats.NoReconnect(), nats.Timeout(10*time.Second))
+	})
 	s.requireOnlyTheAuthServiceInG(t)
 }
 

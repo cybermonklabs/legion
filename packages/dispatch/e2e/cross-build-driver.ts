@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { constants } from "node:os";
 import type { JSONReport } from "@playwright/test/reporter";
 import {
+  browserExitCode,
   previousPgDigestVariable,
   previousPgKeyVariable,
   previousPgTemplateVariable,
@@ -15,6 +16,7 @@ import type { Stack } from "./harness-pool";
 import {
   directoryKey,
   groupKey,
+  procStat,
   reaperStarted,
   reapIfAbandoned,
   startTimeOf,
@@ -24,6 +26,7 @@ import { tearDown, withTeardown } from "./teardown-errors";
 
 const signals = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const;
 const browserStopGraceMs = 2_000;
+const browserCloseGraceMs = 2_000;
 const cleanupGraceMs = 8_000;
 const deadlineCleanupGraceMs = 4_000;
 
@@ -37,7 +40,12 @@ export async function runWithPrivateStack(
     detached: true,
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
-  const exit = once(browser, "close") as Promise<[number | null, NodeJS.Signals | null]>;
+  const reportedExit = Promise.withResolvers<[number | null, NodeJS.Signals | null]>();
+  let closeTimer: NodeJS.Timeout | undefined;
+  const exit = Promise.race([
+    once(browser, "close") as Promise<[number | null, NodeJS.Signals | null]>,
+    reportedExit.promise,
+  ]).finally(() => clearTimeout(closeTimer));
   // The child can fail first, including before Playwright sends its request.
   void exit.catch(() => {});
   const pid = browser.pid;
@@ -109,9 +117,25 @@ export async function runWithPrivateStack(
     handOffOnTimeout(deadlineCleanupGraceMs, 128 + constants.signals[externalSignal]);
     void stopStack(true);
   };
+  const endUnlessClosed = (code: number): void => {
+    closeTimer ??= setTimeout(() => {
+      const state = pid === undefined || procStat(pid)?.ended !== false ? "had ended" : "still ran";
+      console.error(
+        `cross-build-run: Playwright exited ${code}, and its process ${state} ` +
+          `${browserCloseGraceMs} ms later without closing`
+      );
+      const ended = browser.exitCode !== null || browser.signalCode !== null;
+      reportedExit.resolve(ended ? [browser.exitCode, browser.signalCode] : [code, null]);
+    }, browserCloseGraceMs);
+  };
   browser.on("message", (value) => {
     if (value === privateStackAccepted && offered) {
       accepted = true;
+      return;
+    }
+    const code = browserExitCode(value);
+    if (code !== undefined) {
+      endUnlessClosed(code);
       return;
     }
     if (value !== privateStackRequest || requested) return;

@@ -247,6 +247,51 @@ func TestTheServicesPartOfAMove(t *testing.T) {
 	})
 }
 
+// TestTheServiceGivesNoMailWhileTheOldSideStillServes signs a session in and asks for its mail again and again while
+// its move is open. Once the move is closed, each message from its start on comes, in order.
+func TestTheServiceGivesNoMailWhileTheOldSideStillServes(t *testing.T) {
+	const session, change = "ses_a", 7
+	h := startFullHub(t, session)
+	program, issue, topic := h.session(session), h.issues[session], h.topicOf(session)
+	h.writes(session)
+	start := h.lastNumber()
+	said := []string{h.writes(session), h.tells(issue)}
+	open := h.movedHere(change, start, topic)
+	open.State, open.Step, open.StepSince, open.PathLink, open.Delete = native.TransferOpen, native.TransferStepDelete, open.OpenedAt, open.Change.Link, true
+	h.moved(session, open)
+
+	signsIn := func(request native.SessionListRequest) *native.SessionListResult {
+		for range 20 {
+			if got := program.call(request); got.Refusal == nil {
+				return got.Result
+			}
+			h.service.clock.Advance(time.Second)
+		}
+		return nil
+	}
+	none := signsIn(startOn(nil))
+	if none != nil {
+		require.NotNil(t, signsIn(wholeAfter(*none, nil, topic)))
+	}
+	said = append(said, h.writes(session), h.tells(issue))
+	h.passesAll()
+	for range 10 {
+		if got := program.asksForMail(native.SessionMailRequest{})(); got.Result != nil {
+			require.Empty(t, textsOf(got.Result.Copies), "the service gives mail while the old side still serves")
+		}
+		h.service.clock.Advance(time.Second)
+	}
+	require.Nil(t, none, "the service signs the session in while the old side still serves")
+
+	h.moved(session, h.movedHere(change, start, topic))
+	first := program.insists(native.SessionListStatusNoList, startOn(nil), h.service)
+	stored := program.insists(native.SessionListStatusStored, wholeAfter(first, nil), h.service)
+	require.Equal(t, []string{topic}, stored.Added)
+	said = append(said, h.writes(session), h.tells(issue))
+	h.passesAll()
+	require.Equal(t, said, textsOf(h.hears(session).copies[session]), "each message from the start of the move on, in order")
+}
+
 func TestWhichListIsTheFirstAfterAMove(t *testing.T) {
 	t.Parallel()
 	const change, start = 7, 3

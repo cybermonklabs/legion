@@ -159,15 +159,15 @@ func newAuditedReadFixture(t *testing.T) *store.Store {
 			where $1 <> ''
 		`},
 		{"their root messages", `
-			insert into messages (issue_key, author, body)
-			select 'TEST-' || (n % 39 + 2), '{"kind":"user","id":"alice"}', 'Root message ' || n
+			insert into comments (issue_key, author, body, moved)
+			select 'TEST-' || (n % 39 + 2), '{"kind":"user","id":"alice"}', 'Root message ' || n, true
 			from generate_series(1, 400) n
 			where $1 <> ''
 		`},
 		{"their replies", `
-			insert into messages (issue_key, author, body, in_reply_to)
-			select m.issue_key, '{"kind":"user","id":"bob"}', 'Reply to ' || m.body, m.id
-			from messages m where m.in_reply_to is null and m.issue_key <> $1
+			insert into comments (issue_key, author, body, reply_to, answers, moved)
+			select m.issue_key, '{"kind":"user","id":"bob"}', 'Reply to ' || m.body, m.id, m.id, true
+			from comments m where m.reply_to is null and m.issue_key <> $1
 		`},
 		{"their comments", `
 			insert into comments (issue_key, author, body)

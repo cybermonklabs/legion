@@ -24,7 +24,7 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 		{
 			name: "conditional edit",
 			write: func(f *apitest.UploadRaceFixture, ctx context.Context, token string) *httptest.ResponseRecorder {
-				return f.Request(ctx, http.MethodPost, "/api/v1/artifacts/"+f.Document.ID+"/edits", map[string]any{
+				return f.Request(ctx, http.MethodPost, "/api/v2/artifacts/"+f.Document.ID+"/edits", map[string]any{
 					"ops":          []map[string]string{{"op": "replace", "find": "before", "with": "edited"}},
 					"precondition": map[string]string{"document": token},
 				})
@@ -34,7 +34,7 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 		{
 			name: "unconditional edit",
 			write: func(f *apitest.UploadRaceFixture, ctx context.Context, _ string) *httptest.ResponseRecorder {
-				return f.Request(ctx, http.MethodPost, "/api/v1/artifacts/"+f.Document.ID+"/edits", map[string]any{
+				return f.Request(ctx, http.MethodPost, "/api/v2/artifacts/"+f.Document.ID+"/edits", map[string]any{
 					"ops": []map[string]string{{"op": "replace", "find": "before", "with": "edited"}},
 				})
 			},

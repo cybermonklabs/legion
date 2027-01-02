@@ -88,6 +88,7 @@ const ENVOY_INVENTORY = {
     session_before_branch: 1,
     session_before_switch: 1,
     session_branch: 2,
+    session_clear: 1,
     session_compact: 1,
     session_shutdown: 2,
     session_start: 1,

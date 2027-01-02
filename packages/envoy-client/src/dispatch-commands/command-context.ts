@@ -1,19 +1,34 @@
 import type { Actor, CreateArtifactInput } from "@legion/contracts";
 import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
-import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd";
+import { goTrimSpace } from "@legion/contracts/go-blank";
+import { defaultExec, resolveOrigin } from "../dispatch-cwd";
 import { DispatchWriteLandedError } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
-import { shownPictures, textWithPictures } from "../dispatch-picture-tools";
+import { shownPictures, uploadPictures, withUploadedPictures } from "../dispatch-picture-tools";
 import { ToolInputError } from "../tool-input-errors";
 import type { Reading } from "./as-of";
-import { type CommandContext, optionalString, type SessionContext } from "./context";
+import {
+  type CommandContext,
+  type ExecuteDispatchToolInput,
+  optionalString,
+  type SessionContext,
+} from "./context";
 import { documentTargets } from "./document-targets";
 
-function toolActor(origin: DispatchOrigin, session: SessionContext): Actor {
-  const { input, hostSession } = session;
+export async function toolActor(
+  input: Pick<
+    ExecuteDispatchToolInput,
+    "cwd" | "env" | "exec" | "host" | "sessionId" | "sessionTitle"
+  >
+): Promise<Actor> {
+  const origin = await resolveOrigin(
+    input.env ?? process.env,
+    input.exec ?? defaultExec,
+    input.cwd
+  );
   return {
     kind: "session",
-    id: hostSession || "unknown",
+    id: goTrimSpace(input.sessionId ?? "") || "unknown",
     origin: {
       ...origin,
       ...(input.host === undefined ? {} : { host: input.host }),
@@ -27,10 +42,7 @@ export async function commandContext(
   reading?: Pick<Reading, "cut">
 ): Promise<CommandContext> {
   const { input, ownerArguments, pictures } = session;
-  const actor = toolActor(
-    await resolveOrigin(input.env ?? process.env, input.exec ?? defaultExec, input.cwd),
-    session
-  );
+  const actor = await toolActor(input);
   const client = session.newClient();
   const { owner, documentOwner, resolveDocument } = await documentTargets(
     client,
@@ -55,13 +67,11 @@ export async function commandContext(
     if (owner?.kind !== "issue") throw new Error("issue is required");
     return owner.issue;
   };
-  const postWithPictures = (
-    text: string,
+  const uploadToOwner = (
     owner: string,
-    upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadV2>
-  ): Promise<string> =>
-    textWithPictures(
-      text,
+    upload: (input: CreateArtifactInput) => Promise<ArtifactUploadV2>
+  ) =>
+    uploadPictures(
       pictures,
       owner,
       (picture) =>
@@ -74,10 +84,10 @@ export async function commandContext(
         }),
       actor
     );
-  const writePictures = (to: Owner, text: string): Promise<string> =>
+  const uploadTo = (to: Owner) =>
     to.kind === "project"
-      ? postWithPictures(text, to.project, (upload) => client.projectArtifact(to.project, upload))
-      : postWithPictures(text, to.issue, (upload) => client.artifact(to.issue, upload));
+      ? uploadToOwner(to.project, (upload) => client.projectArtifact(to.project, upload))
+      : uploadToOwner(to.issue, (upload) => client.artifact(to.issue, upload));
   const localSession = input.localSessionId ?? session.hostSession;
   return {
     ...session,
@@ -87,8 +97,10 @@ export async function commandContext(
     documentOwner,
     resolveDocument,
     issue,
-    postWithPictures,
-    writePictures,
+    postWithPictures: async (text, owner, upload) =>
+      withUploadedPictures(text, await uploadToOwner(owner, upload)),
+    writePictures: async (to, text) => withUploadedPictures(text, await uploadTo(to)),
+    uploadPictures: uploadTo,
     shown: localSession ? shownPictures(localSession) : undefined,
   };
 }

@@ -10,6 +10,10 @@ export const NODE_VISIBILITIES = ["project", "author"] as const satisfies readon
   GraphNode["visibility"]
 >[];
 
+// The most options one ask may offer. The server's refusal and the ask tools' schemas, which the
+// CLI checks before any request, both read it, so neither can change alone.
+export const DISPATCH_ASK_OPTIONS_MAX = 8;
+
 export const DISPATCH_BLOCK_UNITS = 32000;
 
 export const DISPATCH_EVENT_BODY_MAX = 32000;

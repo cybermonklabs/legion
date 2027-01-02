@@ -1,16 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { keptLinesSignedOut } from "../conversation-tree/kept-lines";
-import {
-  answerDraftsSignedIn,
-  answerDraftsSignedOut,
-  reloadAnswerDrafts,
-} from "../inbox/answer-drafts";
-import {
-  reloadReplyDrafts,
-  replyDraftsSignedIn,
-  replyDraftsSignedOut,
-} from "../inbox/reply-drafts";
+import { defineDraftStore } from "../../contributions/draft";
 import { createDraftStore } from "../writes/draft-store";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
@@ -209,20 +199,9 @@ export function useUnsentDrafts(): UnsentDrafts {
   return unsentDraftsOf(useQueryClient());
 }
 
-export function draftStoresSignedIn(client: QueryClient, login: string | undefined): void {
-  unsentDraftsOf(client).signedIn(login);
-  answerDraftsSignedIn(login);
-  replyDraftsSignedIn(login);
-}
-
-export function draftStoresSignedOut(client: QueryClient, login: string): void {
-  unsentDraftsOf(client).signedOut(login);
-  answerDraftsSignedOut(login);
-  replyDraftsSignedOut(login);
-  keptLinesSignedOut(login);
-}
-
-export function draftStoresReloaded(): void {
-  reloadAnswerDrafts();
-  reloadReplyDrafts();
-}
+export const unsentDraftStore = defineDraftStore({
+  id: "unsent",
+  names: ["unsent", "away"],
+  signedIn: (client, login) => unsentDraftsOf(client).signedIn(login),
+  signedOut: (client, login) => unsentDraftsOf(client).signedOut(login),
+});

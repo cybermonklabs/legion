@@ -53,7 +53,7 @@ export type ControlSize = "comfortable" | "compact" | "toolbar";
 
 const toolbarHeight = "xl:h-8.5 xl:min-h-0";
 
-export const controlSidePadding: Record<ControlSize, string> = {
+const controlSidePadding: Record<ControlSize, string> = {
   comfortable: "px-3",
   compact: "px-2",
   toolbar: "px-2",

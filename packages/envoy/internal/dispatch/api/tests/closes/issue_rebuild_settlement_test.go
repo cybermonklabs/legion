@@ -28,7 +28,7 @@ func resolveQuestion(t *testing.T, f testserver.RepairFixture, issue, document s
 func rebuildFromTheSavedVersion(t *testing.T, f testserver.RepairFixture, document string) {
 	t.Helper()
 	testserver.MakeDocumentUnloadable(t, f, document)
-	rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+document+"/rebuild", map[string]any{}, "alice")
+	rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts/"+document+"/rebuilds", map[string]any{}, "alice")
 	apitest.RequireTaken(t, "rebuild", rebuilt, http.StatusOK)
 	if from := apitest.DecodeBody[docs.RebuildReport](t, rebuilt).Source; from != docs.FromSavedVersion {
 		t.Fatalf("the document was rebuilt from %q, want %q", from, docs.FromSavedVersion)
