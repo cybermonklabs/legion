@@ -238,8 +238,8 @@ func TestAttestationRelaunchKeepsTheAttemptPlacement(t *testing.T) {
 		t.Errorf("replacement after a checkout mismatch starts at %q, want %q", got, joined)
 	}
 	saved.Launch = 3
-	if got := bind(); got != retained {
-		t.Errorf("replacement across a sealed number starts at %q, want retained revision %q", got, retained)
+	if got := bind(); got != joined {
+		t.Errorf("replacement across a sealed number starts at %q, want joined revision %q", got, joined)
 	}
 	saved.Launch = 2
 	snapshot.Issue = "LEG-1"

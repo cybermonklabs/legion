@@ -226,7 +226,7 @@ func (w *TaskWorkflow) readReviewChecksForBasis(ctx context.Context, q store.Que
 				return nil, err
 			}
 			if requireObservation && len(held.Runs) == 0 && len(held.Statuses) == 0 {
-				held.Known = held.EmptySuites
+				held.Known = held.EmptySuites || !held.Known && pull.GitHubReadiness == nil
 			}
 			required, hasRequiredResult, rollupEnded := w.unfinishedReviewChecks(pull, head, held)
 			if !requireObservation && !held.Known && saved != report.TaskWaiting && len(required) == 0 && !hasRequiredResult {

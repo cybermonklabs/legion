@@ -109,7 +109,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 			return nil, err
 		}
 		if pending {
-			return nil, core.Errorf(apicode.RunReportConflict, "wait for the selected pull request's checks before confirming this review")
+			return nil, core.Errorf(apicode.RunReportReviewChecksPending, "wait for the selected pull request's checks before confirming this review")
 		}
 	}
 	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, turn) {

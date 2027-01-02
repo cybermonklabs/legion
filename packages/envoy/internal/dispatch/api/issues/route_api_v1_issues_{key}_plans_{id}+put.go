@@ -53,6 +53,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		planEventText + " Returns the stored plan with 200. " +
 		"Plan validation refuses invalid fields, unknown needs or attesters, duplicate attesters and attester places below 1 with 400 PLAN_INPUT. " +
 		planInputText +
+		planJoinedAttestationsText +
 		"This route takes no text edit: once the caller check admits a request that gives previous_version a value, it returns 400 PLAN_INPUT. " +
 		"A null previous_version counts as absent. " +
 		planSourceDefaultText +

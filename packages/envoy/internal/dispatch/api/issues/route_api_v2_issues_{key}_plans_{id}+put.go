@@ -60,6 +60,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"architect's own proven session. " +
 			"A new plan version selected under a held plan task must name each unfinished local implementation or joining task in another task's attests, even without a separate merge. " +
 			"Dispatch returns 400 PLAN_INPUT and names any work with no check. The architect-only experiment is exempt. " +
+			planJoinedAttestationsText +
 			"An explicit cancellation of a running checker can remove the attestation for unchanged work. The merge still needs a qualifying pass. " +
 			"To cancel all remaining tasks in an authored plan, send an empty tasks list and a cancellation with a reason for " +
 			"each removed task. Use the selected plan's id and generation and a newer version of the same document. " +

@@ -80,9 +80,10 @@ func TestTaskCutoverImportedPlanKeepsRunningWhenAnEquivalentSelectionIsRefused(t
 	relay := apitest.WithFields(selection, map[string]any{"plan_attempt": holder.Attempt, "architect_session": "session-architect"})
 	apitest.WantStatus(t, "the plan holder replays the existing imported plan",
 		rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, relay), http.StatusOK)
-	apitest.WantStatus(t, "the plan holder selects the tasks with an attestation",
-		rig.Call(t, http.MethodPut, "/plans/"+fresh, rig.Daemon,
-			apitest.WithFields(relay, map[string]any{"tasks": append(tasks, apitest.GraphTester("check", "build", "docs"))})), http.StatusOK)
+	apitest.WantStatus(t, "the plan holder selects the tasks with separate attestations",
+		rig.Call(t, http.MethodPut, "/plans/"+fresh, rig.Daemon, apitest.WithFields(relay, map[string]any{
+			"tasks": append(tasks, apitest.GraphTester("check-build", "build"), apitest.GraphTester("check-docs", "docs")),
+		})), http.StatusOK)
 }
 
 func TestTaskCutoverCancellationRequiresAnArchiveForABoundPullBeforeTheFirstAttempt(t *testing.T) {

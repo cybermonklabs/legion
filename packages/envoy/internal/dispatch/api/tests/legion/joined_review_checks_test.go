@@ -20,6 +20,34 @@ import (
 
 const joinedReviewPullNumber = 70
 
+func TestJoinedReviewConfirmsWithoutWindowOrRecordedChecks(t *testing.T) {
+	r, join, binding, attempt, worker := joinedReviewCheckFixture(t)
+	if evidence, err := core.ReadReviewCIEvidence(t.Context(), r.Database.Pool, binding.Repository, join.Commit); err != nil ||
+		evidence.Known || len(evidence.Runs) != 0 || len(evidence.Statuses) != 0 {
+		t.Fatalf("the joined head must begin without CI evidence: %+v (%v)", evidence, err)
+	}
+	view := r.Workflow(t)
+	if pull := view.Pull(binding.Repository, joinedReviewPullNumber); pull == nil || pull.GitHubReadiness != nil {
+		t.Fatalf("the joined pull must be in a repository without merge-window configuration: %+v", pull)
+	}
+	path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
+	response := apitest.WantStatus(t, "confirm without CI evidence in this repository", r.Call(t, http.MethodPut, path, r.Daemon, binding), http.StatusOK)
+	confirmation := apitest.DecodeBody[report.Confirmation](t, response)
+	if p := confirmation.Placement; p == nil || p.PullRequest != joinedReviewPullNumber || p.Revision != join.Commit {
+		t.Fatalf("confirmation selected %+v, want the joined pull at %s", p, join.Commit)
+	}
+	if held := readJoinedAttestationAttempt(t, r, attempt, r.Daemon); len(held.Launches) != 1 || held.JoinedInputAttempt != join.Run {
+		t.Fatalf("the confirmed review did not record one bound launch of the selected join: %+v", held)
+	}
+	receipt := r.ReportFor(t, attempt, binding.BindingID, worker, report.Facts{
+		Summary: "Reviewed the selected joined revision", Verdict: "pass", Commit: join.Commit, Body: "{}",
+	})
+	held := readJoinedAttestationAttempt(t, r, attempt, r.Daemon)
+	if held.Report == nil || held.Report.ID != receipt.ID || held.Decision != report.TaskPass || !held.PassStands {
+		t.Fatalf("report with no policy or checks decided %q (pass stands: %t), want the joined review to pass", held.Decision, held.PassStands)
+	}
+}
+
 func TestJoinedReviewConfirmationWaitsForChecks(t *testing.T) {
 	r, join, binding, attempt, _ := joinedReviewCheckFixture(t)
 	ci := cieventstest.New(t, r.Database.Pool)
@@ -35,7 +63,7 @@ func TestJoinedReviewConfirmationWaitsForChecks(t *testing.T) {
 	if held := readJoinedAttestationAttempt(t, r, attempt, r.Daemon); len(held.Launches) != 0 {
 		t.Fatalf("confirm returned HTTP %d and committed %d launch(es) while ci-ok was in progress", response.Code, len(held.Launches))
 	}
-	apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_REVIEW_CHECKS_PENDING")
 	t.Logf("pending ci-ok: confirm HTTP %d, zero committed launches", response.Code)
 
 	check.Status, check.Conclusion = "completed", "success"
@@ -54,13 +82,34 @@ func TestJoinedReviewConfirmationWaitsForChecks(t *testing.T) {
 
 func TestJoinedReviewFirstReportWaitsForCheckObservation(t *testing.T) {
 	r, join, binding, attempt, worker := joinedReviewCheckFixture(t)
+	apitest.SeedExec(t, r.Database, "watch the joined pull's repository", `
+		insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, binding.Repository)
+	unread := r.Workflow(t)
+	if pull := unread.Pull(binding.Repository, joinedReviewPullNumber); pull == nil || pull.GitHubReadiness == nil ||
+		pull.GitHubReadiness.Head != "" || pull.GitHubReadiness.State != report.GitHubReadinessUnknown {
+		t.Fatalf("the joined pull must have a configured window before its first readiness observation: %+v", pull)
+	}
+	path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
+	apitest.RequireRefused(t, r.Call(t, http.MethodPut, path, r.Daemon, binding), http.StatusConflict, "RUN_REPORT_REVIEW_CHECKS_PENDING")
+	if held := readJoinedAttestationAttempt(t, r, attempt, r.Daemon); len(held.Launches) != 0 {
+		t.Fatalf("the configured window without an observation committed %d launch(es), want zero", len(held.Launches))
+	}
+
+	apitest.SeedExec(t, r.Database, "record check policy without a check rollup", `
+		insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+		values ($1, $2, $3, jsonb_build_object('head', $3::text, 'base_ref', 'main',
+			'read_at', clock_timestamp(), 'repository_id', $4::bigint, 'pull_id', $5::bigint,
+			'rules', jsonb_build_object('ref', 'main', 'required', '[]'::jsonb, 'checks', jsonb_build_object('read', true))))
+		on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
+		binding.Repository, joinedReviewPullNumber, join.Commit, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(joinedReviewPullNumber))
 	recordAlreadyConfirmedJoinedReview(t, r, join, binding, attempt)
 	if evidence, err := core.ReadReviewCIEvidence(t.Context(), r.Database.Pool, binding.Repository, join.Commit); err != nil || evidence.Known {
 		t.Fatalf("the joined head must begin without CI evidence: %+v (%v)", evidence, err)
 	}
 	view := r.Workflow(t)
-	if pull := view.Pull(binding.Repository, joinedReviewPullNumber); pull == nil || pull.GitHubReadiness != nil {
-		t.Fatalf("the joined pull must exist before any check policy is read: %+v", pull)
+	if pull := view.Pull(binding.Repository, joinedReviewPullNumber); pull == nil || pull.GitHubReadiness == nil ||
+		pull.GitHubReadiness.Head != join.Commit || pull.GitHubReadiness.State != report.GitHubReadinessUnknown {
+		t.Fatalf("the joined pull must have a configured policy without a check rollup: %+v", pull)
 	}
 
 	receipt := r.ReportFor(t, attempt, binding.BindingID, worker, report.Facts{

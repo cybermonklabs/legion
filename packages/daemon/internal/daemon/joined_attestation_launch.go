@@ -34,7 +34,7 @@ func retainTaskPlacement(issue string, prior dispatch.WorkflowLaunch, next uint6
 	if prior.Placement == nil || prior.Number >= next {
 		return false
 	}
-	if !prior.Retired || prior.EndResult != report.CheckoutMismatch || prior.Number+1 != next {
+	if !prior.Retired || prior.EndResult != report.CheckoutMismatch {
 		return true
 	}
 	branchIssue, task, valid := claim.BranchTask(prior.Placement.PlaceKey)

@@ -438,6 +438,48 @@ func TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead(t *testing.T) {
 	}
 }
 
+func TestAJoinedReviewWaitsForChecksWithoutATaskCustodyNotice(t *testing.T) {
+	t.Parallel()
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "review", Role: "reviewer", Repository: pacedLaunchRepo}, func(s *dispatch.WorkflowSnapshot) {
+		s.Attempts[0].JoinedInputAttempt = pacedLaunchInput
+		s.Attempts[0].Inputs = []dispatch.WorkflowInput{{Attempt: pacedLaunchInput}}
+		s.Attempts = append(s.Attempts, dispatch.WorkflowAttempt{ID: pacedLaunchInput, TaskKey: "join",
+			Definition: dispatch.WorkflowTask{ID: "join", Role: "implementer"},
+			Report:     &report.Receipt{Status: report.Applied, Commit: pacedLaunchHead}})
+	})
+	now := func() time.Time {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.now
+	}
+	var notices atomic.Int32
+	p.w.custodyRefusals.now = now
+	p.w.custodyRefusals.tell = func(context.Context, string, string, string) error {
+		notices.Add(1)
+		return nil
+	}
+	pending := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_REVIEW_CHECKS_PENDING"}
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return pending } })
+	start := now()
+	p.deliverSettled()
+	p.waiting(1, pending.Code)
+	for asked := 1; now().Sub(start) <= refusalLastsAfter; asked++ {
+		p.nextPacedRead(asked)
+		p.waiting(asked+1, pending.Code)
+	}
+	if got := notices.Load(); got != 0 {
+		t.Errorf("a joined review waiting for checks produced %d task custody notices, want zero", got)
+	}
+	held := p.launch()
+	asked := p.dispatch.asked()
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+	p.nextPacedRead(asked)
+	p.started(pacedLaunchHead)
+	if after := p.launch(); after.TaskLaunchProof != held.TaskLaunchProof {
+		t.Fatalf("review started with launch binding %+v, want the waiting binding %+v", after.TaskLaunchProof, held.TaskLaunchProof)
+	}
+}
+
 func TestACheckOfAHiddenReportStartsAtItsCommitOnceTheReportCanBeRead(t *testing.T) {
 	t.Parallel()
 	hidden := report.Receipt{ID: "report", Issue: custodyTestIssue, Run: pacedLaunchInput, Launch: 1, Status: report.Applied}

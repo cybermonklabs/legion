@@ -132,9 +132,17 @@ type refusalSpan struct{ since, last time.Time }
 
 const refusalGap = 15 * time.Minute
 
+const launchReviewChecksPending = "RUN_REPORT_REVIEW_CHECKS_PENDING"
+
 func (r *taskCustodyRefusals) refused(ctx context.Context, role claim.Token, launch store.SavedTaskLaunch, refusal error) error {
 	var answer *dispatch.Error
 	if !errors.As(refusal, &answer) {
+		return nil
+	}
+	if answer.Status == http.StatusConflict && answer.Code == launchReviewChecksPending {
+		r.mu.Lock()
+		delete(r.refusing, launch.TaskLaunch)
+		r.mu.Unlock()
 		return nil
 	}
 	outage := answer.Status/100 != 4 || answer.Status == http.StatusUnauthorized || httpoutage.Is(answer.Status)
