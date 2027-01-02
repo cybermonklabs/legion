@@ -184,12 +184,15 @@ func TestAFenceLetsAFreshAttemptOfTheCrashedCallIn(t *testing.T) {
 	}
 }
 
-// The executor restarts on the same boot and the crashed Run's reaper is gone. The restart
-// records the loss, retires the instance the log recorded, and answers the group challenge with
-// the instance read empty: that report discharges the consumed right, the incarnation settles,
-// and the stop completes. Control: loss and retirement discharge nothing, so before the report
-// the right is consumed and the stop is refused.
-func TestAGroupDrainDischargesTheRightOfALostReaper(t *testing.T) {
+// The executor restarts on the same boot and the crashed Run's reaper does not answer. The
+// restart records the loss, retires the instance the log recorded, and answers the group
+// challenge with the instance read empty. That reading does not discharge the consumed right:
+// the reaper is not inside the instance it read, so a reaper that only stopped answering may be
+// alive and clone under the right after the reading. The right stays consumed, the incarnation
+// keeps owing, and the stop is refused. Only a fence, which proves no process of the incarnation
+// is left, discharges it, and the stop then completes. Control: the same group report settles
+// nothing before it either, so the refusal after it is the report's, not a stop never owed.
+func TestAGroupDrainLeavesTheRightOfALostReaperOwed(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)
@@ -232,66 +235,113 @@ func TestAGroupDrainDischargesTheRightOfALostReaper(t *testing.T) {
 	if err != nil || seq == 0 {
 		t.Fatalf("the group report: %d, %v", seq, err)
 	}
+	if state, reason := ticketState(t, l, crashed.AttemptID); state != "consumed" {
+		t.Fatalf("after the group report the crashed right is %s/%s; want it still consumed", state, reason)
+	}
+	if !owes(t, l, sid, crashedInc.Incarnation) {
+		t.Fatal("after the group report the crashed incarnation owes nothing; want it to keep owing for its open right")
+	}
+	if err := completeStop(t, l, sid, epoch, request, "stop-lost-reaper"); !errors.Is(err, ErrStopNotDone) {
+		t.Fatalf("the stop after the group report: %v, want ErrStopNotDone while the right is open", err)
+	}
+
+	// A newer boot of the same executor fences the crashed one: that proof covers its reaper.
+	reboot := registerOn(t, l, start.ExecutorID, "host:test:b2")
+	if _, fenced, err := l.FenceExecutor(ctx, Fence{ExecutorID: crashedInc.ExecutorID, Incarnation: crashedInc.Incarnation,
+		HostRef: "host:test:b1", Method: "host_rebooted", Proof: reboot.Token}); err != nil || !slices.Contains(fenced, sid) {
+		t.Fatalf("the fence of the crashed boot: %v, %v; want it to name the session", fenced, err)
+	}
 	if state, reason := ticketState(t, l, crashed.AttemptID); state != "closed" || reason != "discharged" {
-		t.Fatalf("after the group report the crashed right is %s/%s; want closed/discharged", state, reason)
-	}
-	if at := closedAt(t, l, crashed.AttemptID); at != seq {
-		t.Fatalf("the right closed at %d; want the group report's row %d", at, seq)
-	}
-	if !slices.Contains(settledIncarnations(t, l, sid), crashedInc.Incarnation) {
-		t.Fatal("the group report settled nothing for the crashed incarnation")
+		t.Fatalf("after the fence the crashed right is %s/%s; want closed/discharged", state, reason)
 	}
 	if err := completeStop(t, l, sid, epoch, request, "stop-lost-reaper"); err != nil {
-		t.Fatalf("the stop after the group report: %v", err)
+		t.Fatalf("the stop after the fence: %v", err)
 	}
 }
 
-// The executor restarts on the same boot and the crashed Run's reaper survives, so the restart
-// drains that generation: the reaper seals its admission, ends its calls and answers the
-// generation's challenge. That report discharges the consumed right it covered, the incarnation
-// settles, and the stop completes. Control: before the report the right is consumed and the stop
-// is refused.
-func TestAGenerationDrainDischargesTheRightItsSealedReaperHeld(t *testing.T) {
+// A generation's reaper seals its admission, ends its calls and answers the generation's
+// challenge. When the executor that consumed a right reports its own generation, as it does after
+// the log refused that right's handoff, the report discharges the right and the stop completes.
+// When a restart on the same boot relays the report of the crashed incarnation's surviving
+// reaper, the report discharges nothing: the crashed right closes only through the adoption,
+// against what that reaper recorded, or through a fence. Control: before each report the right is
+// consumed and the stop is refused; without the reporter check in the discharge, the restart's
+// report closes the crashed right and the second case fails.
+func TestAGenerationDrainDischargesOnlyItsOwnIncarnationsRight(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	l := openLog(t, time.Minute)
-	sid, start := registeredToolWorkspace(t, l, "drained-right")
-	crashedInc := reporterOf(t, start)
-	epoch := acquire(t, l, sid, "driver")
-	planCall(t, l, sid, epoch, 1, "call-1")
-	crashed := reserveAndConsume(t, l, sid, crashedInc, epoch, "call-1")
-	restart := registerOn(t, l, start.ExecutorID, "host:test:b1")
-	settleByDriver(t, l, sid, epoch, 1, "call-1")
-	request := requestStop(t, l, sid, "stop-drained")
+	for _, restart := range []bool{false, true} {
+		name := "its_own_incarnation"
+		if restart {
+			name = "a_restart_relaying_the_crashed_incarnation"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			l := openLog(t, time.Minute)
+			sid, start := registeredToolWorkspace(t, l, "drained-right")
+			holder := reporterOf(t, start)
+			epoch := acquire(t, l, sid, "driver")
+			planCall(t, l, sid, epoch, 1, "call-1")
+			held := reserveAndConsume(t, l, sid, holder, epoch, "call-1")
+			reporter := holder
+			if restart {
+				reporter = registerOn(t, l, start.ExecutorID, "host:test:b1")
+			}
+			settleByDriver(t, l, sid, epoch, 1, "call-1")
+			request := requestStop(t, l, sid, "stop-drained")
 
-	if err := completeStop(t, l, sid, epoch, request, "stop-drained"); !errors.Is(err, ErrStopNotDone) {
-		t.Fatalf("the stop before the generation's report: %v, want ErrStopNotDone", err)
-	}
-	if state, reason := ticketState(t, l, crashed.AttemptID); state != "consumed" {
-		t.Fatalf("before the report the crashed right is %s/%s; want consumed", state, reason)
-	}
+			if err := completeStop(t, l, sid, epoch, request, "stop-drained"); !errors.Is(err, ErrStopNotDone) {
+				t.Fatalf("the stop before the generation's report: %v, want ErrStopNotDone", err)
+			}
+			if state, reason := ticketState(t, l, held.AttemptID); state != "consumed" {
+				t.Fatalf("before the report the right is %s/%s; want consumed", state, reason)
+			}
 
-	drain, err := l.ConfirmDrained(ctx, sid, restart, DrainRequest{RequestSeq: request,
-		Incarnation: crashedInc.Incarnation, Generation: 1})
-	if err != nil {
-		t.Fatalf("the generation's challenge: %v", err)
-	}
-	seq, err := l.AppendEvidence(ctx, sid, restart, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor,
-		event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: crashedInc.ExecutorID, Incarnation: crashedInc.Incarnation},
-			Generation: 1, RequestSeq: request, Cutoff: drain.Cutoff, DrainID: &drain.DrainID}))
-	if err != nil || seq == 0 {
-		t.Fatalf("the generation's report: %d, %v", seq, err)
-	}
-	if state, reason := ticketState(t, l, crashed.AttemptID); state != "closed" || reason != "discharged" {
-		t.Fatalf("after the report the crashed right is %s/%s; want closed/discharged", state, reason)
-	}
-	if at := closedAt(t, l, crashed.AttemptID); at != seq {
-		t.Fatalf("the right closed at %d; want the report's row %d", at, seq)
-	}
-	if owes(t, l, sid, crashedInc.Incarnation) {
-		t.Fatal("after the report the crashed incarnation still owes evidence")
-	}
-	if err := completeStop(t, l, sid, epoch, request, "stop-drained"); err != nil {
-		t.Fatalf("the stop after the generation's report: %v", err)
+			drain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{RequestSeq: request,
+				Incarnation: holder.Incarnation, Generation: 1})
+			if err != nil {
+				t.Fatalf("the generation's challenge: %v", err)
+			}
+			seq, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor,
+				event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: holder.ExecutorID, Incarnation: holder.Incarnation},
+					Generation: 1, RequestSeq: request, Cutoff: drain.Cutoff, DrainID: &drain.DrainID}))
+			if err != nil || seq == 0 {
+				t.Fatalf("the generation's report: %d, %v", seq, err)
+			}
+
+			if restart {
+				if state, reason := ticketState(t, l, held.AttemptID); state != "consumed" {
+					t.Fatalf("after the restart's report the crashed right is %s/%s; want it still consumed", state, reason)
+				}
+				if !owes(t, l, sid, holder.Incarnation) {
+					t.Fatal("after the restart's report the crashed incarnation no longer owes evidence")
+				}
+				if err := completeStop(t, l, sid, epoch, request, "stop-drained"); !errors.Is(err, ErrStopNotDone) {
+					t.Fatalf("the stop after the restart's report: %v, want ErrStopNotDone", err)
+				}
+				// The surviving reaper kept its abort and proves that nothing was cloned; the
+				// restart adopts the right on that proof.
+				if err := l.AdoptAbortLaunchTicket(ctx, sid, reporter, holder.Incarnation, held.AttemptID, held.LauncherID,
+					"aborted before fork", reaperForker()); err != nil {
+					t.Fatalf("adopt the crashed right's abort: %v", err)
+				}
+				if state, reason := ticketState(t, l, held.AttemptID); state != "closed" || reason != "abort" {
+					t.Fatalf("after the adoption the crashed right is %s/%s; want closed/abort", state, reason)
+				}
+			} else {
+				if state, reason := ticketState(t, l, held.AttemptID); state != "closed" || reason != "discharged" {
+					t.Fatalf("after the report the right is %s/%s; want closed/discharged", state, reason)
+				}
+				if at := closedAt(t, l, held.AttemptID); at != seq {
+					t.Fatalf("the right closed at %d; want the report's row %d", at, seq)
+				}
+			}
+			if owes(t, l, sid, holder.Incarnation) {
+				t.Fatal("the incarnation still owes evidence after its right closed")
+			}
+			if err := completeStop(t, l, sid, epoch, request, "stop-drained"); err != nil {
+				t.Fatalf("the stop after the right closed: %v", err)
+			}
+		})
 	}
 }

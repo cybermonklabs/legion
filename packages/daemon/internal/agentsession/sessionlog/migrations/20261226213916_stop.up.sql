@@ -454,16 +454,19 @@ begin
     insert into public.events (session_id, seq, kind, author, actor, epoch, body)
     values (sid, next_seq, 'calls_fenced', 'driver', f.actor, 0,
         jsonb_build_object('fence_id', f.id, 'method', f.method, 'executor_id', f.executor_id, 'incarnation', f.incarnation));
-    -- The fence is the proof that no process of the incarnation exists, and no right of it can be
-    -- taken again, since every consume needs that incarnation's current credential. So a right it
-    -- consumed is discharged here, whether its child was made or not, and a right it never took is
-    -- revoked. Both close in this transaction, so no attempt of the incarnation stays open to block
-    -- a fresh attempt of its call (P1026) or to keep its evidence owed.
+    -- The fence is the proof that no process of the incarnation exists: a newer boot of its host,
+    -- or the terminated container it ran in. Its reaper is a process of that same boot and
+    -- container, started by the executor with no placement of its own, so no consumer of its
+    -- rights survives the fence, and no right of it can be taken again, since every consume needs
+    -- that incarnation's current credential. So a right it consumed is discharged here, whether
+    -- its child was made or not, and a right it never took is revoked. Both close in this
+    -- transaction. Only the two methods whose proof is checked above close anything.
     update public.launch_tickets set state = 'closed',
         closed_reason = case when state = 'consumed' then 'discharged' else 'revoked' end,
         closed_detail = format('calls_fenced at %s: fence %s, %s', next_seq, f.id, f.method),
         closed_seq = next_seq
-    where session_id = sid and incarnation = f.incarnation and state <> 'closed';
+    where session_id = sid and incarnation = f.incarnation and state <> 'closed'
+        and f.method in ('host_rebooted', 'pod_deleted');
     perform pg_notify('agentsession', json_strip_nulls(json_build_object('session', sid, 'seq', next_seq, 'owner', holder))::text);
     return sid;
 end
@@ -1109,30 +1112,33 @@ begin
     values (p_sid, head + 1, p_kind, 'executor', 0, p_body);
     update public.sessions set head_seq = head + 1 where id = p_sid
     returning case when lease_expires_at > clock_timestamp() then lease_owner end into holder;
-    -- An authenticated empty discharges the consumed rights its challenge covered, in the
-    -- transaction that writes it. A generation's reaper seals its admission before it reads its
-    -- calls ended, and it is the only process an inside right of that generation is granted to, so
-    -- a right it took and never cloned can no longer clone. A retired instance read empty holds no
-    -- process of any right forked into it. The challenge covers only the rights reserved before it
-    -- was issued, when its pending stop had left each of them consumed or closed, so a right taken
-    -- after that is never discharged by the older reading. Loss, retirement and a report that
-    -- answers no challenge discharge nothing, and neither does the executor's word.
-    if p_kind = 'processes_ended' and coalesce(p_body ->> 'drain_id', '') <> '' then
+    -- An authenticated empty that an incarnation reports for its own generation's reaper
+    -- discharges the consumed rights its challenge covered, in the transaction that writes it:
+    -- the rights whose handoff or abort this log refused. Every inside right of a generation is
+    -- forked by that generation's reaper and by nothing else. The reaper reads its calls ended
+    -- only once admission is sealed, and the seal is kept on disk before it is answered; a launch
+    -- checks the seal again under the lock that writes its clone mark, and the reading waits for
+    -- every launch past that mark to resolve. So a right it took and never cloned can no longer
+    -- clone, whoever holds it paused past its consume. No right is reserved while the stop is
+    -- pending (agentsession_blocked), so the challenge covers every right of the generation.
+    --
+    -- A report a later incarnation relays for an earlier one discharges nothing: those rights
+    -- close through the adoption, against what the surviving reaper recorded, or through a fence,
+    -- and a right that reaper cannot account for stays owed. A session_cgroup report discharges
+    -- nothing either. The instance it reads empty does not hold the reaper, which the executor
+    -- starts outside it, so a reaper that stopped answering may still be alive, holding a claim
+    -- and a pinned call leaf, and clone after the reading. Loss, retirement, a report that
+    -- answers no challenge and the executor's word discharge nothing.
+    if p_kind = 'processes_ended' and coalesce(p_body ->> 'drain_id', '') <> ''
+        and p_body ->> 'scope' is distinct from 'session_cgroup' and p_reporter = reported then
         update public.launch_tickets t set state = 'closed', closed_reason = 'discharged',
             closed_detail = format('processes_ended at %s answered drain %s', head + 1, p_body ->> 'drain_id'),
             closed_seq = head + 1
-        from public.stop_drains d, public.sessions s, public.executor_incarnations i,
-            public.executor_incarnations source
-        where d.drain_id = (p_body ->> 'drain_id')::uuid and d.session_id = p_sid and s.id = p_sid
+        from public.stop_drains d
+        where d.drain_id = (p_body ->> 'drain_id')::uuid and d.session_id = p_sid
+            and d.cgroup_id = 0 and d.incarnation = reported
             and t.session_id = p_sid and t.state = 'consumed' and not t.outside and t.seq <= d.covers_seq
-            and i.incarnation = t.incarnation and source.incarnation = reported
-            and i.executor_id = source.executor_id
-            and case when p_body ->> 'scope' = 'session_cgroup'
-                -- Group evidence covers every right forked into the exact instance it names.
-                then i.host_ref = source.host_ref and coalesce(nullif(t.cgroup_id, 0),
-                    (s.reapers -> (t.executor_id || '/' || t.incarnation::text)
-                        -> 'cgroup_ids' ->> t.generation::text)::bigint) = d.cgroup_id
-                else t.incarnation = reported and t.generation = d.generation end;
+            and t.incarnation = reported and t.generation = d.generation;
     end if;
     perform pg_notify('agentsession', json_strip_nulls(json_build_object('session', p_sid, 'seq', head + 1, 'owner', holder))::text);
     return head + 1;
@@ -1368,6 +1374,9 @@ begin
     if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_reporter) then
         raise sqlstate 'P1007' using message = 'executor credential is not current';
     end if;
+    -- The session first, then the ticket: the evidence append and the fence take the same order,
+    -- so a close that meets a discharge waits for it rather than deadlocking with it.
+    perform 1 from public.sessions where id = p_sid for no key update;
     select * into held from public.launch_tickets where attempt_id = p_attempt for update;
     if not found or held.session_id <> p_sid or held.launcher_id <> p_launcher
         or held.executor_id <> p_id or held.incarnation <> p_reporter then
