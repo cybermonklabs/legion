@@ -219,5 +219,8 @@ if [[ -n "$checked" ]]; then
     [[ -z "$names" ]] || filter=(-test.skip "^($names)\$")
   fi
 fi
+if ((${TEST_TOTAL_SHARDS:-0} > 1)) && [[ -v DISPATCH_RELEASE_ONE_BASE_BUILD ]]; then
+  export LEGION_GO_SHARD_INVENTORIES=1
+fi
 LEGION_GO_TARGET_ARG_COUNT=$((${#filter[@]} + ${#own_args[@]})) \
   exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} ${own_args[@]+"${own_args[@]}"} ${caller_args[@]+"${caller_args[@]}"}

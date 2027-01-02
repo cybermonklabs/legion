@@ -20,7 +20,7 @@
 # One skip expression retains its own order. A caller's inclusion must match a name declared
 # somewhere in the binary. A shard or part with no selected test runs the converter and verifies
 # its completed empty case record. Benchmark and fuzz flags have their own Go selectors.
-# Without a caller filter only --shard lists its inventories, for the test and its checks.
+# Without a caller filter, only explicit shards and launchers with shard checks need inventories.
 #
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
@@ -246,12 +246,12 @@ else
     unfiltered=1
     effective_run=${own_run:-$tagged_run}
     effective_skip=$own_skip
-    if [ -n "$shards" ]; then
+    if [ "$sharded" = 1 ] && { [ -n "$shards" ] || [ "${LEGION_GO_SHARD_INVENTORIES:-}" = 1 ]; }; then
       export GO_TEST_SHARD_TESTS="$partition" GO_TEST_DECLARED_TESTS="$declared"
       list_once "$declared" '^(Test|Fuzz|Example)' env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX
       list_once "$partition" '^(Test|Fuzz|Example)'
       owned_inventory=$partition
-      echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$partition") of the $(wc -l < "$declared") tests $inner declares" >&2
+      echo "wrapper.sh: shard $TEST_SHARD_INDEX of $TEST_TOTAL_SHARDS: $(wc -l < "$partition") of the $(wc -l < "$declared") tests $inner declares" >&2
     fi
     if [ -n "$tagged_run" ]; then
       if [ -n "$own_run" ]; then
@@ -303,7 +303,7 @@ trap : TERM
 run_inner() {
   fresh_record
   unset LEGION_CASE_CAPS LEGION_CASE_CAP_TARGET LEGION_CASE_CAP_CHECK \
-    LEGION_GO_CASE_RUNFILES LEGION_GO_CASE_ADAPTER LEGION_GO_TESTSELECT
+    LEGION_GO_CASE_RUNFILES LEGION_GO_CASE_ADAPTER LEGION_GO_TESTSELECT LEGION_GO_SHARD_INVENTORIES
   if [ -n "$native" ]; then
     (
       unset XML_OUTPUT_FILE
