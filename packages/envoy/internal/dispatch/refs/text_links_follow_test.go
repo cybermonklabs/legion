@@ -58,7 +58,6 @@ func TestTextLinksFollow(t *testing.T) {
 
 	t.Run("the links that an older build writes of a message", func(t *testing.T) {
 		message := w.texts[6].ID
-		w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, message)
 		w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-1'), ('comment', $1, 'issue', 'LNK-2')`, message)
 		if counts := w.requireEqual(t, "with links of a message and of its comment"); counts["unknown_text"] != 0 {
 			t.Errorf("the comparison counted %d rows of an unknown text, want none", counts["unknown_text"])

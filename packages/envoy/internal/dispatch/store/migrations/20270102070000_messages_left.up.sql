@@ -1,4 +1,4 @@
--- 20270102060000_messages_left.up.sql: no rule and no function that runs reads a message any more. Each that read one reads the
+-- 20270102070000_messages_left.up.sql: no rule and no function that runs reads a message any more. Each that read one reads the
 -- comment with the same id. The tables stay until the server has compared each message with its comment (store/messagedrop).
 --
 -- It refuses a database whose copy of the messages has not ended, or whose key fill stands between the messages and their
@@ -74,7 +74,7 @@ begin
     create trigger key_fill_waits_for_message_tables before update of paused on public.key_fill_control
       for each row when (old.paused and not new.paused) execute function public.key_fill_waits_for_message_tables();
     update public.key_fill_control
-       set paused = true, stopped_because = case when begun then 'The key fill ran until 20270102060000_messages_left stopped it. It goes on by itself once the message tables are gone, which happens after the server has found each message in its comment. After clear-stop it stays paused.' end
+       set paused = true, stopped_because = case when begun then 'The key fill ran until 20270102070000_messages_left stopped it. It goes on by itself once the message tables are gone, which happens after the server has found each message in its comment. After clear-stop it stays paused.' end
      where not paused and (not begun
        or exists (select from public.key_fills where done_at is null));
   end if;
@@ -455,6 +455,115 @@ begin
   )
   on conflict (kind, id) do nothing;
   return null;
+end;
+$$;
+
+create or replace function public.text_editions_follow_comment(of_comment uuid) returns text
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+as $$
+declare
+  state public.comment_block_state;
+  present public.text_editions;
+  item record;
+  parts record;
+  last_correction bigint;
+  fresh_ids bigint[];
+  fresh_sums text[];
+  fresh integer;
+  closes boolean;
+  first_place integer;
+  unread text;
+begin
+  select * into state from public.comment_block_state s where s.comment_id = of_comment;
+  if not found then
+    delete from public.text_editions e where e.comment_id = of_comment;
+    return 'right';
+  end if;
+  select * into present from public.text_editions e where e.comment_id = of_comment and e.words_in = 'item';
+  unread := case when coalesce(present.number, 0) = state.revision then 'behind' else 'revision' end;
+  if state.revision = 0 or state.body_sha256 is null then
+    return unread;
+  end if;
+  select coalesce(max(e.correction_id + 0), 0) into last_correction from public.text_editions e where e.comment_id = of_comment;
+  if present.number = state.revision and present.next_part = state.next_block and present.text_sha256 = state.body_sha256
+    and not exists (select from public.post_body_history h where h.comment_id = of_comment and h.id > last_correction) then
+    return case when array_position(present.part_from, null) is not null and exists (
+        select from unnest(present.part_ids, present.part_from) as part (id, place)
+        join public.comment_block_texts t on t.comment_id = of_comment and t.block_id = part.id
+        where part.place is null and t.text is not null)
+      then 'part_from' else 'right' end;
+  end if;
+
+  select c.body, c.created_at, c.edited_at, c.deleted_at into item from public.comments c where c.id = of_comment;
+  if not found or public.text_edition_sum(item.body) <> state.body_sha256 then
+    return unread;
+  end if;
+  if (select count(*) from (select from public.comment_blocks b where b.comment_id = of_comment limit 2001) part) > 2000 then
+    return 'parts';
+  end if;
+  if (select count(*) from (select from public.post_body_history h where h.comment_id = of_comment and h.id > last_correction limit 21) correction) > 20 then
+    return 'correction_id';
+  end if;
+
+  select * into present from public.text_editions e where e.comment_id = of_comment and e.words_in = 'item' for update;
+  if present.place is null and state.revision > 1 or present.number not in (state.revision, state.revision - 1) then
+    return 'revision';
+  end if;
+  select coalesce(array_agg(h.id order by h.edited_at, h.id), '{}'), array_agg(public.text_edition_sum(h.body) order by h.edited_at, h.id)
+    into fresh_ids, fresh_sums
+    from public.post_body_history h where h.comment_id = of_comment and h.id > last_correction;
+  fresh := cardinality(fresh_ids);
+  if present.place is null then
+    closes := false;
+  else
+    closes := present.number < state.revision;
+    if present.text_sha256 <> coalesce(fresh_sums[1], state.body_sha256) then
+      return case when fresh = 0 then 'body_sha256' else 'correction_id' end;
+    end if;
+    if not closes and present.text_sha256 <> state.body_sha256 then
+      return 'body_sha256';
+    end if;
+  end if;
+  parts := public.text_editions_comment_parts(of_comment, item.body, state.revision, present);
+  if parts.refused is not null then
+    return parts.refused;
+  end if;
+  if not closes and parts.ids <> present.part_ids then
+    return 'part_ids';
+  end if;
+
+  first_place := coalesce(present.place, 1);
+  if closes then
+    update public.text_editions e set next_part = null,
+      words_in = case when closing.same then 'next' else 'here' end,
+      words = case when closing.same then null else closing.body end,
+      correction_id = closing.id, replaced_by = closing.edited_by, replaced_at = closing.edited_at
+    from (select fresh = 0 or fresh_sums[1] = coalesce(fresh_sums[2], state.body_sha256) as same, h.id, h.body, h.edited_by, h.edited_at
+      from (select) one left join public.post_body_history h on h.id = fresh_ids[1]) closing
+    where e.comment_id = of_comment and e.words_in = 'item';
+  elsif fresh > 0 and present.place is not null then
+    update public.text_editions e set place = present.place + fresh where e.comment_id = of_comment and e.words_in = 'item';
+  end if;
+  insert into public.text_editions (comment_id, place, text_sha256, words_in, words, correction_id, replaced_by, replaced_at)
+  select of_comment, first_place + step - 1, fresh_sums[step],
+    case when wording.same then 'next' else 'here' end, case when wording.same then null else h.body end,
+    h.id, h.edited_by, h.edited_at
+  from generate_series(case when closes then 2 else 1 end, fresh) step
+  join public.post_body_history h on h.id = fresh_ids[step]
+  cross join lateral (select fresh_sums[step] = coalesce(fresh_sums[step + 1], state.body_sha256) as same) wording;
+  if closes or present.place is null then
+    insert into public.text_editions (comment_id, place, number, at, text_sha256, next_part, words_in,
+      part_ids, part_types, part_made, part_changed, part_from, part_to)
+    values (of_comment, first_place + case when closes then greatest(fresh, 1) else fresh end, state.revision,
+      coalesce(parts.changed_at, item.deleted_at, item.edited_at, item.created_at), state.body_sha256, state.next_block, 'item',
+      parts.ids, parts.types, parts.made, parts.changed, parts.places_from, parts.places_to);
+  else
+    update public.text_editions e set next_part = state.next_block,
+      part_types = parts.types, part_from = parts.places_from, part_to = parts.places_to
+    where e.comment_id = of_comment and e.words_in = 'item'
+      and (e.next_part, e.part_types, e.part_from, e.part_to) is distinct from (state.next_block, parts.types, parts.places_from, parts.places_to);
+  end if;
+  return 'right';
 end;
 $$;
 

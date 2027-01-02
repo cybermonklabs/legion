@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const theLastMigration = 20270102061000
+const theLastMigration = 20270102071000
 
 func schemaOf(t *testing.T, database *store.Store) string {
 	t.Helper()

@@ -57,7 +57,7 @@ func newLinkWorld(t *testing.T) *linkWorld {
 		{"ask", `insert into asks (artifact_id, author, question) values ('` + alone + `', $1, 'cites') returning id::text`},
 		{"comment", `insert into comments (issue_key, author, body) values ('LNK-1', $1, 'cites') returning id::text`},
 		{"comment", `insert into comments (artifact_id, author, body) values ('` + alone + `', $1, 'cites') returning id::text`},
-		{"comment", `insert into messages (issue_key, author, body) values ('LNK-1', $1, 'cites') returning id::text`},
+		{"comment", `insert into comments (issue_key, author, body, moved) values ('LNK-1', $1, 'cites', true) returning id::text`},
 		{"comment", `insert into comments (direct_session_id, author, body) values ('s1', $1, 'cites') returning id::text`},
 	} {
 		var id string

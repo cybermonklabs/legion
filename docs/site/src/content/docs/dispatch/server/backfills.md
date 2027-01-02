@@ -399,7 +399,7 @@ A text is also `to_build` for one of these reasons:
 
 - `words_event`: a question with more than 300 events.
 
-Any other detail names the column, or the old table, that did not fit the rest of the text, such as `text_sha256`, `part_ids` or `comment_block_texts_owed`.
+Any other detail names the column that did not fit the rest of the text, such as `text_sha256` or `part_ids`.
 
 A comment keeps its mark while no index has read its last edit, and the job builds it after that index.
 

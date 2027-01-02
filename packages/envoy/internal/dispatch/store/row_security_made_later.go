@@ -33,7 +33,7 @@ func RowSecurityMadeLaterSQL(name, head string) (string, error) {
 	if index < 0 {
 		return "", fmt.Errorf("row security: %s has no stamp of its own file", name)
 	}
-	classes := RowSecurityClasses
+	classes := withMessages(RowSecurityClasses)
 	if index+1 < len(contentMadeLater) {
 		classes = beforeMadeLater(classes, contentMadeLater[index+1])
 	}
@@ -60,11 +60,12 @@ func RowSecurityMadeLaterSQL(name, head string) (string, error) {
 // RowSecurityMadeLaterDownSQL takes the keys of the table name, their stamp and its policies away, and
 // has its parents pass their keys on as before.
 func RowSecurityMadeLaterDownSQL(name, head string) (string, error) {
-	passes, err := passesToMadeLater(name, beforeMadeLater(RowSecurityClasses, name))
+	classes := withMessages(RowSecurityClasses)
+	passes, err := passesToMadeLater(name, beforeMadeLater(classes, name))
 	if err != nil {
 		return "", err
 	}
-	policies, err := rowSecurityPolicies(RowSecurityClasses, name)
+	policies, err := rowSecurityPolicies(classes, name)
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +76,7 @@ func RowSecurityMadeLaterDownSQL(name, head string) (string, error) {
 		fmt.Fprintf(&sql, "drop policy %s on %s;\n", policy.Name, relation)
 	}
 	fmt.Fprintf(&sql, "alter table %s disable row level security;\n", relation)
-	for _, column := range rowSecurityStoredColumns(RowSecurityClasses, name) {
+	for _, column := range rowSecurityStoredColumns(classes, name) {
 		fmt.Fprintf(&sql, "alter table %s drop column %s;\n", relation, pgx.Identifier{column.Name}.Sanitize())
 	}
 	return sql.String(), nil

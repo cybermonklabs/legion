@@ -1,8 +1,6 @@
 package refs
 
 import (
-	"encoding/json"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,11 +18,6 @@ type movedPart struct {
 	madeAt  time.Time
 }
 
-type owedPartText struct {
-	ID  string `json:"block_id"`
-	Sum string `json:"text_sha256"`
-}
-
 func (s *editionsSave) move(body string, earlier []string, parts ...movedPart) string {
 	s.w.t.Helper()
 	created := s.at.Add(-500 * time.Millisecond)
@@ -38,52 +31,34 @@ func (s *editionsSave) move(body string, earlier []string, parts ...movedPart) s
 	}
 	s.exec(`insert into comment_block_state (comment_id, revision, next_block, body_sha256) values ($1, 1, $2, $3)
 		on conflict (comment_id) do update set revision = excluded.revision, next_block = excluded.next_block, body_sha256 = excluded.body_sha256, owed_at = null`, id, len(parts)+1, itemblocks.BodySHA256(body))
-	var owed []owedPartText
+	toCome := map[string]string{}
 	for index, part := range parts {
-		text := owedPartText{ID: "b" + strconv.Itoa(index+1), Sum: itemblocks.Hash(part.text)}
+		block, sum := "b"+strconv.Itoa(index+1), itemblocks.Hash(part.text)
 		if part.recut {
-			text.Sum = itemblocks.Hash("another cut of " + part.text)
+			sum = itemblocks.Hash("another cut of " + part.text)
+		} else {
+			toCome[block] = part.text
 		}
 		if part.madeAt.IsZero() {
 			part.madeAt = created
 		}
-		owed = append(owed, text)
 		madeAt := &part.madeAt
 		if part.undated {
 			madeAt = nil
 		}
 		s.exec(`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
-			values ($1::uuid, $2, 'comment/' || $1::uuid || '#' || $2, $3, 'paragraph', $4, '', $5, 1, $6)`, id, text.ID, index, text.Sum, madeAt, part.madeAt)
+			values ($1::uuid, $2, 'comment/' || $1::uuid || '#' || $2, $3, 'paragraph', $4, '', $5, 1, $6)`, id, block, index, sum, madeAt, part.madeAt)
 	}
-	encoded, err := json.Marshal(owed)
-	if err != nil {
-		s.w.t.Fatal(err)
-	}
-	s.exec(`insert into comment_block_texts_owed values ($1, 1, $2, $3)`, id, itemblocks.BodySHA256(body), encoded)
+	s.w.textsToCome[id] = toCome
 	return id
 }
 
 func (s *editionsSave) drain(id string) {
 	s.w.t.Helper()
-	var body string
-	var encoded []byte
-	if err := s.tx.QueryRow(s.w.t.Context(), `
-		select words.body, o.blocks from comment_block_texts_owed o
-		cross join lateral (select c.body from comments c where c.id = o.comment_id union all select h.body from post_body_history h where h.comment_id = o.comment_id) words
-		where o.comment_id = $1 and encode(sha256(convert_to(words.body, 'UTF8')), 'hex') = o.body_sha256 limit 1`, id).Scan(&body, &encoded); err != nil {
-		s.w.t.Fatal(err)
+	for block, text := range s.w.textsToCome[id] {
+		s.exec(`insert into comment_block_texts (comment_id, block_id, revision, text) values ($1, $2, 1, $3)`, id, block, text)
 	}
-	var owed []owedPartText
-	if err := json.Unmarshal(encoded, &owed); err != nil {
-		s.w.t.Fatal(err)
-	}
-	blocks := itemblocks.Split(body)
-	for _, text := range owed {
-		if found := slices.IndexFunc(blocks, func(block itemblocks.Block) bool { return block.Hash == text.Sum }); found >= 0 {
-			s.exec(`insert into comment_block_texts (comment_id, block_id, revision, text) values ($1, $2, 1, $3)`, id, text.ID, blocks[found].Text)
-		}
-	}
-	s.exec(`delete from comment_block_texts_owed where comment_id = $1`, id)
+	delete(s.w.textsToCome, id)
 }
 
 func (w *editionsWorld) rebuilt(what, id string) {
@@ -117,9 +92,6 @@ func TestTextEditionsOfACommentThatWasAMessage(t *testing.T) {
 	at := func(line string, second int) string { return line + " @" + strconv.Itoa(second) }
 
 	first := moved("first words\n\nx")
-	w.expect("a comment whose texts are to come", "comment", id, "to_build comment_block_texts_owed")
-	w.again()
-	w.expect("a comment whose texts are still to come, after a round", "comment", id, "to_build comment_block_texts_owed")
 	drain()
 	w.expect("a comment with a part that gets no text", "comment", id, "to_build text")
 	w.again()
@@ -188,7 +160,6 @@ func TestTextEditionsOfACommentThatWasAMessage(t *testing.T) {
 
 	first = moved()
 	second = edit("new words\n\nx")
-	w.expect("an edit before the texts come", "comment", id, "to_build comment_block_texts_owed")
 	third = edit("newer words\n\nx")
 	drain()
 	w.expect("two edits before the texts come", "comment", id, "to_build revision")
