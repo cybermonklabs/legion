@@ -82,6 +82,11 @@ import { drawDateMentions } from "./time-link";
 import { sameDisplayTree } from "./tree-fragment";
 import { useHoldsTreeRow } from "./tree-row-words";
 
+function drawAgentPostTimes(body: ParentNode): void {
+  drawAgentTimestamps(body);
+  drawDateMentions(body);
+}
+
 interface CellLineWatch {
   readonly element: HTMLElement;
   readonly stop: () => void;
@@ -99,6 +104,7 @@ export type PaintMarkdown = (
 ) => void;
 
 interface TablePortals {
+  readonly decorateRows?: DecorateMarkdown;
   readonly engine: TableClipboardEngine;
   readonly frames: readonly PostTableEntry[];
   readonly views: MarkdownTableViews;
@@ -414,9 +420,9 @@ export function useRenderedMarkdown(
         return;
       }
       setIsFallback(false);
+      const localizeTimestamps = localizeAgentTimestamps ? drawAgentPostTimes : drawDateMentions;
       const beforeAttach = (body: ParentNode): void => {
-        if (localizeAgentTimestamps) drawAgentTimestamps(body);
-        drawDateMentions(body);
+        localizeTimestamps(body);
         if (references === undefined) prepareDraftMarkdown(body);
         const previousFrames = drawnTables.current?.frames;
         if (
@@ -495,7 +501,9 @@ export function useRenderedMarkdown(
           blockPaint.current = { ...block, outlets };
         }
         drawnTables.current =
-          frames === undefined || frames.length === 0 ? undefined : { engine, frames, views };
+          frames === undefined || frames.length === 0
+            ? undefined
+            : { decorateRows: localizeTimestamps, engine, frames, views };
         setTables(drawnTables.current);
         let stopDecorations: (() => void) | undefined;
         startDecorations.current = () => {
