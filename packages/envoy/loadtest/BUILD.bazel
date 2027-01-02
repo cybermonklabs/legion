@@ -593,6 +593,7 @@ go_library(
         "mix_request.go",
         "mix_routes.go",
         "mix_schedule.go",
+        "mix_search_burst.go",
         "mix_target_check.go",
         "mix_target_pool.go",
         "mix_targets.go",

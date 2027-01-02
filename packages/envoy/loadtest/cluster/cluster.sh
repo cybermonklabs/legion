@@ -1435,7 +1435,7 @@
 #                  [--connection-memory-split] [--headroom-duration D]
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]
-#                   [--prewarm-past-search-limit]]
+#                   [--prewarm-past-search-limit] [--search-burst RATE@OFFSET/LENGTH]]
 #                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D] [--after-hour-bound D]
 #                  [--swap-index swap --swap-index-bytes N | --swap-index first-commands] [--start-by T]
 #                  [--sql-proxy-image REF:<version>@sha256:DIGEST --sql-proxy-service-account SA --sql-proxy-admin-address IP
@@ -1686,7 +1686,12 @@
 #       whose measured replay already misses the search limit (judge-input.json's
 #       request_line_p95.search above 1 s) skips the prewarm steps, which measure the time back
 #       within it; shape.json records that p95 and the skip, and the headroom steps still run.
-#       --prewarm-past-search-limit runs them all the same, for a dry run, which tries each step. A
+#       --prewarm-past-search-limit runs them all the same, for a dry run, which tries each step.
+#       --search-burst RATE@OFFSET/LENGTH (45@15m/2m) raises the searches alone, in the warm-up of the
+#       first prewarm step alone: from OFFSET after that step's load began, for LENGTH, the mix's
+#       search routes together send RATE requests/s, and all else goes on. The burst has to end within
+#       --warmup, so no result counts it; the step's summary file names its times, rates and counts
+#       (mix.search_burst). A run with no --prewarm sends none and says so. A
 #       shape is shared or alone, and shape takes exactly one of --neighbour-profile FILE (shared:
 #       loadgen neighbour-drive in the runner, on the clone's DSN, -start-minute --neighbour-start-minute
 #       (default 0, from 0 to 59) and -minutes the measured replay's --duration in whole minutes,
@@ -11096,6 +11101,9 @@ replay_mix_run() {
   if [ -n "${OPT[merges-per-day]:-}" ]; then
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")
     [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
+  fi
+  if [ -n "${OPT[search-burst]:-}" ] && [ -n "$PREWARM_STEP" ] && [ "$PREWARM_STEP" = "${PREWARM_LIST[0]}" ]; then
+    probe_args+=(-search-burst "${OPT[search-burst]}")
   fi
   if keyword_list_one; then probe_args+=(-load-start-tables "$LOAD_START_TABLES_WAIT"); else probe_args+=(-load-start-tables 0s); fi
   [ -z "$FAILOVER_INSTANCE" ] || failover_loadgen "$name"

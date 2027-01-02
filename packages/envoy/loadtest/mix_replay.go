@@ -75,6 +75,7 @@ type mixReplayOptions struct {
 	editDocumentsPath    string
 	editDocumentsAnyHour bool
 	editDocuments        *editDocumentsInput
+	searchBurst          *searchBurst
 }
 
 func (o mixReplayOptions) multiple() float64 { return o.rate * cmp.Or(o.share, 1) }

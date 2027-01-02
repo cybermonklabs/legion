@@ -6,7 +6,7 @@ cmd_shape() {
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   headroom_mix_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes $SQL_PROXY_FLAGS $PRODUCTION_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests connection-memory-split prewarm-past-search-limit search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes search-burst prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes $SQL_PROXY_FLAGS $PRODUCTION_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests connection-memory-split prewarm-past-search-limit search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   if [ -n "${OPT[print-requests]:-}" ]; then
     shape_requests
@@ -377,12 +377,24 @@ prewarm_settings_json() {
   jq -cn --arg s "$1" '$s | if . == "" then {} else split(",") | map(capture("^(?<k>[^=]*)=(?<v>.*)$") | {(.k): .v}) | add end'
 }
 
+shape_search_burst_opt() {
+  local text=${OPT[search-burst]:-} at="" length="" warmup=${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}
+  [ -n "$text" ] || return 0
+  [[ ! $text =~ ^[0-9]+(\.[0-9]+)?@([^/]+)/([^/]+)$ ]] || at=${BASH_REMATCH[2]} length=${BASH_REMATCH[3]}
+  valid offset "$at" && valid duration "$length" ||
+    die "shape: --search-burst '$text' is not RATE@OFFSET/LENGTH, for example 45@15m/2m: searches/s in all, from OFFSET after the load's start, for LENGTH, each of them a whole number of s, m or h"
+  (($(duration_seconds "$at") + $(duration_seconds "$length") <= $(duration_seconds "$warmup"))) ||
+    die "shape: --search-burst $text ends after the step's --warmup $warmup: a burst inside the window would change what the window measures"
+  [ -n "${OPT[prewarm]:-}" ] || note "shape: this run has no --prewarm step, so it sends no --search-burst"
+}
+
 shape_prewarm_opts() {
   local spec=${OPT[prewarm]:-} items=() item kind setting pair key id n why f warmup_s
   local -a kinds=() settings=()
   local -A count=() seen=()
   PREWARM_LIST=() PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=() PREWARM_STEPS_JSON='[]' SHAPE_PREWARM_DURATION="" SHAPE_PREWARM_SECONDS=0
   SHAPE_PAST_60=${OPT[prewarm-past-60]:-} SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0
+  shape_search_burst_opt
   if [ -z "$spec" ]; then
     for f in prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-past-search-limit; do
       [ -z "${OPT[$f]:-}" ] || die "shape: --$f belongs to --prewarm: the prewarm steps after the measured replay"
