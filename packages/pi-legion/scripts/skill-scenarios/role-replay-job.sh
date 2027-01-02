@@ -13,8 +13,10 @@
 #
 # Environment: ROLE_REPLAY_MODEL_BASE_URL and ROLE_REPLAY_MODEL_KEY_COMMAND name the Anthropic
 # gateway and the absolute command that prints its key on each call (defaults: the cluster
-# gateway and a build pod's /work/bin/model-token). SKILL_SCENARIOS_OMP defaults to
-# LEGION_TEST_OMP, and SKILL_SCENARIOS_NATS_URL to LEGION_TEST_NATS_URL (the Job's sidecar).
+# gateway and a build pod's /work/bin/model-token). ROLE_REPLAY_MODEL_KEY_FILE names a file that
+# holds a current key in place of the command; the agent's Oh My Pi in a replay run produced no key
+# from a command of the caller's own, and reads the file with `!cat`. SKILL_SCENARIOS_OMP defaults
+# to LEGION_TEST_OMP, and SKILL_SCENARIOS_NATS_URL to LEGION_TEST_NATS_URL (the Job's sidecar).
 set -euo pipefail
 [ $# -ge 8 ] || {
   echo "usage: $0 <work> <out> <old commit> <new commit> <group> <case> <count> <label>..." >&2
@@ -40,18 +42,28 @@ mkdir -p "$work"
 provider_file=$(dirname -- "$work")/models.yml
 base_url=${ROLE_REPLAY_MODEL_BASE_URL:-http://api.model-gateway.internal:4000}
 key_command=${ROLE_REPLAY_MODEL_KEY_COMMAND:-/work/bin/model-token}
+key_file=${ROLE_REPLAY_MODEL_KEY_FILE:-}
 if [ "${SKILL_SCENARIOS_MODEL:-}" != standin ]; then
-  [ -x "$key_command" ] || {
-    say "the key command $key_command is not executable"
-    exit 70
-  }
+  if [ -n "$key_file" ]; then
+    [ -r "$key_file" ] && [ "${key_file#/}" != "$key_file" ] || {
+      say "the key file $key_file is not an absolute readable file"
+      exit 70
+    }
+    api_key="!cat $key_file"
+  else
+    [ -x "$key_command" ] || {
+      say "the key command $key_command is not executable"
+      exit 70
+    }
+    api_key="!$key_command"
+  fi
   cat >"$provider_file" <<EOF
 providers:
   anthropic:
     baseUrl: $base_url
     api: anthropic-messages
     auth: apiKey
-    apiKey: "!$key_command"
+    apiKey: "$api_key"
     headers:
       x-litellm-tags: "legion-issue:INFRA-6331,legion-role:role-replay"
     models:
