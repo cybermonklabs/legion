@@ -4,10 +4,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 // ownMergeCase is GitHub's conflict result for a staged member and what the bot's own merge of
@@ -130,6 +133,104 @@ func TestALandingMemberLeavesForAConflictOnlyWhereTheBotsOwnMergeConflicts(t *te
 			}
 			if !ownMerged(r, 2, pr.Head, "base") {
 				t.Fatalf("the landing kept #2 without the bot's own merge of %s on base: %+v", pr.Head, r.builder.merged)
+			}
+		})
+	}
+}
+
+// The same rule holds on the merge window's own verdicts, not only on an admission given by hand:
+// the window gives no admission to a pull request whose conflict result GitHub has not answered
+// (Not judged, waiting for that result) or answers CONFLICTING, so a staged member's clean own merge
+// must stand for that admission too. GitHub's MERGEABLE is the control: no own merge, and the
+// member stays.
+//
+// Fails where a member whose head merges clean on its base leaves because the window gave it no
+// admission ("no merge window admission at this head"), or where a real conflict keeps it.
+func TestAStagedMemberOfTheWindowLeavesForAConflictOnlyWhereTheBotsOwnMergeConflicts(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	type row struct {
+		mode, answer string
+		conflict     bool
+	}
+	var cases []row
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+		cases = append(cases, row{mode: mode, answer: mergewindow.MergeableYes})
+		for _, answer := range []string{"UNKNOWN", mergewindow.MergeableConflicting} {
+			cases = append(cases, row{mode: mode, answer: answer}, row{mode: mode, answer: answer, conflict: true})
+		}
+	}
+	for _, c := range cases {
+		name := c.mode + "_" + c.answer + "_clean"
+		if c.conflict {
+			name = c.mode + "_" + c.answer + "_conflicts"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newBotWindow(t, c.mode)
+			w.h.Clock = clocktest.New(w.h.Clock.Now().UTC().Truncate(time.Microsecond))
+			w.h.Evaluator.Clock = w.h.Clock
+			w.bot.Now = w.h.Clock.Now
+			const repo = mergewindowtest.Repo
+			builder := &stagingBuilder{runs: &stagingPushRuns{}}
+			reads := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{100: {{Name: "shard", Status: "in_progress"}}}}
+			w.bot.Stagings, w.bot.StagingGitHub = w.store, reads
+			w.bot.Builder, w.bot.Tokens = builder, &stagingTokens{}
+			w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store}
+			w.h.Pass()
+			w.bot.Step(t.Context())
+			staged, _, active, err := w.store.InFlightStaging(t.Context(), repo)
+			if err != nil || !active || len(staged.Pushes) != 1 || len(staged.Members) != 1 {
+				t.Fatalf("setup: the staging did not start with #1: %+v, active=%t: %v", staged, active, err)
+			}
+			w.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = c.answer })
+			w.h.Reconcile()
+			w.h.Pass()
+			builder.mu.Lock()
+			before := len(builder.merged)
+			if c.conflict {
+				builder.conflict = &conflicts.StageConflict{Number: 1, Files: []string{"p.txt"}, FileCount: 1}
+			}
+			builder.mu.Unlock()
+			reads.jobs[100] = greenStagingJobs()
+			for range 3 {
+				w.bot.Step(t.Context())
+				mergebot.StagingStepForTest(t.Context(), w.bot, repo)
+			}
+			got, found, err := w.store.Staging(t.Context(), repo, staged.ID)
+			if err != nil || !found {
+				t.Fatalf("read the staging: found %t: %v", found, err)
+			}
+			left := map[int]string{}
+			rows, err := w.h.Store.Pool.Query(t.Context(), `select number, test from merge_bot_staging_left where repo = $1 and staging = $2`, repo, staged.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var number int
+				var test string
+				if err := rows.Scan(&number, &test); err != nil {
+					t.Fatal(err)
+				}
+				left[number] = test
+			}
+			rows.Close()
+			builder.mu.Lock()
+			own := slices.ContainsFunc(builder.merged[before:], func(req conflicts.StageRequest) bool {
+				return !req.Push && slices.Equal(req.Members, []conflicts.StageMember{{Number: 1, Head: w.head}})
+			})
+			builder.mu.Unlock()
+			switch {
+			case c.conflict:
+				if got.Verdict != mergebot.StagingNotReady || len(left) != 1 || left[1] != string(mergebot.LeftOutNotMergeable) || !own {
+					t.Fatalf("GitHub answers %s and the bot's own merge conflicts: verdict %q, left %v, own merge %t; want #1 to leave as not_mergeable after the bot's own merge",
+						c.answer, got.Verdict, left, own)
+				}
+			case got.Verdict != mergebot.StagingPassed || len(left) != 0:
+				t.Fatalf("GitHub answers %s and the bot's own merge is clean: verdict %q, left %v, own merge %t; want the staging to pass with #1",
+					c.answer, got.Verdict, left, own)
+			case c.answer != mergewindow.MergeableYes && !own:
+				t.Fatalf("GitHub answers %s: the staging passed without the bot's own merge of #1", c.answer)
 			}
 		})
 	}
