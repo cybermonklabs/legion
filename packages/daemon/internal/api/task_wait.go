@@ -132,7 +132,7 @@ func (s *server) endTaskWait(w http.ResponseWriter, r *http.Request, held superv
 			select 1 from task_workflow_imports i
 			cross join lateral jsonb_array_elements(i.legacy->'runs') as legacy(run)
 			where i.issue = $1 and i.imported_at is not null and run->>'claim' = $2 and run->>'run' = 'open'
-			and run->'declared_wait'->>'session' = $3 and run->'declared_wait'->>'id' = $4
+			and run->'declared_wait'->>'session' = $3 and split_part(run->'declared_wait'->>'id', '/', 1) = $4
 			and run->'declared_wait'->>'endedAt' is null
 		)`, held.Issue, held.Token, held.Session, id).Scan(&retained)
 		return retained, err
