@@ -10,7 +10,10 @@ const usage = `agent-rollout-staging.ts: the calls of agent-rollout.sh on stagin
   agent-rollout-staging.ts hold on|off ISSUE
   agent-rollout-staging.ts restart AGENT N
   agent-rollout-staging.ts records AGENT DIR
-  agent-rollout-staging.ts lose ISSUE
+  agent-rollout-staging.ts lose ISSUE [ROLE...]|all
+  agent-rollout-staging.ts pause on|off ISSUE
+  agent-rollout-staging.ts end-pod ISSUE
+  agent-rollout-staging.ts conversation ISSUE AGENT
   agent-rollout-staging.ts work ISSUE
   agent-rollout-staging.ts agents ISSUE...
   agent-rollout-staging.ts --self-test
@@ -26,6 +29,8 @@ const everyRole = [
   "merger",
   "controller",
 ];
+
+const rolesOf = (words: string[]) => (words[0] === "all" ? everyRole : words);
 
 class Refused extends Error {
   constructor(readonly code: number) {
@@ -308,9 +313,9 @@ async function call([verb, ...words]: string[]): Promise<unknown> {
     case "setting":
       return staging("", "project", "roles");
     case "roles":
-      return staging("", "project", "roles", "set", ...(one === "all" ? everyRole : words));
+      return staging("", "project", "roles", "set", ...rolesOf(words));
     case "immovable":
-      return staging("", "project", "roles", "immovable", ...(one === "all" ? everyRole : words));
+      return staging("", "project", "roles", "immovable", ...rolesOf(words));
     case "hold": {
       if (one === "off") return staging(two, "off", two);
       if (one !== "on") throw new Error(usage);
@@ -330,7 +335,13 @@ async function call([verb, ...words]: string[]): Promise<unknown> {
       return;
     }
     case "lose":
-      return staging(one, "project", "roles", "set", "--lose", one);
+      return staging(one, "project", "roles", "set", ...rolesOf(words.slice(1)), "--lose", one);
+    case "pause":
+      return staging(two, "do", two, "daemon", one === "on" ? "pause" : "resume");
+    case "end-pod":
+      return staging(one, "do", one, "suspend-pod");
+    case "conversation":
+      return staging(one, "read", one, "conversation", two);
     case "work": {
       const work = (await staging(one, "read", one, "work")) as Work;
       return named(
