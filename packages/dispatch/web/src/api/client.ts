@@ -1606,7 +1606,7 @@ export class DispatchApiClient {
     timingRoute?: WritePressRoute
   ): Promise<T> {
     bounds.sent?.(request);
-    return request.sentAs?.key === bounds.key
+    return request.sentAs?.key === `${bounds.key}-never`
       ? this.sendWhereFirstSent(request, request.sentAs.request, bounds, timingRoute)
       : this.sendOnce(request, bounds, timingRoute);
   }
