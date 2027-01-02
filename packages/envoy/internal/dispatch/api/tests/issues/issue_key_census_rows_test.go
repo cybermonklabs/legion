@@ -209,7 +209,7 @@ func foldTargetBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFor
 	project := tour.Project(t)
 	create := func(body map[string]any) string {
 		t.Helper()
-		created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues", body, "alice")
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create %v: %d %s", body, created.Code, created.Body.String())
 		}

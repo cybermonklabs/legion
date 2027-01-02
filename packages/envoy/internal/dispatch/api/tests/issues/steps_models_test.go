@@ -18,27 +18,23 @@ import (
 
 func rawStepRecords(t *testing.T, handler http.Handler, issue string) map[string]map[string]json.RawMessage {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/runs", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the steps of %s: status=%d body=%s, want 200", issue, response.Code, response.Body.String())
 	}
 	var read struct {
-		Tasks []struct {
-			Steps []map[string]json.RawMessage `json:"steps"`
-		} `json:"tasks"`
+		Runs []map[string]json.RawMessage `json:"runs"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
 		t.Fatalf("decode the steps of %s: %v (%s)", issue, err, response.Body.String())
 	}
 	records := map[string]map[string]json.RawMessage{}
-	for _, task := range read.Tasks {
-		for _, record := range task.Steps {
-			var id string
-			if err := json.Unmarshal(record["id"], &id); err != nil {
-				t.Fatalf("decode the id of a step of %s: %v (%s)", issue, err, response.Body.String())
-			}
-			records[id] = record
+	for _, record := range read.Runs {
+		var id string
+		if err := json.Unmarshal(record["id"], &id); err != nil {
+			t.Fatalf("decode the id of a step of %s: %v (%s)", issue, err, response.Body.String())
 		}
+		records[id] = record
 	}
 	return records
 }

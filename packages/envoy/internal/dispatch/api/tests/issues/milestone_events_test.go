@@ -57,8 +57,8 @@ func TestMilestoneRecordLeavesTheIssueAsItWas(t *testing.T) {
 	if got := listed("&unread=true"); !slices.Contains(got, issue) || !slices.Contains(got, other.Key) {
 		t.Fatalf("before the read mark, the unread list = %v, want both issues", got)
 	}
-	mark := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v1/me/issues/"+issue+"/state",
-		map[string]int{"last_read_seq": before.LastSeq}, "bob")
+	mark := apitest.PatchMarksV2(t, rig.Handler, "bob",
+		map[string]any{"items": []map[string]any{{"kind": "issue", "id": issue, "last_read_seq": before.LastSeq}}})
 	apitest.WantStatus(t, "bob reads the issue", mark, http.StatusOK)
 	wantRecent := []string{other.Key}
 	recent := "&updated_from=" + url.QueryEscape(other.UpdatedAt.Format(time.RFC3339Nano))

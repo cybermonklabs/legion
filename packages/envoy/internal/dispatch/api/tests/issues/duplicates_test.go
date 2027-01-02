@@ -225,12 +225,9 @@ func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 		"spec": apitest.DuplicateSpecAstrolabe,
 	}))
 	apitest.SettleNow(t, deps.Docs.(*docs.Service), database, first.PrimaryArtifactID)
-	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]string{
+	apitest.ChangeIssue(t, handler, first.Key, map[string]string{
 		"status": "done",
 	}, "alice")
-	if closed.Code != http.StatusOK {
-		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
-	}
 	second := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": apitest.DuplicateSpecAstrolabe,
@@ -690,10 +687,7 @@ func TestCreateIssueDuplicateRefusesAnIssueEditedIntoANearCopyWhileTheWorkAfterT
 		t.Fatalf("%s queued=%t, in search_items=%t: want it taken by the worker before the edit", edited.Key, queued, indexed)
 	}
 
-	if retitled := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+edited.Key,
-		map[string]any{"title": apitest.DuplicateCopyBody("EDIT")["title"]}, "alice"); retitled.Code != http.StatusOK {
-		t.Fatalf("retitle %s: status=%d body=%s", edited.Key, retitled.Code, retitled.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, edited.Key, map[string]any{"title": apitest.DuplicateCopyBody("EDIT")["title"]}, "alice")
 	testserver.EditSpec(t, handler, edited.Key, []map[string]any{{"op": "replace", "find": apitest.DuplicateSpecHarvest, "with": apitest.DuplicateSpecAstrolabe}})
 	if queued, indexed := searchItemsWorkerState(t, database, edited.Key); !queued || !indexed {
 		t.Fatalf("%s queued=%t, in search_items=%t: want the edits queued and its old row still in search_items", edited.Key, queued, indexed)
@@ -787,10 +781,7 @@ func TestTheVersionPassWakesNoSearchItemAndTheNewestTextIsReadAfterIt(t *testing
 		t.Fatal("control: a new version of the spec queued nothing")
 	}
 	replaceSpec(apitest.DuplicateSpecHarvest, apitest.DuplicateSpecAstrolabe)
-	if retitled := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
-		map[string]any{"title": apitest.DuplicateCopyBody("VPASS")["title"]}, "alice"); retitled.Code != http.StatusOK {
-		t.Fatalf("retitle %s: status=%d body=%s", issue.Key, retitled.Code, retitled.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]any{"title": apitest.DuplicateCopyBody("VPASS")["title"]}, "alice")
 	uploaded := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "Fifth, a mizzenmast.\n")
 	storetest.MakeVersionWords(t, database)
 	waiting = queued()
@@ -844,10 +835,7 @@ func TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommi
 		t.Fatalf("%s queued=%t, in search_items=%t: want it taken by the worker before the close", closed.Key, queued, indexed)
 	}
 
-	if done := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed.Key,
-		map[string]any{"status": "done"}, "alice"); done.Code != http.StatusOK {
-		t.Fatalf("close %s: status=%d body=%s", closed.Key, done.Code, done.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, closed.Key, map[string]any{"status": "done"}, "alice")
 	if queued, indexed := searchItemsWorkerState(t, database, closed.Key); queued || !indexed {
 		t.Fatalf("%s queued=%t, in search_items=%t after its close: want no queue row, so the gate reads it from search_items",
 			closed.Key, queued, indexed)
@@ -1025,7 +1013,7 @@ func TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy(t *testing.T) {
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
 	original := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody("VAULT")))
 	copyAsBob := func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", apitest.DuplicateCopyBody("VAULT"), "bob")
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", apitest.DuplicateCopyBody("VAULT"), "bob")
 	}
 	requireNamesCandidate(t, "bob's copy while VAULT is public", apitest.RequireDuplicateRefusal(t, copyAsBob()), original.Key)
 
@@ -1062,7 +1050,7 @@ func TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy(t *testing.T) {
 func TestAScopedTokenWhosePersonCannotReadAProjectReachesNoNearCopyGateThere(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.NearCopyVerdictOptions(t))
-	original := apitest.RequireCreatedIssue(t, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", apitest.DuplicateCopyBody(apitest.PrivateTestProject)))
+	original := apitest.RequireCreatedIssue(t, rig.AsPerson(t, http.MethodPost, "/api/v2/issues", apitest.DuplicateCopyBody(apitest.PrivateTestProject)))
 	var gateReads atomic.Int64
 	(*api.ServerBeforeDuplicateReadForTest(rig.Served)) = func(context.Context) error {
 		gateReads.Add(1)
@@ -1134,7 +1122,7 @@ func TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead(t *test
 	requireNamesCandidate(t, "alice's copy into VAULT",
 		apitest.RequireDuplicateRefusal(t, apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody("VAULT"))), original.Key)
 	requireNoNearCopyNamed(t, "bob's copy into OPEN",
-		apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", apitest.DuplicateCopyBody("OPEN"), "bob"), original.Key)
+		apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", apitest.DuplicateCopyBody("OPEN"), "bob"), original.Key)
 }
 
 // TestTheNearCopyGateHoldsWhatItNamesToTheGrantsOfItsOwnSnapshot: the creator loses PRIV after his
@@ -1147,9 +1135,9 @@ func TestTheNearCopyGateHoldsWhatItNamesToTheGrantsOfItsOwnSnapshot(t *testing.T
 	options.Tracer = hook
 	rig := testserver.NewPrivateProjectRig(t, options)
 	apitest.SeedSnapshotReader(t, rig.Database)
-	original := apitest.RequireCreatedIssue(t, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", apitest.DuplicateCopyBody(apitest.PrivateTestProject)))
+	original := apitest.RequireCreatedIssue(t, rig.AsPerson(t, http.MethodPost, "/api/v2/issues", apitest.DuplicateCopyBody(apitest.PrivateTestProject)))
 	send := func() *httptest.ResponseRecorder {
-		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues", apitest.DuplicateCopyBody(apitest.PrivateTestProject), "", ""), apitest.SnapshotReader))
+		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v2/issues", apitest.DuplicateCopyBody(apitest.PrivateTestProject), "", ""), apitest.SnapshotReader))
 	}
 	requireNamesCandidate(t, "control: the copy by "+apitest.SnapshotReader+", who reads "+apitest.PrivateTestProject,
 		apitest.RequireDuplicateRefusal(t, send()), original.Key)
@@ -1210,8 +1198,8 @@ func outsideTheirIssuesProject(documents []primaryDocumentProject) []primaryDocu
 // artifact's project, where the issue's project is what decides, so the two read alike only while
 // every primary document's artifact is in its issue's project. The case runs each write that sets
 // an issue's project or an artifact's project, issue or primacy: the create, the one write of a
-// primary document's row (createIssueFrom), through /api/v1/issues with a spec, with none and under
-// a parent of another project, and through /api/v2/issues as an import; an upload of a document
+// primary document's row (createIssueFrom), through /api/v2/issues with a spec, with none, under a
+// parent of another project, and as an import; an upload of a document
 // onto an issue and onto a project; and the spec's edit and its upload under its name, the writes
 // of a primary document after its create. No route moves an issue or an artifact to another
 // project or issue (project_scope.go), and the spec's title takes no correction
@@ -1243,15 +1231,15 @@ func TestEveryPrimaryDocumentIsInItsIssuesProjectAfterEachWrite(t *testing.T) {
 		run  func(t *testing.T)
 	}{
 		{"an issue created with a spec", func(t *testing.T) {
-			astrolabe = create(t, "/api/v1/issues", map[string]any{
+			astrolabe = create(t, "/api/v2/issues", map[string]any{
 				"project": "ALPHA", "title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe,
 			})
 		}},
 		{"an issue created with no spec", func(t *testing.T) {
-			weighbridge = create(t, "/api/v1/issues", map[string]any{"project": "BETA", "title": "Weighbridge sensor reads damp"})
+			weighbridge = create(t, "/api/v2/issues", map[string]any{"project": "BETA", "title": "Weighbridge sensor reads damp"})
 		}},
 		{"an issue created under a parent of another project", func(t *testing.T) {
-			orchard = create(t, "/api/v1/issues", map[string]any{
+			orchard = create(t, "/api/v2/issues", map[string]any{
 				"project": "BETA", "title": "Orchard pickers cannot log a crate", "spec": apitest.DuplicateSpecHarvest, "parent": astrolabe.Key,
 			})
 		}},

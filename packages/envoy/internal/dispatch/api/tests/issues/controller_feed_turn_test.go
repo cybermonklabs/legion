@@ -63,7 +63,7 @@ func TestANewIssueKeepsItsProjectsRowFreeWhileItWorksOnItsSpec(t *testing.T) {
 	resume := sync.OnceFunc(func() { close(held.resume) })
 	defer resume()
 
-	answered := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	answered := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "TEAM", "title": "A new issue", "spec": "# Plan\n\nThe work.\n"}, "alice")
 	testwait.Receive(t, "the new issue to work on its spec", held.reached)
 	other := beginFeed(t, database)
@@ -92,7 +92,7 @@ func TestANewIssueWaitsForItsBlockersProjectWithoutItsOwnProjectsRow(t *testing.
 	apitest.CreateTestProject(t, handler, "ABOVE", "TEAM")
 	apitest.PublishControllers(t, database, "ABOVE", "TEAM")
 	for _, title := range []string{"An issue", "Another issue", "The blocker"} {
-		apitest.RequireTaken(t, "create an issue of ABOVE", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		apitest.RequireTaken(t, "create an issue of ABOVE", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 			map[string]any{"project": "ABOVE", "title": title}, "alice"), http.StatusCreated)
 	}
 	apitest.SeedExec(t, database, "put the issues of ABOVE in its order", `update issues set status = 'todo' where project_key = 'ABOVE'`)
@@ -100,7 +100,7 @@ func TestANewIssueWaitsForItsBlockersProjectWithoutItsOwnProjectsRow(t *testing.
 	other := beginFeed(t, database)
 	takeFreeProjectRow(t, other, "ABOVE", "before the new issue")
 
-	var answered <-chan *httptest.ResponseRecorder = apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	var answered <-chan *httptest.ResponseRecorder = apitest.ServeRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "TEAM", "title": "A new issue", "blocked_by": []string{"ABOVE-3"}}, "alice")
 	storetest.WaitForLockWaiters(t, other, 1)
 	takeFreeProjectRow(t, other, "TEAM", "while the new issue waits for the row of ABOVE")
@@ -155,13 +155,13 @@ func TestAWriteThatFeedsAControllerWaitsForItsProjectWithoutItsIssue(t *testing.
 		want               int
 		keeps              []store.Owner
 	}{
-		{"a priority", http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{"priority": 1}, http.StatusOK,
+		{"a priority", http.MethodPatch, "/api/v2/issues/" + issue, map[string]any{"priority": 1}, http.StatusOK,
 			[]store.Owner{store.IssueOwner(issue)}},
-		{"the priorities it serves", http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{"advances": []string{"board"}, "advances_revision": 0}, http.StatusOK,
+		{"the priorities it serves", http.MethodPatch, "/api/v2/issues/" + issue, map[string]any{"advances": []string{"board"}, "advances_revision": 0}, http.StatusOK,
 			[]store.Owner{store.IssueOwner(issue)}},
-		{"a parent", http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"parent": nil}, http.StatusOK,
+		{"a parent", http.MethodPatch, "/api/v2/issues/" + child, map[string]any{"parent": nil}, http.StatusOK,
 			[]store.Owner{store.IssueOwner(child)}},
-		{"a priority above an issue of the project", http.MethodPatch, "/api/v1/issues/" + elsewhere, map[string]any{"priority": 1}, http.StatusOK,
+		{"a priority above an issue of the project", http.MethodPatch, "/api/v2/issues/" + elsewhere, map[string]any{"priority": 1}, http.StatusOK,
 			[]store.Owner{store.IssueOwner(elsewhere)}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
@@ -179,7 +179,7 @@ func TestAWriteThatFeedsAControllerWaitsForItsProjectWithoutItsIssue(t *testing.
 				{elsewhere, map[string]any{"project": "SECRET", "title": "An issue of another project", "priority": 2}},
 				{below, map[string]any{"project": "TEAM", "title": "A child of another project's issue", "parent": elsewhere}},
 			} {
-				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", planted.fields, "alice")
+				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", planted.fields, "alice")
 				apitest.RequireTaken(t, "create "+planted.key, created, http.StatusCreated)
 				if key := apitest.DecodeBody[model.Issue](t, created).Key; key != planted.key {
 					t.Fatalf("the new issue is %s, want %s", key, planted.key)
@@ -223,7 +223,7 @@ func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 			apitest.PublishControllers(t, database, "TEAM")
 			issues := make([]string, closes)
 			for i := range issues {
-				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 					map[string]any{"project": "TEAM", "title": fmt.Sprintf("Issue %d", i)}, "alice")
 				apitest.RequireTaken(t, "create an issue", created, http.StatusCreated)
 				issues[i] = apitest.DecodeBody[model.Issue](t, created).Key
@@ -232,7 +232,7 @@ func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 
 			answers := make([]<-chan *httptest.ResponseRecorder, closes)
 			for i, issue := range issues {
-				answers[i] = apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice")
+				answers[i] = apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"}, "alice")
 			}
 			if atLock := awaitWaiting(t, database, "each close to wait for the project", closes); atLock > places {
 				t.Errorf("%d closes wait at a lock with a connection, want %d at most", atLock, places)
@@ -266,13 +266,13 @@ func TestAnIssueWriteWaitsForAnotherProjectsRowWithoutItsOwn(t *testing.T) {
 				{"project": "ABOVE", "title": "A second issue", "priority": 2},
 				{"project": "TEAM", "title": "A blocked issue", "priority": 2, "blocked_by": []string{"ABOVE-1"}},
 			} {
-				apitest.RequireTaken(t, "create an issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", planted, "alice"), http.StatusCreated)
+				apitest.RequireTaken(t, "create an issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", planted, "alice"), http.StatusCreated)
 			}
 			since := newestEventID(t, database)
 			other := beginFeed(t, database)
 			takeFreeProjectRow(t, other, "ABOVE", "before the write")
 
-			answered := apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEAM-1", write.body, "alice")
+			answered := apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v2/issues/TEAM-1", write.body, "alice")
 			awaitWaiting(t, database, write.name+" to wait for the row of ABOVE", 1)
 			takeFreeProjectRow(t, other, "TEAM", "while the write waits for the row of ABOVE")
 			if err := other.Commit(t.Context()); err != nil {

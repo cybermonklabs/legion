@@ -82,12 +82,12 @@ func TestRankWritersCoexistWithBothOwnerLockOrders(t *testing.T) {
 					if err := lockFirst(); err != nil {
 						t.Fatal(err)
 					}
-					method, path := http.MethodPatch, "/api/v1/issues/"+moved
+					method, path := http.MethodPatch, "/api/v2/issues/"+moved
 					body := map[string]any{"rank": map[string]string{"after": first, "before": second}}
 					want := http.StatusOK
 					switch write {
 					case "create":
-						method, path = http.MethodPost, "/api/v1/issues"
+						method, path = http.MethodPost, "/api/v2/issues"
 						body = map[string]any{"project": "TEST", "title": "Created beside the other build", "force": true}
 						want = http.StatusCreated
 					case "restore":

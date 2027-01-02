@@ -327,12 +327,18 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 
 	t.Run("the answer's other fields are unchanged", func(t *testing.T) {
 		fixture := testserver.BuildFullIssueRead(t, handler)
-		before := readIssueAnswer(t, handler, fixture.Key)
+		const included = "?include=approval_gate,blocks,children,comment_count,conversation_nodes,design_gates,open_asks,plan_needs,progress,pull_request,reach,referenced_by_count"
+		read := func() map[string]any {
+			t.Helper()
+			return apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, "read "+fixture.Key+included,
+				apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+fixture.Key+included, nil, "alice"), http.StatusOK))
+		}
+		before := read()
 		const repo = "acme/batch"
 		apitest.WritePullRequestHeads(t, database, apitest.PullRequestHead{
 			Repo: repo, Number: 90, State: "open", Issue: fixture.Key, Url: address(repo, 90), EventAt: at(0),
 		})
-		after := readIssueAnswer(t, handler, fixture.Key)
+		after := read()
 		want := append(slices.Sorted(maps.Keys(before)), "pull_request")
 		slices.Sort(want)
 		if keys := slices.Sorted(maps.Keys(after)); !slices.Equal(keys, want) {
@@ -381,11 +387,7 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 
 	patch := func(fields map[string]any) model.Issue {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, fields, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("patch blocker with %v: %d %s", fields, response.Code, response.Body)
-		}
-		return apitest.DecodeBody[model.Issue](t, response)
+		return apitest.ChangeIssue(t, handler, key, fields, "alice")
 	}
 	reopen := func() string {
 		t.Helper()
