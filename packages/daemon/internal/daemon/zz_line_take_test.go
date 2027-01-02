@@ -67,6 +67,23 @@ var lineRows = []lineRow{
 	{"m4", "mergeowner", "as m1, and the daemon restarts after Dispatch's own retro and before the merge", "merge"},
 	{"m5", "mergerwaits", "as m1, and the merger had no launch before the move", ""},
 	{"m7", "retroopen", "as m1, and the old retro is still open", ""},
+	{"m7r", "retroopen", "as m7, and the daemon restarts between the import and the start of the old retro", "heldstart"},
+	{"m7a", "retroopen", "as m7, and the implementer's agents, and so the retro's, run by command", "command"},
+	{"ml", "retrolive", "as m1, and the old agent is still in the retro's turn, which it reports after the move", ""},
+	{"mle", "retrolive", "as ml, and the old agent reports within seconds of the boot", "early"},
+	{"mla", "retrolive", "as ml, and the implementer's new agents run by command", "command"},
+	{"mg", "retromerged", "the old retro is open, and the merge after it was delivered before the move", ""},
+	{"mq", "retroqueued", "as m7, and the retro's text waits behind a turn of its agent's own", ""},
+	{"ms", "retrostopped", "the owner stopped the task while its retro was open", ""},
+	{"mn", "retronosource", "control: as m7, and the work that the retro serves has no record anywhere", ""},
+	{"n1", "ownnamestep", "control: a plan's own role is only named retro, and its step is open", ""},
+	{"n2", "ownnameboth", "control: a plan's own role that is only named retro has passed, and the real retro is open", ""},
+	{"e1", "sealedopen", "as m7, and the release without the repair sealed the import and could not start the retro", ""},
+	{"e2", "sealedlive", "as ml, and the release without the repair sealed the import while the old agent was in its retro's turn", ""},
+	{"e3", "sealeddone", "as m1, and the release without the repair sealed the import of the finished retro", ""},
+	{"z1", "retroopen", "this release seals the import of m7, and the row leaves the store sealedopen", "seal:sealedopen"},
+	{"z2", "retrolive", "this release seals the import of ml, and the row leaves the store sealedlive", "seal:sealedlive"},
+	{"z3", "mergeowner", "this release seals the import of m1, and the row leaves the store sealeddone", "seal:sealeddone"},
 	{"g2", "reopened", "the retro of generation 1 is done, the issue was closed and a person reopened it; generation 2 plans", ""},
 	{"p1", "testerpush", "as m1, and the tester pushed a second commit before it passed the work at it", ""},
 	{"p3", "pushbetween", "as m1, and a second commit was pushed between the tester's pass and the review", ""},
@@ -121,8 +138,9 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 	if k.stands == "verify" {
 		k.checker = claim.RoleTester
 	}
-	merges := slices.Contains([]string{"merge", "mergerwaits", "retroopen", "accepting", "retaken"}, k.stands)
-	k.mute = !merges && k.stands != "verify"
+	merges := slices.Contains([]string{"merge", "mergerwaits", "retroopen", "accepting", "retaken", "retrolive", "retroqueued", "ownnamestep", "ownnameboth"}, k.stands)
+	k.mute = !merges && k.stands != "verify" && k.stands != "retromerged"
+	k.movesRetros(restart)
 	if k.stands == "linger" {
 		k.linger = 2 * time.Hour
 	}
@@ -158,12 +176,20 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		if len(k.facts.Heads) > 1 {
 			deliver("synchronize", made.Add(time.Second))
 		}
-		if k.stands == "verify" || k.stands == "reopened" {
+		if k.stands == "verify" || k.stands == "reopened" || k.stands == "retromerged" {
 			k.r.github.merged(k.r.number)
 			deliver("closed", time.Now().UTC())
 		}
 	}
 	k.note("SCENARIO %s", name)
+	holdFirst := k.before
+	var release func()
+	k.before = func() {
+		holdFirst()
+		if restart == "heldstart" {
+			k.startsHeld, release = true, k.r.holdSpawns()
+		}
+	}
 	k.boot()
 	k.note("APART NATS %s, daemon database %s, Dispatch database %s, Dispatch %s", k.bus, filepath.Base(strings.SplitN(k.r.cfg.PostgresDSN, "?", 2)[0]),
 		filepath.Base(strings.SplitN(k.r.dispatch.database, "?", 2)[0]), k.r.dispatch.base)
@@ -181,8 +207,17 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 			k.note("IMPORT GAP %s", strings.TrimSpace(line))
 		}
 	}
+	k.resultsFromRecords()
 	k.carried("just after the import")
 	k.retroRows("just after the import")
+	k.sealedPayload()
+	if as, sealing := strings.CutPrefix(restart, "seal:"); sealing {
+		k.seals(as)
+		return
+	}
+	if release != nil {
+		k.restartsBeforeTheStart(release)
+	}
 	switch {
 	case merges:
 		if restart == "retro" {
@@ -218,6 +253,11 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		k.watch(75*time.Second, k.reportsTheMerge())
 		k.check("a-merger-reports-the-merge", len(k.taken) == 1, "taken %q, refused %q", k.taken, k.refused)
 		k.closes(merged, "the merge")
+	case k.stands == "retromerged":
+		k.watch(75*time.Second, never)
+		k.show("75 seconds after the import")
+		k.carried("75 seconds after the import")
+		k.closes(k.since(), "the import")
 	case k.stands == "verify":
 		k.watch(40*time.Second, never)
 		k.show("40 seconds after the import")
@@ -251,10 +291,11 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 			k.note("HELD, for a reader: %d prompts, launches %s", len(k.prompts), k.launchesFrom(0))
 		}
 	}
-	if k.stands == "stopped" || k.stands == "stoppedbeside" {
+	if k.stands == "stopped" || k.stands == "stoppedbeside" || k.stands == "retrostopped" {
 		k.check("the-stopped-task-starts-nothing", len(k.stopped) == 0, "%q", k.stopped)
 	}
 	k.retroRows("at the end")
+	k.judgeMoved()
 	k.check("no-finished-step-starts-again", len(k.again) == 0, "%q", k.again)
 	k.check("never-two-active-mergers", k.mergers < 2, "the most mergers without a report and with a launch at one time: %d", k.mergers)
 	k.finish()
@@ -380,7 +421,11 @@ func (k *lineTake) closes(from time.Duration, after string) {
 	k.watch(75*time.Second, never)
 	k.watch(290*time.Second-k.since(), never)
 	k.show("at the end of the watch")
-	k.check("quiet-at-the-end", len(textRows(k.t, k.r.st.Pool(), `select kind from outbox where $1 <> '' `, k.r.key)) == 0 && len(k.turns) == 0, "%s since the first boot: outbox %q, open turns %d", tenths(k.since()),
+	owed := `select kind from outbox where $1 <> ''`
+	if k.closed() == "" {
+		owed += ` and kind <> 'goal_check_due'`
+	}
+	k.check("quiet-at-the-end", len(textRows(k.t, k.r.st.Pool(), owed, k.r.key)) == 0 && len(k.turns) == 0, "%s since the first boot: outbox %q, open turns %d", tenths(k.since()),
 		textRows(k.t, k.r.st.Pool(), `select id || ' ' || kind || ' ' || left(payload::text, 200) from outbox where $1 <> '' order by id`, k.r.key), len(k.turns))
 	retros := k.retroAttempts()
 	k.check("the-daemon-closed-the-issue", closed && strings.Contains(k.closed(), "legion-daemon"), "%s", k.closed())
@@ -427,7 +472,7 @@ func (k *lineTake) judge(p takePrompt) {
 		if k.keys[run.ID] != key {
 			continue
 		}
-		if k.stands == "stopped" || k.stands == "stoppedbeside" && run.Task == "a" {
+		if k.stands == "stopped" || k.stands == "retrostopped" || k.stands == "stoppedbeside" && run.Task == "a" {
 			k.stopped = append(k.stopped, said)
 			return
 		}

@@ -65,6 +65,10 @@ func (k *lineTake) retroRows(when string) {
 			old = run
 		}
 	}
+	if old.ID == "" && k.stands == "ownnamestep" {
+		k.note("ROWS %s: the old release had no retro; its runs are %+v", when, k.runs)
+		return
+	}
 	if old.ID == "" {
 		k.cannotSay("rows-old-retro", "%s: the old release left no retro run: %+v", when, k.runs)
 		return
@@ -100,13 +104,19 @@ func (k *lineTake) retroRows(when string) {
 	slotText, _ := json.Marshal(slot)
 	k.note("ROWS %s: the old retro run %s was %s; Dispatch holds it as %.2500s; its task %.1200s; every attempt %q", when, old.ID, old.Run, attemptText, slotText, all)
 
+	open := old.Run == "open"
 	finished := got != nil && got.Report != nil && got.Current && (slot == nil || !slot.LaunchReady)
 	name := "row1-stays-finished"
 	if k.stands == "reopened" {
 		name = "row2-stays-finished"
 	}
-	k.check(name, finished, "%s: an attempt %t, a report %t, current %t, its task launch ready %t", when,
-		got != nil, got != nil && got.Report != nil, got != nil && got.Current, slot != nil && slot.LaunchReady)
+	if open {
+		k.note("ROWS %s: the old retro was open: an attempt %t, a report %t, current %t, its task launch ready %t", when,
+			got != nil, got != nil && got.Report != nil, got != nil && got.Current, slot != nil && slot.LaunchReady)
+	} else {
+		k.check(name, finished, "%s: an attempt %t, a report %t, current %t, its task launch ready %t", when,
+			got != nil, got != nil && got.Report != nil, got != nil && got.Current, slot != nil && slot.LaunchReady)
+	}
 
 	var inputs []string
 	if got != nil {
@@ -153,13 +163,15 @@ func (k *lineTake) retroRows(when string) {
 	if got != nil && got.Report != nil {
 		rating, reason = got.Report.Facts.Rating, got.Report.Facts.RatingReason
 	}
-	k.check("row4-rating-kept", oldRating != nil && rating != nil && *rating == *oldRating && retroRowsText(reason) == retroRowsText(oldReason),
-		"%s: the old release's step record holds the rating %s, %s; Dispatch's attempt holds %s, %s", when,
-		retroRowsNumber(oldRating), retroRowsText(oldReason), retroRowsNumber(rating), retroRowsText(reason))
+	if !open {
+		k.check("row4-rating-kept", oldRating != nil && rating != nil && *rating == *oldRating && retroRowsText(reason) == retroRowsText(oldReason),
+			"%s: the old release's step record holds the rating %s, %s; Dispatch's attempt holds %s, %s", when,
+			retroRowsNumber(oldRating), retroRowsText(oldReason), retroRowsNumber(rating), retroRowsText(reason))
+	}
 
 	if when == "at the end" {
 		switch k.stands {
-		case "merge", "retroopen":
+		case "merge", "retroopen", "retrolive", "retroqueued", "ownnameboth", "retromerged":
 			closed := k.closed()
 			k.check("row5-close-released", closed != "", "the close after the merge: %q; CI failures %d", closed, len(view.CIFailures))
 		case "reopened":

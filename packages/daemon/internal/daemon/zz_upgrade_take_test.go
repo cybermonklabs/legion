@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,6 +86,8 @@ type takeLaunch struct {
 	spec                                   runtime.SpawnSpec
 	seen                                   time.Duration
 	c                                      *stepClaimant
+	roleText                               string
+	ordered, told                          bool
 }
 
 type takePrompt struct {
@@ -159,6 +162,13 @@ type takeRun struct {
 	stored    func(dsn string)
 	before    func()
 	checker   claim.Role
+
+	agentRuns  atomic.Pointer[taskwayRuns]
+	command    bool
+	liveEnds   func(*stepClaimant)
+	liveLasts  time.Duration
+	files      map[claim.Role]string
+	startsHeld bool
 }
 
 func TestUpgradeTake(t *testing.T) {
@@ -572,6 +582,9 @@ func (k *takeRun) boot() {
 	proof := newLiveProofWithConfig(t, cfg, board == nil, false)
 	proof.cfg.Project, proof.cfg.AdmissionCap, proof.cfg.Models = facts.Project, 8, []string{planProberModel, otherProberModel}
 	proof.cfg.Projects = map[string]config.Project{facts.Project: {ProductionCheck: k.checker}}
+	if k.command {
+		proof.cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
+	}
 	if proof.project, err = claim.ProjectToken(facts.Project); err != nil {
 		t.Fatal(err)
 	}
@@ -615,6 +628,13 @@ func (k *takeRun) boot() {
 	if row.fileModel != "" {
 		file := "---\ntype: testing\nmodel: " + row.fileModel + "\n---\n" + planProberPrompt + "\n"
 		servingRoleFile(planProber, func() string { return file })(r)
+	}
+	for _, role := range slices.Sorted(maps.Keys(k.files)) {
+		text := k.files[role]
+		servingRoleFile(role, func() string { return text })(r)
+	}
+	if k.command {
+		k.runsByCommand(r)
 	}
 	for _, held := range facts.Tokens {
 		writePrompt(t, r.cfg, claim.Token(held))
@@ -696,10 +716,10 @@ func (k *takeRun) connectLive() {
 		if !c.inTurn {
 			continue
 		}
-		if held.Token != k.facts.Token {
+		if held.Token != k.facts.Token && k.liveEnds == nil {
 			k.t.Fatalf("the live worker %s is in a turn, and only %s can be", token, k.facts.Token)
 		}
-		due := k.booted.Add(takeLiveTurnLasts)
+		due := k.booted.Add(cmp.Or(k.liveLasts, takeLiveTurnLasts))
 		if soonest := time.Now().Add(takeLiveTurnLasts / 2); due.Before(soonest) {
 			due = soonest
 		}
@@ -756,6 +776,7 @@ func (k *takeRun) readCalls() {
 			if call.Spec.ResumeSessionFile == "" {
 				l.session = k.r.newSession("fresh")
 			}
+			l.roleText = roleTextOf(call.Spec)
 			k.launches = append(k.launches, l)
 			k.say("START %s", l)
 		case "Stop":
@@ -815,6 +836,9 @@ func (k *takeRun) drop(token claim.Token, why string) {
 }
 
 func (k *takeRun) serveLaunches() {
+	if k.startsHeld {
+		return
+	}
 	for i, l := range k.launches {
 		if l.outcome != "" {
 			continue
@@ -841,6 +865,9 @@ func (k *takeRun) serveLaunches() {
 
 func (k *takeRun) serve(l *takeLaunch) string {
 	r, spec := k.r, l.spec
+	if spec.AgentProgram != "" {
+		return k.serveByCommand(l)
+	}
 	if l.secret == "" {
 		status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 			BootToken: spec.BootToken, SessionID: l.session, OmpSessionFile: sessionFile(l.session), AgentID: l.session, PluginContract: api.DaemonAPIVersion(),
@@ -971,6 +998,9 @@ func (k *takeRun) endTurns() {
 		checking := turn.c.role == claim.Role(k.facts.Role)
 		if turn.live {
 			k.live.served, k.live.ended = k.working(token), k.since()
+			if k.liveEnds != nil && turn.prompt < 0 {
+				k.liveEnds(turn.c)
+			}
 		}
 		old := false
 		if k.every != nil && turn.prompt >= 0 {

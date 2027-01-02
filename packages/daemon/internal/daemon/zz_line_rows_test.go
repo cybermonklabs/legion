@@ -32,7 +32,7 @@ const (
 )
 
 // lineArchiveNames are the archives of stores in the order of the sums that -line.archive gives.
-var lineArchiveNames = []string{"stores.tar.gz", "stores-2.tar.gz", "stores-3.tar.gz"}
+var lineArchiveNames = []string{"stores.tar.gz", "stores-2.tar.gz", "stores-3.tar.gz", "stores-4.tar.gz", "stores-5.tar.gz"}
 
 var (
 	lineRowsAsked     = flag.String("line.rows", "", "the rows of TestLineRows to run, by id and comma; all of them without it")
@@ -133,7 +133,7 @@ func TestLineRows(t *testing.T) {
 				if strings.Contains(line, " VERDICT ") {
 					_, result, _ = strings.Cut(line, " VERDICT ")
 				}
-				for _, mark := range []string{" CHECK ", " VERDICT ", " ROWS ", " MERGE REPORT ", " CLOSE ", " MERGERS ", " START ", " CARRIED", " HELD", " LINGER ", " IMPORT GAP ", " SIGNED ", " BY HAND ", "_test.go:", "--- FAIL"} {
+				for _, mark := range []string{" CHECK ", " VERDICT ", " ROWS ", " MERGE REPORT ", " CLOSE ", " MERGERS ", " START ", " CARRIED", " HELD", " LINGER ", " IMPORT GAP ", " SIGNED ", " BY HAND ", " MOVED ", " SEAL ", "_test.go:", "--- FAIL"} {
 					if strings.Contains(line, mark) {
 						fmt.Printf("%.900s\n", line)
 						break
@@ -144,6 +144,7 @@ func TestLineRows(t *testing.T) {
 		})
 	}
 	all.Wait()
+	sumStores(t, filepath.Join(outputs, "stores"))
 	fmt.Println("=== TABLE")
 	for _, row := range rows {
 		fmt.Printf("TABLE %s: %.700s\n", row.id, failed[row.id])
