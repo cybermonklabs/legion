@@ -3,7 +3,6 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { watchesTheAnswers } from "./host-records-native-answers";
 import { A_LOSS, judged, lossesIn, type NativeSession, relayFrames, told } from "./host-records-native-checks";
-import { SESSION_RECORDS } from "./host-records-native-loss";
 import { marker, servicesOf } from "./host-records-pi-real-native";
 import type { StreamsOfTheRig } from "./host-records-relay-wire";
 import { type Json, Refusal, record, until } from "./host-records-runtime";
@@ -18,6 +17,7 @@ const SPARSE_MS = PACE_MS || 120;
 const BEFORE_THE_STOP_MS = 1_500;
 const IS_AWAY_MS = 10_000;
 const GOES_ON_MS = 3_000;
+const SETTLES_MS = 15_000;
 const SHOWN_MS = 240_000;
 const LOOK_EVERY_MS = 400;
 const STORED_BEFORE_MIN = PACE_MS > 100 ? 1 : 10;
@@ -101,17 +101,21 @@ async function playsTheStops(session: NativeSession, path: "native" | "relay", s
   const mark = marker("in-order").slice(0, -28);
   if (isOnNative) watches.push(await watchesTheAnswers(services, id, join(session.dir, "native-answers.jsonl"), new RegExp(`${mark}-r\\d+-n\\d{4}-t\\d+`)));
   const clusterOf = async (stream: string): Promise<Json> => ((await streams.info(stream)) as unknown as Json).cluster ?? {};
+  let [looksInARow, whole, lastLook]: [number, number, string] = [0, 0, "none"];
   const areAllCurrent = async (): Promise<true | undefined> => {
-    for (const stream of [LOG, MAIL, SESSION_RECORDS]) {
-      const { leader, replicas = [] } = await clusterOf(stream);
-      if (!leader || replicas.length !== 2 || replicas.some((each: Json) => each.current !== true || each.offline === true)) return undefined;
-    }
-    return true;
+    const { asked, behind } = await manager.notWhole().catch((error: unknown) => ({ asked: 0, behind: [String(error).slice(0, 200)] }));
+    lastLook = `${asked} asked, behind: ${behind.slice(0, 12).join(", ")}`;
+    looksInARow = asked > 10 && behind.length === 0 ? looksInARow + 1 : 0;
+    whole = asked;
+    return looksInARow >= 2 ? true : undefined;
   };
-  const allCurrent = (): Promise<true> =>
-    until("each store to have its three copies", () => areAllCurrent().catch(() => undefined), 240_000).catch((error: unknown) => {
-      throw new Refusal(`The servers did not come back whole: ${String(error).slice(0, 600)}`);
+  /** A store that is not whole yet when the next server stops would be two failures at once. */
+  const allCurrent = (): Promise<true> => {
+    looksInARow = 0;
+    return until("each store and consumer to have its copies up to date", areAllCurrent, 240_000).catch((error: unknown) => {
+      throw new Refusal(`The servers did not come back whole (${lastLook}): ${String(error).slice(0, 400)}`);
     });
+  };
   const asksTheRig = async (what: "stop" | "start", words: string): Promise<readonly [number, number]> => {
     const answer = join(services.tokens, what === "stop" ? "server-stopped" : "server-started");
     const asked = join(services.tokens, `server-${what}`);
@@ -147,6 +151,7 @@ async function playsTheStops(session: NativeSession, path: "native" | "relay", s
   const plays = async (number: number): Promise<void> => {
     const round = `r${String(number).padStart(2, "0")}`;
     const signal = number % 2 === 1 ? "KILL" : "TERM";
+    const wholeAtStart = whole;
     const leader = String((await steady("the leader", () => clusterOf(target))).leader);
     const from = (await steady("the end of the log", () => streams.info(LOG))).state.last_seq + 1;
     const mailFrom = (await steady("the end of the mailboxes", () => streams.info(MAIL))).state.last_seq + 1;
@@ -235,6 +240,7 @@ async function playsTheStops(session: NativeSession, path: "native" | "relay", s
         sent,
         failed: failed.length,
         firstFailures: failed.slice(0, 3),
+        wholeBefore: wholeAtStart,
         inTheLog: entries.length,
         writtenBefore: written.filter((at) => at < signalledAt).length,
         writtenWhileAway: written.filter((at) => at > goneAt && at < startedAt).length,
@@ -261,6 +267,7 @@ async function playsTheStops(session: NativeSession, path: "native" | "relay", s
     record(join(session.dir, "server-stops-rounds.jsonl"), { at: Date.now(), ...found });
     console.log(`native-server-stops-round ${JSON.stringify({ ...found, firstFailures: undefined })}`);
     if (found.writtenBefore < STORED_BEFORE_MIN || found.writtenWhileAway < STORED_WHILE_AWAY_MIN || !(found.lastWriteBeforeMs < BEFORE_THE_STOP_MS)) throw new Refusal(`Too few messages flowed around the stop: ${JSON.stringify(found).slice(0, 900)}`);
+    await Bun.sleep(SETTLES_MS);
     await allCurrent();
   };
   let endedBy: unknown;

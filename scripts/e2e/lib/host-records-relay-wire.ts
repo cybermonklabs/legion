@@ -18,6 +18,31 @@ const RECORDS = "KV_envoy_session_records";
 /** What a case reads and changes of the servers' streams, each on the servers where it stands. */
 export interface StreamsOfTheRig {
   readonly streams: Pick<Awaited<ReturnType<typeof jetstreamManager>>["streams"], "delete" | "getMessage" | "info" | "update">;
+  /** Every stream and consumer of each set of servers that lacks a leader or whose copies are not all up to date, and how many were asked. */
+  notWhole(): Promise<{ readonly asked: number; readonly behind: readonly string[] }>;
+}
+
+async function behindIn(managers: readonly Awaited<ReturnType<typeof jetstreamManager>>[]): Promise<{ readonly asked: number; readonly behind: readonly string[] }> {
+  let asked = 0;
+  const behind: string[] = [];
+  const judge = (name: string, copies: number, cluster: Json | undefined, mostBehind: number): void => {
+    asked += 1;
+    const others: Json[] = cluster?.replicas ?? [];
+    if (!cluster?.leader || others.length !== copies - 1 || others.some((each) => each.current !== true || each.offline === true || (each.lag ?? 0) > mostBehind)) behind.push(name);
+  };
+  for (const manager of managers) {
+    for await (const name of await manager.streams.names()) {
+      const stream = (await manager.streams.info(name)) as unknown as Json;
+      const copies = stream.config.num_replicas as number;
+      if (copies > 1) judge(name, copies, stream.cluster, 0);
+      for await (const each of manager.consumers.list(name)) {
+        const consumer = each as unknown as Json;
+        const own = consumer.config.num_replicas || (consumer.config.durable_name ? copies : 1);
+        if (own > 1) judge(`${name}/${consumer.name}`, own, consumer.cluster, Number.POSITIVE_INFINITY);
+      }
+    }
+  }
+  return { asked, behind };
 }
 
 const connectAs = (servers: string, seedFile?: string): Promise<NatsConnection> =>
@@ -472,15 +497,17 @@ export class Relay {
   /** The mail and the sessions' records stand on the native servers, where the rig has a set of them, and every other stream beside the log. */
   manager(): Promise<StreamsOfTheRig> {
     this.streamsOfTheRig ??= (async () => {
-      const { streams: today } = await jetstreamManager(this.connection);
+      const ofToday = await jetstreamManager(this.connection);
+      const { streams: today } = ofToday;
       const services: Json = this.rig.realServices ? JSON.parse(readFileSync(this.rig.realServices, "utf8")) : {};
-      if (!services.nativeServers) return { streams: today };
-      const as = async (seedFile: string): Promise<typeof today> => {
+      if (!services.nativeServers) return { streams: today, notWhole: () => behindIn([ofToday]) };
+      const as = async (seedFile: string): Promise<typeof ofToday> => {
         const connection = await connectAs(services.nativeServers, seedFile);
         this.further.push(connection);
-        return (await jetstreamManager(connection)).streams;
+        return jetstreamManager(connection);
       };
-      const [mail, records] = [await as(services.mailSeedFile), await as(services.recordsSeedFile)];
+      const [ofMail, ofRecords] = [await as(services.mailSeedFile), await as(services.recordsSeedFile)];
+      const [mail, records] = [ofMail.streams, ofRecords.streams];
       const of = (stream: string): typeof today => (stream === MAIL ? mail : stream === RECORDS ? records : today);
       return {
         streams: {
@@ -489,6 +516,7 @@ export class Relay {
           info: (stream, options) => of(stream).info(stream, options),
           update: (stream, config) => of(stream).update(stream, config),
         },
+        notWhole: () => behindIn([ofToday, ofMail, ofRecords]),
       };
     })();
     return this.streamsOfTheRig;
