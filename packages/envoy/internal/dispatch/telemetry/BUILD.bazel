@@ -350,8 +350,10 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_legion_issue_test": [
         "TestTheTimelineOfALegionRunIssue",
     ],
-    "telemetry_containers_timeline_reopen_test": [
+    "telemetry_containers_timeline_foreign_steps_test": [
         "TestTheFiguresLeaveOutTheStepsOfAnotherProjectsDaemon",
+    ],
+    "telemetry_containers_timeline_reopen_test": [
         "TestTheTimelineOfStepsAReopenAndAnOpenVisit",
     ],
     "telemetry_containers_8_test": [
@@ -648,6 +650,7 @@ _PART_BUDGETS = {
     "telemetry_containers_step_run_launch_test": ("small", 60),
     "telemetry_containers_stored_visit_phase_mark_test": ("small", 60),
     "telemetry_containers_stored_visit_recovery_mark_test": ("small", 60),
+    "telemetry_containers_timeline_foreign_steps_test": ("small", 60),
     "telemetry_containers_timeline_refresh_batch_test": ("small", 60),
     "telemetry_containers_timeline_volume_test": ("large", 840),
     "telemetry_containers_tree_facts_cache_test": ("small", 60),
@@ -823,6 +826,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_stored_visit_recovery_mark_test": ("clickhouse_before_phase_session_end", 1500),
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_figures_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_timeline_foreign_steps_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_batch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_test": _TIMELINE_HELD_CLICKHOUSE,
