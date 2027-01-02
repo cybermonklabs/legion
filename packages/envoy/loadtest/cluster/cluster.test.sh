@@ -13994,6 +13994,8 @@ for bad in "--prewarm restart,bogus --prewarm-duration 4m --prewarm-at 33m|--pre
   "--prewarm restart --prewarm-duration 4m --prewarm-at 33m --prewarm-past-60 restart --prewarm-past-60-size 6m|--prewarm-past-60 needs --prewarm-scope-bytes N" \
   "--prewarm restart --prewarm-duration 4m --prewarm-at 33m --prewarm-past-60-size 6m|--prewarm-past-60-size belongs to --prewarm-past-60" \
   "--prewarm-past-60 restart|--prewarm-past-60 belongs to --prewarm" \
+  "--prewarm restart,stop --prewarm-duration 4m --prewarm-at 33m --prewarm-last restart-2|--prewarm-last 'restart-2' names no step of --prewarm" \
+  "--prewarm-last restart|--prewarm-last belongs to --prewarm" \
   "--prewarm restart,restart --prewarm-duration 4m --prewarm-at 33m --prewarm-past-60 restart --prewarm-past-60-size 6m --prewarm-scope-bytes 1|--prewarm 'restart,restart' is not a list" \
   "--prepare-record $tmp/prepare-failed.json|the copy $prep's prepare.json ($tmp/prepare-failed.json) breaks the search index rule: the search index build failed: time=2026-12-22T09:01:40Z" \
   "--prepare-record $tmp/prepare-foreign.json|breaks the search index rule: search_items_search is CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off), which does not end with USING gin (project_key, kind, search) WITH (fastupdate=off)" \
@@ -14614,18 +14616,20 @@ for bad in "the clone took 3 hours|the clone took 3 hours" "|/work/steps/leave-o
   [ "$got" = "servers headroom-1-21 [{\"step\":\"headroom-1.2\",\"skip_reason\":\"${bad#*|}\"}]" ] ||
     fail "the step that the runner's file leaves out ran, brought servers up, or is not recorded with its reason: $got"
 done
-for bad in "|headroom 1.2 warm=stall restart headroom 1-07 1-21 warm=stall" "the run yields|headroom 1.2 warm=stall restart"; do
+for bad in "||headroom 1.2 warm=stall restart restart-2 warm= headroom 1-07 1-21 warm=stall" "the run yields||headroom 1.2 warm=stall restart restart-2 warm=" \
+  "|restart-2|headroom 1.2 warm=stall restart warm= headroom 1-07 1-21 warm=stall restart-2 warm="; do
   got=$(
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
     source "$cluster"
-    HEADROOM_LIST=(1-07 1.2 1-21) PREWARM_LIST=(restart) REPLAY_VOID="" REPLAY_LATE="" REPLAY_GRAPHS_WARM=stall
+    IFS='|' read -r cut 'OPT[prewarm-last]' _ <<<"$bad"
+    HEADROOM_LIST=(1-07 1.2 1-21) PREWARM_LIST=(restart restart-2) REPLAY_VOID="" REPLAY_LATE="" REPLAY_GRAPHS_WARM=stall
     shape_prewarm_gate() { :; }
     shape_untimed() { :; }
     shape_headroom() { printf 'headroom %s warm=%s ' "$*" "$REPLAY_GRAPHS_WARM"; }
-    shape_prewarm() { printf 'restart ' && PREWARM_CUT_WHY=${bad%%|*}; }
+    shape_prewarm() { printf '%s warm=%s ' "$*" "$REPLAY_GRAPHS_WARM" && PREWARM_CUT_WHY=$cut; }
     shape_later_steps
   ) || fail "the steps after the measured one failed: $got"
-  [ "${got% }" = "${bad#*|}" ] || fail "with the prewarm step cut for '${bad%%|*}' the later steps are '$got', want '${bad#*|}'"
+  [ "${got% }" = "${bad##*|}" ] || fail "with the prewarm step's cut and the last step '${bad%|*}' the later steps are '$got', want '${bad##*|}'"
 done
 for bad in "DISPATCH_MEANING_VECTOR_ARMS=on,DISPATCH_MEANING_PREWARM_SESSIONS=3|set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=off DISPATCH_MEANING_PREWARM_SESSIONS=3 " \
   "DISPATCH_MEANING_PREWARM_SESSIONS=3|"; do
@@ -16988,7 +16992,8 @@ got=$(
   OPT=([mix]=mix.json [rate-multiple]=10 [session-multiple]=1 [mix-hour]=peak)
   PREWARM_LIST=(restart stop) SHAPE_PAST_60=restart SHAPE_PREWARM_DURATION=1m SHAPE_PAST_60_SIZE_SECONDS=180
   PREWARM_STEPS_JSON='[{"step": "prewarm-restart"}, {"step": "prewarm-stop"}]'
-  shape_prewarm
+  shape_prewarm restart
+  shape_prewarm stop
   printf '%s\n' "$PREWARM_STEPS_JSON"
 ) || fail "the prewarm steps after a cut of the step past 60 minutes failed: $got"
 [ "$(cat "$tmp/prewarm-cut-runs" 2>/dev/null)" = prewarm-restart ] &&
@@ -17036,7 +17041,7 @@ for store_case in short room; do
     OPT=([mix]=mix.json [rate-multiple]=10 [session-multiple]=1 [mix-hour]=peak [warmup]=1800s)
     PREWARM_LIST=(stop restart restart-2) SHAPE_PAST_60=stop SHAPE_PREWARM_DURATION=1h SHAPE_PREWARM_SECONDS=3600 SHAPE_PAST_60_SIZE_SECONDS=3600
     PREWARM_STEPS_JSON='[{"step": "prewarm-stop"}, {"step": "prewarm-restart"}, {"step": "prewarm-restart-2"}]'
-    shape_prewarm
+    shape_prewarm "${PREWARM_LIST[@]}"
     printf '%s\n' "$PREWARM_STEPS_JSON"
   ) || fail "the prewarm steps after the store's reading ($store_case) failed: $got"
   if [ "$store_case" = short ]; then

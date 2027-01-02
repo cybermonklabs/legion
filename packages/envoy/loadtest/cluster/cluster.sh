@@ -1436,7 +1436,7 @@
 #                  [--connection-memory-split] [--headroom-duration D]
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]
-#                   [--prewarm-past-search-limit] [--search-burst RATE@OFFSET/LENGTH]]
+#                   [--prewarm-last ID] [--prewarm-past-search-limit] [--search-burst RATE@OFFSET/LENGTH]]
 #                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D] [--after-hour-bound D]
 #                  [--swap-index swap --swap-index-bytes N | --swap-index first-commands] [--start-by T]
 #                  [--sql-proxy-image REF:<version>@sha256:DIGEST --sql-proxy-service-account SA --sql-proxy-admin-address IP
@@ -1655,6 +1655,9 @@
 #       before its restart has no prewarm report. A yield or a fix-room end, also one that comes in a
 #       step's after-work, leaves every
 #       later prewarm step unrun, each in prewarm_steps with skipped true and skip_reason naming it.
+#       --prewarm-last ID runs that prewarm step, by its id, after the headroom steps of other hours
+#       too, which the other prewarm steps come before; what leaves a later prewarm step unrun
+#       leaves it unrun as well.
 #       --prewarm-past-60 ID names the one prewarm step, by its id (restart-3 for the third
 #       restart, or stop), that runs past --prewarm-duration until the prewarm's end: its loadgen
 #       run takes -duration up to the instance's life, --delete-after less
@@ -2936,7 +2939,7 @@ REPLAY_GRAPHS_WARM="" REPLAY_VOID=""
 REPLAY_LATE="" SHAPE_LATE='{"late": false}' SHAPE_DUMP_SNAPSHOT="" SHAPE_DUMP_DEADLINE_S=0 SHAPE_PREWARM_RATES='{}' PREWARM_STREAM_PIDS=()
 SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after the dump turned 24 hours old: the run is late, and the campaign's late-run rule decides whether its shape stops or the run moves to the next dump"
 SEED_MANIFEST="" SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_COPY_SOURCE_KIND="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
-GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN="" EDIT_ANY_HOUR=""
+GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN="" PREWARM_SKIP_WHY="" EDIT_ANY_HOUR=""
 SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" REPLAY_WARMUP_FROM="" SCRATCH_SETTINGS=null SCRATCH_FLAGS=null SCRATCH_TRACK_IO=null
 REPLAY_BASE_BUILD=""
 SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or degraded mark"
