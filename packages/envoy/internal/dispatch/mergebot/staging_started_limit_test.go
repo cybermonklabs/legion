@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,6 +117,36 @@ func wantRanAgain(t *testing.T, r *stagingRig, work, reason string) {
 		got.Pushes[1].Reason != reason || got.Pushes[1].SentAt.IsZero() {
 		t.Fatalf("the started test did not end as lost with its push run again (lost work %q, reason %q): %+v; logs %s", work, reason, got, r.logs.String())
 	}
+}
+
+type countedChanges struct {
+	mergebot.StagingReads
+	mu      sync.Mutex
+	reads   int
+	planted bool
+}
+
+func (c *countedChanges) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
+	c.mu.Lock()
+	c.reads++
+	if c.planted {
+		c.reads++
+	}
+	c.mu.Unlock()
+	return c.StagingReads.Changes(ctx, repo, number, head)
+}
+
+func (c *countedChanges) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reads
+}
+
+func lossRequestsOver(reads, grants, members, lost int) string {
+	if reads > members*lost || grants > lost {
+		return fmt.Sprintf("%d change reads and %d grants, over %d and %d for %d lost runs of %d members", reads, grants, members*lost, lost, lost, members)
+	}
+	return ""
 }
 
 func buildEventsOf(t *testing.T, r *stagingRig, s mergebot.Staging, n int) []mergebot.BuildEvent {
@@ -492,6 +524,49 @@ func TestStagingBuildWhoseTestCannotStartStalls(t *testing.T) {
 			r.step(t)
 			if got := r.first(t); got.Verdict != mergebot.StagingStalled || len(got.Pushes) != 1 {
 				t.Fatalf("31 minutes after the send the staging did not stall: %+v; logs %s", got, r.logs.String())
+			}
+		})
+	}
+}
+
+// A lost started build sends GitHub requests that main, where such a build never ends, does not
+// send: the loss runs its push again in the same pass, and that push reads each member's change and
+// asks for one staging grant, as every push does (membersAccess). The pass that waits, 9 hours 29
+// minutes after the send, sends neither. The bound is one change read for each member and one grant
+// for each lost run; at most CancelLimit-1 lost runs of a staging push again, as the third run with
+// no result ends it. The control plants one more change read for each member, and the bound reports
+// it.
+func TestStagingStartedBuildLossSendsBoundedGitHubRequests(t *testing.T) {
+	t.Parallel()
+	if mergebot.CancelLimit-1 != 2 {
+		t.Fatalf("CancelLimit is %d; the named limit counts 2 lost runs that push again", mergebot.CancelLimit)
+	}
+	for _, row := range []struct {
+		name    string
+		planted bool
+	}{{"bound", false}, {"control_one_more_read_for_each_member", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, s := startedLongAgoBuildRig(t, nil, managerGivesNoAnswer, "9 hours 30 minutes")
+			reads := &countedChanges{StagingReads: r.b.StagingGitHub, planted: row.planted}
+			r.b.StagingGitHub = reads
+			var grants atomic.Int64
+			r.tokens.onAccess = func() { grants.Add(1) }
+			r.ageSend(t, s, 1, "9 hours 29 minutes")
+			r.step(t)
+			wantWaiting(t, r, "9 hours 29 minutes after the send")
+			if waited := lossRequestsOver(reads.count(), int(grants.Load()), len(s.Members), 0); waited != "" {
+				t.Fatalf("the pass that waits sent %s", waited)
+			}
+			r.ageSend(t, s, 1, "9 hours 31 minutes")
+			r.step(t)
+			wantRanAgain(t, r, mergebot.BuildServiceWork, mergebot.PushRunsAgain)
+			if reads.count() == 0 || grants.Load() == 0 {
+				t.Fatalf("UNKNOWN: the push after the loss sent %d change reads and %d grants; the counters saw no push", reads.count(), grants.Load())
+			}
+			over := lossRequestsOver(reads.count(), int(grants.Load()), len(s.Members), 1)
+			if row.planted == (over == "") {
+				t.Fatalf("the bound reports %q for %d members, with one more read planted %t", over, len(s.Members), row.planted)
 			}
 		})
 	}
