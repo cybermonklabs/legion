@@ -11644,6 +11644,46 @@ run_cluster status --namespace "$ns"
 pass "run-job refuses files that pass the Secret's 1 MiB together, naming each file and the sum, the schedule among them, and carries files of exactly 1 MiB together"
 }
 
+part_mix_items() {
+
+local image step start file items=$tmp/hour-items.json.gz plain=$tmp/hour-items.json mix=$tmp/items-mix.json copy=$tmp/items-copy.json
+image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
+reset_fake
+head -c 600000 /dev/urandom | tee "$plain" | gzip -n >"$items"
+head -c 524288 /dev/zero | tr '\0' x >"$mix"
+record_of $((524288 - $(wc -c <"$public_projects"))) >"$copy"
+for file in "$items" "$plain"; do
+  run_cluster run-job --name carried --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+    -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$copy" --mix-items "$file"
+  ((RC == 0)) || fail "run-job with --mix-items '$file' beside files of 1 MiB together exited $RC: $(tail -n 3 "$tmp/out")"
+  jq -j '.items[] | select(.kind == "Secret" and .metadata.name == "carried-items") | .data["mix-items"]' "$tmp/out" | base64 -d | gzip -dc | cmp -s - "$plain" ||
+    fail "the Secret carried-items does not hold the bytes of --mix-items '$file' compressed"
+  jq -e --arg p "${items##*/}" '
+    ([.items[] | select(.kind == "Secret" and .metadata.name == "carried-files") | (.stringData + .data | keys[])] | length == 3 and index("mix-items") == null)
+    and (.items[] | select(.kind == "Job") | .spec.template.spec | (.containers[0].args | index("--mix-items") as $i | .[$i + 1] == "/etc/loadtest-run-job-items/" + $p)
+      and (.containers[0].volumeMounts | any(.name == "run-job-items" and .mountPath == "/etc/loadtest-run-job-items" and .readOnly))
+      and (.volumes | any(.name == "run-job-items" and .secret == {secretName: "carried-items", items: [{key: "mix-items", path: $p}]})))' "$tmp/out" >/dev/null ||
+    fail "run-job does not give --mix-items '$file' a Secret of its own and its path to the Job: $(jq -c '[.items[] | select(.kind == "Job") | .spec.template.spec | {volumes, args: .containers[0].args}]' "$tmp/out")"
+done
+head -c 1100000 /dev/urandom >"$tmp/large-items.json"
+run_cluster run-job --name carried --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+  -- tenfold --public-projects "$public_projects" --mix-items "$tmp/large-items.json"
+{ ((RC != 0)) && grep -qF -- '--mix-items' "$tmp/out" && grep -qF '1 MiB' "$tmp/out" && ! grep -q '"kind":' "$tmp/out"; } ||
+  fail "run-job carried a --mix-items larger than a Secret once compressed: exit $RC: $(tail -n 3 "$tmp/out" | cut -c1-300)"
+replay_mix_setup "$tmp/root-mix-items"
+run_cluster replay-mix --namespace "$ns" missing --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --mix-items "$tmp/no-items.json"
+{ ((RC != 0)) && grep -qF -- "--mix-items '$tmp/no-items.json' is not a file" "$tmp/out" && [ -z "$(rline 'scale deployment')" ]; } ||
+  fail "replay-mix took a --mix-items that is no file, or touched the run before it refused it: exit $RC: $(tail -n 3 "$tmp/out")"
+run_cluster replay-mix --namespace "$ns" drawn --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --mix-items "$items"
+((RC == 0)) || fail "replay-mix --mix-items exited $RC: $(tail -n 5 "$tmp/out")"
+step=/work/steps/drawn/mix-items-${items##*/}
+cmp -s "$items" "$fake/runner$step" || fail "replay-mix did not copy the bytes of --mix-items into the runner at $step"
+[ -n "$(rline "chmod 600 $step")" ] || fail "replay-mix leaves $step readable by others than its owner"
+start=$(grep '^replay-mix-drawn ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
+[[ "$start " == *" -mix-items $step "* ]] || fail "the load does not draw from --mix-items: $start"
+pass "run-job gives --mix-items, plain or gzipped, a Secret of its own beside files that fill the other, and replay-mix puts it into the runner for its owner alone and gives it to the load"
+}
+
 part_replay_mix_window_pods() {
 
 local sdir f listing start_at run_at end_at stop_at w
@@ -15414,10 +15454,11 @@ local targets
 shape_targets_setup
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-targets
 printf '{"schema":1,"documents":[]}\n' >"$tmp/shape-edited.json"
-run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by" --edit-documents "$tmp/shape-edited.json"
+printf '{}\n' >"$tmp/target-items.json"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by" --edit-documents "$tmp/shape-edited.json" --mix-items "$tmp/target-items.json"
 ((RC == 0)) || fail "shape whose routes find their items exited $RC: $(tail -n 5 "$tmp/out")"
 targets=$(grep -A12 '^mix-targets ' "$fake/runner-starts" | grep -F -- '/work/loadgen mix-targets ') || fail "shape ran no loadgen mix-targets"
-for flag in '-pg-file "$f"' '-copy /work/copy/copy.json' '-rate-multiple 10' '-session-multiple 1' '-mix-hour peak' '-warmup 7200s' '-duration 2m' '-edit-documents /work/targets/edit-documents-shape-edited.json'; do
+for flag in '-pg-file "$f"' '-copy /work/copy/copy.json' '-rate-multiple 10' '-session-multiple 1' '-mix-hour peak' '-warmup 7200s' '-duration 2m' '-edit-documents /work/targets/edit-documents-shape-edited.json' '-mix-items /work/targets/mix-items-target-items.json'; do
   [[ "$targets " == *" $flag "* ]] || fail "loadgen mix-targets did not get the replay's $flag: $targets"
 done
 cmp -s "$tmp/shape-edited.json" "$fake/runner/work/targets/edit-documents-shape-edited.json" ||

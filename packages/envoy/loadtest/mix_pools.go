@@ -63,6 +63,7 @@ type mixPools struct {
 	personalOwner string
 	people        []string
 	edits         *mixEditPlan
+	itemRows      map[string]map[string]string
 	dry           bool
 	read          bool
 	mixReadItems
@@ -166,6 +167,11 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		}})
 	}
 	weights := &mixWriteWeights{kinds: map[string]mixKindDraw{}}
+	if s.opt.items != nil {
+		reads = append(reads, mixListRead{"the items of -" + mixItemsFlag, func(ctx context.Context, conn *pgx.Conn) (func(), error) {
+			return nil, loadMixItemRows(ctx, conn, &p, s)
+		}})
+	}
 	reads = slices.Concat(reads, mixTargetReads(&p, s), weights.reads(&p, s), mixItemReadsOf(&p, s))
 	if err := readMixLists(ctx, pgURL, reads); err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)
@@ -289,6 +295,7 @@ func loadMixShortLists(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixS
 	if h := s.issueRead; h != nil {
 		keys = append(slices.Clone(h.top), h.rest...)
 	}
+	keys = append(keys, s.itemIssues()...)
 	if len(keys) > 0 {
 		for _, src := range mixSourceTables {
 			done := s.listing("the question sources of " + src.Table)

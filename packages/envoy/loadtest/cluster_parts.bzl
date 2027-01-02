@@ -114,6 +114,7 @@ CLUSTER_TEST_PARTS = [
     "replay-prepare-migrate",
     "render-refusals",
     "run-job-files-sum",
+    "mix-items",
     "replay-mix-window-pods",
     "disturbed-pods",
     "apply-render-refusals",
