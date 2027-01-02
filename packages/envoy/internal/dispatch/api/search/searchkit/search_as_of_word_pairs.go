@@ -107,7 +107,7 @@ func (pairs searchWordPairs) condition(param int) string {
 	texts := searchParam(param) + "::text[]"
 	sides := make([]string, len(pairs))
 	for index, side := range pairs {
-		sides[index] = fmt.Sprintf("v.match_search @@ (%s)[%d]::tsquery", texts, 2*index+1)
+		sides[index] = fmt.Sprintf("v.match_search @@ (select (%s)[%d]::tsquery)", texts, 2*index+1)
 		if side.phrases != "" {
 			sides[index] += fmt.Sprintf(" and (%[1]sword_pairs((%[2]s)[%[3]d]::tsvector, 'comment') or %[1]s'{-1}'::integer[])", held, texts, 2*index+2)
 		}

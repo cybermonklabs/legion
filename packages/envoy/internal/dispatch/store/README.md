@@ -1719,6 +1719,8 @@ That test opens the stored word list of each row. A condition without an order o
 A search at a past time finds the comments, asks and messages that can hold a phrase by their pairs of neighbouring words (`search_text_versions_word_pairs`, `word_pairs`), and then tests each of them by the whole query, as without that index.
 It asks the index only once the catalog reads it as built, and until then opens every text that holds the words, with the same answer.
 Do not replace `word_pairs` in place: the index holds the numbers that the function gave when each row was written, so a search would lose answers without an error.
+The statement gives PostgreSQL the words of each side as `(select …::tsquery)`, a value that it does not know while it plans.
+Where it knows several rare words, it expects almost no text to hold them all, leaves the index out and computes `word_pairs` for each text that does.
 The statement that asks the index runs with 64 MB of `work_mem`.
 Where the list of found rows does not fit in that memory, PostgreSQL keeps only their pages and computes `word_pairs` again for every text on them, and such a search can take minutes.
 64 MB holds the rows of about 1,000,000 pages, which are 8 GB of the table without its long texts.

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -420,6 +421,61 @@ func TestTheWordPairsBringEachTextThatASearchMatches(t *testing.T) {
 	t.Logf("%d of %d questions ask the word pairs; %d texts match them, and the pairs leave out %d that hold the words", asked, questions, matched, leftOut)
 	if asked < questions/4 || matched == 0 || leftOut == 0 {
 		t.Error("the questions decide nothing: want many that ask the pairs, texts that match, and texts that the pairs leave out")
+	}
+}
+
+// TestAPhraseSearchAtACutReadsTheIndexOfItsWordPairsForRareWords: PostgreSQL expects each word to stand in a text
+// whatever its other words are, so it expects about one text to hold three rare words. Many can, and where it plans with
+// that number it computes the word pairs of every one of them in place of reading the index.
+//
+// Here each twentieth comment holds the three words apart. The control gives PostgreSQL the same words as a value that it
+// knows while it plans, and the plan then leaves the index out.
+func TestAPhraseSearchAtACutReadsTheIndexOfItsWordPairsForRareWords(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.StatementCounter{}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements}, "PLAN", "Survey the canal locks", "The lock keeper's log.")
+	together := w.Comment(t, "The copper lantern whistle.")
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	const textsOfAKind = 1000
+	apitest.SeedExec(t, w.database, "comments and issues beside the one that holds the phrase", `
+		insert into public.search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select made.kind, made.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, made.body, v.body_from, to_tsvector('english', made.body)
+		  from public.search_text_versions v
+		 cross join lateral (
+		   select 'comment' as kind, gen_random_uuid()::text as id,
+		          'drift ' || n || case when n % 20 = 0 then ' copper mast lantern sail whistle' else ' mast sail' end as body
+		     from generate_series(1, $2::int) n
+		    union all
+		   select 'issue', v.project_key || '-' || (1000 + n), 'drift ' || n from generate_series(1, $2::int) n) made
+		 where v.kind = 'comment' and v.id = $1`, together, textsOfAKind)
+	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, "analyze public.search_text_versions"); err != nil {
+		t.Fatalf("analyze the keyword table: %v", err)
+	}
+
+	unknownWords := regexp.MustCompile(`\(select (\(\$[0-9]+::text\[\]\)\[[0-9]+\]::tsquery)\)`)
+	const phrase = `"copper lantern whistle"`
+	for name, query := range map[string]url.Values{"by keywords alone": apitest.Keywords(phrase), "by meaning": meaning(phrase)} {
+		sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(),
+			"statements that ask the word pairs",
+			func(sql string) bool { return strings.Contains(sql, "word_pairs(v.match_search") },
+			func(response displaymodel.SearchResponse) string {
+				if answer := (searchAnswer{SearchResponse: response}); answer.hit("comment", together) == nil {
+					return "does not find the comment " + together
+				}
+				return ""
+			})
+		readsPairs := func(sql string) bool {
+			t.Helper()
+			plan := searchPlanAtTheCut(t, w.database, explaintest.Statement{SQL: sql, Args: sent.Args}, []string{searchkit.SearchWordsMemory}, "analyze, timing off")
+			return slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool { return node.Index == "search_text_versions_word_pairs" })
+		}
+		if !readsPairs(sent.SQL) {
+			t.Errorf("the search for %s at a cut %s does not read the index of the word pairs", phrase, name)
+		}
+		if readsPairs(unknownWords.ReplaceAllString(sent.SQL, "$1")) {
+			t.Errorf("the control: %s, with the words known while PostgreSQL plans, the search for %s reads the index too, so these texts do not show the difference", name, phrase)
+		}
 	}
 }
 
