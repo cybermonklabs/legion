@@ -403,6 +403,7 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 	var total int
 	var next *string
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.fetched, read.fetchErr, s.InPlainReadSnapshot,
+		nil,
 		func(tx pgx.Tx) (context.Context, error) {
 			var err error
 			ctx, err = read.snapshotViewer(r, tx)

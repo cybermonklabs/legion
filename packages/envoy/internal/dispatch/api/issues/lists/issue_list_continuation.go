@@ -103,6 +103,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	} else {
 		var ok bool
 		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
+			read.skipEmptyReferenceRoster(),
 			func(tx pgx.Tx) (context.Context, error) {
 				var err error
 				ctx, err = read.continuedSnapshotViewer(r, tx, &row)

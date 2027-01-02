@@ -20,15 +20,27 @@ const linkIssueReference = `insert into issue_external_links (issue_key, url, ki
 
 func TestContinuedIssueListReadsReferencesInItsSnapshot(t *testing.T) {
 	t.Parallel()
+	for _, filter := range []string{"", "&route_status=no_holder"} {
+		t.Run(filter, func(t *testing.T) {
+			t.Parallel()
+			readContinuedIssueReferences(t, filter)
+		})
+	}
+}
+
+func readContinuedIssueReferences(t *testing.T, filter string) {
+	t.Helper()
 	probe := &holdFirstStatementOf{prefixes: []string{"begin isolation level repeatable read"}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
-	keys := apitest.CreateListedIssues(t, handler, "OPEN", 2)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Tracer: probe, EnvoyURL: testserver.RosterListenerURL(t, &apitest.FakeRoster{}),
+	})
+	keys := createRoutedIssues(t, handler, "OPEN", 2)
 	apitest.SeedExec(t, database, "link one issue to the reference", linkIssueReference, keys[0], "https://github.com/example-org/sync/issues/7")
 	addLink := func() {
 		apitest.SeedExec(t, database, "link the other issue before the snapshot", linkIssueReference, keys[1], "https://github.com/Example-Org/sync/issues/7")
 	}
 	probe.before.Store(&addLink)
-	const path = "/api/v2/issues?continuation=true&limit=1&ref=" + listIssueReference
+	path := "/api/v2/issues?continuation=true&limit=1&ref=" + listIssueReference + filter
 	r := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "alice")
 	first := httptest.NewRecorder()
 	handler.ServeHTTP(first, r.WithContext(context.WithValue(r.Context(), apitest.ReadOfTheTest{}, true)))

@@ -455,6 +455,13 @@ func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context
 	return ctx, viewer, nil
 }
 
+func (read *v2IssueListRead) skipEmptyReferenceRoster() func() bool {
+	if read.ref == nil {
+		return nil
+	}
+	return func() bool { return len(read.keys) == 0 }
+}
+
 func (read v2IssueListRead) text(routes bool) (string, error) {
 	return v2IssueListText(v2IssueListTextKey{
 		filters: read.filters, order: read.order, pinned: read.pinned, routes: routes, behind: !routes && read.window.After != nil,
@@ -562,6 +569,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 
 	var total int
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
+		read.skipEmptyReferenceRoster(),
 		func(tx pgx.Tx) (context.Context, error) {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
