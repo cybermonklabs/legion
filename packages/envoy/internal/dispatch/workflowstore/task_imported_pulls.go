@@ -83,20 +83,22 @@ func ImportedPullsToRead(ctx context.Context, q store.Queryer, issue string) ([]
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (w *TaskWorkflow) convertedMergerOwes(source *TaskAttempt) bool {
-	pull := ResultPullRequest(source)
+func (w *TaskWorkflow) convertedMergerOccupies(source *TaskAttempt) bool {
+	pull := w.RecordedResultPull(source)
 	if pull == nil {
 		return false
 	}
 	for i := range w.Attempts {
 		merger := &w.Attempts[i]
-		if merger.Definition.PullRequest != pull.Number || !strings.EqualFold(merger.Definition.Repository, pull.Repository) ||
-			!w.ConvertedMerger(merger) {
+		launch := merger.LatestLaunch()
+		if launch == nil || merger.Definition.PullRequest != pull.Number || !strings.EqualFold(merger.Definition.Repository, pull.Repository) ||
+			launch.Placement != nil && !pull.MatchesIdentity(launch.Placement.RepositoryID, launch.Placement.PullID) || !w.ConvertedMerger(merger) {
 			continue
 		}
 		slot := w.Slot(merger.TaskKey)
-		unfinished := merger.Report == nil || merger.Decision != report.TaskPass
-		if unfinished && slot != nil && slot.ClosedAt == nil && !slot.Cancelled && w.ReleaseOwner(slot) == merger || w.HeldWork(merger) != nil {
+		held := slot != nil && slot.Attempt == merger.ID && slot.ClosedAt == nil && !slot.Cancelled &&
+			(merger.Report == nil || merger.Decision == report.TaskWaiting)
+		if held || !launch.Retired && launch.EndedAt == nil && launch.ScopeEndedAt == nil {
 			return true
 		}
 	}
