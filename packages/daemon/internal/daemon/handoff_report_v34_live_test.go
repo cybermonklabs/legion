@@ -79,7 +79,11 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 		return path == control && route == reportRoute
 	})
 
-	implementation := legacyImplementationBefore(r)
+	implementation := legacyImplementationBefore(r, func() stepRecordsRead {
+		var read stepRecordsRead
+		r.dispatch.user(http.MethodGet, issueRunsPath(r.key), nil, http.StatusOK, &read)
+		return read
+	})
 
 	r.implementerCompletes()
 	r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
@@ -160,15 +164,13 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 	writeProofFile(t, filepath.Join(dir, "legacy-handoff-compatibility.json"), string(result)+"\n")
 }
 
-func legacyImplementationBefore(r *lateCompletionLive) map[string]bool {
+func legacyImplementationBefore(r *lateCompletionLive, read func() stepRecordsRead) map[string]bool {
 	r.t.Helper()
-	var listed stepRecordsRead
 	started := make(map[string]bool)
 	r.await("new Dispatch to project the released implementer's open run", time.Minute, func() bool {
 		clear(started)
-		r.dispatch.user(http.MethodGet, issueRunsPath(r.key), nil, http.StatusOK, &listed)
 		open := 0
-		for _, step := range listed.records() {
+		for _, step := range read().records() {
 			if step.Kind != "step" || step.StartedAt == nil {
 				continue
 			}

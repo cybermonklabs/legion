@@ -176,7 +176,11 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous := legacyImplementationBefore(r)
+	previous := legacyImplementationBefore(r, func() stepRecordsRead {
+		var released wholeList[stepTaskRead]
+		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+r.key+"/step-tasks?limit=200", nil, http.StatusOK, &released)
+		return stepRecordsRead(released)
+	})
 	var run string
 	for id, open := range previous {
 		if open {
