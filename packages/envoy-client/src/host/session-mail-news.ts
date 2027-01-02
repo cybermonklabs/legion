@@ -310,7 +310,11 @@ export function stepOfNews(
   view: RecordView,
   heard: SessionNews,
   writer: NewsWriter
-): { readonly step: NativeStep | undefined; readonly asks: readonly TopicChange[] } {
+): {
+  readonly step: NativeStep | undefined;
+  readonly open: readonly TopicChange[];
+  readonly made: readonly TopicChange[];
+} {
   const { native } = view;
   const savedBefore = savedFollows(view);
   const saved = savedBefore.state;
@@ -347,13 +351,13 @@ export function stepOfNews(
   const answered = new Set(news.answered);
   for (const { id, topic, wasFollowed } of native.changes.values())
     if (wasFollowed === true && isNamedIn(closed, topic)) answered.add(id);
-  const made = news.changes ?? [];
+  const byLibrary = news.changes ?? [];
   const newest = newestChanges(view);
   const standing = [...native.changes.values()].filter(
     ({ topic }) =>
       newest.get(topic)?.kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
   );
-  const unanswered = [...made, ...standing].filter(({ id }) => !answered.has(id));
+  const unanswered = [...byLibrary, ...standing].filter(({ id }) => !answered.has(id));
   const takenOff = new Set(news.takenOff.map(({ topic }) => topic));
   const ended = new Set([...news.refused.map(({ topic }) => topic), ...takenOff]);
   const isEnded = (topic: string) => ended.has(topic) || isNamedIn(takenOff, topic);
@@ -398,18 +402,18 @@ export function stepOfNews(
         );
   const openAsk = (topic: string): TopicChange | undefined =>
     waiting.get(topic) ?? unansweredFollow(view, savedBefore, topic);
-  const newAsks = lacked
+  const made = lacked
     .filter((topic) => openAsk(topic) === undefined)
     .map(
       (topic): TopicChange => ({ id: writer.newId(), topic, kind: "follow", wasFollowed: true })
     );
-  const asks = [...lacked.flatMap((topic) => openAsk(topic) ?? []), ...newAsks];
+  const open = lacked.flatMap((topic) => openAsk(topic) ?? []);
   const isGone = (topic: string): boolean => news.followsGone === true || closed.has(topic);
   const given = list && recordOf(list);
   const listToSave = listWithout(given ?? native.list, isGone) ?? given;
   const payload: NativeSessionPayload = {
-    ...(made.length === 0 ? {} : { libraryChanges: made }),
-    ...(changes.length + newAsks.length === 0 ? {} : { changes: [...changes, ...newAsks] }),
+    ...(byLibrary.length === 0 ? {} : { libraryChanges: byLibrary }),
+    ...(changes.length + made.length === 0 ? {} : { changes: [...changes, ...made] }),
     ...(answered.size === 0 ? {} : { answered: [...answered] }),
     ...(listToSave === undefined ? {} : { list: listToSave }),
     ...(news.pathChangeSaved === undefined ? {} : { pathChangeSaved: news.pathChangeSaved }),
@@ -424,7 +428,7 @@ export function stepOfNews(
   const follows =
     next === undefined ? undefined : followStep(view.binding.sessionId, savedBefore, next);
   const isNothing = follows === undefined && Object.keys(payload).length === 0;
-  return { step: isNothing ? undefined : step(payload, follows), asks };
+  return { step: isNothing ? undefined : step(payload, follows), open, made };
 }
 
 export function stepOfWishes(

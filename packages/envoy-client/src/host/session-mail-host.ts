@@ -2085,7 +2085,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         const saveOnce = async (): Promise<readonly TopicChange[] | undefined> => {
           const current = await view();
           if (saved.listWasAsked === true) slept = listGivenBack(current);
-          const { step, asks } = stepOfNews(current, saved, {
+          const { step, open, made } = stepOfNews(current, saved, {
             newId,
             wordsOfGap: (gap) =>
               sessionGapText(
@@ -2095,12 +2095,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
                 saved.list?.topics ?? slept
               ),
           });
+          const asks = [...open, ...made];
           if (step === undefined) return asks;
           const isStillSaved = (now: RecordView): boolean => {
             const topics = savedFollows(now).state?.topics ?? [];
-            return asks.every(({ topic }) => topics.includes(topic));
+            return made.every(({ topic }) => topics.includes(topic));
           };
-          const isKept = await appendWhile(asks.length === 0 ? undefined : isStillSaved, step);
+          const isKept = await appendWhile(made.length === 0 ? undefined : isStillSaved, step);
           return isKept ? asks : undefined;
         };
         let asks = await saveOnce();
