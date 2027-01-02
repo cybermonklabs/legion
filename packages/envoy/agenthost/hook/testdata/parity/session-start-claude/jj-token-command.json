@@ -1,0 +1,97 @@
+{
+  "name": "jj-token-command",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_ENV_FILE": "${ROOT}/env",
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd",
+    "LEGION_ISSUE_TRAILER": "ACME-7",
+    "LEGION_STATE_DIR": "${ROOT}/state",
+    "LEGION_WORKSPACE": "${ROOT}/ws"
+  },
+  "files": [
+    {
+      "path": "state",
+      "dir": true
+    },
+    {
+      "path": "ws/.jj/repo",
+      "dir": true
+    },
+    {
+      "path": "bin/jj",
+      "text": "#!/bin/sh\nprintf '%s\\n' '${ROOT}/jj-user.toml'\n",
+      "mode": "0755"
+    },
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\":{\"serverUrl\":\"${DISPATCH_URL}\",\"token\":\"!printf %s \\\"$(basename \\\"${JJ_CONFIG%%:*}\\\")-$(basename \\\"${JJ_CONFIG##*:}\\\")\\\"\"}}"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "User-Agent",
+    "Accept"
+  ],
+  "note": "jj-attribution.ts:203: the attribution sets JJ_CONFIG in the hook's own environment, so the token command the settings run after it (session-hook.ts:293) sees the chain; the Authorization header carries the first and last entries of $JJ_CONFIG",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "env": {
+        "text": "export DISPATCH_HOST=claude\nexport ENVOY_CONFIG_FILE='${ROOT}/home/.config/legion/envoy.json'\nexport JJ_CONFIG='${ROOT}/jj-user.toml:${ROOT}/state/omp-attribution-s-1.toml'\n",
+        "mode": "0644"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      },
+      "state/omp-attribution-s-1.toml": {
+        "text": "[templates]\ncommit_trailers = '\"Omp-Session: s-1\"'\nrevert_description = '''\nconcat(\n  'Revert \"' ++ description.first_line() ++ '\"' ++ \"\\n\",\n  \"\\n\",\n  \"This reverts commit \" ++ commit_id ++ \".\\n\",\n  \"\\n\",\n  \"Omp-Session: s-1\\n\",\n)\n'''\nduplicate_description = '''\nconcat(\n  description,\n  if(description && trailers.any(|t| t.key() == \"Legion-Role\"), concat(\n    if(!trailers, \"\\n\"),\n    if(!trailers.any(|t| t.key() == \"Omp-Session\" && t.value() == \"s-1\"), \"Omp-Session: s-1\\n\"),\n  )),\n)\n'''\n\n[[--scope]]\n--when.repositories = [\"${ROOT}/ws/.jj/repo\"]\n[--scope.templates]\ncommit_trailers = '\"Omp-Session: s-1\\nDispatch: ACME-7\"'\n",
+        "mode": "0644"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer jj-user.toml-omp-attribution-s-1.toml",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}
