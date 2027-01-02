@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The live view of an agent that Legion's launcher runs names what a `default` model or thinking level runs, for example "default (Sonnet 5.6)", where the agent program says it in that choice's description, as Claude Code's adapter does for the model.
+  Before, the header showed only "default". A pick still sends the value, and the picker still offers every choice.
+time: 2027-01-02T13:21:17Z
+custom:
+  Issue: INFRA-8609
