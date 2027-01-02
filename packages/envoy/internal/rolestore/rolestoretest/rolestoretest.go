@@ -3,6 +3,7 @@
 package rolestoretest
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -195,6 +196,13 @@ func Delete(t testing.TB, conn *nats.Conn, stream string) {
 // Put writes a record as it is, in place of the newest one.
 func Put(t testing.TB, conn *nats.Conn, bucket, key string, value []byte) {
 	t.Helper()
+	if err := put(t, conn, bucket, key, value); err != nil {
+		t.Fatalf("write %s of bucket %s: %v", key, bucket, err)
+	}
+}
+
+func put(t testing.TB, conn *nats.Conn, bucket, key string, value []byte) error {
+	t.Helper()
 	subject := "$KV." + bucket + "." + key
 	last := uint64(0)
 	switch newest, err := jetStream(t, conn).GetLastMsg("KV_"+bucket, subject); {
@@ -203,7 +211,8 @@ func Put(t testing.TB, conn *nats.Conn, bucket, key string, value []byte) {
 	case !errors.Is(err, nats.ErrMsgNotFound):
 		t.Fatalf("read %s: %v", subject, err)
 	}
-	write(t, conn, &nats.Msg{Subject: subject, Data: value, Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {strconv.FormatUint(last, 10)}}})
+	_, err := jetStream(t, conn).PublishMsg(&nats.Msg{Subject: subject, Data: value, Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {strconv.FormatUint(last, 10)}}})
+	return err
 }
 
 // Drop leaves a delete marker under the key.
@@ -229,7 +238,8 @@ func jetStream(t testing.TB, conn *nats.Conn) nats.JetStreamContext {
 }
 
 // Serve writes the records of both groups into both of their stores, the first one first, each with a number
-// above that of every record that it replaces.
+// above that of every record that it replaces. A role service that runs can copy the record into the second store
+// before Serve does: Serve takes a copy that is there already only if it is the record that it was about to write.
 func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
 	t.Helper()
 	stores := []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}
@@ -244,9 +254,24 @@ func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
 			}
 		}
 		group.Number++
-		for _, bucket := range stores {
-			PutGroup(t, conn, bucket, key, group)
-		}
+		PutGroup(t, conn, bus.RoleGroupsBucket, key, group)
+		putCopy(t, conn, key, group)
+	}
+}
+
+func putCopy(t testing.TB, conn *nats.Conn, key string, group roles.Group) {
+	t.Helper()
+	value, err := roles.EncodeGroup(key, group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := put(t, conn, bus.RoleGroupsCopyBucket, key, value)
+	if refused == nil {
+		return
+	}
+	there, err := jetStream(t, conn).GetLastMsg("KV_"+bus.RoleGroupsCopyBucket, "$KV."+bus.RoleGroupsCopyBucket+"."+key)
+	if err != nil || !bytes.Equal(there.Data, value) {
+		t.Fatalf("write %s of bucket %s: %v", key, bus.RoleGroupsCopyBucket, refused)
 	}
 }
 
