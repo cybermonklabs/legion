@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 type scratchInput struct{}
@@ -87,6 +89,29 @@ func TestAnOperationCarriesItsModulesDefaultsApartFromItsPolicy(t *testing.T) {
 	undeclared := scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")})
 	if got := undeclared.Facts().Defaults; !reflect.DeepEqual(got, Policy{}) {
 		t.Errorf("an operation no set holds gives the defaults %+v, want none", got)
+	}
+}
+
+// TestDeclareAddsTheRefusalOfAnUndeclaredQueryKey: /api/v1 leaves such a key alone, and a module that reads
+// the request itself decides about it.
+func TestDeclareAddsTheRefusalOfAnUndeclaredQueryKey(t *testing.T) {
+	own := apicode.Refusal{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit}
+	undeclared := apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
+	for name, test := range map[string]struct {
+		policy Policy
+		want   []apicode.Refusal
+	}{
+		"/api/v2 alone":                {Policy{Versions: OnlyV2}, []apicode.Refusal{undeclared, own}},
+		"/api/internal alone":          {Policy{Versions: OnlyInternal}, []apicode.Refusal{undeclared, own}},
+		"both versions":                {Policy{}, []apicode.Refusal{own}},
+		"a request the module reads":   {Policy{Versions: OnlyV2, Undecoded: true}, []apicode.Refusal{own}},
+		"a test hook of /api/v2 alone": {Policy{Versions: OnlyV2, TestHook: true}, []apicode.Refusal{own}},
+	} {
+		test.policy.Refusals = []apicode.Refusal{own}
+		declared := Declare(NewSet("scratch", Policy{}), scratchOperation(http.MethodGet, "/scratch", test.policy))
+		if got := declared.Policy.Refusals; !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: the declared operation states the refusals %v, want %v", name, got, test.want)
+		}
 	}
 }
 
