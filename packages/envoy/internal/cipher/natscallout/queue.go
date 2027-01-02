@@ -23,7 +23,7 @@ func (s *Service) rooms() []*room { return []*room{s.sessions, s.services} }
 func (s *Service) roomOf(kind string) *room {
 	switch kind {
 	case credentialService, credentialClickHouse:
-		return s.services
+		return s.sessions
 	}
 	return s.sessions
 }
