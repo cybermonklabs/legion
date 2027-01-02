@@ -23,9 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"as the path names it, and each repository as owner/name in lower case, once each, sorted byte by " +
 			"byte, [] where there is none. One reader reads it, since it names a private project's repositories: " +
 			"a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS " +
-			"names, so a service account of a listed name in another trusted cluster is not one. When any " +
-			"service-account list is set, a service token not listed for this route is 401 UNAUTHORIZED. Other " +
-			"authenticated callers receive 403 PROJECT_REPOSITORY_READER_REQUIRED before the handler reads any project. " +
+			"names. Other authenticated callers, including a verified service-account token the list does not name, receive 403 PROJECT_REPOSITORY_READER_REQUIRED before the handler reads any project. " +
 			"A restricted member, which is no listed reader, receives that 403 too, before the sight gate. A request with no credential " +
 			"receives 401 NO_IDENTITY. An unknown project returns 404 PROJECT_NOT_FOUND. Project keys match as " +
 			fmt.Sprintf("written. An issue whose parent chain is deeper than %d links or loops makes the whole ", core.ParentDepthCap) +

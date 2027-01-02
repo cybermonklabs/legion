@@ -38,6 +38,7 @@ type UnreadableRowCaller struct {
 	PersonPod    bool
 	NamesSession bool
 	Scopeless    bool
+	OffRoute     bool
 	Public       bool
 	Restricted   bool
 	Request      func(t *testing.T, method, path string, body any) *http.Request

@@ -73,7 +73,7 @@ var unreadHeaders = []struct {
 
 const addedCallerHeader = "Dispatch-Caller"
 
-var callerVaryFields = []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}
+var callerVaryFields = []string{"Authorization", "Cookie", "X-Dispatch-User"}
 
 type readingBuilds int
 
@@ -90,7 +90,23 @@ func versionCallerCacheDifference(previous, current http.Header, status int) str
 			return fmt.Sprintf("its signed-in answer carries Dispatch-Caller %q, want one resolved caller", values)
 		}
 	}
-	wantVary := slices.Clone(previous.Values("Vary"))
+	wantVary := make([]string, 0, len(previous.Values("Vary")))
+	for _, line := range previous.Values("Vary") {
+		var kept []string
+		dropped := false
+		for member := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(member), "X-Goog-IAP-JWT-Assertion") {
+				dropped = true
+				continue
+			}
+			kept = append(kept, member)
+		}
+		if !dropped {
+			wantVary = append(wantVary, line)
+		} else if len(kept) > 0 {
+			wantVary = append(wantVary, strings.TrimSpace(strings.Join(kept, ",")))
+		}
+	}
 	for _, name := range callerVaryFields {
 		found := false
 		for _, line := range wantVary {
@@ -141,14 +157,14 @@ func TestReadBackAllowsOnlyTheCallerCachePolicyDelta(t *testing.T) {
 		{"mixed no-store", http.StatusInternalServerError, []string{"private", "max-age=60, No-StOrE"}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			previous := http.Header{"Vary": {"Accept-Encoding", "Dispatch-Trees, cookie"}, "Etag": {`"same"`}}
+			previous := http.Header{"Vary": {"Accept-Encoding", "Dispatch-Trees, cookie", "X-Goog-IAP-JWT-Assertion"}, "Etag": {`"same"`}}
 			if row.cache != nil {
 				previous["Cache-Control"] = row.cache
 			}
 			current := previous.Clone()
+			current["Vary"] = current["Vary"][:2]
 			current.Add("Vary", "Authorization")
 			current.Add("Vary", "X-Dispatch-User")
-			current.Add("Vary", "X-Goog-IAP-JWT-Assertion")
 			current.Set(addedCallerHeader, `kind="user", person="alice"`)
 			if row.want != "" {
 				current.Set("Cache-Control", row.want)

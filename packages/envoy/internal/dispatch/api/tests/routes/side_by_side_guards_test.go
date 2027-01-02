@@ -188,7 +188,7 @@ func TestTheRecorderGuardsAStatusCommentOrControllerWriteByWhatItJustRead(t *tes
 func requireGuardsByWhatWasJustRead(t *testing.T, mounts []string, refused map[string]int) map[string]string {
 	t.Helper()
 	const deliveries, unread = "PUT /api/v2/issues/{key}/plans/{id}", "/unread"
-	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 	lines, unmade := recordMounts(t, w, mounts,
 		func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
 			build := callerWorldBuilds(w, request(t, w, mount))
@@ -277,11 +277,11 @@ type standing struct{ member, value string }
 
 func requireWriteGuards(t *testing.T, mounts []string, refusedAs map[string]string, standsAs map[string]standing) {
 	t.Helper()
-	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 	lines, unmade := recordMounts(t, w, mounts,
 		func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
 			if mount.Name() == "PUT /api/v2/going-runs/{id}/plan-review" {
-				for _, name := range []string{generate.SignInCookie, generate.SignInIAP} {
+				for _, name := range []string{generate.SignInCookie} {
 					signIn, _ := w.ForCaller(t, mount, callerfixture.CapturedCaller{Id: name})
 					signIn.Handler = rec.Handler(signIn.Handler, name)
 				}

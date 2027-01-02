@@ -329,6 +329,10 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 			issue := write(http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": apitest.BrokerTestProject, "title": credential.title, "spec": credential.first,
 			})
+			if strings.HasPrefix(credential.name, "a service-account token") {
+				apitest.RequireRefused(t, issue, http.StatusUnauthorized, "UNAUTHORIZED")
+				return
+			}
 			if issue.Code != http.StatusCreated {
 				t.Fatalf("create the issue: status=%d body=%s", issue.Code, issue.Body.String())
 			}
@@ -1299,7 +1303,7 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 
 // TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite: GET /api/v2/me answers sign_in_required
 // false for every credential the sign-in check lets write — a personal token, the deployment's shared
-// token, a verified service-account token and a broker token that names a person — so a client
+// token and a broker token that names a person — so a client
 // reading the field tells none of them to run `agent-secrets login`. The broker tokens naming a
 // service and no person are tested elsewhere: a machine's answers true, and an account's and a
 // job's answer false (TestAPersonlessTokenWritesAsItsAccount, TestAJobBrokerTokenIsNamedByWhoami).
@@ -1329,6 +1333,10 @@ func TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := row.call()
+			if row.name == "a verified service-account token" {
+				apitest.RequireRefused(t, response, http.StatusUnauthorized, "UNAUTHORIZED")
+				return
+			}
 			if response.Code != http.StatusOK {
 				t.Fatalf("whoami under %s: status=%d body=%s", row.name, response.Code, response.Body.String())
 			}

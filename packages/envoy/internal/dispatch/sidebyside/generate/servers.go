@@ -13,7 +13,6 @@ import (
 // The sign-in servers of a world.
 const (
 	SignInCookie = "cookie"
-	SignInIAP    = "iap"
 )
 
 // ServerLog is the handler of a world's servers' log, the recorder's and each side's: it writes to w,

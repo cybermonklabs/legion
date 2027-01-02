@@ -148,7 +148,7 @@ func sendAsRestrictedMember(t *testing.T, w *callerfixture.CallerWorld, now, fin
 
 func newReplacedWorld(t *testing.T, server callerfixture.CallerServer) (*callerfixture.CallerWorld, map[string]map[string]string) {
 	t.Helper()
-	w := callerfixture.NewCallerReads(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	w := callerfixture.NewCallerReads(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.CallerQuiet)
 	things := replacedThings(t, w)
 	w.Privatize(t)
 	w.Cut = apitest.DatabaseCut(t, w.Database).String()

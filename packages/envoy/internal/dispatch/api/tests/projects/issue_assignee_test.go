@@ -594,6 +594,10 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := test.call()
+			if test.name == "a verified service-account token" {
+				apitest.RequireRefused(t, response, http.StatusUnauthorized, "UNAUTHORIZED")
+				return
+			}
 			if response.Code != http.StatusOK {
 				t.Fatalf("whoami as %s: status=%d body=%s", test.name, response.Code, response.Body.String())
 			}

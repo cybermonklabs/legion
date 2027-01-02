@@ -1427,10 +1427,10 @@ func compareCallerPart(t *testing.T) {
 	mounts, requests, want := sharedCallerParts(t)
 	run := &callerRun{rules: callerRulesOf(mounts), want: want, held: map[callerRow]bool{},
 		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}, told: map[callerKinds]string{}}
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	var reads *callerfixture.CallerWorld
 	if part.deal == callerReadsTogether {
-		reads = callerfixture.NewCallerReads(t, part.server, service, iap, callerfixture.CallerQuiet)
+		reads = callerfixture.NewCallerReads(t, part.server, service, callerfixture.CallerQuiet)
 	}
 	sent := map[callerMounted]bool{}
 	whole, limited := false, false
@@ -1440,7 +1440,7 @@ func compareCallerPart(t *testing.T) {
 		t.Run(mount.Name(), func(t *testing.T) {
 			world := reads
 			if mount.Alone() {
-				world = callerfixture.NewCallerWorld(t, part.server, mount, service, iap)
+				world = callerfixture.NewCallerWorld(t, part.server, mount, service)
 			}
 			run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 		})

@@ -47,8 +47,6 @@ func (s *Server) GoingGrantOf(r *http.Request, actor model.Actor, human bool) (G
 			return GoingGrant{}, false
 		}
 		return GoingGrant{Kind: GoingGrantSignIn, Login: login, Generation: &session.Generation, Expires: &session.Expires}, true
-	case identity.IAPIdentity:
-		return GoingGrant{Kind: GoingGrantIAP, Login: login}, true
 	case identity.HeaderIdentity:
 		return GoingGrant{Kind: GoingGrantHeader, Login: login}, true
 	}

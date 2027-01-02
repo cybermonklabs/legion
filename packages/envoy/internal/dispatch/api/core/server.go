@@ -572,10 +572,7 @@ const LiveSocketPattern = accesslog.LiveSocketRoute
 // process's own calls by, unless a narrower kind tags the call: the results read's (ResultsCaller).
 const GitHubCaller = "api"
 
-// errCredentialExpired is the cause WhileCallerResolves cancels a socket's context with once the
-// credential its upgrade carried has expired (identity.ErrCredentialExpired). ygo reads CloseCode
-// off the cause and sends the document socket's peer that close frame, and the live socket reads
-// the cause itself (liveSocket.write).
+// ErrCredentialExpired closes a socket for a fresh credential check after a timed-out or unavailable read.
 var ErrCredentialExpired error = credentialExpired{}
 
 // credentialExpired is that cause's type: an error whose CloseCode ygo sends.
@@ -592,8 +589,7 @@ func (credentialExpired) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
 
-// signInLogin is the person the request's sign-in resolves to (Identity.Login): the sign-in
-// cookie, or under DISPATCH_IDENTITY=iap the request's IAP assertion. It reads no Authorization
+// SignInLogin resolves the request's browser identity. It reads no Authorization
 // header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
 // that the API's caller (optionalActor) and the document socket's credential check
 // (documentSocketStillResolves) make, and it is a span of the request's time on
@@ -756,10 +752,8 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While any service-account list has an entry, a verified token is
-// accepted only on a route whose caller kind names the list that holds it (callerKindFacts.services).
-// Dispatch records the actor's subject alone, so a named issuer's token must match a listed issuer
-// and subject even when the lists are empty: two trusted clusters can run accounts of one name.
+// reads its token as refused. A route with a configured list policy decides which verified tokens
+// it serves. The access log records the verified issuer and subject even when the route refuses it.
 func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.Deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -802,14 +796,6 @@ func mountedServiceLists(ctx context.Context) []ServiceList {
 		lists = append(lists, CallerKindFactsOf(entry.Route.Caller.Kind).Services)
 	}
 	return lists
-}
-
-// DecidesServiceTokens reports whether the mounted route decides a service account's token before
-// any of its layers: where the deployment names any account, and where a list of the route refuses
-// every account while it is empty.
-func (s *Server) DecidesServiceTokens(ctx context.Context) bool {
-	lists := s.ServiceSubjectLists()
-	return lists.AnySubject() || slices.ContainsFunc(mountedServiceLists(ctx), func(served ServiceList) bool { return lists[served].HeldWhenEmpty })
 }
 
 func (s *Server) mountServesServiceToken(ctx context.Context, issuer, subject string) bool {

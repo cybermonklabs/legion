@@ -47,6 +47,5 @@ if [ -n "$netlink" ] && [ -z "${DISPATCH_E2E_CHROMIUM_NETLINK:-}" ]; then
 fi
 if [ -n "$verified" ]; then
   export DISPATCH_E2E_LISTENER_BIN=$verified/listener
-  export DISPATCH_E2E_IAP_SERVER_BIN=$verified/dispatch-iap-e2e
 fi
 exec "$@"

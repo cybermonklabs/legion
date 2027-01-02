@@ -28,7 +28,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"upload as a script under the page policy's script-src 'self'.\n\n" +
 		"For file or image bytes without ?download=true, Dispatch sends the bytes' SHA-256 as ETag. " +
 		"The bytes of a version do not change, but its caller metadata is private and requires revalidation. " +
-		"Answers vary on Authorization, Cookie, X-Dispatch-User and X-Goog-IAP-JWT-Assertion, beside their other " +
+		"Answers vary on Authorization, Cookie and X-Dispatch-User, beside their other " +
 		"Vary fields. Caller-bearing errors carry private, no-store unless they already prohibit storage. " +
 		"A browser can still reuse a version response stored under a JavaScript type by an earlier build " +
 		"for that response's immutable cache lifetime without contacting Dispatch. A ?download=true response " +

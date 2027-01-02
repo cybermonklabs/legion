@@ -135,7 +135,6 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},
 		{"conversationFrameOrigins", func(a *gcp.DispatchArgs) { a.ConversationFrameOrigins = []string{"https://evals.example"} }},
 		{"trustedProxyRanges", func(a *gcp.DispatchArgs) { a.TrustedProxyRanges = []string{"192.0.2.0/24"} }},
-		{"iapAudience", func(a *gcp.DispatchArgs) { a.IapAudience = pulumi.String(dispatchIAPAudience) }},
 		{"loadBalancerSourceRanges", func(a *gcp.DispatchArgs) { a.LoadBalancerSourceRanges = dispatchLoadBalancerRanges }},
 		{"networkEndpointGroupName", func(a *gcp.DispatchArgs) { a.NetworkEndpointGroupName = dispatchNEGName }},
 		{"signInFrontend", func(a *gcp.DispatchArgs) { a.SignInFrontend = signInFrontendInput() }},

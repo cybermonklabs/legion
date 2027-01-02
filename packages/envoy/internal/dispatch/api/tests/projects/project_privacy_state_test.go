@@ -71,18 +71,26 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	open := prefix + "PHASE/privacy-state"
 	hidden := prefix + "HIDDEN/privacy-state"
 	missing := prefix + "MISSING/privacy-state"
-	privacyTestState(t, read(open, listed), "PHASE", "preparing", 8)
-	privacyTestState(t, read(hidden, listed), "HIDDEN", "private", switched)
-	apitest.WantAccess(t, "listed store reads an unknown project", read(missing, listed), http.StatusNotFound, apicode.ProjectNotFound)
-	apitest.WantAccess(t, "access-account credential is not a store credential", read(open, broker), http.StatusUnauthorized, apicode.Unauthorized)
-	apitest.WantAccess(t, "unlisted service credential cannot read privacy state", read(open, unlisted), http.StatusUnauthorized, apicode.Unauthorized)
-	apitest.WantAccess(t, "listed store cannot read membership", read(prefix+"PHASE/membership", listed), http.StatusUnauthorized, apicode.Unauthorized)
+	for _, row := range []struct{ name, open, hidden, missing string }{
+		{"public", open, hidden, missing},
+		{"internal", "/api/internal/projects/PHASE/privacy", "/api/internal/projects/HIDDEN/privacy", "/api/internal/projects/MISSING/privacy"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			privacyTestState(t, read(row.open, listed), "PHASE", "preparing", 8)
+			privacyTestState(t, read(row.hidden, listed), "HIDDEN", "private", switched)
+			apitest.WantAccess(t, "listed store reads an unknown project", read(row.missing, listed), http.StatusNotFound, apicode.ProjectNotFound)
+			apitest.WantAccess(t, "access-account credential is refused", read(row.open, broker), http.StatusUnauthorized, apicode.Unauthorized)
+			apitest.WantAccess(t, "unlisted service credential is refused", read(row.open, unlisted), http.StatusUnauthorized, apicode.Unauthorized)
+		})
+	}
+	apitest.WantAccess(t, "listed store cannot read membership", read(prefix+"PHASE/membership", listed), http.StatusForbidden, apicode.AccessAccountRequired)
 	apitest.WantAccess(t, "access account can read membership", read(prefix+"PHASE/membership", broker), http.StatusOK, apicode.Code{})
 	apitest.RequireRefused(t, f.Send(t, http.MethodGet, open, nil, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	apitest.RequireRefused(t, read(open, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 	body := map[string]any{"revision": 8, "held": "held"}
 	for _, token := range []string{broker, unlisted} {
-		apitest.WantAccess(t, "an unlisted service cannot acknowledge", apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, token),
+		apitest.WantAccess(t, "an unlisted service cannot acknowledge",
+			apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, token),
 			http.StatusUnauthorized, apicode.Unauthorized)
 	}
 	apitest.RequireRefused(t, f.Send(t, http.MethodPut, open+"/acks/archive", body, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
@@ -210,6 +218,42 @@ func TestAnAcknowledgementAtEachAddressWritesTheStoresOneRecord(t *testing.T) {
 			SELECT string_agg(held, ' ') FROM project_privacy_acks WHERE project_key = 'OPEN'`).Scan(&stored); err != nil || stored != sent.held {
 			t.Errorf("after %s at %s the project's acknowledgements hold %q (%v), want one record that holds %s", sent.held, sent.path, stored, err, sent.held)
 		}
+	}
+}
+
+func TestTheInternalAcknowledgementAnswersAsThePublicOne(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{
+		Oidc:           issuer.Verifier(t),
+		AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
+		PrivacyStores:  testserver.PrivacyTestStores(),
+	})
+	for _, row := range []struct {
+		name, project, store, token string
+		status                      int
+		code                        apicode.Code
+	}{
+		{"unlisted account", "UNLISTED", "archive", privacyTestToken(t, issuer, "system:serviceaccount:stores:unlisted"), http.StatusUnauthorized, apicode.Unauthorized},
+		{"access account", "ACCESS", "archive", issuer.MintMethod(t, apitest.ServiceTokenAudience), http.StatusUnauthorized, apicode.Unauthorized},
+		{"another store", "OTHER", "transcripts", privacyTestToken(t, issuer, apitest.PrivacyTestStoreSubject), http.StatusForbidden, apicode.PrivacyStoreRequired},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f.Project(t, row.project)
+			const revision = 8
+			testserver.SeedPrivacyPreparation(t, f, row.project, "preparing", revision)
+			path := "/api/internal/projects/" + row.project + "/privacy/acks/" + row.store
+			response := apitest.AgentRequest(t, f.Handler, http.MethodPut, path, map[string]any{"revision": revision, "held": "held"}, row.token)
+			apitest.WantAccess(t, path, response, row.status, row.code)
+
+			var count int
+			if err := f.Database.Pool.QueryRow(t.Context(), `SELECT count(*) FROM project_privacy_acks WHERE project_key = $1`, row.project).Scan(&count); err != nil {
+				t.Fatalf("read acknowledgements for %s: %v", row.project, err)
+			}
+			if count != 0 {
+				t.Errorf("acknowledgements for %s = %d, want 0", row.project, count)
+			}
+		})
 	}
 }
 

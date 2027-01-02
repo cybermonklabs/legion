@@ -76,7 +76,6 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.NativeNatsUrls = []string{"nats://one.example:4222", "nats://two.example:4222"}
 			a.MergeBotRunnerGoogleServiceAccount = dispatchMergeBotRunnerGoogleAccount
 		}), nil},
-		{"IAP", dispatchIAPArgs, nil},
 		{"service identity", func() *gcp.DispatchArgs {
 			args := dispatchServiceIdentityArgs()
 			args.DispatchEndpoints = true

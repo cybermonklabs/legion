@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-// A verified service-account token is held to the routes of the list that names it whenever any
-// list names an entry, whichever list that is, and is a caller on every route only while no list
-// names any entry, and then only beside one bare issuer URL. The rows run on two lists: the readers
-// list at its route, and a second list at a route of its own, the shape of DISPATCH_ACCESS_ACCOUNTS's
-// row in serviceSubjectLists, each route admitting the list its caller kind names
-// (callerKindFacts.services). The second list's subject, while the readers list is empty, is
-// admitted at its own route alone.
-// If this test fails because it is brittle, delete it.
 func TestAListedSubjectIsHeldToItsOwnListsRoutes(t *testing.T) {
 	t.Parallel()
 	const (
@@ -43,15 +35,15 @@ func TestAListedSubjectIsHeldToItsOwnListsRoutes(t *testing.T) {
 		route             core.ServiceListForTest
 		served            bool
 	}{
-		{"no list, one bare issuer: every route", nil, nil, "", account, other, true},
+		{"no list, one bare issuer: no route", nil, nil, "", account, other, false},
 		{"no list, a named issuer: no route", nil, nil, "dispatch", account, other, false},
 		{"a listed reader at its route", []core.ServiceSubject{{Subject: reader}}, nil, "", reader, readers, true},
 		{"a listed reader at another route", []core.ServiceSubject{{Subject: reader}}, nil, "", reader, other, false},
 		{"an access account with no reader listed, at its route", nil, []core.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, access, true},
 		{"an access account with no reader listed, at another route", nil, []core.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, other, false},
-		{"an access account with no reader listed, at the readers' route", nil, []core.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, readers, false},
+		{"the repositories route decides even without a listed reader", nil, []core.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, readers, true},
 		{"an unlisted subject of the one bare issuer while only accounts are listed", nil, []core.ServiceSubject{{Subject: account}}, "", reader, other, false},
-		{"the access account from another issuer, at its route", nil, []core.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "cipher", account, access, false},
+		{"the access account from another issuer, at its route", nil, []core.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "cipher", account, access, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -78,31 +70,6 @@ var walkRepositoriesRoutes = []string{
 	"GET /api/internal/projects/{key}/repositories",
 }
 
-var walkAccessAnswerRoutes = []string{
-	"GET /api/v1/projects/{key}/membership",
-	"GET /api/v2/projects/{key}/membership",
-	"GET /api/internal/projects/{key}/membership",
-	"GET /api/v1/access/person",
-	"GET /api/v2/access/person",
-	"GET /api/internal/access/person",
-}
-
-// While DISPATCH_PROJECT_REPOSITORY_READERS lists a subject, a verified service-account token is
-// accepted only where its settings list it, each entry a subject of its issuer: a reader's on the
-// project repositories route, an access account's (DISPATCH_ACCESS_ACCOUNTS) on the two access
-// answers at both versions, a subject both list on all three, and an unlisted subject's nowhere. Each
-// route takes the same subjects at its internal address.
-// Each reads a stored project through the routes it is admitted to, 200, and is 401 UNAUTHORIZED on
-// the others. Sent to every other route the table mounts, test hooks and public routes included,
-// and to the live socket, each token is 401 UNAUTHORIZED, the answer a bearer Dispatch does not
-// know gets, before the route reads anything; the repositories route answers a key no project has
-// 404 PROJECT_NOT_FOUND. In a deployment the reader is cipherd and the access account the secrets
-// broker's, two subjects. Controls: drop the access accounts' row from serviceSubjectLists, and the
-// access account's and the overlapping subject's answer reads are 401; name
-// serviceListAccessAccounts on another caller kind, and the walk finds a route it does not list
-// taking the access account's token. With both settings unset, a verified service-account token
-// keeps today's answers, GET /api/v2/me naming its service and the live socket admitting it
-// past its credential check.
 func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -110,14 +77,8 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		bothRoles     = "system:serviceaccount:ops:both-roles"
 	)
 	issuer := apitest.NewServiceTokenIssuer(t)
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		TestHooks: true, Oidc: issuer.Verifier(t),
-		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}, {Subject: bothRoles}},
-		AccessAccounts:           []core.ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}},
-		Register:                 apptest.RegisterModules,
-	})
-	apitest.CreateTestProject(t, handler, "SEEN")
-	testserver.SeedMember(t, database, deps, apitest.AccessFull, "full", "")
+	readers := []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}, {Subject: bothRoles}}
+	accounts := []core.ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}}
 	reads := map[string]string{
 		"GET /api/v2/access/projects/{key}/repositories": "/api/v2/access/projects/SEEN/repositories",
 		"GET /api/internal/projects/{key}/repositories":  "/api/internal/projects/SEEN/repositories",
@@ -128,69 +89,68 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		"GET /api/v2/access/person":                      "/api/v2/access/person?person=" + apitest.AccessFull,
 		"GET /api/internal/access/person":                "/api/internal/access/person?person=" + apitest.AccessFull,
 	}
-	for _, caller := range []struct {
-		name, token string
-		admitted    []string
+	for _, lists := range []struct {
+		name              string
+		readers, accounts []core.ServiceSubject
 	}{
-		{"a reader alone", issuer.MintAs(t, apitest.ProjectRepositoryReader), walkRepositoriesRoutes},
-		{"an access account alone", issuer.MintAs(t, accessAccount), walkAccessAnswerRoutes},
-		{"a subject both settings list", issuer.MintAs(t, bothRoles), slices.Concat(walkRepositoriesRoutes, walkAccessAnswerRoutes)},
-		{"an unlisted subject", issuer.MintMethod(t, apitest.ServiceTokenAudience), nil},
+		{"no-lists", nil, nil},
+		{"readers-only", readers, nil},
+		{"access-accounts-only", nil, accounts},
+		{"both-lists", readers, accounts},
 	} {
-		t.Run(caller.name, func(t *testing.T) {
-			for route, target := range reads {
-				want := http.StatusUnauthorized
-				if slices.Contains(caller.admitted, route) {
-					want = http.StatusOK
-				}
-				if read := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, caller.token); read.Code != want {
-					t.Errorf("%s reads %s: %d %s, want %d", caller.name, target, read.Code, apitest.FirstLine(read.Body.String()), want)
-				}
-			}
-			refused, admitted := 0, 0
-			visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
-			table := testserver.ServedRoutes(served)
-			for _, route := range core.RoutesAndEntries(table) {
-				name := route.Method + " " + route.Pattern
-				asked := testserver.AtPublicAddress(t, table, route, walkTarget(route.Pattern), nil)
-				target := asked.Target
-				response := apitest.AgentRequest(t, handler, asked.Method, target, asked.Body, caller.token)
-				visits.Add(route)
-				code := apitest.RefusalCode(response.Body.Bytes())
-				if slices.Contains(caller.admitted, name) {
-					admitted++
-					if slices.Contains(walkRepositoriesRoutes, name) && (response.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name()) {
-						t.Errorf("%s at %s answered %d %s, want 404 PROJECT_NOT_FOUND", name, target, response.Code, response.Body.String())
+		t.Run(lists.name, func(t *testing.T) {
+			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: lists.readers,
+				AccessAccounts: lists.accounts, Register: apptest.RegisterModules,
+			})
+			apitest.CreateTestProject(t, handler, "SEEN")
+			testserver.SeedMember(t, database, deps, apitest.AccessFull, "full", "")
+			for _, caller := range []struct {
+				name, subject  string
+				reader, access bool
+			}{
+				{"reader", apitest.ProjectRepositoryReader, true, false},
+				{"access-account", accessAccount, false, true},
+				{"unlisted", apitest.ServiceTokenSubject, false, false},
+				{"both", bothRoles, true, true},
+			} {
+				t.Run(caller.name, func(t *testing.T) {
+					token := issuer.MintAs(t, caller.subject)
+					visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
+					table := testserver.ServedRoutes(served)
+					listed := 0
+					for _, route := range core.RoutesAndEntries(table) {
+						name := route.Method + " " + route.Pattern
+						target, hasList := reads[name]
+						status, code := http.StatusUnauthorized, apicode.Unauthorized
+						if hasList {
+							listed++
+							status, code = http.StatusForbidden, apicode.AccessAccountRequired
+							admitted := caller.access && len(lists.accounts) > 0
+							if slices.Contains(walkRepositoriesRoutes, name) {
+								code = apicode.ProjectRepositoryReaderRequired
+								admitted = caller.reader && len(lists.readers) > 0
+							}
+							if admitted {
+								status, code = http.StatusOK, apicode.Code{}
+							}
+						} else {
+							target = walkTarget(route.Pattern)
+						}
+						asked := testserver.AtPublicAddress(t, table, route, target, nil)
+						response := apitest.AgentRequest(t, handler, asked.Method, asked.Target, asked.Body, token)
+						visits.Add(route)
+						want, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), code)
+						if got := apitest.RefusalCode(response.Body.Bytes()); status != response.Code || got != want {
+							t.Errorf("%s at %s answered %d %s, want %d %s", name, asked.Target, response.Code, apitest.FirstLine(response.Body.String()), status, want)
+						}
 					}
-					if response.Code == http.StatusUnauthorized {
-						t.Errorf("%s at %s answered %d %s, want the route to take the token", name, target, response.Code, apitest.FirstLine(response.Body.String()))
+					if listed != len(reads) || len(table) < 500 {
+						t.Fatalf("walked %d listed addresses in a table of %d routes, want %d listed addresses and hundreds of other routes", listed, len(table), len(reads))
 					}
-					continue
-				}
-				refused++
-				if want, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
-					t.Errorf("%s at %s answered %d %s, want 401 %s", name, target, response.Code, apitest.FirstLine(response.Body.String()), want)
-				}
-			}
-			if admitted != len(caller.admitted) || refused == 0 {
-				t.Fatalf("the walk sent %d routes that admit the token and %d others, want %d and the table's others", admitted, refused, len(caller.admitted))
-			}
-			live := apitest.AgentRequest(t, handler, http.MethodGet, "/ws/live", nil, caller.token)
-			if code := apitest.RefusalCode(live.Body.Bytes()); live.Code != http.StatusUnauthorized || code != apicode.Unauthorized.V1Name() {
-				t.Errorf("GET /ws/live answered %d %s, want 401 %s", live.Code, apitest.FirstLine(live.Body.String()), apicode.Unauthorized.V1Name())
+					apitest.WantAccess(t, "GET /ws/live", apitest.AgentRequest(t, handler, http.MethodGet, "/ws/live", nil, token), http.StatusUnauthorized, apicode.Unauthorized)
+				})
 			}
 		})
 	}
-
-	t.Run("the control: no subject listed", func(t *testing.T) {
-		unset, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
-		token := issuer.MintMethod(t, apitest.ServiceTokenAudience)
-		me := apitest.AgentRequest(t, unset, http.MethodGet, "/api/v2/me", nil, token)
-		if answer := apitest.DecodeBody[apitest.WhoamiAnswer](t, me); me.Code != http.StatusOK || answer.Service == nil || *answer.Service != apitest.ServiceTokenSubject {
-			t.Errorf("GET /api/v2/me answered %d %s, want 200 naming its service %s", me.Code, me.Body.String(), apitest.ServiceTokenSubject)
-		}
-		if live := apitest.AgentRequest(t, unset, http.MethodGet, "/ws/live", nil, token); live.Code == http.StatusUnauthorized {
-			t.Errorf("GET /ws/live answered %d %s, want the token past its credential check", live.Code, apitest.FirstLine(live.Body.String()))
-		}
-	})
 }

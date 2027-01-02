@@ -987,8 +987,6 @@ func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
 	pool := signInPool(t, cookieClientID, cookieClientSecret)
 	pods := oidctest.New(t)
 	pods.PublishKey(t, "pod-key")
-	keys, signing := iapKeySet(t)
-	assertion := iapAssertion(t, keys, signing, testIAPAudience, "example.com")
 	for _, run := range []struct {
 		name   string
 		giveUp clock.Deadline
@@ -998,15 +996,11 @@ func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
 		{"a moment already past", clock.DeadlineAt(time.Now().Add(-time.Minute), true), true},
 	} {
 		ctx := testwait.Context(t)
-		iap := iapBoot(t, keys, nil)
-		iap.OIDCGiveUp = run.giveUp
-		_, verified := requestIdentityFor(iap, testSigningKey, nil, nil, nil, nil).(identity.IAPIdentity).Verifier.Verify(ctx, assertion)
 		signIn := bootConfig{SignInIssuer: pool.URL(), SignInClientID: cookieClientID, SignInClientSecret: cookieClientSecret, bootTestSettings: bootTestSettings{OIDCGiveUp: run.giveUp}}
 		services := bootConfig{OIDCIssuers: []oidc.NamedIssuer{{Name: "pods", URL: pods.URL()}}, OIDCAudience: "dispatch", bootTestSettings: bootTestSettings{OIDCGiveUp: run.giveUp}}
 		for reader, err := range map[string]error{
-			"the sign-in issuer's discovery":          signInFlow(signIn).Discover(ctx),
-			"the service-account issuer's discovery":  serviceTokenVerifier(services).Discover(ctx),
-			"the Identity-Aware Proxy key-set's read": verified,
+			"the sign-in issuer's discovery":         signInFlow(signIn).Discover(ctx),
+			"the service-account issuer's discovery": serviceTokenVerifier(services).Discover(ctx),
 		} {
 			if ended := err != nil; ended != run.ends {
 				t.Errorf("%s under %s: err = %v, want an ended read %t", reader, run.name, err, run.ends)

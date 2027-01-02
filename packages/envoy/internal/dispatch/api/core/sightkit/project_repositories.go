@@ -30,23 +30,21 @@ const (
 )
 
 type ServiceSubjectList struct {
-	Entries       []ServiceSubject `json:"-" dispatch:"private"`
-	Stores        PrivacyStores    `json:"-" dispatch:"private"`
-	HeldWhenEmpty bool             `json:"-" dispatch:"private"`
+	Entries []ServiceSubject `json:"-" dispatch:"private"`
+	Stores  PrivacyStores    `json:"-" dispatch:"private"`
 }
 
 type ServiceSubjectLists [serviceListCount]ServiceSubjectList
 
-func (lists *ServiceSubjectLists) AnySubject() bool {
-	return slices.ContainsFunc(lists[:], func(list ServiceSubjectList) bool { return len(list.Entries) > 0 || len(list.Stores) > 0 })
-}
-
 func ServesServiceToken(served ServiceList, lists ServiceSubjectLists, issuer, subject string) bool {
-	list := lists[served]
-	if !lists.AnySubject() && !list.HeldWhenEmpty {
-		return issuer == ""
+	switch served {
+	case ServiceListAccessAccounts, ServiceListProjectRepositoryReaders:
+		return true
+	case ServiceListPrivacyStores, ServiceListSessionMoveConsumers:
+		return lists[served].Names(ServiceSubject{Issuer: issuer, Subject: subject})
+	default:
+		return false
 	}
-	return list.Names(ServiceSubject{Issuer: issuer, Subject: subject})
 }
 
 func (list ServiceSubjectList) Names(subject ServiceSubject) bool {

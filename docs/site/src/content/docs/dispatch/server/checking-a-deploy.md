@@ -5,8 +5,6 @@ title: Checking a deploy
 
 After a deploy, check through the front proxy that the live socket, the keyed write path and the two keyed sends work.
 Run the commands from a checkout of this repository with `bun install` run, each against `https://<dispatch>`, the deployment's dashboard origin, and the two sends from a browser signed in to it.
-Behind IAP, steps 2, 3, 4 and 6 never reach Dispatch, because they carry no Google credential.
-On `gcp:Dispatch`, run them from a pod of an `allowedNamespaces` namespace against `http://<hostname>.<namespace>.svc.cluster.local:8766`, which does not pass IAP or the front proxy.
 `<token file>` holds an agent token (the shared one, or a full member's personal `dsp_` token from Settings → Agent tokens that is not read-only), and `<scratch issue>` is the key of an issue the checks may leave comments on.
 
 1. `bun scripts/e2e/lib/h2-settings.ts https://<dispatch>/` exits 0: the proxy does not advertise [extended CONNECT](/legion/dispatch/server/live-socket-behind-a-proxy/).

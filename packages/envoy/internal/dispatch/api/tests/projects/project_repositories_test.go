@@ -141,7 +141,7 @@ func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
 			},
-			status: http.StatusUnauthorized, code: apicode.Unauthorized,
+			status: http.StatusForbidden, code: apicode.ProjectRepositoryReaderRequired,
 		},
 		{
 			name: "the reader's subject at a server whose setting lists nobody",
@@ -212,7 +212,7 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 			readers: []core.ServiceSubject{{Issuer: "cipher", Subject: apitest.ProjectRepositoryReader}},
 			tokens: []tokenOf{
 				{cipher, http.StatusOK, "cipher/" + apitest.ProjectRepositoryReader},
-				{dispatch, http.StatusUnauthorized, "dispatch/" + apitest.ProjectRepositoryReader},
+				{dispatch, http.StatusForbidden, "dispatch/" + apitest.ProjectRepositoryReader},
 			},
 		},
 		{

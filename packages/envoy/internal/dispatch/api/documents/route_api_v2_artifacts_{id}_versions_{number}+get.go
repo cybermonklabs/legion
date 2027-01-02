@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"again), with Content-Disposition: attachment naming the artifact's name, " +
 			"-v<number> before the extension for an older version (report-v2.pdf). Successful answers, including 304, " +
 			"carry Cache-Control: private, no-cache so each use revalidates the request's caller. All answers vary on " +
-			"Authorization, Cookie, X-Dispatch-User and X-Goog-IAP-JWT-Assertion, beside their other Vary fields. " +
+			"Authorization, Cookie and X-Dispatch-User, beside their other Vary fields. " +
 			"Caller-bearing errors carry private, no-store unless they already prohibit storage. download=true answers " +
 			"with Content-Disposition: attachment under that name, and a document as its Markdown, text/markdown, " +
 			"its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the " +

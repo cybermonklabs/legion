@@ -2,9 +2,9 @@
   {
     "caller": "project-access",
     "request": "GET /api/v2/access/projects/PRIV/repositories",
-    "status": 401,
+    "status": 403,
     "body": {
-      "code": "UNAUTHORIZED"
+      "code": "PROJECT_REPOSITORY_READER_REQUIRED"
     }
   }
 ]

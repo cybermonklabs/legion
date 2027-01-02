@@ -12,7 +12,7 @@ import (
 
 func CallerAllowsNotModified(r *http.Request) bool {
 	if r.Header.Get("Authorization") == "" && r.Header.Get("Cookie") == "" &&
-		r.Header.Get(identity.UserHeader) == "" && r.Header.Get(identity.IAPAssertionHeader) == "" {
+		r.Header.Get(identity.UserHeader) == "" {
 		return true
 	}
 	held := core.HeldCallerOf(r.Context())

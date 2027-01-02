@@ -60,7 +60,7 @@ func (w *callerWriter) name(status int) {
 	}
 	w.named = true
 	header := w.Header()
-	fields := [...]string{"Authorization", "Cookie", identity.UserHeader, identity.IAPAssertionHeader}
+	fields := [...]string{"Authorization", "Cookie", identity.UserHeader}
 	var varied [len(fields)]bool
 	for _, line := range header.Values("Vary") {
 		for member := range strings.SplitSeq(line, ",") {

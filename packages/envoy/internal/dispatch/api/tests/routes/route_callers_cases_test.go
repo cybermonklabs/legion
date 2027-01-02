@@ -395,14 +395,14 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 		t.Skip("a capture is the walk of the test that captures")
 	}
 	listed, requests, recorded := sharedCallerParts(t)
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	run := &callerRun{want: map[callerRow]callerAnswer{}, held: map[callerRow]bool{},
 		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
 	for _, asked := range []struct{ name, public, renamed string }{
 		{"claim", "/made-up-holds", ""}, {"subscription", "/made-up-holds", ""}, {"claim", "/made-up-moves", "/issues/{key}/made-up-claim"},
 	} {
 		t.Run(asked.name+" at "+asked.public, func(t *testing.T) {
-			world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet)
+			world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, callerfixture.CallerQuiet)
 			row := listedHoldRow(world.Served.Server)
 			held := row.Cases[asked.name]
 			own := callerfixture.CallerMount{Method: held.Entry.Method, Pattern: "/api/v2" + held.Entry.Pattern}

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -135,12 +134,6 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 		{Id: "cookie-changed-login", Credential: core.AuthCookieForTest, What: "alice's sign-in cookie, sending the Dispatch-Login " + CallerOutsider + ": a press another person made, " +
 			"retried after alice signed in in that tab",
 			Present: callerPressed(callerCookie("alice"), CallerOutsider)},
-		{Id: "iap", Credential: core.AuthIAPForTest, What: "alice's assertion behind the Identity-Aware Proxy, which names her " + callerIAPEmail + ", and no cookie",
-			Present: func(t *testing.T, w *CallerWorld, send CallerSend, _ CallerTarget) *http.Request {
-				request := send.Request(t, "", "")
-				request.Header.Set(identity.IAPAssertionHeader, w.iapAssertion)
-				return request
-			}},
 		{Id: "shared", Credential: core.AuthSharedTokenForTest, What: "the deployment's shared token", Present: CallerPresentsBearer(func(*testing.T, *CallerWorld, CallerTarget) string { return "agent-token" })},
 		{Id: "personal-person", Credential: core.AuthPersonalTokenForTest, What: "alice's personal token that holds person; a personal token lists no project",
 			Present: CallerPresentsBearer(func(t *testing.T, w *CallerWorld, _ CallerTarget) string {

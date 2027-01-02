@@ -279,15 +279,14 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 	public, private := apitest.BrokerTestProject, apitest.PrivateTestProject
 	projects := []string{public, private}
 	serviceToken := issuer.MintMethod(t, apitest.ServiceTokenAudience)
+	response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/events", nil, serviceToken)
+	apitest.RequireRefused(t, response, http.StatusUnauthorized, "UNAUTHORIZED")
 	for _, extra := range []eventLogReader{
 		{name: "a token naming the private project", request: func(target string) *http.Request {
 			return rig.Caller.Presenting(t, http.MethodGet, target, apitest.NamingToken, nil)
 		}},
 		{name: "the shared token", request: func(target string) *http.Request {
 			return apitest.NewAgentRequest(t, http.MethodGet, target, nil, "agent-token")
-		}},
-		{name: "a service account", request: func(target string) *http.Request {
-			return apitest.NewAgentRequest(t, http.MethodGet, target, nil, serviceToken)
 		}},
 	} {
 		extra.resolve(t, rig)

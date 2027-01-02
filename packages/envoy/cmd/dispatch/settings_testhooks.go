@@ -35,6 +35,10 @@ import (
 
 func refusedTestSettings([]string) []string { return nil }
 
+func allowTestSignInDomainIssuer(env settingValues) bool {
+	return env.get("DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER") == "1"
+}
+
 type bootTestSettings struct {
 	BlockIndexTestWake       bool
 	ApplicationName          *string
@@ -73,6 +77,8 @@ type bootTestSettings struct {
 }
 
 var testSettingRows = []setting{
+	{Name: "DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER", Required: "no",
+		Description: "Set to `1` to use a test issuer with DISPATCH_SIGNIN_DOMAIN in place of Google."},
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
 		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for an older build, which mounts the hooks and takes those settings only with it, also where it has that tag. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists." +
 			" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
@@ -245,7 +251,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_OIDC_DISCOVERY_RETRY", Default: "`1s` first wait, `5s` spacing", Required: "no",
 		Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait."},
 	{Name: "DISPATCH_TEST_OIDC_GIVE_UP", Default: "each read's own bound: `10s` after it starts; a lapsed sign-in's membership refresh: `15s` after it starts", Required: "no",
-		Description: "When each read a test process makes of an OIDC issuer ends, instead of 10 seconds after it starts: each discovery attempt of the sign-in issuer and of the service-account token issuers, each read of their key sets and of Identity-Aware Proxy's, and each code exchange, refresh and revocation at the sign-in issuer. The same moment bounds each refresh of a lapsed sign-in's membership instead of its 15 seconds. Accepts an RFC 3339 moment or `none` for no end. A test whose own stand-in issuer a loaded machine makes slow sets its own give-up moment, so the process waits for the issuer's answer rather than ending the read first. An OIDC read whose own context ends sooner still ends then; a shared membership refresh does not inherit a single request's cancellation or deadline."},
+		Description: "When each read a test process makes of an OIDC issuer ends, instead of 10 seconds after it starts: each discovery attempt of the sign-in issuer and of the service-account token issuers, each read of their key sets, and each code exchange, refresh and revocation at the sign-in issuer. The same moment bounds each refresh of a lapsed sign-in's membership instead of its 15 seconds. Accepts an RFC 3339 moment or `none` for no end. A test whose own stand-in issuer a loaded machine makes slow sets its own give-up moment, so the process waits for the issuer's answer rather than ending the read first. An OIDC read whose own context ends sooner still ends then; a shared membership refresh does not inherit a single request's cancellation or deadline."},
 	{Name: "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP", Default: "each wait's own bound: `5s` for the broker's introspection, `2s` for the proof's spend", Required: "no",
 		Description: "When each wait of a test process's broker-token check ends: the introspection the broker answers, instead of 5 seconds after it starts, and the spend of the token's DPoP proof in its database, instead of 2 seconds after it starts. Accepts an RFC 3339 moment, or `none` for no end of its own: PostgreSQL's 30-second role statement timeout still ends the spend. A test whose loaded machine makes its own stand-in broker or database slow sets its own give-up moment, so the process checks the token rather than answering `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE` first. A wait whose own context ends sooner still ends then. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",

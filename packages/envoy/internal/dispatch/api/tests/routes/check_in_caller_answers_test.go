@@ -37,7 +37,7 @@ var checkInAddressAnswers = map[string]map[string]map[string]string{
 		"": {
 			"account-entry": "403 OAUTH_SCOPE_REQUIRED", "approve-only": "403 APPROVE_ONLY_TOKEN", "cookie": "200",
 			"cookie-changed-login": "409 LOGIN_CHANGED", "daemon": "403 OAUTH_SCOPE_REQUIRED",
-			"daemon-other": "403 OAUTH_SCOPE_REQUIRED", "iap": "200", "job": "403 OAUTH_SCOPE_REQUIRED",
+			"daemon-other": "403 OAUTH_SCOPE_REQUIRED", "job": "403 OAUTH_SCOPE_REQUIRED",
 			"none": "401 NO_IDENTITY", "outsider": "404 ISSUE_NOT_FOUND", "personal-noscope": "403 OAUTH_SCOPE_REQUIRED",
 			"personal-person": "404 ISSUE_NOT_FOUND", "personal-person-approve": "404 ISSUE_NOT_FOUND",
 			"personal-person-login": "404 ISSUE_NOT_FOUND", "read-only": "403 READ_ONLY_TOKEN",
@@ -50,7 +50,7 @@ var checkInAddressAnswers = map[string]map[string]map[string]string{
 		"public": {
 			"account-entry": "403 OAUTH_SCOPE_REQUIRED", "approve-only": "403 APPROVE_ONLY_TOKEN", "cookie": "200",
 			"cookie-changed-login": "409 LOGIN_CHANGED", "daemon": "403 OAUTH_SCOPE_REQUIRED",
-			"daemon-other": "403 OAUTH_SCOPE_REQUIRED", "iap": "200", "job": "403 OAUTH_SCOPE_REQUIRED",
+			"daemon-other": "403 OAUTH_SCOPE_REQUIRED", "job": "403 OAUTH_SCOPE_REQUIRED",
 			"none": "401 NO_IDENTITY", "outsider": "403 CHECK_IN_NOT_OWNER", "personal-noscope": "403 OAUTH_SCOPE_REQUIRED",
 			"personal-person": "200", "personal-person-approve": "200", "personal-person-login": "200",
 			"read-only": "403 READ_ONLY_TOKEN", "read-only-cut": "403 READ_ONLY_TOKEN", "restricted": "404 ISSUE_NOT_FOUND",
@@ -120,12 +120,12 @@ func TestTheIssuePartWritesAnswerEachCallerAsTheAddressesTheyReplaced(t *testing
 		{address: "PUT /api/v2/issues/{key}/milestones/{id}", build: callerfixture.CallerTourWrite(step("a milestone recorded"), checkInPatch), answers: milestoneAddressAnswers},
 		{address: "DELETE /api/v2/issues/{key}/milestones/{id}", build: callerfixture.CallerTourWrite(step("a milestone removed"), checkInPatch), answers: milestoneAddressAnswers},
 	}
-	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	service := apitest.NewServiceTokenIssuer(t)
 	for _, write := range writes {
 		for _, server := range []callerfixture.CallerServer{{}, {Public: true}} {
 			t.Run(write.address+", "+server.String(), func(t *testing.T) {
 				t.Parallel()
-				w := callerfixture.NewCallerWorld(t, server, mount, service, iap)
+				w := callerfixture.NewCallerWorld(t, server, mount, service)
 				made := write.build(t, w, mount)
 				build := func(t *testing.T) callerfixture.CallerBuilt {
 					built := made(t)

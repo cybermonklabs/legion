@@ -43,8 +43,6 @@ func (s *Server) CredentialStandsOn(ctx context.Context, tx pgx.Tx, r *http.Requ
 		switch people := s.Deps.Identity.(type) {
 		case identity.CookieIdentity:
 			return s.cookieStands(ctx, tx, people, r)
-		case identity.IAPIdentity:
-			return people.Stands(r.WithContext(asking))
 		}
 	}
 	return nil

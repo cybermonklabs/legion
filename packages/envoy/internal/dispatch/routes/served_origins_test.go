@@ -88,13 +88,6 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 			requireWrite(t, "a cookie write with Origin "+write.origin+" to Host "+host+" "+headerNames(write.header),
 				signedInWrite(t, rig, host, write.origin, write.header), false)
 		}
-		assertion := httptest.NewRequest(http.MethodPost, "https://"+host+"/auth/logout", nil)
-		assertion.Header.Set(identity.IAPAssertionHeader, "an-assertion")
-		assertion.Header.Set("Origin", tableCanonical)
-		response := httptest.NewRecorder()
-		rig.handler.ServeHTTP(response, assertion)
-		requireWrite(t, "a write carrying an Identity-Aware Proxy assertion to Host "+host, response, false)
-
 		cookie := sessionCookie(rig.signIn(t, googleClaims("google-subject")))
 		if cookie == nil {
 			t.Fatal("the sign-in issued no session cookie")

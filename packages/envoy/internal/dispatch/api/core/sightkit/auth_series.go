@@ -16,7 +16,6 @@ type AuthCredential string
 
 const (
 	authCookie        AuthCredential = "cookie"
-	authIAP           AuthCredential = "iap"
 	authHeader        AuthCredential = "header"
 	authPersonalToken AuthCredential = "personal_token"
 	authBrokerToken   AuthCredential = "broker_token"
@@ -157,8 +156,6 @@ func signInCredential(signIn identity.Identity, r *http.Request) AuthCredential 
 	switch signIn.(type) {
 	case nil, identity.NoBrowserIdentity:
 		return authNone
-	case identity.IAPIdentity:
-		return presentedAs(identity.HasIAPAssertion(r), authIAP)
 	case identity.HeaderIdentity:
 		return presentedAs(strings.TrimSpace(r.Header.Get(identity.UserHeader)) != "", authHeader)
 	}

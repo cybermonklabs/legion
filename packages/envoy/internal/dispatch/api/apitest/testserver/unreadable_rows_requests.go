@@ -41,6 +41,8 @@ func (write UnreadableRowWrite) CodeName(code apicode.Code) string {
 
 func (write UnreadableRowWrite) MissingAnswer(caller apitest.UnreadableRowCaller) (status int, code, message string) {
 	switch {
+	case caller.OffRoute:
+		return http.StatusUnauthorized, write.CodeName(apicode.Unauthorized), ""
 	case caller.Delegated && !write.delegation:
 		refusal := core.DelegationRefusalForTest("this route is not a session read or a permitted text answer operation")
 		return http.StatusForbidden, write.CodeName(refusal.Code), refusal.Message

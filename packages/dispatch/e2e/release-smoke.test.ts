@@ -400,7 +400,6 @@ describe.concurrent("release-smoke.sh", () => {
     const asked = await smoke([tag, row], {
       shell: {
         DISPATCH_E2E_EMBEDDER: "fake",
-        DISPATCH_E2E_IDENTITY: "iap",
         DISPATCH_E2E_SIGNIN: "oidc",
       },
     });
@@ -409,7 +408,6 @@ describe.concurrent("release-smoke.sh", () => {
       DISPATCH_E2E_EMBEDDER: "1",
       DISPATCH_E2E_NO_TEST_HOOKS: "1",
     });
-    expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_IDENTITY");
     expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_SIGNIN");
   }, 20_000);
 
