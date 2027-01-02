@@ -164,7 +164,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return "", nil, err
 	}
 	defer ended()
-	target, err := readDispatchTarget(ctx, d, request.SessionID, sendRequestBound(sendSessionReadTimeout), request.Project)
+	target, err := readDispatchTarget(ctx, d, request.SessionID, sendRequestBound(sendSessionReadTimeout), request.Project, true)
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		return unknown()
@@ -234,7 +234,8 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 	bound := sendRequestBound(roleHolderReadTimeout)
 	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, bound)
 	defer cancel()
-	target, err := readDispatchTarget(readCtx, d, request.SessionID, bound, request.Project)
+	// Dispatch judges an absence itself, and a list asks about many sessions.
+	target, err := readDispatchTarget(readCtx, d, request.SessionID, bound, request.Project, false)
 	answer := listenerwire.SendsResolveAnswer{RequestID: request.RequestID}
 	resolved := listenerwire.ResolvedSession{
 		SessionID: request.SessionID, State: listenerwire.ResolvedUnknown,

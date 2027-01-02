@@ -177,7 +177,7 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 		{"a mode that the record refuses", stoppedBtw, steerPayload, sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: "session " + stoppedBtw + " does not advertise steer", wakeOwed: true}, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			target, err := readDispatchTarget(ctx, rig.deps, row.sessionID, sendRequestBound(sendSessionReadTimeout), nil)
+			target, err := readDispatchTarget(ctx, rig.deps, row.sessionID, sendRequestBound(sendSessionReadTimeout), nil, true)
 			if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 				t.Fatalf("read %s: %v", row.sessionID, err)
 			}
@@ -202,7 +202,7 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 		})
 	}
 	t.Run("an id that fits no key", func(t *testing.T) {
-		if _, err := readDispatchTarget(ctx, rig.deps, "ses fits no key", sendRequestBound(sendSessionReadTimeout), nil); !errors.Is(err, bus.ErrRefused) {
+		if _, err := readDispatchTarget(ctx, rig.deps, "ses fits no key", sendRequestBound(sendSessionReadTimeout), nil, true); !errors.Is(err, bus.ErrRefused) {
 			t.Fatalf("the read of an id that fits no key answers %v, want a refusal", err)
 		}
 	})

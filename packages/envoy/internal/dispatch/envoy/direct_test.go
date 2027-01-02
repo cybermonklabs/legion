@@ -504,6 +504,46 @@ func TestAnOldPresenceFreesNobodyWhileTheReadServiceIsAway(t *testing.T) {
 	})
 }
 
+func TestALiveSessionIsAnsweredWithoutTheServiceRecord(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name    string
+		age     time.Duration
+		records int
+	}{
+		{"live", 300 * time.Second, 0},
+		{"not live", 301 * time.Second, 1},
+	} {
+		for name, read := range map[string]func(*Direct) error{
+			"Session":       func(d *Direct) error { _, err := d.Session(t.Context(), "s1"); return err },
+			"SessionPlugin": func(d *Direct) error { _, _, err := d.SessionPlugin(t.Context(), "s1"); return err },
+		} {
+			t.Run(name+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				records := 0
+				sessions := &standInSessions{
+					present: map[string]presence.SessionPresence{"s1": {SessionID: "s1", Entries: []presence.PresenceEntry{
+						{StoredAt: now.Add(-row.age), Record: &native.Presence{SessionID: "s1"}},
+					}}},
+					read: func() (listenerwire.SendsResolveAnswer, error) {
+						return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &listenerwire.ResolvedSession{
+							SessionID: "s1", State: listenerwire.ResolvedLive,
+						}}, nil
+					},
+					served: func() (presence.ServiceRecord, error) {
+						records++
+						return presence.ServiceRecord{}, nil
+					},
+				}
+				if err := read(NewDirect(New("", WithClock(clocktest.New(now))), sessions, nil, WithNativeFollowers(true))); err != nil || records != row.records {
+					t.Errorf("the read ended with %v after %d reads of the service's record, want no error after %d", err, records, row.records)
+				}
+			})
+		}
+	}
+}
+
 func TestTheListsLogAnUnreadServiceRecordOnce(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer

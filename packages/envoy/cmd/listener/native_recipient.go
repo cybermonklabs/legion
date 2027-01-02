@@ -42,6 +42,9 @@ var (
 const nobodysSession = "ses_nobody"
 
 type nativeRecipient struct {
+	// presenceAlone has present leave the record of the read service unread.
+	presenceAlone bool
+
 	path   recipientPath
 	asked  bool
 	unread bool
@@ -169,7 +172,7 @@ func (n *nativeRecipients) present(ctx context.Context, sessionID string, found 
 	found.end = reader
 	var held heardPresence
 	if err == nil {
-		held, err = n.readPresence(ctx, reader)
+		held, err = n.readPresence(ctx, reader, found.presenceAlone)
 	}
 	if err != nil {
 		n.unread(line, sessionID, err)
@@ -178,7 +181,7 @@ func (n *nativeRecipients) present(ctx context.Context, sessionID string, found 
 	}
 	now := n.clock.Now()
 	found.runs = held.StateAt(now) == session.Live
-	if !found.runs && !held.service.AbsenceKnown(now) {
+	if !found.runs && !found.presenceAlone && !held.service.AbsenceKnown(now) {
 		if held.serviceErr != nil {
 			n.unread(line, sessionID, held.serviceErr)
 		}
@@ -256,13 +259,15 @@ type heardPresence struct {
 	serviceErr error
 }
 
-func (n *nativeRecipients) readPresence(ctx context.Context, sessionID string) (heardPresence, error) {
+func (n *nativeRecipients) readPresence(ctx context.Context, sessionID string, alone bool) (heardPresence, error) {
 	js, err := jetstream.New(n.client.Connection())
 	if err != nil {
 		return heardPresence{}, err
 	}
 	held, _, err := bus.BoundedOnConnection(ctx, n.client, func() (held heardPresence, err error) {
-		held.service, held.serviceErr = presence.ReadServiceRecord(ctx, js, native.ReadServiceKey)
+		if !alone {
+			held.service, held.serviceErr = presence.ReadServiceRecord(ctx, js, native.ReadServiceKey)
+		}
 		held.SessionPresence, err = presence.ReadSession(ctx, js, sessionID)
 		return held, err
 	})
