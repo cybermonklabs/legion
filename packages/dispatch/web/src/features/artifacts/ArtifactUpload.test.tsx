@@ -799,6 +799,33 @@ test.each([
   (control, end, of) => expectListPressKept("the old issue page", control, end, of)
 );
 
+test("a chosen file in a project, saved before while New document's form holds a title, hands the focus past New document, whose press would drop the title, when Dispatch refuses the documents' read after it", async () => {
+  const user = userEvent.setup();
+  const whole = openWholePage("a project's Documents");
+  const landing = heldLanding(() => whole.holdRereads("artifacts"), SAVED_BEFORE);
+  const writes = [
+    spyOn(api, "ownerArtifactText").mockRejectedValue(
+      new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+    ),
+    spyOn(api, "uploadArtifact").mockImplementation(() => landing.answer(UPLOADED)),
+  ];
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await user.click(await screen.findByRole("button", { name: "New document" }));
+    await user.type(await screen.findByRole("textbox", { name: "Title" }), "Runbook");
+    await LIST_PRESSES["a chosen file"](user);
+    await landing.land();
+    await whole.refuseRereads(404);
+    await expectFocusAtError("a project's Documents", "artifacts", 404);
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Runbook");
+  } finally {
+    whole.restore();
+    stopFocusFixup();
+    for (const write of writes) write.mockRestore();
+  }
+});
+
 test.each([
   ["a chosen file", "answered"],
   ["a chosen file", "saved before"],

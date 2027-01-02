@@ -369,7 +369,7 @@ function ItemControls({
     capabilities: capabilitiesForTarget(row.target, listed),
     duplicate: row.duplicate,
     failure: row.error === null ? null : failedSendWords(row.error, row),
-    key: `${row.target}:${row.attempt}`,
+    key: `${row.comment_id}:${row.target}:${row.attempt}`,
     keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
     mode: deliveryMode(row.delivery) ?? "steer",
     neverTried: sendNeverTried(row),

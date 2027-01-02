@@ -205,7 +205,7 @@ export function DocumentsHeadEnd({
       <HeadEnd blockedOnYou={blockedOnYou}>
         <div className="flex max-md:w-full">
           <Button
-            data-acts-at-once={undefined}
+            data-acts-at-once={form.open ? "" : undefined}
             onClick={(event) => {
               armHeldClick(event);
               action.onPress();

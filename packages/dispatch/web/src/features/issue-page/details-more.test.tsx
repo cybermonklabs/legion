@@ -2261,6 +2261,59 @@ test("Retry of one failed delivery is the one Retry that says that it retries wh
   }
 });
 
+test("a Retry still out when another post is focused leaves that post's Retry to the same agent held under its own words", async () => {
+  const known = stubKnownSessions();
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(
+    new Promise(() => {})
+  );
+  const [first, second] = ["comment-2", "comment-3"].map((id) =>
+    bobsComment(id, {
+      deliveries: [
+        attempt("session:planner", {
+          comment_id: id,
+          error: "no live session planner",
+          state: "failed",
+        }),
+      ],
+    })
+  ) as [Comment, Comment];
+  const client = readsHeld();
+  client.setQueryData(["comments", KEY], [first, second]);
+  const drawn = (focused: Comment) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <FocusedNodeProvider>
+          <Focus node={commentNode(focused)} />
+          <DetailsFocusedNode issue={issue} state={undefined} />
+        </FocusedNodeProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(drawn(first));
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: CONTROL_LABELS.retry }));
+    expectWords(screen.getByRole("button", { name: /^Retry/ }), { words: "Retrying…" });
+
+    view.rerender(drawn(second));
+    await waitFor(() =>
+      expect(screen.getByTestId("focused-node-facts")).toHaveAttribute(
+        "data-focused-node",
+        second.id
+      )
+    );
+    const other = screen.getByRole("button", { name: /^Retry/ });
+    expectWords(other, { words: "Retry" });
+    expect(other).toHaveAttribute("aria-disabled", "true");
+    expect(createCommentDelivery).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    createCommentDelivery.mockRestore();
+    states.mockRestore();
+    known.mockRestore();
+  }
+});
+
 test("the facts of a comment say what each mention's Retry is and offer its other modes, until its agent has the post", async () => {
   const deliveries = [
     attempt("session:planner", { error: "no live session planner", state: "failed" }),
