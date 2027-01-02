@@ -510,9 +510,6 @@ func (s *taskStart) startForMessage(ctx context.Context) error {
 		return err
 	}
 	err := s.m.StartTaskProcess(ctx, "", false, s.kind, nil)
-	if s.w.waitsForFailedPod(s.snapshot, err) {
-		return nil
-	}
 	return s.w.deferBehindPreviousTree(s.launch, s.snapshot.Revision, err)
 }
 
@@ -904,8 +901,6 @@ func (s *taskStart) failureOf(spec taskLaunchSpec, err error) taskgraph.StartFai
 		return taskgraph.FailureStopHolds
 	case reads && errors.Is(err, errOwnProcessStays):
 		return taskgraph.FailureProcessStays
-	case s.w.waitsForFailedPod(s.snapshot, err):
-		return taskgraph.FailureFailedPod
 	case reads && errors.Is(err, runtime.ErrProgramMissing):
 		return taskgraph.FailureOldLauncher
 	case errors.As(err, &refusal):

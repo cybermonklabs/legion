@@ -75,7 +75,6 @@ type Config struct {
 	StateHome                                         string
 	GHDir                                             string
 	WatchmanDir                                       string
-	Pool                                              bool
 	Actor                                             bool
 	ActorMetadata, ActorTokenURL, ActorTokenCAFile    string
 	Terms                                             <-chan os.Signal
@@ -217,25 +216,18 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := prepareRoleFiles(cfg, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile); err != nil {
 		return err
 	}
-	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
-	// it serves the pool connection first, and builds its managers from the tokens the adoption
-	// wrote, once the adoption's workspace provision has succeeded (serveUntilReady). The pool connection
-	// stays served for the pod's life, so the daemon's later adoptions rewrite the secrets it
-	// refreshes; it is stopped and waited for when Run returns.
+	// An actor's launcher holds no role until the daemon adopts the actor for an issue: it serves
+	// the actor connection first, and builds its managers from the roles the adoption named, once
+	// the adoption's workspace provision has succeeded (serveUntilReady). The actor connection stays
+	// served for the actor's life, so the daemon's later adoptions rewrite the secrets it refreshes
+	// and add roles; it is stopped and waited for when Run returns.
 	var drain *drainer
 	var link *poolLink
-	if cfg.Pool || cfg.Actor {
-		if cfg.Actor {
-			link = newActorLink(cfg, pids)
-		} else if link, err = newPoolLink(cfg, pids); err != nil {
-			return err
-		}
+	if cfg.Actor {
+		link = newActorLink(cfg, pids)
 		poolCtx, stopPool := context.WithCancel(ctx)
-		var drained <-chan struct{}
-		if cfg.Actor {
-			drain = &drainer{link: link, logf: link.logf}
-			drained = drain.serve(poolCtx, terms)
-		}
+		drain = &drainer{link: link, logf: link.logf}
+		drained := drain.serve(poolCtx, terms)
 		workspace, served, err := link.serveUntilReady(poolCtx, address, dial)
 		defer func() {
 			stopPool()
@@ -249,10 +241,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if err != nil {
 			return err
 		}
-		cfg.Workspace = workspace
-		if cfg.Actor {
-			cfg.Roles = link.adoptedRoles()
-		}
+		cfg.Workspace, cfg.Roles = workspace, link.adoptedRoles()
 	}
 	cfg.ReapOrphans = cfg.ReapOrphans || cfg.RolesDir == "" && os.Getpid() == 1
 	managers, err := newManagers(cfg, pids)
@@ -739,8 +728,6 @@ func (c Config) validate() error {
 	}
 	if c.RolesDir == "" {
 		switch {
-		case c.Pool:
-			return errors.New("launcher: a warm pod's launcher runs the roles-dir form: it needs --roles-dir")
 		case c.Token == "":
 			return errors.New("launcher: no token")
 		case c.Role == "":
@@ -759,8 +746,6 @@ func (c Config) validate() error {
 		return errors.New("launcher: no roles")
 	case !filepath.IsAbs(c.RolesDir):
 		return fmt.Errorf("launcher: roles directory %q is not absolute", c.RolesDir)
-	case c.Pool && c.Workspace != "":
-		return errors.New("launcher: a warm pod's launcher is told its workspace when the daemon adopts the pod: no --" + WorkspaceFlag)
 	}
 	seen := map[string]bool{}
 	for _, role := range c.Roles {

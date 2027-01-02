@@ -26,21 +26,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// PoolFlag is the flag of `legion launcher` that makes it a warm pod's launcher (Config.Pool).
-const PoolFlag = "pool"
-
-// The directories a warm pod's roles container mounts under its roles directory beside the roles'
-// own. Each name starts with `.`, which no role's does (shimwire.LauncherAdopt.Validate), and
-// role-init covers the whole roles directory in every role's namespace, so no role reads any of
-// them: PoolTokenDirName holds the pod's pool token (LauncherTokenFile), which the pool launcher
-// says hello with; StoreTokenDirName is the store-token volume, which the vws sidecar mounts too
-// and where the launcher writes the git cache's token and CA at adoption; and
-// WorkspaceInitTempDirName is the memory volume the workspace provision the launcher runs at
-// adoption takes as its temporary directory. In an actor, CipherTokenDirName holds the actor token
-// for Cipher's audience (AgentSecretsTokenFile), which the actor's launcher keeps fresh there from
-// the cipher token route its adoption names, in place of a pod's projected token.
+// The directories an actor's launcher makes under its roles directory beside the roles' own. Each
+// name starts with `.`, which no role's does (shimwire.LauncherAdopt.Validate), and role-init covers
+// the whole roles directory in every role's namespace, so no role reads any of them:
+// StoreTokenDirName is where the launcher writes the files the adoption carries for the workspace
+// provision; WorkspaceInitTempDirName is the temporary directory of that provision; and
+// CipherTokenDirName holds the actor token for Cipher's audience (AgentSecretsTokenFile), which the
+// launcher keeps fresh there from the cipher token route its adoption names.
 const (
-	PoolTokenDirName         = ".pool"
 	StoreTokenDirName        = ".store-token"
 	WorkspaceInitTempDirName = ".workspace-init-tmp"
 	CipherTokenDirName       = ".cipher-token"
@@ -63,18 +56,16 @@ const (
 const cipherTokenCheck = time.Minute
 
 // adoptedFileMode is the mode of every file an adoption writes: its owner's, the launcher's user,
-// which every role and workspace-init run as, and root, which the vws sidecar runs as, reads it.
-// What keeps one role from another's files is the cover over the roles directory, as in a pod
-// whose files a Secret projects.
+// which every role and workspace-init run as, reads it. What keeps one role from another's files
+// is the cover over the roles directory.
 const adoptedFileMode = 0o400
 
-// poolLink is a warm pod's pool launcher: its one connection to the daemon, which says hello with
-// the pod's pool token and naming no role, and the adoption the daemon sends on it. The first
-// adoption binds the pod to its issue for the pod's life: the launcher writes the issue's secrets
-// where the pod's containers read them, runs the workspace provision as its child, and only then
-// does Run start any role (ready, markReady). Each later adoption of the same issue writes the
-// secrets anew, as the kubelet rewrites a Secret's projection; one of another issue is refused,
-// writing nothing.
+// poolLink is an actor's launcher link: its one connection to the daemon, which says hello with the
+// actor token, and the adoptions the daemon sends on it. The first adoption binds the actor to its
+// issue for the actor's life: the launcher writes the issue's secrets where the roles read them,
+// runs the workspace provision as its child, and only then does Run start any role (ready,
+// markReady). Each later adoption of the same issue writes the secrets anew and may add roles; one
+// of another issue is refused, writing nothing.
 type poolLink struct {
 	cfg        Config
 	token      string
@@ -97,16 +88,15 @@ type poolLink struct {
 	// (markReady), after which issue and workspace never change.
 	ready chan struct{}
 
-	actor    bool
 	tokens   func(ctx context.Context, fresh bool) (string, error)
 	connects int
 	roles    []string
 	addRoles func([]string)
 	added    []string
 	// cipher is the source of the actor token for Cipher's audience, from the cipher token route
-	// the first adoption named; nil until then, and in a warm pod.
+	// the first adoption named; nil until then.
 	cipher *actorTokenSource
-	// activation reads the actor's current activation UID at each call; nil in a warm pod.
+	// activation reads the actor's current activation UID at each call.
 	activation func() (string, error)
 
 	linkMu      sync.Mutex
@@ -119,38 +109,14 @@ type poolLink struct {
 	turns func() int
 }
 
-// newPoolLink reads the pod's pool token, which the pod projects from its own pool Secret: a warm
-// pod's one credential before its adoption, which names the pod and no issue.
-func newPoolLink(cfg Config, guard *pidGuard) (*poolLink, error) {
-	file := filepath.Join(cfg.RolesDir, PoolTokenDirName, LauncherTokenFile)
-	token, err := os.ReadFile(file)
-	if err != nil {
-		return nil, fmt.Errorf("launcher: the pod's pool token: %v", err)
-	}
-	if strings.TrimSpace(string(token)) == "" {
-		return nil, fmt.Errorf("launcher: the pod's pool token %s is empty", file)
-	}
-	return &poolLink{
-		cfg: cfg, token: strings.TrimSpace(string(token)), launcherID: randomID(), guard: guard,
-		stderr: redact.Writer(cfg.Stderr), ready: make(chan struct{}), provisionBound: workspace.ProvisionBound,
-	}, nil
-}
-
 func newActorLink(cfg Config, guard *pidGuard) *poolLink {
 	return &poolLink{
-		cfg: cfg, actor: true, tokens: cfg.actorTokens.get, activation: cfg.actorActivation, launcherID: randomID(), guard: guard,
+		cfg: cfg, tokens: cfg.actorTokens.get, activation: cfg.actorActivation, launcherID: randomID(), guard: guard,
 		stderr: redact.Writer(cfg.Stderr), ready: make(chan struct{}), provisionBound: workspace.ProvisionBound,
 	}
 }
 
-func (p *poolLink) kind() string {
-	if p.actor {
-		return "actor"
-	}
-	return "pool"
-}
-
-// logf writes one line of the pool launcher's own to the container's log.
+// logf writes one line of the launcher link's own to the container's log.
 func (p *poolLink) logf(format string, args ...any) {
 	if p.stderr != nil {
 		fmt.Fprintf(p.stderr, format+"\n", args...)
@@ -210,9 +176,9 @@ func (p *poolLink) run(ctx context.Context, address string, dial transport.Dial)
 			}
 			switch failed.Failed(clk.Now(), err) {
 			case redial.Failure:
-				p.logf("launcher: %s connection: %v; reconnecting", p.kind(), err)
+				p.logf("launcher: actor connection: %v; reconnecting", err)
 			case redial.Still:
-				p.logf("launcher: %s connection: %v; still failing, %d failures since %s; reconnecting", p.kind(),
+				p.logf("launcher: actor connection: %v; still failing, %d failures since %s; reconnecting",
 					err, failed.Failures(), failed.Since().UTC().Format(time.RFC3339))
 			}
 			select {
@@ -246,10 +212,8 @@ func (p *poolLink) serve(ctx context.Context, address string, dial transport.Dia
 
 func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) (acknowledged bool, err error) {
 	writer := shimwire.NewWriter(conn)
-	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: !p.actor, Actor: p.actor}
-	if p.actor {
-		hello.ActivationUID, hello.AdoptedIssue, hello.AdoptedRoles = p.helloActivation(), p.provisionedIssue(), p.adoptedRoles()
-	}
+	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Actor: true,
+		ActivationUID: p.helloActivation(), AdoptedIssue: p.provisionedIssue(), AdoptedRoles: p.adoptedRoles()}
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
 	}
@@ -262,17 +226,15 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 	if !ok {
 		return false, fmt.Errorf("hello acknowledgement: got %T, want launcher_hello_ack", frame)
 	}
-	p.logf("launcher: connected to the daemon at %s as the %s launcher %s (sandbox %s, pod %s)", address, p.kind(), p.launcherID, p.cfg.Sandbox, p.cfg.PodUID)
-	if p.actor {
-		p.attach(writer, conn, ack.ActorFrames)
-		defer p.detach(writer)
-	}
+	p.logf("launcher: connected to the daemon at %s as the actor launcher %s (actor %s, UID %s)", address, p.launcherID, p.cfg.Sandbox, p.cfg.PodUID)
+	p.attach(writer, conn, ack.ActorFrames)
+	defer p.detach(writer)
 	for {
 		frame, err := readFrame(reader)
 		if err != nil {
 			return true, fmt.Errorf("read command: %w", err)
 		}
-		if list, ok := frame.(shimwire.LauncherSavedList); ok && p.actor {
+		if list, ok := frame.(shimwire.LauncherSavedList); ok {
 			result := p.savedList(list.ID)
 			p.logf("launcher: launcher_saved_list %s: %d holds, %d unread files", list.ID, len(result.Holds), len(result.Unread))
 			if err := writer.WriteFrame(result); err != nil {
@@ -280,7 +242,7 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 			}
 			continue
 		}
-		if taken, ok := frame.(shimwire.LauncherDrainTaken); ok && p.actor {
+		if taken, ok := frame.(shimwire.LauncherDrainTaken); ok {
 			if p.drainTaken(taken.ID) {
 				p.logf("launcher: the daemon has launcher_drain %s; it is no longer kept", taken.ID)
 			}
@@ -308,9 +270,9 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 	}
 }
 
-// adopt handles one adoption. It refuses, writing nothing, a frame Validate refuses, one of
-// another issue or workspace than the pod's first adoption named, a warm pod's whose roles are not
-// exactly the roles its launcher serves, and an actor's that leaves out a role its launcher serves;
+// adopt handles one adoption. It refuses, writing nothing, a frame Validate refuses, one that is
+// not an actor's, one of another issue or workspace than the first adoption named, and one that
+// leaves out a role its launcher serves;
 // otherwise it writes every file the frame carries (writeAdoption) and, until one has succeeded,
 // runs the workspace provision (provision). A provision that failed leaves the pod adopted for the
 // issue, so the daemon's next adoption of it runs the provision again; until one succeeds no role
@@ -325,10 +287,8 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 		return refuse(err)
 	}
 	switch {
-	case f.Actor && !p.actor:
-		return refuse(errors.New("launcher: an actor's adoption reached a warm pod's launcher; nothing was written"))
-	case !f.Actor && p.actor:
-		return refuse(errors.New("launcher: a warm pod's adoption reached an actor's launcher; nothing was written"))
+	case !f.Actor:
+		return refuse(errors.New("launcher: an adoption that is not an actor's reached an actor's launcher; nothing was written"))
 	case p.issue != "" && p.issue != f.Issue:
 		return refuse(fmt.Errorf("launcher: this pod is adopted for %s and serves no other issue; nothing was written", p.issue))
 	case p.workspace != "" && p.workspace != f.Workspace:
@@ -339,18 +299,12 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 		named = append(named, role)
 	}
 	slices.Sort(named)
-	var added []string
-	if p.actor {
-		if left := slices.DeleteFunc(slices.Clone(p.roles), func(role string) bool { return slices.Contains(named, role) }); len(left) > 0 {
-			return refuse(fmt.Errorf("launcher: the adoption names the roles %s, and this actor runs %s too, which it serves for its whole life; nothing was written",
-				strings.Join(named, ", "), strings.Join(left, ", ")))
-		}
-		added = slices.DeleteFunc(slices.Clone(named), func(role string) bool { return slices.Contains(p.roles, role) })
-	} else if served := slices.Sorted(slices.Values(p.cfg.Roles)); !slices.Equal(named, served) {
-		return refuse(fmt.Errorf("launcher: the adoption names the roles %s, and this pod runs %s; nothing was written",
-			strings.Join(named, ", "), strings.Join(served, ", ")))
+	if left := slices.DeleteFunc(slices.Clone(p.roles), func(role string) bool { return slices.Contains(named, role) }); len(left) > 0 {
+		return refuse(fmt.Errorf("launcher: the adoption names the roles %s, and this actor runs %s too, which it serves for its whole life; nothing was written",
+			strings.Join(named, ", "), strings.Join(left, ", ")))
 	}
-	if p.actor && p.cipher == nil && f.CipherTokenURL != "" {
+	added := slices.DeleteFunc(slices.Clone(named), func(role string) bool { return slices.Contains(p.roles, role) })
+	if p.cipher == nil && f.CipherTokenURL != "" {
 		if err := p.startCipherToken(ctx, f.CipherTokenURL); err != nil {
 			return refuse(err)
 		}
@@ -365,10 +319,7 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 	if err := p.writeAdoption(f); err != nil {
 		return refuse(err)
 	}
-	p.issue, p.workspace = f.Issue, f.Workspace
-	if p.actor {
-		p.roles = named
-	}
+	p.issue, p.workspace, p.roles = f.Issue, f.Workspace, named
 	if !p.provisioned {
 		if len(f.InitArgv) != 0 {
 			if err := p.provision(ctx, f); err != nil {
@@ -490,13 +441,13 @@ func (p *poolLink) markReady() {
 	}
 }
 
-// writeAdoption writes the files an adoption carries where an issue pod's Secret volumes would
-// project them: the store-token directory's first, which the vws sidecar reads, then each role's
-// launcher token and gh files under its directory of the roles directory. Every file is replaced
-// whole (writeAdopted), so a reader sees the last adoption's file or the one before it.
+// writeAdoption writes the files an adoption carries: the store-token directory's first, which the
+// workspace provision reads, then each role's gh files under its directory of the roles directory.
+// Every file is replaced whole (writeAdopted), so a reader sees the last adoption's file or the one
+// before it.
 func (p *poolLink) writeAdoption(f shimwire.LauncherAdopt) error {
 	store := filepath.Join(p.cfg.RolesDir, StoreTokenDirName)
-	if p.actor && len(f.Provision) != 0 {
+	if len(f.Provision) != 0 {
 		if err := os.MkdirAll(store, 0o700); err != nil {
 			return fmt.Errorf("launcher: make the store-token directory: %w", err)
 		}
@@ -508,13 +459,7 @@ func (p *poolLink) writeAdoption(f shimwire.LauncherAdopt) error {
 	}
 	for _, role := range slices.Sorted(maps.Keys(f.Roles)) {
 		slot := filepath.Join(p.cfg.RolesDir, role)
-		var err error
-		if p.actor {
-			err = writeGitHubFiles(filepath.Join(slot, RoleGHDir), f.Roles[role].GH)
-		} else {
-			err = writeRoleFiles(slot, f.Roles[role])
-		}
-		if err != nil {
+		if err := writeGitHubFiles(filepath.Join(slot, RoleGHDir), f.Roles[role].GH); err != nil {
 			return fmt.Errorf("launcher: write role %s's credentials: %w", role, err)
 		}
 	}
@@ -556,7 +501,7 @@ func prepareRoleFiles(cfg Config, brokerTokenFile string) error {
 		defer source.Close()
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("launcher: open role credentials: %w", err)
-	} else if !cfg.Pool && !cfg.Actor {
+	} else if !cfg.Actor {
 		return nil
 	}
 
@@ -617,9 +562,9 @@ func copyProjectedRole(source *os.Root, role, slot string) error {
 }
 
 // provision runs the adoption's workspace provision, `legion workspace-init provision` as the
-// daemon rendered it for this pod, as the launcher's own child: with exactly the environment the
-// frame names, in the launcher's working directory (the issue volume's root, as the init container
-// of an issue pod works in), its output in the container's log, started through the guard so PID
+// daemon rendered it for this actor, as the launcher's own child: with the environment the frame
+// names and a NAME_FILE variable for each file the adoption carries for it, in the launcher's
+// working directory (the issue volume's root), its output in the container's log, started through the guard so PID
 // 1's reaper leaves its exit to this wait. It runs in a process group of its own, which is stopped
 // once provisionBound is spent (SIGTERM, then SIGKILL after procgroup.StopGrace) as the container's
 // stop stops it: the git and jj it runs go with it, and the adoption is refused naming the bound.
@@ -628,10 +573,8 @@ func (p *poolLink) provision(ctx context.Context, f shimwire.LauncherAdopt) erro
 	defer cancel()
 	cmd := exec.CommandContext(bounded, f.InitArgv[0], f.InitArgv[1:]...)
 	cmd.Env = slices.Clone(f.InitEnv)
-	if p.actor {
-		for _, name := range slices.Sorted(maps.Keys(f.Provision)) {
-			cmd.Env = append(cmd.Env, name+"_FILE="+filepath.Join(p.cfg.RolesDir, StoreTokenDirName, name))
-		}
+	for _, name := range slices.Sorted(maps.Keys(f.Provision)) {
+		cmd.Env = append(cmd.Env, name+"_FILE="+filepath.Join(p.cfg.RolesDir, StoreTokenDirName, name))
 	}
 	cmd.Stdout, cmd.Stderr = p.stderr, p.stderr
 	killed := procgroup.Configure(cmd)
@@ -681,10 +624,7 @@ func writeAdopted(dir, name, content string) error {
 	return nil
 }
 
-var (
-	errPoolNotReady  = errors.New("launcher: the container stopped before the daemon adopted this warm pod")
-	errActorNotReady = errors.New("launcher: the actor stopped before the daemon adopted it")
-)
+var errActorNotReady = errors.New("launcher: the actor stopped before the daemon adopted it")
 
 func (p *poolLink) serveUntilReady(ctx context.Context, address string, dial transport.Dial) (workspace string, served <-chan struct{}, err error) {
 	served = p.run(ctx, address, dial)
@@ -693,10 +633,7 @@ func (p *poolLink) serveUntilReady(ctx context.Context, address string, dial tra
 		return p.adopted(), served, nil
 	case <-ctx.Done():
 		<-served
-		if p.actor {
-			return "", served, errActorNotReady
-		}
-		return "", served, errPoolNotReady
+		return "", served, errActorNotReady
 	}
 }
 
@@ -766,7 +703,7 @@ func (p *poolLink) sendDrain(reason string) (drain shimwire.LauncherDrain, sent 
 
 // currentActivation reads the actor's activation UID now. Agent Substrate writes a new one at each
 // resume while PID 1 runs, so the link reads it at each use and keeps only the one each drain notice
-// came in. "" with no error means the link has no reader (a warm pod).
+// came in. "" with no error means the link has no reader (a test).
 func (p *poolLink) currentActivation() (string, error) {
 	if p.activation == nil {
 		return "", nil

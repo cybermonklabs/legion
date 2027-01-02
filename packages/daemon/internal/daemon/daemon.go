@@ -387,7 +387,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.reportTaskText = workflow.reportTaskText
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
-		plan.podTriesStopped = workflow.podTriesStopped
 		if workflow.taskIssues != nil {
 			plan.checkProcessStart = workflow.checkProcessStart
 			plan.orderProcessStart = workflow.orderArchitectStart
@@ -416,9 +415,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		workflow.pauses = pauses
-		if plan.podFailures != nil {
-			plan.podFailures.workflow.Store(workflow)
-		}
 	}
 	planRole = planRole.withOpenPlans(st)
 	if cfg.Runtime.Name == "tmux" {

@@ -1420,11 +1420,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 		preparationRefused = true
 		starting = context.WithoutCancel(starting)
 	}
-	podFailed := errors.Is(err, runtime.ErrPodFailed)
-	if podFailed {
-		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
-	}
-	held := podFailed || errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
+	held := errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
 		errors.Is(err, runtime.ErrReportsWait) || errors.Is(err, runtime.ErrProcessStartStopped)
 	if held {
 		ctx = starting
@@ -2791,8 +2787,6 @@ func (e *AssignedHeadMoved) Error() string { return e.Refusal }
 
 const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging nothing"
 
-const podFailedLine = "supervise: the pod of the issue failed this launch; the failure counts for the pod and is charged to no agent, and the launch is tried again after retryAfter"
-
 type podGrant struct {
 	token string
 	hold  *podHold
@@ -2933,15 +2927,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
-		}
-		if errors.Is(err, runtime.ErrPodFailed) {
-			m.recordStartFailure(starting, err)
-			m.stopLetGo(starting, "the next try of its issue's pod")
-			m.endCauseFailedStart(m.claim.LastStartFailure)
-			m.credentialSince = time.Time{}
-			m.logFarSideError(ctx, slog.LevelWarn, podFailedLine, err, "generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
-			m.relaunchAtProbe(l)
-			return m.persist(starting)
 		}
 		if !errors.Is(err, wait.ErrWaiting) {
 			m.recordStartFailure(starting, err)
@@ -3669,7 +3654,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if ended, err := m.endWhileChildrenWait(ctx); ended {
 		return err
 	}
-	o := m.deathOutcome(observation.Cause.Kind)
+	o := m.deathOutcome()
 	if m.claim.DeathCharged {
 		return m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) })
 	}
@@ -3695,7 +3680,7 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	}
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
-		o := m.deathOutcome(cause)
+		o := m.deathOutcome()
 		if Charges(o) && slices.Contains(unready, m.claim.State) {
 			// Its start failed, so it counts, and the next one waits, as after each other failed start.
 			m.claim.PendingCause = ""
@@ -3751,14 +3736,11 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside)
 	}
 	return m.relaunchDeath(func() error {
-		return m.relaunchAfterFailure(ctx, m.deathOutcome(m.claim.EndedWork.Death), noEnd, recorded.Place)
+		return m.relaunchAfterFailure(ctx, m.deathOutcome(), noEnd, recorded.Place)
 	})
 }
 
-func (m *Machine) deathOutcome(cause runtime.DeathCauseKind) runtime.Outcome {
-	if cause == runtime.DeathPodFroze {
-		return runtime.OutcomePodFailed
-	}
+func (m *Machine) deathOutcome() runtime.Outcome {
 	return m.endOutcome(runtime.OutcomeProcessDied, "died")
 }
 

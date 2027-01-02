@@ -169,7 +169,6 @@ type plan struct {
 	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
 	exitAwaits              func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
-	podFailures             *podFailures
 	agentRuns               *taskwayRuns
 	taskEnds                *taskEnds
 	ownJobPods              *ownJobPods
@@ -235,7 +234,6 @@ type plan struct {
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
 	checkProcessStart       func(context.Context, supervise.Claim) error
-	podTriesStopped         func(context.Context, supervise.Claim) error
 	orderProcessStart       runtime.OrderProcessStart
 	codexIssues             *codexIssuePolicy
 	release                 *projectRelease

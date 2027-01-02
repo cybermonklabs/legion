@@ -122,8 +122,6 @@ const (
 	FailureStopHolds
 	// FailureProcessStays says that the worker's last process left something that still runs.
 	FailureProcessStays
-	// FailureFailedPod says that the replacement of the issue's failed pod is asked for.
-	FailureFailedPod
 	FailureOldLauncher
 	FailurePreparation
 	FailurePodHeld
@@ -281,7 +279,6 @@ const (
 	MissingReports
 	MissingMoveEnd
 	MissingProcessEnd
-	MissingFailedPodEnd
 	MissingLauncher
 	MissingPreparation
 	MissingFreePod
@@ -395,8 +392,6 @@ func afterFailure(f StartFacts) StartStep {
 		return startWaits(MissingStopEnd)
 	case FailureProcessStays:
 		return startWaits(MissingProcessEnd)
-	case FailureFailedPod:
-		return startWaits(MissingFailedPodEnd)
 	case FailureOldLauncher:
 		return startWaits(MissingLauncher)
 	case FailurePreparation:
