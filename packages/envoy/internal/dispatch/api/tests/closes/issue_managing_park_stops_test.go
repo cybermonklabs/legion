@@ -291,11 +291,11 @@ func TestAChildItsManagingArchitectAdmitsAfterBacklogPlacementLaunchesItsTasks(t
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			patch := childStatusRoutes[1]
+			patch := issuestatetest.ChildStatusRoutes[1]
 			stored := testserver.RuleRig{Database: rig.Database}
 			ownToken := rig.Credential(t, "a personal token holding person")
 			ownToken.Name = "person's own token"
-			for _, placer := range append(managingStopWriters(t, rig), ownToken) {
+			for _, placer := range append(issuestatetest.ManagingStopWriters(t, rig), ownToken) {
 				t.Run(placer.Name, func(t *testing.T) {
 					child := rig.Issue(t, nil, parent, "triage")
 					apitest.RequireTaken(t, "the "+placer.Name+" places the never-run child in backlog",

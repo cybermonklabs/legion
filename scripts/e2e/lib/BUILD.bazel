@@ -124,8 +124,8 @@ bun_test(
     srcs = ["tmux-proof-github.test.ts"],
     bun_args = ["scripts/e2e/lib/tmux-proof-github.test.ts"],
     data = [
-        "script-functions.ts",
         "rig.sh",
+        "script-functions.ts",
         "tmux-proof.sh",
         "//packages/test-fixtures:srcs",
     ],

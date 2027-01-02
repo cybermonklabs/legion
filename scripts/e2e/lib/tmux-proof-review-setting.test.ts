@@ -101,7 +101,7 @@ test("a release that refuses review_on_github: comment runs its project without 
     `the release under test refuses review_on_github: comment (${reason}), so its project runs without the key; on the proxy route GitHub refuses the implement App's approval of its own pull request, so no review of this release's plans can pass here\n`
   );
   expect(written.config.runtime.tmux.pane_env.GIT_SSL_CAINFO).toEndWith("/airlock/ca-bundle.pem");
-}, 60_000);
+});
 
 test("a release whose config check passes keeps review_on_github: comment on the proxy route", () => {
   const written = writeConfig("proxy", "ok");
@@ -109,7 +109,7 @@ test("a release whose config check passes keeps review_on_github: comment on the
   expect(written.config.projects.MT1).toEqual({ review_on_github: "comment" });
   expect(written.config.linger_hours).toBe(72);
   expect(written.notes).toBe("");
-}, 60_000);
+});
 
 for (const [answer, refusal] of [
   ["other", "another refusal"],
@@ -120,7 +120,7 @@ for (const [answer, refusal] of [
     expect(written.calls).toHaveLength(1);
     expect(written.config.projects.MT1).toEqual({ review_on_github: "comment" });
     expect(written.notes).toBe("");
-  }, 60_000);
+  });
 }
 
 test("the native route sets no review_on_github and asks the release nothing", () => {
@@ -128,4 +128,4 @@ test("the native route sets no review_on_github and asks the release nothing", (
   expect(written.calls).toEqual([]);
   expect(written.config.projects.MT1).toEqual({});
   expect(written.config.runtime.tmux.pane_env.GIT_SSL_CAINFO).toBeUndefined();
-}, 60_000);
+});
