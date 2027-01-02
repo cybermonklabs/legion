@@ -177,6 +177,7 @@ import {
   createNativeRegistry,
   type NativeRegistry,
 } from "@legion/envoy-client/host/native-registry";
+import { createRelayLosses, type RelayLosses } from "@legion/envoy-client/host/path-loss";
 import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
@@ -1377,6 +1378,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
 
 interface EnvoyExtensionSetup {
   readonly nativePath: NativeBuild;
+  readonly losses: RelayLosses;
   readonly pi: PiApi;
   readonly logger: typeof scrubbedHostLogger;
   readonly notify: (
@@ -1526,6 +1528,7 @@ export default async function envoyExtension(
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
   const later = {} as EnvoyExtensionLater;
+  const losses = createRelayLosses();
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
@@ -1537,6 +1540,7 @@ export default async function envoyExtension(
         const manager = vars.activeSessionContext?.sessionManager;
         return manager !== undefined && (await wasOnNative(manager));
       },
+      onPath: losses.onPath,
       waits: false,
     }),
   });
@@ -1552,6 +1556,7 @@ export default async function envoyExtension(
   const askNudge = askNudgeRead instanceof Promise ? await askNudgeRead : askNudgeRead;
   const setup: EnvoyExtensionSetup = {
     nativePath,
+    losses,
     pi,
     logger,
     notify,
@@ -9743,6 +9748,7 @@ function installSessionWays(
 ) {
   const {
     nativePath,
+    losses,
     pi,
     logger,
     requireEnvoy,
@@ -9856,6 +9862,16 @@ function installSessionWays(
         view,
         startsFirst: startsFirst ?? isFirstStart(),
       });
+      if (brokerServers === undefined) {
+        losses.open(host, {
+          mail: async () => records,
+          harness: harnessFor(host, records),
+          clock: systemClock,
+          view: records.view,
+          save: (answer) => records.save("native-session", answer),
+          log: (line) => logger.warn(line),
+        });
+      }
     } catch (error) {
       endOpening();
       records.close();
@@ -12305,6 +12321,7 @@ function installSessionLifecycle(
   later: EnvoyExtensionLater
 ) {
   const {
+    losses,
     pi,
     logger,
     notify,
@@ -12695,6 +12712,7 @@ function installSessionLifecycle(
     stopAgentStreamWork();
     stopRuntimeSubscription({ vars });
     vars.shuttingDown = true;
+    losses.close();
     stopStartupRetry();
     stopHeartbeat();
     later.unwritten.stopHandBack();
