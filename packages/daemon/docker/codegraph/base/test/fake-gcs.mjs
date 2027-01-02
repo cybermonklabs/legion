@@ -17,6 +17,9 @@ export function fakeGcs({ start = Date.parse("2027-01-01T00:00:00Z") } = {}) {
     beforeUpload: null, // async (bucket, name) => void, runs before the precondition is read
     noHash: false,
     corruptMedia: false,
+    // A proxy or a client library can drop x-goog-generation from a media answer; noGeneration leaves it out.
+    noGeneration: false,
+    beforeMedia: null, // async (bucket, name, generation) => void, runs before a media answer
     writeFaults: new Map(), // bucket -> HTTP status for every upload and delete
     readFaults: new Map(), // bucket -> HTTP status for every read, stat and list
     barriers: [],
@@ -151,7 +154,11 @@ export function fakeGcs({ start = Date.parse("2027-01-01T00:00:00Z") } = {}) {
       }
       if (url.searchParams.get("alt") === "media") {
         // GCS names the stored object's CRC32C in x-goog-hash; corruptMedia sends other bytes under it, noHash none.
-        const headers = { "x-goog-generation": String(version.generation) };
+        // beforeMedia runs before the answer (another writer can land there).
+        if (state.beforeMedia) await state.beforeMedia(bucket, name, generation);
+        const headers = state.noGeneration
+          ? {}
+          : { "x-goog-generation": String(version.generation) };
         if (!state.noHash)
           headers["x-goog-hash"] =
             `crc32c=${crc32cBase64(crc32c(version.data))},md5=AAAAAAAAAAAAAAAAAAAAAA==`;

@@ -338,6 +338,38 @@ export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
         return put;
       }
     },
+    // The objects whose names start with prefix, over every page: the live version of each name, or with versions
+    // every version. Each is { name, generation, size, crc32c, timeCreated } (ms since the epoch).
+    async list(bucket, prefix = "", { versions = false, pageSize = 1000 } = {}) {
+      const found = [];
+      let pageToken;
+      do {
+        const search = new URLSearchParams({ prefix, maxResults: String(pageSize) });
+        if (versions) search.set("versions", "true");
+        if (pageToken) search.set("pageToken", pageToken);
+        const res = await call(
+          `${base}/storage/v1/b/${encodeURIComponent(bucket)}/o?${search}`,
+          {},
+          `list gs://${bucket}/${prefix}`
+        );
+        if (res.status !== 200) throw new HttpError(res.status, "GET", `gs://${bucket}/${prefix}`);
+        const page = JSON.parse(res.body);
+        for (const item of page.items ?? []) {
+          const generation = generationOf(item.generation);
+          if (generation === null)
+            throw new Error(`GCS named no generation for gs://${bucket}/${item.name}`);
+          found.push({
+            name: item.name,
+            generation,
+            size: Number(item.size),
+            crc32c: item.crc32c,
+            timeCreated: Date.parse(item.timeCreated),
+          });
+        }
+        pageToken = page.nextPageToken;
+      } while (pageToken);
+      return found;
+    },
     async remove(bucket, name, { generation } = {}) {
       const res = await call(
         objectUrl(bucket, name, { generation }),
