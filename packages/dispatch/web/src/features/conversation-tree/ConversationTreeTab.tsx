@@ -1386,6 +1386,10 @@ function ReadersTree({
     moveRow,
     zoom,
     zoomTo,
+    openMenu: (id: string) => {
+      setSelected(id);
+      setMenuRow(id);
+    },
     editing:
       editingRow === undefined
         ? false

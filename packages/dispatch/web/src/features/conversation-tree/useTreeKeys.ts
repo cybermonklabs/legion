@@ -29,6 +29,7 @@ export interface TreeKeys {
   readonly option: (key: string) => boolean;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
+  readonly openMenu: (id: string) => void;
   readonly openUnder: (id: string) => void;
   readonly select: (id: string) => void;
   readonly selected: string | null;
@@ -321,6 +322,16 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         if (!keys().editing) keys().enter();
       },
       when: () => !onOwnControl(),
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-row-menu",
+      keys: ["Shift+F10", "ContextMenu"],
+      label: "Open the row's menu",
+      run: () => {
+        const row = current();
+        if (row !== undefined && !keys().editing) keys().openMenu(row.id);
+      },
     },
     {
       effect: "moves nothing",

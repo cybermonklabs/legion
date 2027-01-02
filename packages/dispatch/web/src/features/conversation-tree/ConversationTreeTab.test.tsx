@@ -393,6 +393,24 @@ test("a question closed with no answer draws Declined in its label, who closed i
   });
 });
 
+test("Shift+F10 and the Menu key open the focused row's menu, and Escape gives the focus back to the row", async () => {
+  const page = samplePage();
+  await withTree(server(page), async ({ row, user }) => {
+    const q2 = row(`ask/${IDS.q2}`);
+    await user.click(within(q2).getByText(page.nodes.find((n) => n.id === IDS.q2)?.text ?? ""));
+    await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
+    for (const press of ["{Shift>}{F10}{/Shift}", "{ContextMenu}"]) {
+      await act(async () => q2.focus());
+      await user.keyboard(press);
+      const menu = await screen.findByRole("menu");
+      expect(menu.getAttribute("aria-label"), press).toStartWith(TREE_WORDS.menu.label);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await waitFor(() => expect(document.activeElement, press).toBe(q2));
+    }
+  });
+});
+
 test("an open question the person asked back on says asked back in its label, not open, and its card draws no turn line", async () => {
   const waiting = server();
   await withTree(waiting, async ({ row }) => {
