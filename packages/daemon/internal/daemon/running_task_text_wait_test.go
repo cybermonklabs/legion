@@ -51,7 +51,7 @@ func (r *ownerStepsRig) personSetsChildDone(child string) {
 	const status = "done"
 	r.t.Helper()
 	var moved createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": status}, http.StatusOK, &moved)
+	r.person(http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": status}, http.StatusOK, &moved)
 	r.relayIssueEvent(child, status, "issue.closed", moved)
 	r.waitPhaseOf(child, phase.Done)
 }

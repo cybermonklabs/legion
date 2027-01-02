@@ -106,6 +106,14 @@ func without(all []string, left ...string) []string {
 	return slices.DeleteFunc(slices.Clone(all), func(name string) bool { return slices.Contains(left, name) })
 }
 
+func wholeOwnSubjects(_ context.Context, events []model.Event) (map[int64]model.Event, error) {
+	whole := make(map[int64]model.Event, len(events))
+	for _, event := range events {
+		whole[event.ID] = event
+	}
+	return whole, nil
+}
+
 func TestAFollowersCopyLeavesOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
 	t.Parallel()
 	tied := func(login, at string) string {
@@ -154,7 +162,7 @@ func TestAFollowersCopyLeavesOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
 			execAll(t, database, test.states...)
 
 			questions, publisher := &copiesQuestions{}, &recordingPublisher{}
-			deps := Deps{Store: tracedStore(t, database, questions), Publisher: publisher}
+			deps := Deps{Store: tracedStore(t, database, questions), Publisher: publisher, OwnSubjectEvents: wholeOwnSubjects}
 			if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan the batch: %v", err)
 			}
@@ -216,7 +224,7 @@ func TestEachPlaceThatNamesASessionForAnEventAsksForItsPerson(t *testing.T) {
 			execAll(t, database, test.states...)
 
 			publisher := &recordingPublisher{}
-			deps := Deps{Store: database, Publisher: publisher}
+			deps := Deps{Store: database, Publisher: publisher, OwnSubjectEvents: wholeOwnSubjects}
 			if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan the batch: %v", err)
 			}
@@ -256,7 +264,7 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 	other := appendIssueCommentEvent(t, database, broker, "OTHER-1", "comment.created", alice, model.Comment{ID: seedThreadComment(t, database, "OTHER-1", "", alice, nil)})
 
 	questions, publisher := &copiesQuestions{fail: true}, &recordingPublisher{}
-	deps := withHeldRoles(Deps{Store: tracedStore(t, database, questions), Publisher: publisher})
+	deps := withHeldRoles(Deps{Store: tracedStore(t, database, questions), Publisher: publisher, OwnSubjectEvents: wholeOwnSubjects})
 	holder := holding(t, deps).instance
 	scan := func() {
 		t.Helper()
@@ -338,7 +346,7 @@ func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *test
 			execAll(t, database, projectClosed)
 
 			questions, publisher := &copiesQuestions{fail: failures != 0}, &recordingPublisher{}
-			deps := Deps{Store: tracedStore(t, database, questions), Publisher: publisher}
+			deps := Deps{Store: tracedStore(t, database, questions), Publisher: publisher, OwnSubjectEvents: wholeOwnSubjects}
 			holder := holding(t, deps).instance
 			scan := func() {
 				t.Helper()

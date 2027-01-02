@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,13 +26,18 @@ import (
 
 func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 	t.Parallel()
+	clock := make([]byte, 8)
+	binary.BigEndian.PutUint64(clock, 852_076_800_000_000)
 	for _, row := range []struct {
 		name        string
 		secretBytes int
+		grant       []byte
 	}{
-		{"protocol 3.0 key", 4},
-		{"protocol 3.2 key", 32},
-		{"maximum key", 256},
+		{"protocol 3.0 key", 4, dataRow(t, []byte{})},
+		{"protocol 3.2 key", 32, dataRow(t, []byte{})},
+		{"maximum key", 256, dataRow(t, []byte{})},
+		{"the registry's timed grant with a binary clock", 4, dataRow(t, clock, []byte{})},
+		{"the registry's timed grant with a text clock", 4, dataRow(t, []byte("2026-12-31 17:42:00.123456+00"), []byte{})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			proxy := &CancelProxy{stopped: make(chan struct{}), cleanup: t.Cleanup}
@@ -63,11 +69,11 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 			for i := range row.secretBytes {
 				key[9+i] = byte(i)
 			}
-			grant := []byte{'D', 0, 0, 0, 10, 0, 1, 0, 0, 0, 0}
+			passed := append(dataRow(t, []byte("30s")), dataRow(t, nil)...)
 			ready := []byte{'Z', 0, 0, 0, 5, 'I'}
 			written := make(chan error, 1)
 			go func() {
-				for _, packet := range [][]byte{key, grant, ready} {
+				for _, packet := range [][]byte{key, passed, row.grant, ready} {
 					if _, err := upstream.Write(packet); err != nil {
 						written <- err
 						return
@@ -82,11 +88,18 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 			if !bytes.Equal(got, key) {
 				t.Fatalf("backend key = %v, want %v", got, key)
 			}
+			got = make([]byte, len(passed))
+			if _, err := io.ReadFull(downstream, got); err != nil {
+				t.Fatalf("read the rows before the grant, which the proxy must not hold: %v", err)
+			}
+			if !bytes.Equal(got, passed) {
+				t.Fatalf("rows before the grant = %v, want %v", got, passed)
+			}
 			if backend := testwait.Receive(t, "the granted lock's backend", gate.Granted); backend != 12345 {
 				t.Fatalf("the lock grant names backend %d, want 12345", backend)
 			}
 			gate.Release()
-			want := append(bytes.Clone(grant), ready...)
+			want := append(bytes.Clone(row.grant), ready...)
 			got = make([]byte, len(want))
 			if _, err := io.ReadFull(downstream, got); err != nil {
 				t.Fatalf("read the released lock result: %v", err)
@@ -99,6 +112,15 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+func dataRow(t *testing.T, values ...[]byte) []byte {
+	t.Helper()
+	encoded, err := (&pgproto3.DataRow{Values: values}).Encode(nil)
+	if err != nil {
+		t.Fatalf("encode a data row: %v", err)
+	}
+	return encoded
 }
 
 //nolint:paralleltest // TotalAlloc measures this process; concurrent tests would move the allocation bound.

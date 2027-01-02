@@ -28,10 +28,10 @@ func TestARetryOutboxErrorThatIsInvalidIsStoredBoundedAndLoggedWhole(t *testing.
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("done", "in_progress", ""), now))
 
 	const planted = "planted-retry-token"
-	const first = "Dispatch answered 502 Bad Gateway for https://dispatch.example/api/v1/issues/LEGION-208?token=" + planted +
+	const first = "Dispatch answered 502 Bad Gateway for https://dispatch.example/api/v2/issues/LEGION-208?token=" + planted +
 		" after \x00 an upstream reset \xff\n"
 	const line = "the relayed command's stderr goes on, line after line.\n"
-	const last = "the last request went to https://dispatch.example/api/v1/events?token=" + planted + " and these are the last words"
+	const last = "the last request went to https://dispatch.example/api/v2/events?token=" + planted + " and these are the last words"
 	failure := errors.New(first + strings.Repeat(line, (1<<20)/len(line)+1) + last)
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "in_progress"}, statusErr: failure}
 	var logs bytes.Buffer
@@ -63,7 +63,7 @@ func TestARetryOutboxErrorThatIsInvalidIsStoredBoundedAndLoggedWhole(t *testing.
 	if runes := utf8.RuneCountInString(lastError); runes != 2048 || !strings.HasSuffix(lastError, "…") {
 		t.Errorf("the row's last error is %d runes ending %q, want 2048 runes ending with …", runes, lastError[max(0, len(lastError)-16):])
 	}
-	const cleaned = "Dispatch answered 502 Bad Gateway for https://dispatch.example/api/v1/issues/LEGION-208 after \uFFFD an upstream reset \uFFFD\n"
+	const cleaned = "Dispatch answered 502 Bad Gateway for https://dispatch.example/api/v2/issues/LEGION-208 after \uFFFD an upstream reset \uFFFD\n"
 	if start := lastError[:min(len(lastError), 256)]; !strings.Contains(start, cleaned) {
 		t.Errorf("the row's last error starts %q, want the error's first words %q", start, cleaned)
 	}
@@ -117,7 +117,7 @@ func TestARetryOutboxErrorThatIsInvalidIsStoredBoundedAndLoggedWhole(t *testing.
 		}
 		whole.WriteString(part.Error)
 	}
-	const lastWords = "the last request went to https://dispatch.example/api/v1/events and these are the last words"
+	const lastWords = "the last request went to https://dispatch.example/api/v2/events and these are the last words"
 	if !strings.HasSuffix(whole.String(), lastWords) {
 		t.Errorf("the logged parts join to a text ending %q, want the error's last words %q", whole.String()[max(0, whole.Len()-128):], lastWords)
 	}

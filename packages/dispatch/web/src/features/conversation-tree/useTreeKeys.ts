@@ -29,6 +29,7 @@ export interface TreeKeys {
   readonly option: (key: string) => boolean;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
+  readonly openMenu: (id: string) => void;
   readonly openUnder: (id: string) => void;
   readonly select: (id: string) => void;
   readonly selected: string | null;
@@ -50,8 +51,12 @@ function onOwnControl(): boolean {
   return active instanceof HTMLElement && active.matches(OWN_CONTROL);
 }
 
-function inAnswer(): boolean {
+function inAnswerForm(): boolean {
   return document.activeElement?.closest(IN_ANSWER) != null;
+}
+
+function inAnswer(): boolean {
+  return inAnswerForm() && document.activeElement?.matches(BODY_LINKS) !== true;
 }
 
 const ROW = `[${ROW_ATTRIBUTE}]`;
@@ -154,6 +159,24 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       },
     },
     {
+      effect: "moves the reader",
+      id: "tree-menu",
+      keys: ["Shift+F10", "ContextMenu"],
+      label: "Open the row's menu",
+      run: () => {
+        const row = current();
+        if (row !== undefined) keys().openMenu(row.id);
+      },
+      when: () => {
+        const { editing, selected } = keys();
+        return (
+          editing === false &&
+          selected !== null &&
+          document.activeElement?.getAttribute(ROW_ATTRIBUTE) === selected
+        );
+      },
+    },
+    {
       effect: "moves nothing",
       id: "tree-indent",
       keys: "Tab",
@@ -164,6 +187,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         if (selected === null || !tree.rows.has(selected)) return;
         moveRow(selected, "indent");
       },
+      when: () => !inAnswerForm(),
     },
     {
       effect: "moves nothing",
@@ -176,6 +200,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         if (selected === null || !tree.rows.has(selected)) return;
         moveRow(selected, "outdent");
       },
+      when: () => !inAnswerForm(),
     },
     {
       effect: "moves the reader",

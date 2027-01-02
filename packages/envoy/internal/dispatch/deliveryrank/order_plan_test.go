@@ -5,10 +5,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
+
+func recordedOrderRead(t *testing.T, db *store.Store, ordered int) *explaintest.RecordedTx {
+	t.Helper()
+	tx := &explaintest.RecordedTx{Tx: snapshot(t, db)}
+	order, err := ReadProjectOrder(t.Context(), tx, "PA")
+	if err != nil || order.Unread != nil || len(order.Keys) != ordered {
+		t.Fatalf("read the order: %d keys, unread %+v, error %v; want %d keys", len(order.Keys), order.Unread, err, ordered)
+	}
+	return tx
+}
 
 func TestTheOrderReadsEachOfItsIssuesOnce(t *testing.T) {
 	const projects, perProject, ordered, waiting = 10, 1000, 600, 200
@@ -28,11 +39,15 @@ func TestTheOrderReadsEachOfItsIssuesOnce(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	tx := &explaintest.RecordedTx{Tx: snapshot(t, db)}
-	order, err := ReadProjectOrder(t.Context(), tx, "PA")
-	if err != nil || order.Unread != nil || len(order.Keys) != ordered {
-		t.Fatalf("read the order: %d keys, unread %+v, error %v; want %d keys", len(order.Keys), order.Unread, err, ordered)
+	var primary, project int64
+	if err := db.Pool.QueryRow(t.Context(), `
+		select pg_relation_size('issues_pkey'), pg_relation_size('issues_project_and_key')`).Scan(&primary, &project); err != nil {
+		t.Fatal(err)
 	}
+	if primary <= project {
+		t.Fatalf("the primary key has %d bytes and the index of project and key %d, want the primary key larger, so that the planner prefers the other one", primary, project)
+	}
+	tx := recordedOrderRead(t, db, ordered)
 	for _, read := range []struct{ name, marker string }{
 		{"the issues that wait for the order's", "with recursive"},
 		{"the inputs of the ranks", "subjects as"},
@@ -50,6 +65,9 @@ func TestTheOrderReadsEachOfItsIssuesOnce(t *testing.T) {
 				if node.CTE == "subjects" {
 					subjects += node.Rows * node.Loops
 				}
+			}
+			if whole := explaintest.ScansWithoutIndexCondOf(t, plan, "issues"); len(whole) != 0 {
+				t.Errorf("the read goes through every issue: %v", whole)
 			}
 			if byKey == 0 {
 				t.Error("no scan finds an issue by its key")
@@ -73,18 +91,21 @@ func TestTheOrderDecidesItsBlockersOnceOnStatisticsOfEmptyTables(t *testing.T) {
 		select 'PA-' || n, 'PA', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0'), 'todo' from generate_series(1, %[1]d) n;
 		insert into issue_links (issue_key, kind, target_key)
 		select 'PA-' || n, 'blocked_by', 'PA-' || (n + 1) from generate_series(1, %[1]d - 1) n`, ordered)
+	tables := []string{"projects", "issues", "issue_links"}
+	maintain := func(statement string) {
+		t.Helper()
+		if err := testdb.ExecSetupMaintenance(t.Context(), db.Pool, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, table := range tables {
+		maintain("alter table " + table + " set (autovacuum_enabled = false)")
+	}
 	seed(t, db, fill+`;
 		delete from issue_links;
 		delete from issues;
 		delete from projects`)
-	tables := []string{"projects", "issues", "issue_links"}
-	for _, table := range tables {
-		for _, statement := range []string{"alter table " + table + " set (autovacuum_enabled = false)", "analyze " + table} {
-			if err := testdb.ExecSetupMaintenance(t.Context(), db.Pool, statement); err != nil {
-				t.Fatalf("%s: %v", statement, err)
-			}
-		}
-	}
+	maintain("analyze " + strings.Join(tables, ", "))
 	seed(t, db, fill)
 	var misled int
 	if err := db.Pool.QueryRow(t.Context(), "select count(*) from pg_class where oid = any($1::regclass[]) and relpages > 0 and reltuples = 0", tables).Scan(&misled); err != nil {
@@ -93,12 +114,8 @@ func TestTheOrderDecidesItsBlockersOnceOnStatisticsOfEmptyTables(t *testing.T) {
 	if misled != len(tables) {
 		t.Fatalf("the statistics give pages and no rows for %d of the tables %v, want each, or PostgreSQL counts the rows from the file's size", misled, tables)
 	}
-	tx := &explaintest.RecordedTx{Tx: snapshot(t, db)}
-	order, err := ReadProjectOrder(t.Context(), tx, "PA")
-	if err != nil || order.Unread != nil || len(order.Keys) != ordered {
-		t.Fatalf("read the order: %d keys, unread %+v, error %v; want %d keys", len(order.Keys), order.Unread, err, ordered)
-	}
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+	tx := recordedOrderRead(t, db, ordered)
+	for _, mode := range explaintest.PlanCacheModes {
 		t.Run(mode, func(t *testing.T) {
 			plan := explaintest.ExplainBuffered(t, t.Context(), db.Pool, tx.Holding(t, "subjects as"), mode, "json")
 			nodes, decisions := explaintest.Nodes(t, plan), 0.0
@@ -108,6 +125,9 @@ func TestTheOrderDecidesItsBlockersOnceOnStatisticsOfEmptyTables(t *testing.T) {
 				}
 				for node.Type != "Aggregate" && node.Parent >= 0 {
 					node = nodes[node.Parent]
+				}
+				if node.Type != "Aggregate" {
+					t.Error("a scan of the links stands under no aggregate, so its runs count no decision")
 				}
 				decisions += node.Loops
 			}

@@ -859,7 +859,7 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 	artifactID := apitest.DecodeBody[struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, specced).PrimaryArtifactID
-	edit := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+	edit := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits",
 		map[string]any{"ops": []map[string]any{{"op": "replace", "find": "before", "with": "after"}}}, "alice", "edit-1")
 	if edit.Code != http.StatusOK {
 		t.Fatalf("edit: status=%d body=%s", edit.Code, edit.Body.String())

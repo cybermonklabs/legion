@@ -43,7 +43,7 @@ test("a key is spent for what went out under it, never for a key that carried no
   const spent = keyMinted(MINTED_AT);
   const now = MINTED_AT + IDEMPOTENCY_KEY_TTL_MS;
   const sent: readonly SentRequest[] = [
-    { method: "POST", path: "/api/v1/issues" },
+    { method: "POST", path: "/api/v2/issues" },
     { method: "PATCH", path: "/api/v1/issues/CORE-1" },
     { method: "PUT", path: "/api/v1/me/state/CORE-1" },
     { method: "DELETE", path: "/api/v1/me/asks/ask-1/snooze" },
@@ -52,7 +52,7 @@ test("a key is spent for what went out under it, never for a key that carried no
     { method: "PUT", path: "/api/v2/settings/delivery" },
   ];
   expect(sent.filter((request) => keySpent(request, spent, now))).toEqual([
-    { method: "POST", path: "/api/v1/issues" },
+    { method: "POST", path: "/api/v2/issues" },
     { method: "PATCH", path: "/api/v1/issues/CORE-1" },
     { method: "PUT", path: "/api/v2/members/bob%40example.com" },
     { method: "DELETE", path: "/api/v2/me/github-account" },
@@ -69,7 +69,7 @@ test("a write whose key is older than the key's lifetime sends no attempt", asyn
       return Promise.resolve({ key: "CORE-1" });
     },
     keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS),
-    { carried: { method: "POST", path: "/api/v1/issues" } }
+    { carried: { method: "POST", path: "/api/v2/issues" } }
   ).catch((error: unknown) => error);
   expect(attempts).toBe(0);
   expect(refusal).toBeInstanceOf(SendExpiredError);
@@ -95,7 +95,7 @@ test("a key spent before the write began carries its first attempt and stops the
   const refusal = await writeUnderKey(
     (bounds) => {
       attempts += 1;
-      bounds.sent?.({ body: { title: "A thing" }, method: "POST", path: "/api/v1/issues" });
+      bounds.sent?.({ body: { title: "A thing" }, method: "POST", path: "/api/v2/issues" });
       return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
     },
     keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS),

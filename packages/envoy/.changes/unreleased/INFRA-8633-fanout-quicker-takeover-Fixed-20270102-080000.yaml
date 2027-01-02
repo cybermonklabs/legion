@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Fan-out takes over the slices of a stopped process much sooner where there are thousands of sessions. A slice reads
+  the session records between two questions for the state of their bucket, where it asked after each record. A late word
+  of the server no longer ends the pass over the slice's rows, which then waited a second and began again. The line
+  `fanout: a slice is taken and begins` says how much the slice read for its start and how long each step took.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-8633

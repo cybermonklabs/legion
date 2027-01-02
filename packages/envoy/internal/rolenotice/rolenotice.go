@@ -286,7 +286,9 @@ func ServiceDeadLetter(n Notice, eventID, dedupeKey string) contracts.Envelope {
 	case n.DroppedAt.Sub(n.KeptAt) >= serviceKeeps:
 		summary, explanation = summary+" in 72 hours", "Envoy kept the message for 72 hours. "+explanation
 	}
-	return n.letter(render(eventID, noticeIDCap), render(dedupeKey, noticeIDCap), summary, explanation, "", render(n.Key, keyCap))
+	letter := n.letter(render(eventID, noticeIDCap), render(dedupeKey, noticeIDCap), summary, explanation, "", render(n.Key, keyCap))
+	letter.Topic = contracts.AgentSubject(contracts.NoProject, n.Copy.SourceSession)
+	return letter
 }
 
 func (n Notice) letter(eventID, dedupeKey, summary, explanation, resend, key string) contracts.Envelope {
