@@ -4,12 +4,14 @@ import json
 import os
 import posixpath
 import subprocess
+import tempfile
 from collections import defaultdict
+from pathlib import Path
 
 from bazel_patterns import path_of
 from casecap.go_census import go_request
 from casecap.graph import DEFAULT, compact, route, transitive_readers
-from casecap.prune_stale import COMMAND as PRUNE, Refused, declared_go_cases
+from casecap.prune_stale import COMMAND as PRUNE, Refused, declared_go_cases, run_census
 
 
 def changed_go_actions(graph, actions, changes):
@@ -60,6 +62,111 @@ def base_go_names(root, base, label, files=()):
     return {line.removesuffix("(").split()[1] for line in result.stdout.splitlines()}
 
 
+def given_test_files(graph, labels):
+    """The tracked *_test.go files that reach the labels through any rule. A custom rig can build
+    no other test file, since its build reads only its inputs."""
+    return sorted(
+        path_of(label) for label in graph.sources(graph.deps(labels)) if label.endswith("_test.go")
+    )
+
+
+def declared_in(root, files):
+    """The Go cases that each test file declares, as the census in root reads them; a path that is
+    not absolute is under root."""
+    cases = {file: set() for file in files}
+    if not files:
+        return cases
+    if missing := [file for file in files if not (Path(root) / file).is_file()]:
+        raise Refused(f"{missing[0]} is not in the working tree")
+    output = run_census(root, ["-declared"], b"".join(os.fsencode(file) + b"\0" for file in files))
+    for line in output.splitlines():
+        file, _, name = line.decode().rpartition("\t")
+        cases[file].add(name)
+    return cases
+
+
+def base_declared(root, base, directories, names):
+    """Those of names that a tracked *_test.go at base declares, in the directories, or anywhere when
+    directories is None. git grep finds the files that hold a name as a word, and the census reads them
+    from base."""
+    paths = (
+        [":(top,glob)**/*_test.go"] if directories is None
+        else [f":(top,glob){directory}/*_test.go" if directory else ":(top,glob)*_test.go"
+              for directory in sorted(directories)]
+    )
+    found = subprocess.run(
+        ["git", "grep", "-l", "-z", "-F", "-w", *(arg for name in sorted(names) for arg in ("-e", name)),
+         base, "--", *paths],
+        cwd=root, capture_output=True, check=False,
+    )
+    if found.returncode == 1:
+        return set()
+    if found.returncode != 0:
+        raise Refused(f"git grep exited {found.returncode}: {found.stderr.decode(errors='replace').strip()}")
+    files = [entry.decode().removeprefix(f"{base}:") for entry in found.stdout.split(b"\0") if entry]
+    if any("\n" in file for file in files):
+        raise Refused("a test file at the change base has a line break in its path")
+    blobs = subprocess.run(
+        ["git", "cat-file", "--batch"], cwd=root, capture_output=True, check=False,
+        input="".join(f"{base}:{file}\n" for file in files).encode(),
+    )
+    if blobs.returncode != 0:
+        raise Refused(f"git cat-file exited {blobs.returncode}: {blobs.stderr.decode(errors='replace').strip()}")
+    with tempfile.TemporaryDirectory() as temp:
+        rest = blobs.stdout
+        for file in files:
+            header, _, rest = rest.partition(b"\n")
+            fields = header.split()
+            if len(fields) != 3 or fields[1] != b"blob":
+                raise Refused(f"git cat-file did not give {base}:{file}: {header.decode(errors='replace')}")
+            size = int(fields[2])
+            (Path(temp) / file).parent.mkdir(parents=True, exist_ok=True)
+            (Path(temp) / file).write_bytes(rest[:size])
+            rest = rest[size + 1:]
+        return names & set().union(*declared_in(root, [str(Path(temp) / file) for file in files]).values())
+
+
+def base_scope(graph, label):
+    """The directories whose test files at the change base hold the cases that label could run: those
+    of the test files it is given now, so a file renamed in its directory counts, or its package for a
+    target the change deletes. None, meaning any directory, for a target given no test file."""
+    if label not in graph.rules:
+        return {label[2:].partition(":")[0]}
+    return {posixpath.dirname(file) for file in given_test_files(graph, [label])} or None
+
+
+def check_rig_caps(graph, root, rows, runs, base, before, problems):
+    """A custom rig has no census, so a capped case that it may run now keeps its cap only where a
+    test file that the row's source target is given declared the source case at the change base."""
+    scopes = defaultdict(list)
+    scope_of = {}
+    for label, names in runs.items():
+        for name in sorted(names):
+            key = (label, "go", compact([name]))
+            row = rows[key]
+            if row.cap <= DEFAULT:
+                continue
+            source = key if key in before else row.source
+            if source is None or source not in before:
+                continue
+            if source[0] not in scope_of:
+                scope = base_scope(graph, source[0])
+                scope_of[source[0]] = None if scope is None else frozenset(scope)
+            scopes[scope_of[source[0]]].append((key, row.cap, json.loads(source[2])[0]))
+    for scope, capped in scopes.items():
+        try:
+            found = base_declared(root, base, scope, {name for _, _, name in capped})
+        except (OSError, Refused) as error:
+            for (label, _, case), _, _ in capped:
+                problems.append(f"{label} go {case}: the cases at the change base are not read: {error}")
+            continue
+        for (label, _, case), cap, name in capped:
+            if name not in found:
+                problems.append(
+                    f"{label} go {case}: no case at the change base for cap {cap}; use at most {DEFAULT} seconds"
+                )
+
+
 def go_census_request(graph, root, label):
     chain = route(graph, label)
     # Custom shell and model rigs select their native test binary and flags at
@@ -106,14 +213,13 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
         shards[owner].append(label)
     requests = []
     files = {}
+    rigs = {}
     blind = []
     tests = set(graph.tests())
     for owner in sorted(selected & (tests | shards.keys())):
+        labels = sorted({owner} & tests | {*shards[owner]})
         try:
-            found = [
-                go_census_request(graph, root, label)
-                for label in sorted({owner} & tests | {*shards[owner]})
-            ]
+            found = [go_census_request(graph, root, label) for label in labels]
         except ValueError as error:
             problems.append(str(error))
             continue
@@ -124,9 +230,12 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
                 for req in found
                 for request in (req, {**req, "Arch": "arm64"})
             )
-        else:
+        elif given := given_test_files(graph, labels):
             # A custom rig selects its cases when it runs, so no census says which cases it runs;
-            # but a case that no tracked test file declares runs in none.
+            # but it runs only cases that the test files it is given declare.
+            rigs[owner] = given
+        else:
+            # A rig given no test file may run any case that a tracked test file declares.
             blind.append(owner)
     by_action = defaultdict(set)
     if requests:
@@ -140,7 +249,17 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
         for (owner, _), line in zip(requests, output.splitlines(), strict=True):
             answer = json.loads(line)
             by_action[owner].update(answer["Names"])
-    missing = {label: sorted(expected[label] - seen) for label, seen in by_action.items()}
+    rig_runs = {}
+    if rigs:
+        try:
+            cases = declared_in(root, sorted(set().union(*rigs.values())))
+            rig_runs = {label: set().union(*(cases[file] for file in given)) for label, given in rigs.items()}
+        except Refused as error:
+            problems.extend(
+                f"{label} go {compact([name])}: the cases of the custom rig are not read: {error}"
+                for label in rigs for name in sorted(expected[label])
+            )
+    missing = {label: sorted(expected[label] - seen) for label, seen in [*by_action.items(), *rig_runs.items()]}
     missing.update({label: sorted(expected[label]) for label in blind})
     declared = None
     for label, names in missing.items():
@@ -165,8 +284,11 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
                 )
     if base is None:
         return
-    # A row's cap is kept only for a case that ran at the change base. A custom rig has no census of
-    # the cases it runs, so its caps are not checked here.
+    # A row's cap is kept only for a case that ran at the change base.
+    runs = {label: expected[label] & seen for label, seen in rig_runs.items()}
+    if not isinstance(declared, Refused):
+        runs.update({label: expected[label] & (declared or set()) for label in blind})
+    check_rig_caps(graph, root, rows, runs, base, before, problems)
     base_names = {}
     for label, seen in by_action.items():
         for name in sorted(expected[label] & seen):

@@ -437,15 +437,12 @@ def declarations(graph, ceilings, head, root, problems, warnings=None):
 
 
 def transitive_readers(graph, file):
+    # A custom rig compiles the test files that a go_srcs gives it, or runs the binary that a
+    # rig_binaries gives it, so both lead to tests that run the file's cases.
     pending = [file]
     reached = set()
     while pending:
         for reader in graph.dependents.get(pending.pop(), ()):
-            rule = graph.rules.get(reader)
-            # These providers read source sets or the Go executable itself, not the
-            # supplying rule's default runfiles.
-            if rule and rule.kind in ("go_srcs", "rig_binaries"):
-                continue
             if reader not in reached:
                 reached.add(reader)
                 pending.append(reader)
