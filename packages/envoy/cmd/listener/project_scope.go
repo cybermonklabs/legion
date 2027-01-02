@@ -619,7 +619,7 @@ func (h *edgeTopicHold) cannotTell(standing session.SessionEntry, now time.Time)
 
 func (h *edgeTopicHold) forgetsDir(standing session.SessionEntry, admission session.Admission) bool {
 	lastWithoutToken := !standing.BrokerToken && (standing.CredentialRecorded() || recordScope(admission.Record()).noToken)
-	return h != nil && h.tokenless && !lastWithoutToken && h.private.mayHide()
+	return h.tokenless && !lastWithoutToken && h.private.mayHide()
 }
 
 func (h *edgeTopicHold) hides(topic string) bool {
