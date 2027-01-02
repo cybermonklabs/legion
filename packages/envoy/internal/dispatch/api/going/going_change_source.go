@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -254,7 +255,7 @@ func (w *changeWork) comments(ctx context.Context, key string, offset int) (chan
 
 func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {
 	directory, _, err := core.GoingPeople(func(page url.Values) (agentwire.CallAnswer, error) {
-		return w.answer(ctx, "/api/v2/users", page)
+		return w.answer(ctx, goingtools.People, page)
 	})
 	people := make([]changeplan.Person, len(directory))
 	for i, person := range directory {
