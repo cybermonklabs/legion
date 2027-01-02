@@ -18,6 +18,7 @@ func controllerStartMessage(run string) string { return "legion-controller-start
 // controllerStart gives the controller's start of this generation as an item, unless the journal has it in a
 // conversation already. The runner of another role has none.
 func (r *runner) controllerStart() []*item {
+	return nil // MUTANT M1: no start prompt.
 	if r.settings.Agent.Role != string(claim.RoleController) {
 		return nil
 	}
