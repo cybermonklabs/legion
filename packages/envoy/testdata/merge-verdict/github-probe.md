@@ -124,7 +124,8 @@ A parked delivery can still have an applied-delivery row; the refreshed observat
 Change a required commit status with a timestamp for the status control.
 Edit the required approval count of a branch ruleset that explicitly includes the target ref for the policy control.
 Record those actual events through every authorized serving route; a window decision-journal entry is not a receipt for either kind.
-Capture the Dispatch group, staging and merge journal from `/api/v2/merge-bot/{groups,staging,journal}` and the window decision from `/api/v2/merge-window/decisions`, with the same `repo` and UTC `day` on each read.
+Capture the Dispatch group, staging and merge journal from `/api/internal/merge-bot/{groups,staging,journal}` and the window decision from `/api/internal/merge-window/decisions`, with the same `repo` and UTC `day` on each read.
+Each answer is one page: read the address in `next` until it is null.
 The window decision does not return its target base.
 Bracket it with matching GitHub reads of both the exact head and current target ref, and retain the candidate observation for the second merge's refreshed base.
 Compare the repository's effective rules and intended GitHub App IDs, not just the names of the check runs.
