@@ -187,7 +187,7 @@ fn a_mount_that_may_only_be_read_counts() {
 fn what_one_user_could_read_of_a_file_is_no_answer_for_another_user() {
     let scratch = Scratch::new();
     scratch.write("secret", "1");
-    let closed = std::os::unix::fs::PermissionsExt::from_mode(0);
+    let closed = std::os::unix::fs::PermissionsExt::from_mode(0o000);
     std::fs::set_permissions(scratch.path("secret"), closed).unwrap();
     if std::fs::read(scratch.path("secret")).is_ok() {
         return println!("NOT CHECKED: this user may read each file");
