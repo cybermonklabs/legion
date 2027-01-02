@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -188,9 +187,8 @@ func TestBlockTextVersionKeyAppliesBesideContinuousVersionWrites(t *testing.T) {
 	writerCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	type result struct {
-		writes  int
-		longest time.Duration
-		err     error
+		writes int
+		err    error
 	}
 	started := make(chan struct{})
 	done := make(chan result, 1)
@@ -198,7 +196,6 @@ func TestBlockTextVersionKeyAppliesBesideContinuousVersionWrites(t *testing.T) {
 		var r result
 		defer func() { done <- r }()
 		for version := 2; writerCtx.Err() == nil; version++ {
-			began := time.Now()
 			err := pgx.BeginFunc(writerCtx, s.Pool, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(writerCtx, `insert into artifact_versions (artifact_id, number, markdown, authors)
 					values ($1, $2, 'next', '[]')`, artifact, version); err != nil {
@@ -210,7 +207,6 @@ func TestBlockTextVersionKeyAppliesBesideContinuousVersionWrites(t *testing.T) {
 				_, err := tx.Exec(writerCtx, `select pg_sleep(0.02)`)
 				return err
 			})
-			r.longest = max(r.longest, time.Since(began))
 			if err != nil {
 				if !errors.Is(err, context.Canceled) && writerCtx.Err() == nil {
 					r.err = err
@@ -233,9 +229,8 @@ func TestBlockTextVersionKeyAppliesBesideContinuousVersionWrites(t *testing.T) {
 	stop()
 	r := <-done
 	if r.err != nil || r.writes == 0 {
-		t.Errorf("writer: saves=%d, longest=%s, error=%v", r.writes, r.longest, r.err)
+		t.Errorf("writer: saves=%d, error=%v", r.writes, r.err)
 	}
-	t.Logf("foreign key applied beside %d saves; longest save %s", r.writes, r.longest)
 }
 
 func TestCancelledBlockTextValidationLeavesTheKeyNotValid(t *testing.T) {

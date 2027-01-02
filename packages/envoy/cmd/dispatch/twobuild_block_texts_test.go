@@ -173,6 +173,7 @@ func TestBothBuildsReadAndSaveADocumentWhosePastBlockTextsAreShortened(t *testin
 		history.requireRead(t, reader, builds.buildName(reader), 3)
 	}
 	history.save(t, previous, builds.database, project, "Saved after the pass.")
+	history.save(t, current, builds.database, project, "Saved after the pass by this build.")
 	for _, reader := range []*dispatchProcess{previous, current} {
 		for version := range history.texts {
 			history.requireRead(t, reader, builds.buildName(reader), version+1)

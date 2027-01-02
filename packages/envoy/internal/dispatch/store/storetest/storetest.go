@@ -734,9 +734,8 @@ func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 // The shared wait gives up at the connect end (testdb.ConnectEnd and testwait.GiveUpAt name the
 // same moment), and past it asks once and fails, so in a cleanup that starts at or past that end,
 // as the cleanups of a test that makes its statements past it do, it would give up on a Close
-// still destroying the pool's idle connections. There Close waits until the hang guard's moment
-// (hangGuardAt) instead: a correct Close returns once each idle connection is destroyed, and only
-// a connection never given back holds it, which the guard then names.
+// still destroying the pool's idle connections. There Close waits past the end
+// (awaitPastTheEnd) instead: a correct Close returns once each idle connection is destroyed.
 func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 	end, bounded := testdb.ConnectEnd(t)
 	if !bounded || time.Now().Before(end) {
@@ -748,12 +747,22 @@ func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 		defer close(closed)
 		pool.Close()
 	}()
-	guard := time.NewTimer(time.Until(hangGuardAt(end)))
+	awaitPastTheEnd(t, "every connection of "+what+" to come back, so the pool closes", end, closed)
+}
+
+// awaitPastTheEnd waits for done, past the connect end (end), until the hang guard's moment
+// (hangGuardAt), and for a second at least: a test that ran out of its time can start the cleanup
+// after that moment too, and a look without a wait would blame what it looks at for the time that
+// the test took. The failure says that the time ran out, which is all that it knows.
+func awaitPastTheEnd(t testing.TB, what string, end time.Time, done <-chan struct{}) {
+	t.Helper()
+	wait := max(time.Until(hangGuardAt(end)), time.Second)
+	guard := time.NewTimer(wait)
 	defer guard.Stop()
 	select {
-	case <-closed:
+	case <-done:
 	case <-guard.C:
-		t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
+		t.Fatalf("storetest: the test had run out of its time, and a cleanup that waited %s more for %s ran out of it too", wait.Round(time.Millisecond), what)
 	}
 }
 
@@ -777,10 +786,8 @@ func hangGuardAt(end time.Time) time.Time {
 
 // AwaitStopped waits, in a cleanup, for done, closed when a goroutine the test started has
 // returned once its context ended, as closeThroughTheSharedWait waits for a pool to close: through
-// the shared wait, or, in a cleanup that starts at or past the connect end, until the hang guard's
-// moment (hangGuardAt), since past that end the shared wait asks once and fails. A goroutine that
-// returns once its context ends never reaches the guard; only one that never returns does, which
-// the failure names by what.
+// the shared wait, or, in a cleanup that starts at or past the connect end, past that end
+// (awaitPastTheEnd), since the shared wait asks once there and fails.
 func AwaitStopped(t testing.TB, what string, done <-chan struct{}) {
 	t.Helper()
 	end, bounded := testdb.ConnectEnd(t)
@@ -788,13 +795,7 @@ func AwaitStopped(t testing.TB, what string, done <-chan struct{}) {
 		testwait.Receive(t, what, done)
 		return
 	}
-	guard := time.NewTimer(time.Until(hangGuardAt(end)))
-	defer guard.Stop()
-	select {
-	case <-done:
-	case <-guard.C:
-		t.Fatalf("storetest: waiting for %s, it had not happened at the hang guard, %s past the connect end", what, hangGuardPastEnd())
-	}
+	awaitPastTheEnd(t, what, end, done)
 }
 
 // Empty returns the connection string of a new database that holds nothing, not even the
