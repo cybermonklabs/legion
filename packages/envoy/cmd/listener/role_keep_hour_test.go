@@ -1794,7 +1794,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 func TestARepeatedKeepIsOneCopyUntilItEnds(t *testing.T) {
 	t.Parallel()
-	t.Run("k a repeat inside the copy's hour is answered with the first copy and the lane holds one copy", func(t *testing.T) {
+	t.Run("k a repeat inside the copy's hour is answered with the first copy, other words under the key are not, and the lane holds one copy", func(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
 		const (
@@ -1808,13 +1808,16 @@ func TestARepeatedKeepIsOneCopyUntilItEnds(t *testing.T) {
 			return fields
 		}
 		first := rig.kept(rig.listeners[0], message("the first publish of the key"))
-		second := rig.kept(rig.listeners[1], message("the same key published again"))
+		second := rig.kept(rig.listeners[1], message("the first publish of the key"))
 		if first.KeptUntil == 0 || second.EventID != first.EventID || second.KeptUntil != first.KeptUntil || second.PayloadSummary != first.PayloadSummary {
 			t.Fatalf("the repeat was answered %+v, want the first copy %+v with its event id and kept_until", second, first)
 		}
 		sends := linesIn(rig.listeners[1].harness.logs.String(), hourRoleSendLine, map[string]any{"topic": contracts.RoleTopicPrefix + role})
 		if len(sends) != 1 || sends[0]["event_id"] != first.EventID || sends[0]["reason"] != "kept" {
 			t.Fatalf("the repeat's role send lines are %v, want one naming the first copy's event %s as kept", sends, first.EventID)
+		}
+		if other := rig.kept(rig.listeners[0], message("the same key published again")); other.PayloadSummary == first.PayloadSummary {
+			t.Fatalf("other words under the key were answered %+v, want the key taken and nothing of the first copy %+v", other, first)
 		}
 		if copies := rig.laneCopies(role); len(copies) != 1 || copies[0].item.EventID != first.EventID {
 			t.Fatalf("the lane holds %d copies, want the first copy alone", len(copies))

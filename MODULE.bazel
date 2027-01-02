@@ -259,6 +259,7 @@ use_repo(
     "com_github_googleapis_enterprise_certificate_proxy",
     "com_github_googleapis_gax_go_v2",
     "com_github_gorilla_websocket",
+    "com_github_gowebpki_jcs",
     "com_github_grafana_ai_sdk",
     "com_github_grafana_ai_sdk_providers_anthropic",
     "com_github_grafana_ai_sdk_providers_azure",
@@ -290,6 +291,7 @@ use_repo(
     "com_github_pulumi_pulumi_sdk_v3",
     "com_github_pulumi_pulumi_tailscale_sdk",
     "com_github_reearth_ygo",
+    "com_github_rogpeppe_go_internal",
     "com_github_santhosh_tekuri_jsonschema_v6",
     "com_github_spf13_cobra",
     "com_github_spf13_pflag",
@@ -423,6 +425,13 @@ use_repo(
 postgres_snapshot_host = use_repo_rule("//bazel/postgres:snapshot_host.bzl", "postgres_snapshot_host")
 
 postgres_snapshot_host(name = "postgres_snapshot_host")
+
+strace_source = use_repo_rule("//bazel/tools:strace.bzl", "strace_source")
+
+strace_source(
+    name = "strace_source",
+    pin = "//bazel/tools:strace-build/source.json",
+)
 
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")

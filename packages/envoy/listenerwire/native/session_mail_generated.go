@@ -3,7 +3,10 @@
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // The verbs of a session's calls for its mail (SessionServiceSubject). Generated from SESSION_CALL_VERBS.
 const (
@@ -61,8 +64,8 @@ const (
 )
 
 var (
-	sessionStoreIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,97}$`)
-	sessionWordPattern    = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
+	sessionStoreIDPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[A-Za-z0-9._-]{1,97}$`) })
+	sessionWordPattern    = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-z0-9_-]{1,64}$`) })
 )
 
 // Generated from SESSION_CALL_REFUSALS.

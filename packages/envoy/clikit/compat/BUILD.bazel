@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "compat",
+    srcs = [
+        "compat.go",
+        "diff.go",
+        "report.go",
+        "table.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/clikit/compat",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clikit",
+        "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_pflag//:pflag",
+    ],
+)
+
+go_test(
+    name = "compat_test",
+    size = "small",
+    srcs = [
+        "args_table_test.go",
+        "compat_test.go",
+    ],
+    deps = [
+        ":compat",
+        "//packages/envoy/clikit",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)

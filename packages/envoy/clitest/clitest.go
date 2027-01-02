@@ -23,10 +23,12 @@ import (
 )
 
 type Case struct {
-	Commands [][]string
-	Hidden   [][]string
-	Env      []string
-	Server   *Recorder
+	Commands    [][]string
+	Hidden      [][]string
+	Env         []string
+	Server      *Recorder
+	DryRuns     [][]string
+	DryRunReads [][]string
 }
 
 const runTimeout = time.Minute
@@ -53,6 +55,7 @@ func Conformance(t *testing.T, bin string, c Case) {
 	t.Run("typo", h.typo)
 	t.Run("completion", h.completion)
 	t.Run("complete", h.complete)
+	t.Run("dry-run", h.dryRun)
 }
 
 func newHarness(t *testing.T, bin string, c Case) *harness {
@@ -66,15 +69,17 @@ func newHarness(t *testing.T, bin string, c Case) *harness {
 	}
 	home := t.TempDir()
 	return &harness{
-		waits:    testwait.Context(t),
-		bin:      path,
-		name:     filepath.Base(bin),
-		dir:      home,
-		env:      append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + t.TempDir()}, c.Env...),
-		outputs:  t.TempDir(),
-		server:   c.Server,
-		commands: c.Commands,
-		hidden:   c.Hidden,
+		waits:       testwait.Context(t),
+		bin:         path,
+		name:        filepath.Base(bin),
+		dir:         home,
+		env:         append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + t.TempDir()}, c.Env...),
+		outputs:     t.TempDir(),
+		server:      c.Server,
+		commands:    c.Commands,
+		hidden:      c.Hidden,
+		dryRuns:     c.DryRuns,
+		dryRunReads: c.DryRunReads,
 	}
 }
 
@@ -122,19 +127,26 @@ func (c Case) validate() error {
 			return fmt.Errorf("Case.Hidden lists %q, but neither list holds %q, the group it is in", words(command), words(group))
 		}
 	}
+	for _, command := range c.DryRunReads {
+		if !visible[words(command)] {
+			return fmt.Errorf("Case.DryRunReads lists %q, which Case.Commands does not list", words(command))
+		}
+	}
 	return nil
 }
 
 type harness struct {
-	waits    context.Context
-	bin      string
-	name     string
-	dir      string
-	env      []string
-	outputs  string
-	server   *Recorder
-	commands [][]string
-	hidden   [][]string
+	waits       context.Context
+	bin         string
+	name        string
+	dir         string
+	env         []string
+	outputs     string
+	server      *Recorder
+	commands    [][]string
+	hidden      [][]string
+	dryRuns     [][]string
+	dryRunReads [][]string
 }
 
 func (h *harness) help(t *testing.T) {

@@ -1,7 +1,6 @@
 package contracts
 
 import (
-	"regexp"
 	"strings"
 )
 
@@ -52,7 +51,7 @@ func IsLegionDaemonKey(key string) bool {
 	return strings.HasPrefix(strings.TrimPrefix(key, RoleForwardDedupePrefix), legionDaemonKeyPrefix)
 }
 
-var mintedDedupeKey = regexp.MustCompile(MintedDedupeKeyPattern)
+var mintedDedupeKey = lazyRegexp(MintedDedupeKeyPattern)
 
 const legionOutboxKeyPrefix = "legion-outbox:"
 
@@ -78,7 +77,7 @@ func DedupeKeyNamesTheUpstreamEvent(item Envelope) bool {
 	if item.Source == ProgramSource {
 		return false
 	}
-	if item.Source == "dispatch" || mintedDedupeKey.MatchString(item.DedupeKey) {
+	if item.Source == "dispatch" || mintedDedupeKey().MatchString(item.DedupeKey) {
 		return true
 	}
 	switch item.Source {
