@@ -123,7 +123,7 @@ func pageSubject(id, prefix string) string {
 
 func resultSourceReadable(id string, _ bool, viewer func() string) string {
 	return `exists (select 1 from check_results source_result where source_result.id = ` + store.CastableUUID(id) +
-		` and ` + access.ResultClause("source_result", viewer()) + ` offset 0)`
+		` and ` + access.RepeatedResultClause("source_result", viewer()) + ` offset 0)`
 }
 
 func itemSourceReadable(kind ItemKind) sourceAccessRule {
