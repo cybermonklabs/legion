@@ -79,6 +79,7 @@
     ["- [ ] []()", "bullet_list[open list_item[paragraph[]]]"],
     ["1. [x] []()\n2. b", "ordered_list[done list_item[paragraph[]] list_item[paragraph[\"b\"]]]"],
     ["- [ ] []()\n  - [x] []()", "bullet_list[open list_item[paragraph[] bullet_list[done list_item[paragraph[]]]]]"],
+    ["- [ ] [](/u)\n\n  a\n\n[y]: /u", "bullet_list[spaced open list_item[paragraph[] paragraph[\"a\"]]] paragraph[\"[y]: /u\"]"],
     ["- [x] []()\n\n  # h", "bullet_list[spaced done list_item[paragraph[] heading[\"h\"]]]"]
   ],
   "an item is spaced as the blocks beside its definition need": [
@@ -89,6 +90,12 @@
     ["- [x]: /u\n\n  [\\\n  ][x]", "bullet_list[list_item[paragraph[\"[x]: /u\"] paragraph[hardbreak[]]]]"],
     ["- [x]: /u\n  [](/a)\n  # h", "bullet_list[spaced list_item[paragraph[\"[x]: /u\"] paragraph[] heading[\"h\"]]]"],
     ["- [x]: /u\n  [\\\n  ](/a)\n  > q", "bullet_list[spaced list_item[paragraph[\"[x]: /u\"] paragraph[hardbreak[]] blockquote[paragraph[\"q\"]]]]"],
+    ["- [^1]: [x]: /u\n      [](/a)\n      # h\n\n[x]", "bullet_list[spaced list_item[paragraph[] footnote_definition[paragraph[] heading[\"h\"]]]] paragraph[\"x\"(/u)]"],
+    ["- - l\n\n  [](/a)\n\n  - m\n\n  [x]: /u", "bullet_list[spaced list_item[paragraph[] bullet_list[list_item[paragraph[\"l\"]]] paragraph[] bullet_list[list_item[paragraph[\"m\"]]] paragraph[\"[x]: /u\"]]]"],
+    ["- - l\n\n  [\\\n  ](/a)\n\n  - m\n\n[x]: /u", "bullet_list[spaced list_item[paragraph[] bullet_list[list_item[paragraph[\"l\"]]] paragraph[hardbreak[]] bullet_list[list_item[paragraph[\"m\"]]]]] paragraph[\"[x]: /u\"]"],
+    ["- [x]: /u\n  [\\\n  ](/a)\n  ---", "bullet_list[list_item[paragraph[\"[x]: /u\"] heading[hardbreak[]]]]"],
+    ["- [x]: /u\n  a[\\\n  ](/a)\n  ---", "bullet_list[list_item[paragraph[\"[x]: /u\"] heading[\"a\" hardbreak[]]]]"],
+    ["- [](/a)\n  [x]: /u\n  - [x]: /u\n\n    [\\\n    ][x]", "bullet_list[spaced list_item[paragraph[\" \" \"x\"(/u) \": /u\"] bullet_list[list_item[paragraph[hardbreak[]]]]]]"],
     ["- [](/v)\n\n  [x]: /u", "bullet_list[list_item[paragraph[] paragraph[\"[x]: /u\"]]]"],
     ["* b\n\n  [](/v)\n\n[x]: /u", "bullet_list[list_item[paragraph[\"b\"] paragraph[]]] paragraph[\"[x]: /u\"]"],
     ["- [\\\n  ](/v)\n\n  b\n\n[x]: /u", "bullet_list[list_item[paragraph[hardbreak[]] paragraph[\"b\"]]] paragraph[\"[x]: /u\"]"],
@@ -103,6 +110,7 @@
     ["- a\n  [^1]: [y]: u\n      b\n\n[^1]", "bullet_list[spaced list_item[paragraph[\"a\"] footnote_definition[paragraph[\"[y]: u\"] paragraph[\"b\"]]]] paragraph[footnote_reference[]]"],
     ["- > [x]: u\n  > b", "bullet_list[list_item[paragraph[] blockquote[paragraph[\"[x]: u\"] paragraph[\"b\"]]]]"],
     ["- :::callout{#c1 kind=\"note\" title=\"N\"}\n  [x]: u\n  b\n  :::", "bullet_list[spaced list_item[paragraph[] callout[paragraph[\"[x]: u\"] paragraph[\"b\"]]]]"],
+    ["- :::callout{#c1 kind=\"note\" title=\"N\"}\n  [](/a)\n  # h\n  :::\n  [x]: /u", "bullet_list[spaced list_item[paragraph[] callout[paragraph[] heading[\"h\"]] paragraph[\"[x]: /u\"]]]"],
     ["- a\n  > - [r]: /u\n- b [r]", "bullet_list[list_item[paragraph[\"a\"] blockquote[bullet_list[list_item[paragraph[]]]]] list_item[paragraph[\"b \" \"r\"(/u)]]]"],
     ["[^1]: - a [r]\n\n      [r]: /u\n    - b", "footnote_definition[bullet_list[spaced list_item[paragraph[\"a \" \"r\"(/u)]] list_item[paragraph[\"b\"]]]]"],
     ["[^1]: - a\n    - b [r]\n\n      [r]: /u", "footnote_definition[bullet_list[list_item[paragraph[\"a\"]] list_item[paragraph[\"b \" \"r\"(/u)]]]]"],

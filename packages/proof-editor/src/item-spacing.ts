@@ -61,31 +61,36 @@ const EMPTY: Block = { kind: "empty", node: { type: "paragraph" }, children: [],
 
 const WORDS: Block = { kind: "paragraph", node: { type: "text" }, children: [], breaks: false };
 
-function holdsBreak(node: SpacedNode): boolean {
-  return node.type === "break" || node.children?.some(holdsBreak) === true;
-}
+const writesNothing = (node: SpacedNode): boolean =>
+  node.type === "break" || node.children?.every(writesNothing) === true;
 
-function writesNothing(node: SpacedNode): boolean {
-  return node.type === "break" || node.children?.every(writesNothing) === true;
+const inlineLeaves = (node: SpacedNode): SpacedNode[] =>
+  node.children === undefined ? [node] : node.children.flatMap(inlineLeaves);
+
+function holdsBreak(node: SpacedNode): boolean {
+  const leaves = inlineLeaves(node);
+  const first = leaves.findIndex((leaf) => leaf.type === "break");
+  return first >= 0 && leaves.slice(first).some((leaf) => leaf.type !== "break");
 }
 
 function blockOf(node: SpacedNode): Block {
   const kind = KINDS.get(node.type) ?? "paragraph";
+  if (kind === "paragraph" && writesNothing(node)) return { ...EMPTY, node };
   if (!HOLDS_BLOCKS.has(kind)) return { kind, node, children: [], breaks: holdsBreak(node) };
-  let nodes = (node.children ?? []).filter((child) => child.data?.directiveLabel !== true);
-  const [first] = nodes;
-  const opensUnwritten = first?.type === "paragraph" && writesNothing(first);
-  if (opensUnwritten && nodes.length > 1 && typeof node.checked !== "boolean") {
-    nodes = nodes.slice(1);
-  }
+  const nodes = (node.children ?? []).filter((child) => child.data?.directiveLabel !== true);
   const children = nodes.map(blockOf);
   if (typeof node.checked === "boolean") children[0] = WORDS;
+  else if (kind === "item" && children.length > 1 && children[0]?.kind === "empty")
+    children.shift();
   return { kind, node, children: children.length > 0 ? children : [EMPTY], breaks: false };
 }
 
 const lastOf = (block: Block): Block => block.children.at(-1) ?? EMPTY;
 
-const isEmpty = (block: Block): boolean => block.children[0]?.kind === "empty";
+const isEmpty = (block: Block): boolean =>
+  block.children.length === 1 && block.children[0]?.kind === "empty";
+
+const isWritten = (block: Block): boolean => block.kind !== "empty";
 
 const isSpread = (block: Block): boolean => block.node.spread === true;
 
@@ -291,7 +296,7 @@ function otherMarkers(blocks: readonly Block[]): boolean[] {
   let ordered: boolean | undefined;
   let other = false;
   return blocks.map((block) => {
-    if (block.kind === "empty") return false;
+    if (!isWritten(block)) return false;
     const next = block.kind === "list" ? block.node.ordered === true : undefined;
     other = next !== undefined && next === ordered && !other;
     ordered = next;
@@ -479,17 +484,17 @@ function writeBlock(
     case "typed":
       return writeTyped(block, prefix, scope);
     default:
-      return writesNothing(block.node) ? "" : "a";
+      return "a";
   }
 }
 
 function copySpread(block: Block, read: SpacedNode): void {
   if ((KINDS.get(read.type) ?? "paragraph") !== block.kind) return;
   if (block.kind === "list" || block.kind === "item") block.node.spread = read.spread;
-  for (const [index, child] of block.children.entries()) {
-    const readChild = read.children?.[index];
-    if (readChild !== undefined) copySpread(child, readChild);
-  }
+  const written = block.children.filter(isWritten);
+  const readChildren = read.children ?? [];
+  if (written.length !== readChildren.length) return;
+  for (const [index, child] of written.entries()) copySpread(child, readChildren[index]);
 }
 
 const holdsList = (node: SpacedNode): boolean =>
