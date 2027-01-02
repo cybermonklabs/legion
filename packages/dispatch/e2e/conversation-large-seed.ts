@@ -11,7 +11,6 @@ import {
   createProject,
   listComments,
   listIssueAsks,
-  listIssueMessages,
 } from "./api";
 import { authorLiteral } from "./inbox-threads";
 import { pause } from "./issue-layout-seed-support";
@@ -88,7 +87,6 @@ export interface LargeConversation {
   readonly title: string;
   readonly roots: readonly string[];
   readonly asks: readonly string[];
-  readonly messages: readonly string[];
   readonly handoffs: readonly string[];
 }
 
@@ -262,6 +260,7 @@ function sameIds(left: readonly string[], right: readonly string[]): boolean {
 async function expectWritten(
   seed: LargeConversation,
   comments: readonly PlannedComment[],
+  messages: readonly string[],
   events: readonly WrittenComment[]
 ): Promise<void> {
   const { key } = seed;
@@ -287,7 +286,7 @@ async function expectWritten(
   if (
     !sameIds(
       listed.map((comment) => comment.id),
-      comments.map((comment) => comment.id)
+      [...comments.map((comment) => comment.id), ...messages]
     ) ||
     !sameIds(
       roots.map((comment) => comment.id),
@@ -297,7 +296,7 @@ async function expectWritten(
     onAsks !== ASK_COMMENTS
   ) {
     throw new Error(
-      `GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${roots.length} of them thread roots, ${replies} replies in the seed's threads and ${onAsks} on the seed's asks, where the SQL wrote ${COMMENTS}: ${THREADS} roots, ${REPLIES} replies and ${ASK_COMMENTS} on asks`
+      `GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${roots.length} of them thread roots, ${replies} replies in the seed's threads and ${onAsks} on the seed's asks, where the SQL wrote ${COMMENTS}, ${THREADS} roots, ${REPLIES} replies and ${ASK_COMMENTS} on asks, beside ${messages.length} messages`
     );
   }
   const paged: string[] = [];
@@ -315,15 +314,14 @@ async function expectWritten(
     paged.push(...(page.threads ?? []).map((row) => row.comment.id));
     cursor = page.before;
     pages += 1;
-  } while (cursor !== null && pages <= Math.ceil(THREADS / MAX_THREAD_PAGE_LIMIT));
+  } while (cursor !== null && pages <= Math.ceil(seed.roots.length / MAX_THREAD_PAGE_LIMIT));
   if (cursor !== null || !sameIds(paged, seed.roots)) {
     throw new Error(
-      `GET /api/v1/issues/${key}/comments?order=activity&limit=${MAX_THREAD_PAGE_LIMIT} answered ${paged.length} threads over ${pages} pages, ${cursor === null ? "the last" : "none"} of them with before null, where the seed wrote ${THREADS} threads`
+      `GET /api/v1/issues/${key}/comments?order=activity&limit=${MAX_THREAD_PAGE_LIMIT} answered ${paged.length} threads over ${pages} pages, ${cursor === null ? "the last" : "none"} of them with before null, where the seed wrote ${seed.roots.length} threads`
     );
   }
-  const [asks, messages, handoffs] = await Promise.all([
+  const [asks, handoffs] = await Promise.all([
     listIssueAsks(key),
-    listIssueMessages(key),
     readAs<HandoffSummary[]>(routeUrl("/api/v1/issues/{key}/handoffs", { key }), READER),
   ]);
   if (
@@ -332,16 +330,12 @@ async function expectWritten(
       seed.asks
     ) ||
     !sameIds(
-      messages.map((read) => read.message.id),
-      seed.messages
-    ) ||
-    !sameIds(
       handoffs.map((handoff) => handoff.id),
       seed.handoffs
     )
   ) {
     throw new Error(
-      `${key} reads ${asks.length} asks, ${messages.length} message threads and ${handoffs.length} handoffs, where the seed wrote ${seed.asks.length}, ${seed.messages.length} and ${seed.handoffs.length}`
+      `${key} reads ${asks.length} asks and ${handoffs.length} handoffs, where the seed wrote ${seed.asks.length} and ${seed.handoffs.length}`
     );
   }
 }
@@ -397,14 +391,16 @@ export async function seedLargeConversation(): Promise<LargeConversation> {
     asks,
     handoffs,
     key,
-    messages,
-    roots: comments
-      .filter((comment) => comment.replyTo === null && comment.askId === null)
-      .map((comment) => comment.id),
+    roots: [
+      ...comments
+        .filter((comment) => comment.replyTo === null && comment.askId === null)
+        .map((comment) => comment.id),
+      ...messages,
+    ],
     title,
   };
   const drained = await awaitBlockIndexDrained([key]);
-  await expectWritten(seed, comments, events);
+  await expectWritten(seed, comments, messages, events);
   const trees = await awaitBodyTrees(key);
   const lengths = comments.map((comment) => comment.body.length).sort((a, b) => a - b);
   console.log(

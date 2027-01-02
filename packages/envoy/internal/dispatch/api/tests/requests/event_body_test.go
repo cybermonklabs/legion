@@ -72,9 +72,9 @@ func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	}
 	testserver.RequireStoredBodyTree(t, database, "the full message whose event carries only its beginning", long)
 
-	payloads := apitest.EventPayloads(t, handler, issue.Key, "message.created")
-	if len(payloads) != 1 {
-		t.Fatalf("the issue carries %d message.created events, want one", len(payloads))
+	payloads := apitest.EventPayloads(t, handler, issue.Key, "comment.created")
+	if len(payloads) != 1 || payloads[0]["id"] != message.ID {
+		t.Fatalf("the issue carries %d comment.created events, want the one of message %s", len(payloads), message.ID)
 	}
 	wantCut := apitest.ParagraphBody(2, 15_000)
 	if payloads[0]["body"] != wantCut || payloads[0]["body_truncated"] != true {
