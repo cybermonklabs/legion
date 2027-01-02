@@ -270,6 +270,8 @@ func TestALookAtAProgramsRightsThatFailsIsCounted(t *testing.T) {
 	beat(stands, string(native.HeartbeatPresenceStands))
 	b.awaitMetric(t, failed, 3)
 	release()
+	require.NoError(t, b.stop())
+	require.Equal(t, 3.0, b.metric(t, failed), "a look that did not fail is counted")
 }
 
 func TestAFaultOfTheMailLeavesThePresence(t *testing.T) {

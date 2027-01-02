@@ -272,7 +272,7 @@ func TestARightThatIsGivenAgainComesBackAtTheProgramsNextStart(t *testing.T) {
 	}
 	gets(t, runs, "before-its-next-start")
 	ofRuns.stops(t)
-	ofRuns = e.startsFollowing(t, runs, keptTopic, lostTopic)
+	e.startsFollowing(t, runs, keptTopic, lostTopic)
 	e.comments(t, "OTHER", "at-its-next-start")
 	all = append(all, runs)
 	for _, one := range all {

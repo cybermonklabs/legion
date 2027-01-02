@@ -121,7 +121,9 @@ func TestTopicList_ARestartChangesTheServicesListOnce(t *testing.T) {
 func TestTopicList_AStartAsksForATopicThatTheServiceTookOffBefore(t *testing.T) {
 	t.Parallel()
 	const closed = "notifications.dispatch.issue.OPS.>"
-	for _, reason := range []string{native.SessionTopicReasonPrivateProject, native.SessionTopicReasonNoRight} {
+	for reason, words := range map[string]string{
+		native.SessionTopicReasonPrivateProject: "private project", native.SessionTopicReasonNoRight: "settings do not let this program follow it",
+	} {
 		for _, keeps := range [][]string{{pushes}, nil} {
 			saved := listOf(keeps...)
 			saved.TakenOff = map[string]string{closed: reason}
@@ -143,7 +145,7 @@ func TestTopicList_AStartAsksForATopicThatTheServiceTookOffBefore(t *testing.T) 
 			if !l.isSettled() || l.isEmpty() != (len(keeps) == 0) {
 				t.Errorf("with %q and %s: settled %v, empty %v once the topic is refused again", keeps, reason, l.isSettled(), l.isEmpty())
 			}
-			wantsReport(t, "still gone", l, keeps, map[string]string{closed: notFollowedSince[reason]})
+			wantsReport(t, "still gone", l, keeps, map[string]string{closed: words})
 
 			l, _ = atAStart()
 			var all []string

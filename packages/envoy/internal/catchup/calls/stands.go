@@ -67,7 +67,8 @@ func (c *Calls) MailStands(ctx context.Context, conns stores.Conns, session stri
 
 // TakeOff takes each topic that the session may not follow now off its list, as MailStands does. Pages, fan-out and the
 // session's live subject go by the list, and the session decides what its heartbeat asks for, so a right that was taken
-// back must not wait for a heartbeat with a mail part. took says that the log took an entry for it.
+// back must not wait for a heartbeat with a mail part. took says that the log took an entry for it. Where a store failed
+// after that, took is false.
 func (c *Calls) TakeOff(ctx context.Context, conns stores.Conns, session string) (took bool, err error) {
 	store, err := stores.New(conns, c.settings.Places, stores.HeartbeatMail, new(bus.LeaderAsks))
 	if err != nil {
