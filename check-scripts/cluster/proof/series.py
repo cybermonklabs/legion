@@ -12,7 +12,7 @@ for b,rs in runs.items():
         lack=[p for p in ("stream","agent","sixty") if p not in x]+([] if len(L)>=LASTS else [f"last ten {len(L)} of {LASTS}"])
         if lack or x.get("failures"): whole=False; print(f"{b} {n}: INCOMPLETE, no {lack}, failures {x.get('failures')}")
         marks=x.get("stream",{}).get("marks",[])+[m for l in L for m in l["marks"]]
-        ms=[m["ms"] if m["ms"]>=0 else MISSED for m in marks]; missed=[(m["kind"],m["key"]) for m in marks if m["ms"]<0]
+        ms=[m["ms"] if m["ms"]>=0 else MISSED for m in marks]; missed=[(m["kind"],m["key"],"below "+m["after"] if m.get("after") else "",(m.get("found") or {}).get("rows") if isinstance(m.get("found"),dict) else m.get("found")) for m in marks if m["ms"]<0]
         errors=x.get("stream",{}).get("errors",[])+[e for l in L for e in l["errors"]]
         t["all"]+=ms; t["ten"]+=[m["ms"] if m["ms"]>=0 else MISSED for l in L for m in l["marks"]]
         s=[v if v>=0 else SIXTY for v in x.get("sixty",{}).get("visible",[])]; t["sixty"]+=s

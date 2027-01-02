@@ -11,8 +11,8 @@ export async function launch(): Promise<Browser> {
   });
 }
 
-export async function signedIn(browser: Browser, base: string, login = "ada@example.com"): Promise<BrowserContext> {
-  const context = await browser.newContext({ baseURL: base, viewport: { width: 1440, height: 1000 } });
+export async function signedIn(browser: Browser, base: string, login = "ada@example.com", height = 1000): Promise<BrowserContext> {
+  const context = await browser.newContext({ baseURL: base, viewport: { width: 1440, height } });
   const answer = await context.request.get(`${base}/auth/_dev/signin?login=${encodeURIComponent(login)}`, { maxRedirects: 0 });
   if (answer.status() >= 400) throw new Error(`sign-in ${answer.status()}`);
   return context;

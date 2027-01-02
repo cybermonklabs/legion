@@ -13,6 +13,8 @@ case $3 in
   trial) PROOF_LASTS=3 PROOF_ROUND=$1 node changes.ts $base $envoy $out/$tag.json 20 stream,family,agent,sixty,last ;;
   list20) PROOF_LIST=/priorities/verify?size=9007199254740991 PROOF_KINDS=title node changes.ts $base $envoy $out/$tag.json 20 stream ;;
   long) node changes.ts $base $envoy $out/$tag.json 300 stream ;;
+  leave|between) python3 -I provoke.py changes.ts $3 provoked.ts && node provoked.ts $base $envoy $out/$tag.json 60 stream ;;
+  old-leave|old-between) python3 -I provoke.py changes-old.ts ${3#old-} provoked.ts && node provoked.ts $base $envoy $out/$tag.json 60 stream ;;
   rest) node changes.ts $base $envoy $out/$tag.json 120 family,priority,agent,sixty,last ;;
   agent) node agent.ts $base $envoy $out/$tag.json 12 ;;
   single) node single.ts $base $out/$tag.json ;;

@@ -8,7 +8,7 @@ const latency = Number(latencyText);
 const servers = { before: before!, after: after! };
 const doc = process.env.PROOF_DOC ?? "";
 
-interface Surface { name: string; path: string; keys?: (page: Page) => Promise<string[]>; row?: string; rows?: number; board?: boolean; keysPath?: string }
+interface Surface { name: string; path: string; keys?: (page: Page) => Promise<string[]>; row?: string; rows?: number; board?: boolean; keysPaths?: string[] }
 const pinned = (page: Page) => page.evaluate(() => [...document.querySelectorAll("#rail-pinned-issues li a")].map((link) => link.getAttribute("href")!.replace(/^.*\/issues\//, "")));
 const boardKeys = async (page: Page) => {
   const column = page.locator('[data-board-column="backlog"]');
@@ -29,14 +29,13 @@ const boardKeys = async (page: Page) => {
 };
 const all = "9007199254740991";
 const surfaces: Surface[] = [
-  { name: "project, open", path: "/projects/CORE/issues", keysPath: `/projects/CORE/issues?size=${all}&sort=` },
-  { name: "project, default order", path: "/projects/CORE/issues", keysPath: `/projects/CORE/issues?size=${all}` },
-  { name: "project, with done", path: "/projects/CORE/issues?nofilter=1", keysPath: `/projects/CORE/issues?nofilter=1&size=${all}&sort=` },
+  { name: "project, open", path: "/projects/CORE/issues", keysPaths: [`/projects/CORE/issues?size=${all}&sort=`, `/projects/CORE/issues?size=${all}`] },
+  { name: "project, with done", path: "/projects/CORE/issues?nofilter=1", keysPaths: [`/projects/CORE/issues?nofilter=1&size=${all}&sort=`] },
   { name: "done view, filtered", path: "/projects/CORE/issues?view=done&label=docs" },
   { name: "done view, tenth page", path: "/projects/CORE/issues?view=done&page=10" },
-  { name: "priority", path: "/priorities/verify", keysPath: `/priorities/verify?w.size=${all}` },
-  { name: "repairs, no priority", path: "/priorities?tab=none", keysPath: `/priorities?tab=none&n.size=${all}` },
-  { name: "repairs, backlog", path: "/priorities?tab=backlog", keysPath: `/priorities?tab=backlog&k.size=${all}` },
+  { name: "priority", path: "/priorities/verify", keysPaths: [`/priorities/verify?w.size=${all}`] },
+  { name: "repairs, no priority", path: "/priorities?tab=none", keysPaths: [`/priorities?tab=none&n.size=${all}`] },
+  { name: "repairs, backlog", path: "/priorities?tab=backlog", keysPaths: [`/priorities?tab=backlog&k.size=${all}`] },
   { name: "pinned issues", path: "/settings", row: "#rail-pinned-issues li", rows: 60, keys: pinned },
   { name: "board", path: "/projects/CORE/issues", row: "[data-board-card]", board: true, keys: boardKeys },
   ...(doc ? [{ name: "document table", path: doc }] : []),
@@ -73,22 +72,29 @@ for (const surface of surfaces) {
   }
   entry.median = Object.fromEntries(["first", "all"].map((mark) => [mark, { before: median(entry[mark].before), after: median(entry[mark].after) }]));
   if (process.env.NOKEYS) { console.log(surface.name, JSON.stringify({ median: entry.median, first: entry.first, all: entry.all })); for (const context of Object.values(contexts) as any[]) await context.close(); writeFileSync(out!, JSON.stringify(result)); continue; }
-  const lists: any = {};
-  const asked: any = {};
-  for (const name of ["before", "after"]) {
-    const page = await contexts[name].newPage();
-    asked[name] = [];
-    page.on("request", (request: any) => { const url = new URL(request.url()); if (/\/issues(\?|$)/.test(url.pathname + url.search) && url.pathname.startsWith("/api/")) asked[name].push(url.pathname + url.search.replace(/page_token=[^&]+/, "page_token=…")); });
-    await page.goto(surface.keysPath ?? surface.path);
-    await whenAll(page);
-    lists[name] = await (surface.keys ?? tableKeys)(page);
-    await page.close();
+  const orders: any[] = [];
+  for (const path of surface.keysPaths ?? [surface.path]) {
+    const keys: any = {};
+    const asked: any = {};
+    for (const name of ["before", "after"]) {
+      const page = await contexts[name].newPage();
+      asked[name] = [];
+      page.on("request", (request: any) => { const url = new URL(request.url()); if (/\/issues(\?|$)/.test(url.pathname + url.search) && url.pathname.startsWith("/api/")) asked[name].push(url.pathname + url.search.replace(/page_token=[^&]+/, "page_token=…")); });
+      await page.goto(path);
+      await whenAll(page);
+      keys[name] = await (surface.keys ?? tableKeys)(page);
+      await page.close();
+    }
+    const differs = keys.before.findIndex((key: string, place: number) => key !== keys.after[place]);
+    orders.push({ path, keys, asked, same: keys.before.length === keys.after.length && differs === -1, differs });
   }
-  const same = lists.before.length === lists.after.length && lists.before.every((key: string, place: number) => key === lists.after[place]);
-  entry.rows = { before: lists.before.length, after: lists.after.length, same, firstDifference: same ? undefined : lists.before.findIndex((key: string, place: number) => key !== lists.after[place]) };
-  entry.requests = { before: asked.before.length, after: asked.after.length, routesAfter: [...new Set(asked.after.map((path: string) => path.split("?")[0]))], routesBefore: [...new Set(asked.before.map((path: string) => path.split("?")[0]))] };
+  const other = orders.find(({ same }) => !same);
+  const [{ keys, asked }] = orders;
+  entry.rows = { before: keys.before.length, after: keys.after.length, same: other === undefined, orders: orders.length, firstDifference: other && { path: other.path, place: other.differs, before: other.keys.before.length, after: other.keys.after.length } };
+  const routes = (name: string) => [...new Set(asked[name].map((path: string) => path.split("?")[0]))];
+  entry.requests = { before: asked.before.length, after: asked.after.length, routesAfter: routes("after"), routesBefore: routes("before") };
   entry.askedAfter = asked.after;
-  entry.keys = lists;
+  entry.keys = keys;
   console.log(surface.name, JSON.stringify({ median: entry.median, rows: entry.rows, requests: entry.requests }));
   for (const context of Object.values(contexts) as any[]) await context.close();
   writeFileSync(out!, JSON.stringify(result));

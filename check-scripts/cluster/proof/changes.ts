@@ -6,7 +6,8 @@ const seconds = Number(secondsText);
 const parts = new Set(partsText.split(","));
 const all = "9007199254740991";
 const browser = await launch();
-const reader = await signedIn(browser, base!);
+const windowHeight = Number(process.env.PROOF_HEIGHT ?? "2000");
+const reader = await signedIn(browser, base!, undefined, windowHeight);
 const writer = await signedIn(browser, base!, "bob@example.com");
 const call = async (method: string, path: string, data?: unknown, headers: Record<string, string> = {}): Promise<any> => {
   for (let attempt = 0; ; attempt += 1) {
@@ -47,9 +48,9 @@ const ready = async (page: any) => {
   await page.waitForTimeout(500);
 };
 const rowText = (page: any, key: string): Promise<string | null> => page.evaluate((key: string) => document.querySelector(`[data-issue-row="${key}"]`)?.textContent ?? null, key);
-const visible = (page: any): Promise<{ key: string; text: string }[]> => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-issue-row]")]
+const visible = (page: any): Promise<{ key: string; text: string }[]> => page.evaluate((bottom: number) => [...document.querySelectorAll<HTMLElement>("[data-issue-row]")]
   .map((row) => ({ key: row.dataset.issueRow!, text: row.textContent ?? "", box: row.getBoundingClientRect() }))
-  .filter(({ box }) => box.top > 370 && box.bottom < 930).sort((a, b) => a.box.top - b.box.top).map(({ key, text }) => ({ key, text })));
+  .filter(({ box }) => box.top > 370 && box.bottom < bottom).sort((a, b) => a.box.top - b.box.top).map(({ key, text }) => ({ key, text })), windowHeight - 70);
 const until = (page: any, test: (argument: any) => boolean, argument: unknown, timeout = 30_000) => page.waitForFunction(test, argument, { timeout, polling: 20 });
 const has = ({key, text}: any) => [...document.querySelectorAll('[data-issue-row="' + key + '"]')].some((row) => row.textContent!.includes(text));
 const gone = ({key}: any) => document.querySelector('[data-issue-row="' + key + '"]') === null;
@@ -99,15 +100,30 @@ const result: any = {};
 const save = () => writeFileSync(out!, JSON.stringify(result, null, 1));
 const path = process.env.PROOF_LIST ?? `/projects/CORE/issues?size=${all}`;
 const { page, asked } = await watched(path);
-type Mark = { kind: string; key: string; ms: number; at: number; part: string };
+type Mark = { kind: string; key: string; ms: number; at: number; part: string; after?: string; before?: string; found?: unknown };
 let part = "stream";
 const failures: string[] = [];
 const attempt = (name: string, run: () => Promise<void>) => run().catch((error) => { failures.push(`${name}: ${String(error).slice(0, 300)}`); result.failures = failures; save(); });
 const measured: Mark[] = [];
 const pending: Promise<void>[] = [];
-const note = (kind: string, key: string, sent: number, shown: Promise<unknown>) => {
+const busy = new Set<string>();
+const found = async (keys: string[]) => {
+  const drawn: string[] = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-issue-row]")].map((row) => ({ key: row.dataset.issueRow!, top: row.getBoundingClientRect().top })).sort((a, b) => a.top - b.top).map(({ key }) => key));
+  const rows = await Promise.all(keys.map(async (key) => { const issue = await call("GET", `/api/v1/issues/${key}`); return { key, place: drawn.indexOf(key), status: issue.status, rank: issue.rank }; }));
+  return { rows, drawn };
+};
+const change = async (kind: string, key: string, body: unknown, test: (argument: any) => boolean, argument: unknown, beside: { after?: string; before?: string } = {}) => {
   const of = part;
-  pending.push(shown.then(() => void measured.push({ kind, key, ms: Date.now() - sent, at: sent, part: of }), () => void measured.push({ kind, key, ms: -1, at: sent, part: of })));
+  const keys = [key, beside.after, beside.before].filter((name) => name !== undefined);
+  for (const name of keys) busy.add(name);
+  const free = () => { for (const name of keys) busy.delete(name); };
+  const sent = Date.now();
+  await patch(key, body).catch((error) => { free(); throw error; });
+  const mark = { kind, key, at: sent, part: of, ...beside };
+  pending.push(until(page, test, argument).then(
+    () => { measured.push({ ...mark, ms: Date.now() - sent }); free(); },
+    async () => { measured.push({ ...mark, ms: -1, found: await found(keys).catch((error) => String(error).slice(0, 200)) }); free(); },
+  ));
 };
 const numbers = (marks: Mark[]) => {
   const shown = marks.filter(({ ms }) => ms >= 0).map(({ ms }) => ms).sort((a, b) => a - b);
@@ -122,7 +138,8 @@ const recent: string[] = [];
 const one = async (index: number) => {
   const kind = kinds[index % kinds.length]!;
   const rows = await visible(page);
-  const free = rows.filter(({ key }) => !recent.includes(key));
+  const unused = ({ key }: { key: string }) => !recent.includes(key) && !busy.has(key);
+  const free = rows.filter(unused);
   const bare = free.filter(({ text }) => text.includes("No priority"));
   const row = kind === "parent" ? bare[0] : free[(index * 5) % free.length];
   if (!row) throw new Error(`no free row for ${kind}`);
@@ -131,28 +148,22 @@ const one = async (index: number) => {
   if (recent.length > 6) recent.shift();
   if (kind === "title") {
     const title = `changed ${index} at ${Date.now() % 100000}`;
-    const sent = Date.now();
-    await patch(key, { title });
-    note(kind, key, sent, until(page, has, { key, text: title }));
+    await change(kind, key, { title }, has, { key, text: title });
   } else if (kind === "priority") {
     const level = /P0/.test(row.text) ? 1 : 0;
-    const sent = Date.now();
-    await patch(key, { priority: level });
-    note(kind, key, sent, until(page, has, { key, text: `P${level}` }));
+    await change(kind, key, { priority: level }, has, { key, text: `P${level}` });
   } else if (kind === "status" || kind === "close") {
-    const sent = Date.now();
-    await patch(key, { status: kind === "close" ? "done" : "retro" });
-    note(kind, key, sent, until(page, gone, { key }));
+    await change(kind, key, { status: kind === "close" ? "done" : "retro" }, gone, { key });
   } else if (kind === "rank") {
-    const others = rows.filter((other) => other.key !== key && !recent.includes(other.key));
-    const place = others.length - 3;
-    const sent = Date.now();
-    await patch(key, { rank: { after: others[place]!.key, before: others[place + 1]!.key } });
-    note(kind, key, sent, until(page, follows, { key, after: others[place]!.key }));
+    const others = rows.filter((other) => other.key !== key);
+    const from = rows.findIndex((other) => other.key === key);
+    const places = others.map((_, place) => place).filter((place) => place + 1 < others.length && place + 1 !== from && unused(others[place]!) && unused(others[place + 1]!));
+    const place = places.at(-2) ?? places.at(-1);
+    if (place === undefined) throw new Error("no two free rows stand together");
+    const beside = { after: others[place]!.key, before: others[place + 1]!.key };
+    await change(kind, key, { rank: beside }, follows, { key, after: beside.after }, beside);
   } else {
-    const sent = Date.now();
-    await patch(key, { parent: raised });
-    note(kind, key, sent, until(page, has, { key, text: "P3" }));
+    await change(kind, key, { parent: raised }, has, { key, text: "P3" });
   }
 };
 const raised = (await call("POST", "/api/v1/issues", { project: "CORE", title: `A parent of priority 3, ${Date.now()}`, priority: 3, force: true })).key;
