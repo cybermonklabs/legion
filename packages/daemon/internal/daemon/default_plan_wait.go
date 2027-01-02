@@ -15,7 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -43,16 +44,18 @@ func (w *workflowRuntime) defaultTasksWaiting(ctx context.Context, snapshot disp
 	w.defaultPlanWaits.Store(issue, true)
 	slices.Sort(ready)
 	var waits, offered bool
+	var architects []record.HolderClaim
+	var reported map[claim.Token]bool
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		waits, offered = false, false
+		waits, offered, architects = false, false, nil
 		claims, err := w.records.HolderClaimsOfIssue(ctx, tx, w.projectID, w.dispatchProject, issue)
 		if err != nil {
 			return err
 		}
-		claims = slices.DeleteFunc(claims, func(c record.HolderClaim) bool {
+		architects = slices.DeleteFunc(claims, func(c record.HolderClaim) bool {
 			return c.Role != claim.RoleArchitect || supervise.IsGone(c.State)
 		})
-		if len(claims) == 0 {
+		if len(architects) == 0 {
 			return nil
 		}
 		generation := int(snapshot.Plan.Generation)
@@ -66,25 +69,18 @@ func (w *workflowRuntime) defaultTasksWaiting(ctx context.Context, snapshot disp
 		if err != nil {
 			return err
 		}
-		var unsent bool
-		var told *time.Time
-		if err := tx.QueryRow(ctx, `select
-				exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'plan-not-taken' and (payload->>'version')::bigint = $3),
-				(select processed_at from processed_events where source = $4 and event_id = $5)`,
-			string(record.OutboxKindNotice), issue, generation, defaultPlanToldSource, key).Scan(&unsent, &told); err != nil {
-			return fmt.Errorf("read when the architect of %s was asked about its default plan: %w", issue, err)
-		}
-		if unsent {
+		var told time.Time
+		err = tx.QueryRow(ctx, `select processed_at from processed_events where source = $1 and event_id = $2`, defaultPlanToldSource, key).Scan(&told)
+		if errors.Is(err, pgx.ErrNoRows) {
 			waits = true
 			return nil
 		}
-		var since time.Time
-		if told != nil {
-			since = *told
+		if err != nil {
+			return fmt.Errorf("read when the architect of %s was asked about its default plan: %w", issue, err)
 		}
-		waits = slices.ContainsFunc(claims, func(c record.HolderClaim) bool { return stillDecides(c, since) })
+		waits = slices.ContainsFunc(architects, func(c record.HolderClaim) bool { return stillDecides(c, told) })
 		if !waits {
-			waits, err = backgroundWorkRuns(ctx, tx, claims)
+			reported, err = reportedBackgroundWork(ctx, tx, architects)
 		}
 		return err
 	})
@@ -95,7 +91,7 @@ func (w *workflowRuntime) defaultTasksWaiting(ctx context.Context, snapshot disp
 		w.wakeOutbox(issue, record.OutboxKindNotice)
 		w.log.Info(defaultTasksWaitLine, "issue", issue, "tasks", ready)
 	}
-	if !waits {
+	if !waits && !w.helperWorks(ctx, snapshot, architects, reported) {
 		w.defaultPlanWaits.Delete(issue)
 		w.log.Info(defaultTasksStartLine, "issue", issue, "tasks", ready)
 		return nil, nil
@@ -111,52 +107,26 @@ func isDefaultPlanOffer(notice record.Notice) bool {
 	return notice.Kind == "plan-not-taken" && notice.Version != 0
 }
 
-func (r *outbox) publishDefaultPlanOffer(ctx context.Context, row record.OutboxRow, notice record.Notice,
-	publish func() (notify.Published, error),
-) (notify.Published, error) {
-	if !isDefaultPlanOffer(notice) {
-		return publish()
-	}
-	key := defaultPlanKey(row.Issue, notice.Version)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3) on conflict do nothing`,
-			defaultPlanToldSource, key, r.now())
-		return err
-	}); err != nil {
-		return notify.Published{}, fmt.Errorf("record when the architect of %s is asked about its default plan: %w", row.Issue, err)
-	}
-	taken, published := publish()
-	if !reachedNobody(published) {
-		return taken, published
-	}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().ForgetProcessed(ctx, tx, defaultPlanToldSource, key)
-	}); err != nil {
-		return taken, errors.Join(published, err)
-	}
-	return taken, published
-}
-
-func reachedNobody(published error) bool {
-	var refused notify.ErrRefusedByHolder
-	var denied notify.ErrPublishDenied
-	var message notify.ErrMessageRefused
-	var ended *notify.EndedError
-	return errors.Is(published, notify.ErrNoHolder) || errors.Is(published, notify.ErrHolderUnresponsive) ||
-		errors.As(published, &refused) || errors.As(published, &denied) || errors.As(published, &message) || errors.As(published, &ended)
-}
-
-func (r *outbox) readAfterDefaultPlanOffer(row record.OutboxRow) {
-	if row.Kind != record.OutboxKindNotice || r.wakeFoldTasks == nil {
-		return
+func (r *outbox) recordDefaultPlanOffer(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	if row.Kind != record.OutboxKindNotice {
+		return nil
 	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
-		return
+		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
-	if notice, ok := payload.(record.Notice); ok && isDefaultPlanOffer(notice) {
-		r.wakeFoldTasks(row.Issue)
+	notice, ok := payload.(record.Notice)
+	if !ok || !isDefaultPlanOffer(notice) {
+		return nil
 	}
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3) on conflict do nothing`,
+		defaultPlanToldSource, defaultPlanKey(row.Issue, notice.Version), r.now()); err != nil {
+		return fmt.Errorf("record when the architect of %s was asked about its default plan: %w", row.Issue, err)
+	}
+	if r.wakeFoldTasks != nil {
+		pg.OnCommit(ctx, func() { r.wakeFoldTasks(row.Issue) })
+	}
+	return nil
 }
 
 func tasksAfterDefaultPlanner(snapshot dispatch.WorkflowSnapshot) map[string]bool {
@@ -203,19 +173,45 @@ func stillDecides(c record.HolderClaim, since time.Time) bool {
 	return !ended.After(since)
 }
 
-func backgroundWorkRuns(ctx context.Context, tx pgx.Tx, claims []record.HolderClaim) (bool, error) {
+func reportedBackgroundWork(ctx context.Context, tx pgx.Tx, architects []record.HolderClaim) (map[claim.Token]bool, error) {
 	var tokens []string
-	for _, c := range claims {
+	for _, c := range architects {
 		if c.ProcessEndedAt.IsZero() {
 			tokens = append(tokens, string(c.Token))
 		}
 	}
-	var runs bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from claims where token = any($1::text[]) and activity_background
-			and (last_turn_start is null or activity_at >= last_turn_start))`, tokens).Scan(&runs); err != nil {
-		return false, fmt.Errorf("read the background work of the architect: %w", err)
+	rows, err := tx.Query(ctx, `select token from claims where token = any($1::text[]) and activity_background`, tokens)
+	if err != nil {
+		return nil, fmt.Errorf("read the background work of the architect: %w", err)
 	}
-	return runs, nil
+	working, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the background work of the architect: %w", err)
+	}
+	reported := make(map[claim.Token]bool, len(working))
+	for _, token := range working {
+		reported[claim.Token(token)] = true
+	}
+	return reported, nil
+}
+
+func (w *workflowRuntime) helperWorks(ctx context.Context, snapshot dispatch.WorkflowSnapshot, architects []record.HolderClaim, reported map[claim.Token]bool) bool {
+	for _, c := range architects {
+		run, launched := w.agentRuns.livingRun(c.Token)
+		if !launched {
+			if reported[c.Token] {
+				return true
+			}
+			continue
+		}
+		if w.launcherSaysWork(ctx, launcherAgent{token: c.Token, run: run}) != claim.WorkSettled {
+			if w.taskIssues != nil {
+				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			}
+			return true
+		}
+	}
+	return false
 }
 
 type architectActivity struct {

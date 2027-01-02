@@ -19,6 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -181,6 +184,12 @@ func (r *defaultPlanRig) reportsBackgroundWork(running bool) {
 	}
 }
 
+func (r *defaultPlanRig) launcherRunsTheArchitect() *fake.Runtime {
+	launcher := fake.NewRuntime()
+	r.w.idleRuntime, r.w.agentRuns = launcher, launcherRuns([]supervise.Claim{r.architect})
+	return launcher
+}
+
 func (r *defaultPlanRig) snapshot(plan dispatch.WorkflowPlan, slots []dispatch.WorkflowTaskSlot, attempts ...dispatch.WorkflowAttempt) {
 	r.board.mu.Lock()
 	defer r.board.mu.Unlock()
@@ -330,23 +339,29 @@ func TestTheArchitectDecidesOnTheDefaultPlanInATurnThatHadTheNotice(t *testing.T
 		r.apply()
 		r.wantTaken("after the turn that the notice started", "default/implementer")
 	})
-	t.Run("the turn that the notice starts ends before the daemon finishes the notice", func(t *testing.T) {
+	t.Run("the old turn ends between the delivery and its record", func(t *testing.T) {
 		t.Parallel()
-		r := offered(t)
+		r := newDefaultPlanRig(t)
+		r.turnStarts()
+		r.showPlannerReported()
+		r.apply()
 		r.outbox.failFinish = func(record.OutboxRow) error {
-			ownTurn(r)
+			r.turnEnds()
 			r.apply()
-			r.wantTaken("while the notice was still in the outbox")
+			r.passes(time.Second)
 			return nil
 		}
 		r.sendsNotices()
 		r.wantTold(1)
-		r.wantTaken("once the daemon had finished the notice", "default/implementer")
+		r.wantTaken("once the daemon had recorded the delivery")
+		ownTurn(r)
+		r.apply()
+		r.wantTaken("after the turn that the notice started", "default/implementer")
 	})
-	t.Run("the daemon stops between the send and the finish", func(t *testing.T) {
+	t.Run("the daemon stops between the delivery and its record", func(t *testing.T) {
 		t.Parallel()
 		r := offered(t)
-		r.outbox.failFinish = func(record.OutboxRow) error { return errors.New("the daemon stopped before the finish") }
+		r.outbox.failFinish = func(record.OutboxRow) error { return errors.New("the daemon stopped before the record") }
 		r.sendsNotices()
 		r.outbox.failFinish = nil
 		ownTurn(r)
@@ -355,7 +370,10 @@ func TestTheArchitectDecidesOnTheDefaultPlanInATurnThatHadTheNotice(t *testing.T
 		r.passes(outboxLease)
 		r.sendsNotices()
 		r.wantTold(2)
-		r.wantTaken("once the next daemon had finished the notice", "default/implementer")
+		r.wantTaken("once the next daemon had recorded the delivery")
+		ownTurn(r)
+		r.apply()
+		r.wantTaken("after the architect's next turn", "default/implementer")
 	})
 	t.Run("the first send finds no session", func(t *testing.T) {
 		t.Parallel()
@@ -380,25 +398,72 @@ func TestTheArchitectDecidesOnTheDefaultPlanInATurnThatHadTheNotice(t *testing.T
 		r := offered(t)
 		r.outbox.notices = &outboxPublisher{err: notify.ErrRefusedByHolder{Holder: r.architect.Session}}
 		r.sendsNotices()
-		r.wantTaken("once the notice was refused for good", "default/implementer")
+		r.wantTaken("once the notice was refused for good")
+		ownTurn(r)
+		r.apply()
+		r.wantTaken("after the architect's next turn", "default/implementer")
 	})
 }
 
-func TestAnArchitectWithBackgroundWorkStillDecidesOnTheDefaultPlan(t *testing.T) {
+func TestAnArchitectWithAHelperAtWorkStillDecidesOnTheDefaultPlan(t *testing.T) {
 	t.Parallel()
-	r := newDefaultPlanRig(t)
-	r.queueReads()
-	r.turnStarts()
-	r.showPlannerReported()
-	r.apply()
-	r.sendsNotices()
-	r.reportsBackgroundWork(true)
-	r.turnEnds()
-	r.apply()
-	r.wantTaken("while a helper of the architect was at work")
-	r.reportsBackgroundWork(false)
-	testwait.Eventually(t, "the daemon to take the default implementer once the helper was done", func() bool {
-		return slices.Equal(r.board.takes(), []string{"default/implementer"})
+	asked := func(t *testing.T) *defaultPlanRig {
+		r := newDefaultPlanRig(t)
+		r.queueReads()
+		r.turnStarts()
+		r.showPlannerReported()
+		r.apply()
+		r.sendsNotices()
+		return r
+	}
+	started := func(t *testing.T, r *defaultPlanRig) {
+		testwait.Eventually(t, "the daemon to take the default implementer once the helper was done", func() bool {
+			return slices.Equal(r.board.takes(), []string{"default/implementer"})
+		})
+	}
+	t.Run("its session reports the helper", func(t *testing.T) {
+		t.Parallel()
+		r := asked(t)
+		r.reportsBackgroundWork(true)
+		r.turnEnds()
+		r.apply()
+		r.wantTaken("while the helper was at work")
+		r.turnStarts()
+		r.turnEnds()
+		r.apply()
+		r.wantTaken("after a second turn with no new report")
+		r.reportsBackgroundWork(false)
+		started(t, r)
+	})
+	t.Run("its process ended with the helper", func(t *testing.T) {
+		t.Parallel()
+		r := asked(t)
+		r.reportsBackgroundWork(true)
+		r.turnEnds()
+		r.architect.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: r.architect.Token, Incarnation: "pane-1"}
+		r.architect.ProcessEnded = supervise.EndedProcess{At: r.passes(time.Second), Generation: 1, Incarnation: "pane-1"}
+		r.putArchitect(supervise.StateIdle)
+		r.apply()
+		r.wantTaken("after the end of the process", "default/implementer")
+	})
+	t.Run("its launcher says what still runs", func(t *testing.T) {
+		t.Parallel()
+		r := asked(t)
+		launcher := r.launcherRunsTheArchitect()
+		r.turnEnds()
+		launcher.ScriptAgentAdmission(r.architect.Token, shimwire.LauncherAdmissionStatus{JobsRunning: true})
+		r.apply()
+		r.wantTaken("while the helper was at work")
+		if !r.w.taskIssues.owesRetry() {
+			t.Fatal("the daemon owes no further read of the issue, so it does not ask the launcher again")
+		}
+		launcher.FailAgentAdmission(errors.New("the launcher did not answer"))
+		r.apply()
+		r.wantTaken("while the launcher did not answer")
+		launcher.FailAgentAdmission(nil)
+		launcher.ScriptAgentAdmission(r.architect.Token, shimwire.LauncherAdmissionStatus{})
+		r.apply()
+		started(t, r)
 	})
 }
 
