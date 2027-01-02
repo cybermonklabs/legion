@@ -69,3 +69,36 @@ func TestTheStagedClaimsOfAnImportKeepTheCauseTheReleaseBeforeFailedThemFor(t *t
 	causes("frozen import after its claim changed", read("LEGION-72").Legacy, want)
 	causes("frozen continuation after its claim changed", read("LEGION-73").Legacy, want)
 }
+
+func TestLegacyImportKeepsAnAcknowledgedButUnconfirmedTaskQueued(t *testing.T) {
+	t.Parallel()
+	const issue, attempt, worker = "LEGION-72", "52c7bee3-d6ea-4c32-94b2-b37ecc09435d", "legion-legion-legion-72-tester"
+	var source LegacyTaskSource
+	err := json.Unmarshal([]byte(`{
+		"runs":[{"kind":"step","task":"probe","role":"tester","generation":5,"place":2,"starts":2,"entry":7,"claim":"`+worker+`","run":"open","record":{"id":"`+attempt+`"}}],
+		"claims":[{"token":"`+worker+`","role":"tester","state":"launching","session":"kept-conversation","generation":2}],
+		"deliveries":[{"claim_token":"`+worker+`","delivery_id":"outbox:3","generation":5,"entry":7,"role":"tester","plan_task":"probe",
+			"queued_at":"2026-12-01T00:00:00Z","delivered_at":"2026-12-01T00:00:01Z"}]
+	}`), &source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := source.QueuedTaskRuns(issue)
+	if got := queued[attempt]; err != nil || got.ID != "outbox:3" || got.Claim != worker {
+		t.Fatalf("queued attempt = %+v, %v; want the original delivery and claim", got, err)
+	}
+	live, err := source.LiveTaskLaunches(issue, 5, nil)
+	if err != nil || len(live) != 0 {
+		t.Fatalf("serving launches = %+v, %v; a transport acknowledgment does not give report authority", live, err)
+	}
+	given := LegacyTaskBinding{Run: attempt, Number: 2, Claim: worker, Session: "kept-conversation", Given: true}
+	live, err = source.LiveTaskLaunches(issue, 5, []LegacyTaskBinding{given})
+	if err != nil || len(live) != 1 || live[attempt] != given {
+		t.Fatalf("serving launches = %+v, %v; the original completed binding still gives report authority", live, err)
+	}
+	given.Session = "superseded-conversation"
+	live, err = source.LiveTaskLaunches(issue, 5, []LegacyTaskBinding{given})
+	if err != nil || len(live) != 0 {
+		t.Fatalf("serving launches = %+v, %v; a superseded binding gives no authority", live, err)
+	}
+}

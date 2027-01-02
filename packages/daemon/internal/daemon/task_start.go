@@ -213,10 +213,7 @@ func (s *taskStart) serving() supervise.Claim {
 }
 
 func (s *taskStart) holdsQueued() bool {
-	p := s.c.Pending
-	return p != nil && p.TaskLaunch == nil && p.ID == s.queued.ID && string(s.c.Token) == s.queued.Claim &&
-		s.c.Issue == s.issue && int64(p.Generation) == s.queued.Generation &&
-		cmp.Or(p.Entry, p.PhaseAssignmentEntry) == cmp.Or(s.queued.Entry, s.queued.PhaseAssignmentEntry)
+	return s.c.Issue == s.issue && s.queued.MatchesPending(s.c)
 }
 
 func (s *taskStart) canReadImportedRoleType() bool {
@@ -742,21 +739,19 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 	}
 	delivery = supervise.RequestDeliver{Claim: s.c.Token, ID: launch.BindingID, Task: text, PlanTask: s.slot.Key,
 		TaskLaunch: &s.launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
-	if step.ByCommand && s.facts.Message == taskgraph.MessageImported {
-		if err := s.m.AdoptQueuedTaskDelivery(ctx, s.queued.ID, delivery, true); err != nil {
-			return delivery, false, err
-		}
-		s.c = s.m.View().Claim
-	}
 	return delivery, true, nil
 }
 
 // adopt makes the message that the worker holds the message of this launch.
 func (s *taskStart) adopt(ctx context.Context, step taskgraph.StartStep, delivery supervise.RequestDeliver) (adopted bool, err error) {
-	if !step.Adopt || s.c.Pending == nil || step.ByCommand && s.facts.Message == taskgraph.MessageImported {
+	if !step.Adopt || s.c.Pending == nil {
 		return false, nil
 	}
-	return true, s.m.AdoptQueuedTaskDelivery(ctx, s.c.Pending.ID, delivery, false)
+	var generation uint64
+	if s.facts.Message == taskgraph.MessageImported {
+		generation = s.c.Generation
+	}
+	return !step.ByCommand, s.m.AdoptQueuedTaskDelivery(ctx, s.c.Pending.ID, delivery, step.ByCommand, generation)
 }
 
 // attach gives the task to the live session.
@@ -841,8 +836,10 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 			return true, err
 		}
 	}
-	if _, err := s.adopt(ctx, step, delivery); err != nil {
-		return true, err
+	if s.facts.Message != taskgraph.MessageImported {
+		if _, err := s.adopt(ctx, step, delivery); err != nil {
+			return true, err
+		}
 	}
 	p := s.confirmed.Placement
 	s.binding.Repository, s.binding.Revision, s.binding.PullRequest = p.Repository, p.Revision, p.PullRequest
