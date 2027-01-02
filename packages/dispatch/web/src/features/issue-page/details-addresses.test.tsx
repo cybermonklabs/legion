@@ -88,7 +88,7 @@ function drawAt(width: number, at: string, issue = Promise.resolve(ISSUE)): Quer
     }),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf(() => [])),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([HANDOFF]),

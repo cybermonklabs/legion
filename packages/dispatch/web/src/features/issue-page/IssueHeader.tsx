@@ -1,6 +1,7 @@
 import type { IssueDetails, UserIssueState } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
@@ -12,6 +13,7 @@ import {
   pageLineBorder,
   pageMutedText,
 } from "../../theme/shell-classes";
+import { checkInThreadPath, useIssueCheckIn } from "../issue/check-in-thread";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
@@ -116,6 +118,9 @@ export function IssueHeader({
 
   const status = pendingStatus ?? issue.status;
 
+  const checkIn = useIssueCheckIn(issue.key);
+  const { search } = useLocation();
+  const navigate = useNavigate();
   const actions: IssueAction[] = [
     {
       id: "parent",
@@ -139,6 +144,15 @@ export function IssueHeader({
         ? `${CONTROL_LABELS.agents_following} (${subscribers.rows.length})`
         : CONTROL_LABELS.agents_following,
     },
+    ...(checkIn === undefined
+      ? []
+      : [
+          {
+            id: "check-in",
+            run: () => navigate(checkInThreadPath(issue.key, checkIn.thread_id, search)),
+            text: CONTROL_LABELS.see_check_in,
+          } as const,
+        ]),
     {
       id: "copy",
       run: () => copy.copy(buildDispatchReference({ key: issue.key, kind: "issue" })),

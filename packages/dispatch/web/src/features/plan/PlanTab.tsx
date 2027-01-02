@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 
 import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import type { PlanEntry } from "../../lib/plan-order";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
@@ -27,7 +28,6 @@ import {
   useStepRecords,
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
-import type { PlanEntry } from "./plan-order";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanSteps, usePlanSteps } from "./plan-steps";
 import { type PlanTask, planTaskKey } from "./plan-tasks";

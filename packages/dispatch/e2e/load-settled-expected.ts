@@ -21,6 +21,7 @@ const PAGE_LOAD: readonly RouteCount[] = [
   { count: 1, route: "/api/v1/projects" },
   { count: 1, route: "/api/v1/projects/:id/architecture-sources" },
   { count: 1, route: "/api/v2/artifacts/:id" },
+  { count: 1, route: "/api/v2/issues/:id" },
 ];
 
 /**

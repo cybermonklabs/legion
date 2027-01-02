@@ -18,7 +18,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { runningAgent } from "./agent-fixture";
 import { CredentialRequestsSection } from "./CredentialRequestsSection";
 

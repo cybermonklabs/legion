@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -447,6 +448,18 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		return settlementReconciliation{}, err
 	}
 
+	opensAsks := !issueClosed && !owner.Retired && slices.ContainsFunc(blocks, func(block askBlock) bool {
+		_, stored := rows[block.id]
+		_, copied := sources[block.id]
+		return !stored && !copied
+	})
+	var unasked error
+	if opensAsks {
+		if unasked, err = reasonToAskNobody(ctx, tx, owner, artifactID); err != nil {
+			return settlementReconciliation{}, err
+		}
+	}
+
 	actor := credit.writer()
 	// kept for one release: stored-ask-state
 	shown, err := shownAsks(ctx, tx, read)
@@ -463,13 +476,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			}
 			reconciled.invalid[ask.ID] = reason
 		}
-		if reconciled.repair(invalid.node, invalid.id, askInvalidAttribute(reason)) {
-			reconciled.events = append(reconciled.events, settlementEvent{event: documentOwnerEvent(model.BlockInvalid, owner, artifactID, actor, model.BlockInvalidEventPayload{
-				BlockID:     invalid.id,
-				Reason:      reason,
-				DisturbedBy: actor,
-			})})
-		}
+		reconciled.markInvalid(invalid, owner, artifactID, actor)
 		unread := withoutStoredAskAttributes
 		// kept for one release: stored-ask-state
 		switch source, copied := sources[invalid.id]; {
@@ -516,6 +523,11 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			}
 			if issueClosed || owner.Retired {
 				reconciled.repair(block.node, block.id, unindexedAskWrite)
+				continue
+			}
+			if unasked != nil {
+				reconciled.markInvalid(invalidAskBlock{node: block.node, id: block.id, reason: fmt.Errorf("ask block %q %w", block.id, unasked)}, owner, artifactID, actor)
+				reconciled.repair(block.node, block.id, withoutStoredAskAttributes)
 				continue
 			}
 			opened := asks.New{
@@ -577,7 +589,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			reconciled.repairAsk(block.node, block.id, askReadableWrite(kept, ""), &repaired)
 		}
 	}
-	if issueClosed || owner.Retired {
+	if issueClosed || owner.Retired || unasked != nil {
 		if err := recordChosenAskAuthors(ctx, tx, artifactID, reconciled.askAuthors); err != nil {
 			return settlementReconciliation{}, err
 		}
@@ -595,6 +607,35 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		}
 	}
 	return reconciled, nil
+}
+
+func (r *settlementReconciliation) markInvalid(invalid invalidAskBlock, owner artifactOwner, artifactID string, actor model.Actor) {
+	reason := invalid.reason.Error()
+	if r.repair(invalid.node, invalid.id, askInvalidAttribute(reason)) {
+		r.events = append(r.events, settlementEvent{event: documentOwnerEvent(model.BlockInvalid, owner, artifactID, actor, model.BlockInvalidEventPayload{
+			BlockID:     invalid.id,
+			Reason:      reason,
+			DisturbedBy: actor,
+		})})
+	}
+}
+
+func reasonToAskNobody(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string) (reason, err error) {
+	var everyoneReads bool
+	if err := tx.QueryRow(ctx, `select `+asks.EveryoneReadsSQL).Scan(&everyoneReads); err != nil {
+		return nil, fmt.Errorf("read whether everyone reads every project: %w", err)
+	}
+	if everyoneReads {
+		return nil, nil
+	}
+	asked, who := asks.Ask{IssueKey: owner.IssueKey}, "assign the issue to somebody who can"
+	if owner.IssueKey == nil {
+		asked.ArtifactID, who = &artifactID, "make somebody who can the project's default assignee"
+	}
+	if err := asks.RefuseUnread(ctx, tx, asked); !errors.As(err, new(asks.Unread)) {
+		return nil, err
+	}
+	return fmt.Errorf("asks nobody yet, because the person it would wait on can't read this project: %s, then edit this document again", who), nil
 }
 
 func goneAsks(rows map[string]asks.Ask, blocks []askBlock, invalid []invalidAskBlock) []asks.Ask {

@@ -504,6 +504,16 @@
       "name": "actor_owners",
       "sha256": "2752d5f9e48603a55a08f97ccf7ed74902a7f411066b7f5e1227d66124cac0ce",
       "effect": "adds"
+    },
+    {
+      "name": "outbox_task_check_failure",
+      "sha256": "e8905b552c23ab8df16d91c65cff50ad835de7c84d34238d4b3b3620a67233d8",
+      "effect": "adds"
+    },
+    {
+      "name": "pause_task_starts",
+      "sha256": "02d1dfd1d4b7e755e9b478a1f8f5bfb9aa3f9609bf44a50b44811f7363120105",
+      "effect": "adds"
     }
   ],
   "maps": {

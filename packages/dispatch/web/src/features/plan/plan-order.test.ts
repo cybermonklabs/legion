@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
+import type { PlanEntry } from "../../lib/plan-order";
 import type { ItemReference } from "../refs/routes";
-import type { PlanEntry } from "./plan-order";
 import { orderedPlanTasks, type PlanTask, planTaskKey } from "./plan-tasks";
 import { childPlanTasks, type PlanTreePage } from "./plan-tree";
 import { keptByWords } from "./words";

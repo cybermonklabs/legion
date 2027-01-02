@@ -29,6 +29,7 @@ type fixture struct {
 	*rolemailbox.Box
 	store *rolemailboxtest.Store
 	now   time.Time
+	ended []rolemailbox.End
 }
 
 func newFixture() *fixture {
@@ -44,6 +45,7 @@ func newFixture() *fixture {
 			}
 			return c.Meta["record"], nil
 		},
+		Ended: func(e rolemailbox.End) { f.ended = append(f.ended, e) },
 	}
 	return f
 }
@@ -77,11 +79,12 @@ func (f *fixture) ids(t *testing.T) string {
 }
 
 type owner struct {
-	act   error
-	see   map[rolemailbox.ID]rolemailbox.Answer
-	fails map[string]error
-	still func(rolemailbox.ID) bool
-	log   []string
+	act     error
+	see     map[rolemailbox.ID]rolemailbox.Answer
+	fails   map[string]error
+	still   func(rolemailbox.ID) bool
+	log     []string
+	decided map[rolemailbox.ID]rolemailbox.End
 }
 
 func (o *owner) MayAct(context.Context) error { return o.act }
@@ -93,6 +96,32 @@ func (o *owner) MaySee(_ context.Context, c rolemailbox.Copy) rolemailbox.Answer
 	return rolemailbox.Yes
 }
 
+func (o *owner) Decide(_ context.Context, c rolemailbox.Copy, e rolemailbox.End) (rolemailbox.End, error) {
+	if err := o.fails["decide "+string(c.ID)]; err != nil {
+		return rolemailbox.End{}, err
+	}
+	if stands, ok := o.decided[c.ID]; ok {
+		if stands.Sequence > c.Sequence {
+			return rolemailbox.End{}, rolemailbox.ErrGone
+		}
+		return stands, nil
+	}
+	if o.decided == nil {
+		o.decided = map[rolemailbox.ID]rolemailbox.End{}
+	}
+	e.Sequence = c.Sequence
+	o.decided[c.ID] = e
+	return e, nil
+}
+
+func (o *owner) Stands(_ context.Context, c rolemailbox.Ref) (rolemailbox.End, bool, error) {
+	if err := o.fails["stands "+string(c.ID)]; err != nil {
+		return rolemailbox.End{}, false, err
+	}
+	stands, ok := o.decided[c.ID]
+	return stands, ok && stands.Sequence <= c.Sequence, nil
+}
+
 func (o *owner) Tell(_ context.Context, c rolemailbox.Copy, e rolemailbox.End) error {
 	if e.Expired {
 		return o.note("told expired", c)
@@ -100,7 +129,9 @@ func (o *owner) Tell(_ context.Context, c rolemailbox.Copy, e rolemailbox.End) e
 	return o.note("told "+e.Reason, c)
 }
 
-func (o *owner) NoteGap(_ context.Context, c rolemailbox.Copy) error { return o.note("gap", c) }
+func (o *owner) NoteGap(_ context.Context, c rolemailbox.Copy, _ rolemailbox.End) error {
+	return o.note("gap", c)
+}
 
 func (o *owner) note(what string, c rolemailbox.Copy) error {
 	if !o.still(c.ID) {
@@ -145,7 +176,7 @@ func TestPage(t *testing.T) {
 			if row.bytes > 0 {
 				f.PageBytes = row.bytes
 			}
-			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, 0)
+			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, &owner{}, 0)
 			var ids []string
 			for _, c := range page.Copies {
 				ids = append(ids, string(c.Body))
@@ -157,7 +188,7 @@ func TestPage(t *testing.T) {
 	}
 	f := newFixture()
 	f.put(t, inbox, "a", "x")
-	if page, err := f.Page(t.Context(), inbox, &owner{act: errOwner}, 0); err != errOwner || page.Copies != nil {
+	if page, err := f.Page(t.Context(), inbox, &owner{act: errOwner}, &owner{}, 0); err != errOwner || page.Copies != nil {
 		t.Errorf("a reader that may not act got %+v, %v", page, err)
 	}
 }
@@ -202,7 +233,7 @@ func TestEndings(t *testing.T) {
 	}
 	f := newFixture()
 	ref := f.put(t, inbox, "a", "x")
-	if ended, err := f.Confirm(t.Context(), inbox, &owner{}, ref); !ended || err != nil || f.ids(t) != "" {
+	if ended, err := f.Confirm(t.Context(), inbox, &owner{}, &owner{}, ref); !ended || err != nil || f.ids(t) != "" {
 		t.Errorf("a receipt: %t, %v, with %q left", ended, err, f.ids(t))
 	}
 }
@@ -223,9 +254,9 @@ func TestExpire(t *testing.T) {
 		"told expired unknown": fmt.Errorf("the owner's record: %w", rolemailbox.ErrUnreadable),
 	}}
 	o.still = func(id rolemailbox.ID) bool { return slices.Contains(strings.Fields(f.ids(t)), string(id)) }
-	ended, unreadable, err := f.Expire(t.Context(), inbox, o)
-	if ended != 1 || unreadable != 2 || !errors.Is(err, rolemailbox.ErrTryAgain) {
-		t.Errorf("ended %d, unreadable %d, %v", ended, unreadable, err)
+	unreadable, err := f.Expire(t.Context(), inbox, o)
+	if len(f.ended) != 1 || !f.ended[0].Expired || unreadable != 2 || !errors.Is(err, rolemailbox.ErrTryAgain) {
+		t.Errorf("ended %+v, unreadable %d, %v; want one copy by its age", f.ended, unreadable, err)
 	}
 	if left := f.ids(t); left != "broken gapless unknown untold young" {
 		t.Errorf("%q is left", left)
@@ -235,8 +266,50 @@ func TestExpire(t *testing.T) {
 		t.Errorf("the owner heard %q\nwant %q", o.log, want)
 	}
 	f.store.StopLeader(true)
-	if _, _, err := f.Expire(t.Context(), inbox, o); !errors.Is(err, rolemailbox.ErrTryAgain) {
+	if _, err := f.Expire(t.Context(), inbox, o); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("without a leader: %v", err)
+	}
+}
+
+func TestTheFirstEndOfACopyStandsAndAPageHidesACopyItsAgeMayEnd(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	f.Skew = time.Second
+	taken := f.put(t, inbox, "taken", "x")
+	old := f.put(t, inbox, "old", "x")
+	reader := &owner{}
+	o := &owner{decided: map[rolemailbox.ID]rolemailbox.End{
+		"taken": {Confirmed: true, Sequence: taken.Sequence}, "old": {Expired: true, Sequence: old.Sequence},
+	}}
+	o.still = func(id rolemailbox.ID) bool { return slices.Contains(strings.Fields(f.ids(t)), string(id)) }
+
+	f.now = f.now.Add(maxAge - 2*f.Skew - time.Nanosecond)
+	if page, err := f.Page(t.Context(), inbox, reader, reader, 0); err != nil || len(page.Copies) != 2 {
+		t.Errorf("before another clock may end them, a page gives %d copies, %v", len(page.Copies), err)
+	}
+	if page, err := f.Page(t.Context(), inbox, reader, o, 0); err != nil || len(page.Copies) != 0 || page.Next != old.Sequence {
+		t.Errorf("a page gives %d copies whose ends stand, up to %d, %v", len(page.Copies), page.Next, err)
+	}
+	f.now = f.now.Add(time.Nanosecond)
+	if page, err := f.Page(t.Context(), inbox, reader, reader, 0); err != nil || len(page.Copies) != 0 || page.Next != old.Sequence {
+		t.Errorf("once another clock may end them, a page gives %d copies up to %d, %v", len(page.Copies), page.Next, err)
+	}
+
+	if ended, err := f.Confirm(t.Context(), inbox, o, o, old); ended || err != nil {
+		t.Errorf("a receipt of a copy whose age ended it first: %t, %v", ended, err)
+	}
+	f.now = f.now.Add(2 * f.Skew)
+	if unreadable, err := f.Expire(t.Context(), inbox, o); unreadable != 0 || err != nil {
+		t.Errorf("the age of a copy whose receipt ended it first: unreadable %d, %v", unreadable, err)
+	}
+	if left := f.ids(t); left != "" {
+		t.Errorf("%q is left", left)
+	}
+	if want := []string{"told expired old", "gap old"}; !slices.Equal(o.log, want) {
+		t.Errorf("the owner heard %q\nwant %q", o.log, want)
+	}
+	if len(f.ended) != 2 || !f.ended[0].Expired || !f.ended[1].Confirmed {
+		t.Errorf("the box heard the ends %+v, want the age of old and the receipt of taken, each once", f.ended)
 	}
 }
 
@@ -307,8 +380,15 @@ func TestWaiting(t *testing.T) {
 	}
 	end := func(ref rolemailbox.Ref) {
 		t.Helper()
-		if ended, err := f.Confirm(t.Context(), inbox, &owner{}, ref); !ended || err != nil {
+		if ended, err := f.Confirm(t.Context(), inbox, &owner{}, &owner{}, ref); !ended || err != nil {
 			t.Fatalf("confirm %s: %t, %v", ref.ID, ended, err)
+		}
+		store.reads()
+	}
+	check := func(of rolemailbox.Name) {
+		t.Helper()
+		if _, err := f.Expire(t.Context(), of, &owner{}); err != nil {
+			t.Fatalf("expire %s: %v", of, err)
 		}
 		store.reads()
 	}
@@ -317,14 +397,18 @@ func TestWaiting(t *testing.T) {
 	z := f.put(t, inbox, "z", "x")
 	f.put(t, other, "a", "x")
 	b := f.put(t, inbox, "b", "x")
-	expect("one mailbox", inbox, "b z", "one: z b, due false, unreadable 0")
-	expect("all of them", "", "a", "one: z b, due false, unreadable 0", far)
+	expect("one mailbox that this box has not checked", inbox, "b z", "one: z b, due true, unreadable 0")
+	expect("all of them", "", "a", "one: z b, due true, unreadable 0", "onetwo: a, due true, unreadable 0")
+	check("")
+	expect("copies that this box checked", "", "", "one: z b, due false, unreadable 0", far)
 	c := f.put(t, inbox, "c", "x")
-	expect("a new copy costs one read", inbox, "c", "one: z b c, due false, unreadable 0")
+	expect("a new copy costs one read", inbox, "c", "one: z b c, due true, unreadable 0")
+	check("")
 	end(z)
 	expect("a copy that ended, and the others are still known", "", "", "one: b c, due false, unreadable 0", far)
 	z = f.put(t, inbox, "z", "x")
-	expect("one stored again after a call that did not list it", inbox, "z", "one: b c z, due false, unreadable 0")
+	expect("one stored again after a call that did not list it", inbox, "z", "one: b c z, due true, unreadable 0")
+	check("")
 	f.put(t, broken, "d", "no note")
 	f.put(t, broken, "e", "x")
 	f.breakCopy(broken, "e")
@@ -337,7 +421,9 @@ func TestWaiting(t *testing.T) {
 	expect("copies that look due are read again", "", "a b c d e z", "one: c z b, due true, unreadable 0", old, lost)
 	end(c)
 	end(z)
-	expect("one stored again under its id is young", "", "a d e", "one: b, due false, unreadable 0", old, lost)
+	expect("one stored again under its id, which this box has not checked", "", "a d e", "one: b, due true, unreadable 0", old, lost)
+	check(inbox)
+	expect("one stored again under its id is young", inbox, "", "one: b, due false, unreadable 0")
 	f.store.StopLeader(true)
 	if got, err := f.Waiting(t.Context(), ""); !errors.Is(err, rolemailbox.ErrTryAgain) || got != nil {
 		t.Errorf("without a leader: %+v, %v", got, err)
@@ -346,7 +432,7 @@ func TestWaiting(t *testing.T) {
 
 func (f *fixture) page(t *testing.T, of rolemailbox.Name, after uint64) string {
 	t.Helper()
-	page, err := f.Page(t.Context(), of, &owner{}, after)
+	page, err := f.Page(t.Context(), of, &owner{}, &owner{}, after)
 	if err != nil {
 		t.Fatalf("a page of %s after %d: %v", of, after, err)
 	}
@@ -385,7 +471,7 @@ func TestACopyThatWasStoredAgainComesAtItsNewPlace(t *testing.T) {
 	a := f.put(t, inbox, "a", "old")
 	f.put(t, inbox, "b", "b")
 	f.page(t, inbox, 0)
-	if ended, err := f.Confirm(t.Context(), inbox, &owner{}, a); !ended || err != nil {
+	if ended, err := f.Confirm(t.Context(), inbox, &owner{}, &owner{}, a); !ended || err != nil {
 		t.Fatalf("a receipt: %t, %v", ended, err)
 	}
 	f.put(t, inbox, "a", "new")
@@ -496,7 +582,7 @@ func TestACallThatEndsGivesNoPartAndLeavesOnlyTheRestToRead(t *testing.T) {
 	}
 	ctx, end := context.WithCancel(t.Context())
 	store.before = func(string) { end() }
-	if got, err := f.Page(ctx, inbox, &owner{}, 0); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, context.Canceled) {
+	if got, err := f.Page(ctx, inbox, &owner{}, &owner{}, 0); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, context.Canceled) {
 		t.Errorf("a page whose request ended: %+v, %v", got, err)
 	}
 	first := store.reads()

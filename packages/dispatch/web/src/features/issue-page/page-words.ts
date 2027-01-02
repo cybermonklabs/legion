@@ -456,6 +456,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   save_route: "Save route",
   send_change: "Send change",
   send: "Send",
+  see_check_in: "See check-in",
   set_parent: "Set parent issue",
   show_fields: "Show fields",
   hide_fields: "Hide fields",

@@ -24,6 +24,7 @@ import { useFailedRead } from "../../api/query-client";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
+import { LoadingLine } from "../../components/LoadingLine";
 import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
 import { useKeptElement } from "../../components/useKeptElement";
@@ -529,7 +530,7 @@ function IssueDetail({
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
-    return framed(<p className={textMutedOnCanvas}>Loading issue…</p>);
+    return framed(<LoadingLine>Loading issue…</LoadingLine>);
   }
   if (issue.data === undefined) {
     return framed(

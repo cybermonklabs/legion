@@ -140,7 +140,7 @@ function drawAt(at: string): { readonly landings: (id: string) => number } {
     }),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf(() => [])),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),

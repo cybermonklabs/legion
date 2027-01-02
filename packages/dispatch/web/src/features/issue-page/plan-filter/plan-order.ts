@@ -1,5 +1,4 @@
 import type { Artifact } from "@legion/contracts";
-import { planOrder as orderRows } from "../../plan/plan-order";
 import { documentOfNode } from "../issue-artifacts";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { axisOf, dayEnd, type GanttAxis, HOUR, MINUTE, wallClock } from "./gantt-time";
@@ -95,9 +94,6 @@ export function writtenOrder(
     .map((held) => held.task);
 }
 
-export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
-  return orderRows(drawn);
-}
 /** One shape on the time axis. */
 export interface GanttSpan {
   readonly from: number;

@@ -35,8 +35,9 @@ import { heldPress } from "../../components/held-press";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { endedWithoutVerdict, SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
+import { writesOf } from "./useWrites";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
-import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
+import { defineWriteKind, plainWrite, type Writes } from "./write-store";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

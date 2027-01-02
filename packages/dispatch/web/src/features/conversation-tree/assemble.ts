@@ -283,11 +283,13 @@ function citedWords(tree: AssembledTree, address: string, limit: number): string
 
 export function firstLineIn(tree: AssembledTree, row: WordedRow, limit = 80): string {
   const line = firstLineOfRow(row);
+  const citedLines = new Map<string, string>();
   let named = "";
   let at = 0;
   for (const { start, value } of referenceSpans(line, "dispatch://")) {
     if (named.length > limit) break;
-    const words = citedWords(tree, value, limit);
+    const words = citedLines.get(value) ?? citedWords(tree, value, limit);
+    citedLines.set(value, words);
     if (words === "") continue;
     named += `${line.slice(at, start)}${words}`;
     at = start + value.length;

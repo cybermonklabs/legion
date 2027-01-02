@@ -16,6 +16,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { issueCheckIn } from "../../__tests__/check-in-fixture";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -37,7 +38,7 @@ import {
 import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import * as waitingItems from "../dashboard/useWaitingItems";
@@ -53,7 +54,7 @@ import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ACTION_WORDS } from "./approval-chip-box";
 import { emptyDetailsReads } from "./details-reads-fixture";
 import { PIN_CONTROL } from "./HeaderActs";
@@ -3183,6 +3184,39 @@ test("an action whose words change while Issue actions is open is found by its n
   }
 });
 
+function AddressLine(): ReactNode {
+  const { pathname, search } = useLocation();
+  return <p data-testid="address">{`${pathname}${search}`}</p>;
+}
+
+test("Issue actions opens the thread that holds the issue's check-in, and offers nothing where no check-in stands", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const getIssueCheckIn = spyOn(api, "getIssueCheckIn").mockResolvedValue({ check_in: null });
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient, <AddressLine />);
+
+  try {
+    await waitFor(() => expect(getIssueCheckIn).toHaveBeenCalledWith("CORE-1"));
+    await openIssueActions();
+    await screen.findByRole("menuitem", { name: CONTROL_LABELS.agents_following });
+    expect(
+      screen.queryByRole("menuitem", { name: CONTROL_LABELS.see_check_in })
+    ).not.toBeInTheDocument();
+
+    getIssueCheckIn.mockResolvedValue({ check_in: issueCheckIn("comment-1") });
+    await act(() => queryClient.invalidateQueries());
+    await user.click(await screen.findByRole("menuitem", { name: CONTROL_LABELS.see_check_in }));
+    expect(screen.getByTestId("address")).toHaveTextContent(
+      "/issues/CORE-1/threads/comment-1?threads=1"
+    );
+  } finally {
+    view.unmount();
+    getIssueCheckIn.mockRestore();
+    restore();
+  }
+});
+
 test("on a closed issue the parent's action is refused and says why", async () => {
   const user = userEvent.setup();
   const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
@@ -3220,10 +3254,9 @@ function subscriber(session: string, title: string): Subscriber {
 test("Agents following in Issue actions reads the issue's agents only once pressed, lists them under the first line, and then counts them", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
-    subscriber("planner", "Planner"),
-    subscriber("reviewer", "Reviewer"),
-  ]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("planner", "Planner"), subscriber("reviewer", "Reviewer")],
+  });
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
 
@@ -3262,9 +3295,9 @@ test("Agents following in Issue actions reads the issue's agents only once press
 test("an agent that another session unsubscribes takes its focused Unsubscribe away and leaves the focus on the page, not on Pin", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
-    subscriber("planner", "Planner"),
-  ]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("planner", "Planner")],
+  });
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
 
@@ -3277,7 +3310,7 @@ test("an agent that another session unsubscribes takes its focused Unsubscribe a
     act(() => unsubscribe.focus());
     expect(unsubscribe).toHaveFocus();
 
-    getIssueSubscribers.mockResolvedValue([subscriber("reviewer", "Reviewer")]);
+    getIssueSubscribers.mockResolvedValue({ rows: [subscriber("reviewer", "Reviewer")] });
     await act(() => queryClient.invalidateQueries());
     await within(following).findByText("Reviewer");
     expect(unsubscribe).not.toBeInTheDocument();
@@ -3301,7 +3334,7 @@ test.each([
     let refuse: (error: Error) => void = () => undefined;
     const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
       () =>
-        new Promise<Subscriber[]>((_resolve, reject) => {
+        new Promise<SubscriberList>((_resolve, reject) => {
           refuse = reject;
         })
     );
@@ -3364,7 +3397,7 @@ test.each([
   async ({ writing }) => {
     const user = userEvent.setup();
     const restore = stubHeader(issue);
-    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
     const queryClient = headerClient();
     const view = renderHeader("/issues/CORE-1", queryClient, <input aria-label="Draft" />);
 
