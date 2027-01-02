@@ -1165,6 +1165,9 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		}
 		outcome = summaryHeld
 	}
+	if stored == nil {
+		summary.ReopenedAncestors = nil
+	}
 	decision, err := a.planReopenedIssue(ctx, tx, stored, summary, nil)
 	if err != nil {
 		return summaryApplied, err
