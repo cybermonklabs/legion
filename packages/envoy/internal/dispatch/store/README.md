@@ -734,18 +734,21 @@ Never let `dispatch_privacy_active()` ask the row security switch: the server's 
 Open it to no login but one that inherits `dispatch_dump_reader`: a deployment can refuse a read login that may run a function of the tables' owner.
 So the policy `dispatch_read_logins_evidence`, which hides the evidence of a run from `dispatch_reader` and `dispatch_row_limited` while a project is private, asks the function's two tables itself, with the rights of the login that reads: a rule that hides a private project from one of these roles would also end that limit.
 
-Each table that requests use also has the policy `dispatch_open_role`, which admits `dispatch_open` to every row.
+Each table with a policy for `dispatch_app` that is not `false` also has the policy `dispatch_open_role`, which admits `dispatch_open` to every row; a table whose one policy for requests is `dispatch_every_row` has none, since that policy admits both roles.
 PostgreSQL drops a condition that is always true before it plans, so a request that works as `dispatch_open` keeps every index that the tables' owner has.
 `dispatch_open` is no member of `dispatch_app`: the policies of a role reach its members too, and PostgreSQL would plan each of them for every read.
 It has the same rights as `dispatch_app`, given to it by name, and the same default rights.
 An up file names `dispatch_app` alone; a down file that gives a right back names both roles, since no runner follows it.
-At the end of every run the runner calls `dispatch_equal_request_roles()`, which gives `dispatch_open` what differs and the open policy on each table with row security that `dispatch_app` may use (`request_role_rights.go`).
+At the end of every run the runner calls `dispatch_equal_request_roles()`, which gives `dispatch_open` the rights that differ, and the policy `dispatch_open_role` on each table with row security that `dispatch_app` may use under a policy of its own that is not `false` (`request_role_rights.go`).
 The run that makes `dispatch_open` calls it only there, because no server works as that role yet.
 Each later run also calls it after each migration that names a right or a policy, in the migration's transaction, so a server of the release before, which may work as `dispatch_open`, never meets a table or a function that `dispatch_app` alone may use, and a migration whose rights cannot be made equal is undone.
+A file that makes no policy but `dispatch_read_login` and `dispatch_every_row` makes no such call (`changesRequestRights`): the first reaches no request role, and the second admits both of them in the transaction that puts its table under row security.
+The runner knows these two by their exact text and makes the call for any other, since a call left out wrongly would show only where a server works as the other role.
+Where a file has a block comment, it looks for the words alone, because such a comment can end inside that text.
 The function waits for a table, and locks it against every read, only where it makes or drops that policy.
 It takes each rule from `pg_policy` as PostgreSQL stores it (`dispatch_rule_is_false`), because `pg_get_expr` would open the table: so a start with nothing to change waits for no table that somebody holds.
 Where it has to wait, the runner tries again as it does for a migration, for three minutes at most.
-So a file that puts a table under row security makes the policy `dispatch_open_role` there itself, or the call at the end would hold all such tables at once; `20261229080401_issues_open_role` makes it for `issues`, which an earlier file secured.
+So a file that puts a table under row security and gives `dispatch_app` a policy there makes the policy `dispatch_open_role` there itself, or the call at the end would hold all such tables at once; `20261229080401_issues_open_role` makes it for `issues`, which an earlier file secured.
 That file stands before every file that locks other tables: a run that starts after a failed one calls the function inside those files, and would wait for `issues` with their tables locked.
 A table whose only policy for `dispatch_app` is `false` is closed: the function gives `dispatch_open` no right and no policy there, and takes away what it has, also where a migration gave `dispatch_app` a right by mistake.
 Such a right does not stop the release, since it shows a request no row.

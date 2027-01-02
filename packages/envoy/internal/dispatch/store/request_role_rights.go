@@ -13,7 +13,25 @@ import (
 
 const openRoleMigration = 20261229080400
 
-var changesRights = regexp.MustCompile(`(?i)\b(grant|revoke|privileges|policy|row level security)\b`)
+var changesRights = regexp.MustCompile(`(?i)\b(grant|revoke|privileges|policy|row(\s|--.*\n)+level(\s|--.*\n)+security)\b`)
+
+var (
+	everyRowRule  = regexp.MustCompile(`(?m)^ *alter table only public\.(\w+) enable row level security;\n *create policy dispatch_every_row on public\.(\w+) using \(true\);\n`)
+	readLoginRule = regexp.MustCompile(`(?m)^ *create policy dispatch_read_login on public\.\w+ as restrictive for select to dispatch_reader, dispatch_row_limited\n *using \([^;\n]*\);\n`)
+)
+
+func changesRequestRights(sql string) bool {
+	if strings.Contains(sql, "/*") {
+		return changesRights.MatchString(sql)
+	}
+	rest := everyRowRule.ReplaceAllStringFunc(sql, func(rule string) string {
+		if tables := everyRowRule.FindStringSubmatch(rule); tables[1] != tables[2] {
+			return rule
+		}
+		return ""
+	})
+	return changesRights.MatchString(readLoginRule.ReplaceAllString(rest, ""))
+}
 
 const equalRequestRolesSQL = `do $$
 begin
