@@ -668,6 +668,11 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 		if reopened[key] || old[key] != string(body) {
 			changed = append(changed, task.ID)
+			if _, err := tx.Exec(ctx, `update workflow_task_attempts a set task = a.task || $3::jsonb
+				from workflow_task_slots s where s.issue_key = $1 and s.task_key = $2 and not s.cancelled
+				and a.issue_key = s.issue_key and a.id = s.attempt`, issue, key, string(body)); err != nil {
+				return err
+			}
 			before := previous.TaskByKey(key)
 			if before != nil && len(task.Attests) != 0 && !task.ProducesWork() &&
 				(before.PullRequest != task.PullRequest || !strings.EqualFold(before.Repository, task.Repository)) {
