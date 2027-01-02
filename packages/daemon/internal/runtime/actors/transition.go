@@ -413,7 +413,7 @@ func (r *Runtime) ReplayTransitions(ctx context.Context, bound time.Duration) er
 	var errs []error
 	for _, owner := range owners {
 		switch {
-		case owner.UID != "" && owner.Deleting():
+		case owner.UID != "" && owner.Deleting() && false:
 			if err := r.replayDelete(ctx, owner, bound); err != nil {
 				r.log.Warn("actor runtime: a delete an earlier daemon recorded is not finished; the actor's next delete sends it again",
 					"key", owner.Key, "actor", owner.Name, "uid", owner.UID, "error", err)
