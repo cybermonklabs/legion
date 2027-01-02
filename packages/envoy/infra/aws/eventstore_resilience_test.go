@@ -455,7 +455,7 @@ func TestEventStoreApplySignsInToNATSBeforeItStopsTheReader(t *testing.T) {
 	root, run := eventStoreShell(t, eventStoreCommand(t, children, "example-store"))
 	systemDir := filepath.Join(root, "etc/systemd/system")
 	const old = "[Service]\n# the reader that signs in with a seed\n"
-	for _, unit := range []string{"event-store-data.service", "clickhouse.service", "event-store-reader.service"} {
+	for _, unit := range []string{"event-store-data.service", "clickhouse.service", "event-store-reader.service", "event-store-nats-token.service"} {
 		require.NoError(t, os.WriteFile(filepath.Join(systemDir, unit), []byte(old), 0644))
 		require.NoError(t, os.WriteFile(filepath.Join(root, unit+".active"), nil, 0600))
 	}
@@ -505,6 +505,9 @@ func TestEventStoreApplySignsInToNATSBeforeItStopsTheReader(t *testing.T) {
 	require.NotZero(t, stops())
 	require.FileExists(t, filepath.Join(root, "etc/event-store/nats-sign-in"))
 	require.NoFileExists(t, token, "the reader starts with a token minted after the check, not one the token service wrote before the apply")
+	atStop, err := os.ReadFile(filepath.Join(root, "token-at-writer-stop"))
+	require.NoError(t, err, "the apply stops the token service")
+	require.Equal(t, "present\n", string(atStop), "the apply deletes the token only once it has stopped the token service, which could write it again")
 
 	require.NoError(t, os.Remove(filepath.Join(root, "etc/event-store/applied-config")))
 	stopped := stops()
@@ -752,6 +755,9 @@ for unit do
       touch "$FIXTURE/$unit.active" ;;
     stop)
       printf '%s\n' "$unit" >> "$FIXTURE/stopped-units"
+      if [ "$unit" = event-store-nats-token.service ]; then
+        if [ -e "$FIXTURE/run/event-store/nats-token/token" ]; then echo present; else echo absent; fi >> "$FIXTURE/token-at-writer-stop"
+      fi
       rm -f "$FIXTURE/$unit.active" "$FIXTURE/$unit.activating" ;;
     *) exit 91 ;;
   esac
