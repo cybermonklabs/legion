@@ -3,6 +3,7 @@
 package losshttp_test
 
 import (
+	"crypto/ecdsa"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -110,22 +113,35 @@ func (s *lossHTTP) tellBroker(t *testing.T) {
 
 func (s *lossHTTP) signsIn(t *testing.T, person, project string) lossCaller {
 	t.Helper()
-	key, box := ciphertest.NewSigningKey(t), strings.TrimSuffix(person, "@example.com")
-	login := s.logins.DeviceLogin(t, key, person, box)
-	s.logins.ApproveMachineLogin(t, person, login.UserCode)
-	machine, err := s.logins.DeviceToken(t, key, login)
-	if err != nil {
-		t.Fatalf("log %s's machine in: %v", person, err)
-	}
-	traded := ciphertest.TokenForm(t, s.broker.URL, key, url.Values{
+	machine := s.logsIn(t, person)
+	traded := ciphertest.TokenForm(t, s.broker.URL, machine.key, url.Values{
 		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
-		"subject_token": {machine.AccessToken}, "subject_token_type": {oauthwire.SubjectTokenTypeAccessToken},
-		"session": {"ses_" + box}, oauthwire.FormProjects: {project},
+		"subject_token": {machine.token.AccessToken}, "subject_token_type": {oauthwire.SubjectTokenTypeAccessToken},
+		"session": {"ses_" + machine.box}, oauthwire.FormProjects: {project},
 	})
 	if traded.Status != http.StatusOK || traded.AccessToken == "" {
 		t.Fatalf("%s's trade for %s = %d %s, want 200 with an access token", person, project, traded.Status, traded.Body)
 	}
-	return lossCaller{proofs: ciphertokentest.NewCallerWith(t, key), token: traded.AccessToken}
+	return lossCaller{proofs: ciphertokentest.NewCallerWith(t, machine.key), token: traded.AccessToken}
+}
+
+type machineLogin struct {
+	box        string
+	key        *ecdsa.PrivateKey
+	credential string
+	token      *oauth2.Token
+}
+
+func (s *lossHTTP) logsIn(t *testing.T, person string) machineLogin {
+	t.Helper()
+	machine := machineLogin{box: strings.TrimSuffix(person, "@example.com"), key: ciphertest.NewSigningKey(t)}
+	login := s.logins.DeviceLogin(t, machine.key, person, machine.box)
+	machine.credential = s.logins.ApproveMachineLogin(t, person, login.UserCode)
+	var err error
+	if machine.token, err = s.logins.DeviceToken(t, machine.key, login); err != nil {
+		t.Fatalf("log %s's machine in: %v", person, err)
+	}
+	return machine
 }
 
 func (s *lossHTTP) advance(t *testing.T, d time.Duration) {

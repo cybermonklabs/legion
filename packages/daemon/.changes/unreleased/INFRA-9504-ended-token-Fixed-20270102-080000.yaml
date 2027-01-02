@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  When a project in Dispatch turns private, the secrets broker ends each access token that names the
+  project. The requests that the daemon sends to Dispatch and to the Envoy listener still succeed
+  right afterwards, among them the clean stop of an agent whose process is gone, and so do the reads
+  of `legion reopened-report`: when a server answers `401 BROKER_TOKEN_NOT_ACTIVE`, the client drops
+  the ended token and sends the call once more with a new one.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-9504
