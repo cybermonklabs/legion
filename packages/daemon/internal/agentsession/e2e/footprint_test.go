@@ -960,6 +960,9 @@ func diagProcCPU() map[string]float64 {
 			continue
 		}
 		comm, fields := s[open+1:closing], strings.Fields(s[closing+1:])
+		if comm == "legion-harness" || comm == "postgres" {
+			comm += " " + diagRole(d.Name(), comm)
+		}
 		if len(fields) < 15 {
 			continue
 		}
@@ -970,6 +973,79 @@ func diagProcCPU() map[string]float64 {
 		out[comm] += tick(11) + tick(12)
 		out[comm+" waited children"] += tick(13) + tick(14)
 		out[comm+" count"]++
+	}
+	return out
+}
+
+// diagRole names a harness process by its subcommand and a postgres process by its title.
+// DIAGNOSTIC ONLY.
+func diagRole(pid, comm string) string {
+	raw, err := os.ReadFile(filepath.Join("/proc", pid, "cmdline"))
+	if err != nil {
+		return "?"
+	}
+	args := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
+	if comm == "legion-harness" {
+		if len(args) > 1 {
+			return args[1]
+		}
+		return "?"
+	}
+	rest, ok := strings.CutPrefix(strings.Join(args, " "), "postgres: ")
+	if !ok {
+		return "postmaster"
+	}
+	for _, aux := range []string{"checkpointer", "background writer", "walwriter", "autovacuum", "logical replication", "io worker", "walsummarizer"} {
+		if strings.HasPrefix(rest, aux) {
+			return aux
+		}
+	}
+	return "backend"
+}
+
+// diagPG reads postgres's cumulative counters: transactions, rows, sessions, WAL, I/O and the
+// row changes per table. DIAGNOSTIC ONLY.
+func (r *rig) diagPG() map[string]float64 {
+	out := map[string]float64{}
+	conn, err := pgxConnect(r.ctx, r.dsn)
+	if err != nil {
+		r.t.Logf("DIAG pg connect: %v", err)
+		return out
+	}
+	defer func() { _ = conn.Close(r.ctx) }()
+	for _, q := range []string{
+		`select 'db.' || key, value from pg_stat_database d, jsonb_each_text(to_jsonb(d)) where d.datname = current_database()`,
+		`select 'wal.' || key, value from pg_stat_wal w, jsonb_each_text(to_jsonb(w))`,
+		`select 'table.' || t.relname || '.' || key, value from pg_stat_user_tables t, jsonb_each_text(to_jsonb(t)) where key in ('n_tup_ins', 'n_tup_upd', 'n_tup_del', 'n_tup_hot_upd', 'seq_scan', 'idx_scan', 'seq_tup_read', 'idx_tup_fetch')`,
+		`select 'io.' || i.backend_type || '.' || i.object || '.' || i.context || '.' || key, value from pg_stat_io i, jsonb_each_text(to_jsonb(i)) where key in ('reads', 'writes', 'extends', 'fsyncs', 'writebacks')`,
+		`select 'checkpointer.' || key, value from pg_stat_checkpointer c, jsonb_each_text(to_jsonb(c))`,
+		`select 'settings.' || name, setting from pg_settings where name in ('server_version_num', 'synchronous_commit', 'fsync', 'shared_buffers', 'max_connections')`,
+	} {
+		rows, err := conn.Query(r.ctx, q)
+		if err != nil {
+			r.t.Logf("DIAG pg query: %v", err)
+			continue
+		}
+		for rows.Next() {
+			var key string
+			var value *string
+			if err := rows.Scan(&key, &value); err != nil {
+				r.t.Logf("DIAG pg scan: %v", err)
+				break
+			}
+			if value == nil {
+				continue
+			}
+			if strings.HasPrefix(key, "settings.") {
+				r.t.Logf("DIAG pg %s = %s", key, *value)
+			} else if v, err := strconv.ParseFloat(*value, 64); err == nil {
+				out[key] = v
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			r.t.Logf("DIAG pg rows: %v", err)
+		}
 	}
 	return out
 }
@@ -1025,6 +1101,7 @@ func (r *rig) diagPreload(n int) func() {
 	diagTurns.on, diagTurns.samples = true, map[string][]time.Duration{}
 	diagTurns.mu.Unlock()
 	cpu0, began := diagCPU(), time.Now()
+	pg0 := r.diagPG()
 	procs0, pid0 := diagProcCPU(), diagLastPID()
 	return func() {
 		took := time.Since(began)
@@ -1062,6 +1139,12 @@ func (r *rig) diagPreload(n int) func() {
 		for _, class := range classes {
 			d := procs1[class] - procs0[class]
 			t.Logf("DIAG cpu %-34s %8.2fs over the preload, %6.2f ms a session", class, d, 1000*d/float64(max(len(turns["turn.total"]), 1)))
+		}
+		pg1 := r.diagPG()
+		for _, key := range slices.Sorted(maps.Keys(pg1)) {
+			if d := pg1[key] - pg0[key]; d != 0 {
+				t.Logf("DIAG pg %-60s %12.0f over the preload, %9.2f a session", key, d, d/float64(max(len(turns["turn.total"]), 1)))
+			}
 		}
 		for _, name := range []string{"legion-toolreap", "legion-toolwrap"} {
 			diagExecCost(t, name, binary(t, name))
