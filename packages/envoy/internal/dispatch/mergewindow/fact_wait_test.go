@@ -369,7 +369,7 @@ func TestAWaitingHeadReplacesItsGiveWayRunWithinTheCheckWriteBudget(t *testing.T
 // complete read (github_shows_the_give_way), or the wait is written over (github_shows_the_wait).
 func TestAWaitReadsTheTitleGitHubShowsAfterALostTitleResponse(t *testing.T) {
 	t.Parallel()
-	const waitTitle = "Not judged: #1 waits for the merge bot's groups"
+	const waitTitle, waitSummary = "Not judged: #1 waits for the merge bot's groups", "#1 waits for the merge bot's groups"
 	for _, tc := range []struct {
 		name            string
 		giveWayOnGitHub bool
@@ -395,7 +395,7 @@ func TestAWaitReadsTheTitleGitHubShowsAfterALostTitleResponse(t *testing.T) {
 				r.h.Exec(`update merge_window_verdicts set title = $3 where repo = $1 and head_sha = $2`, mergewindowtest.Repo, head, waitTitle)
 			} else {
 				late := gaveWay
-				late.Method, late.Title = http.MethodPatch, waitTitle
+				late.Method, late.Title, late.Summary = http.MethodPatch, waitTitle, waitSummary
 				r.h.GitHub.LandLatePatch(late)
 				r.requireRun(t, "the late title patch", head, "action_required", waitTitle)
 			}
@@ -417,8 +417,12 @@ func TestAWaitReadsTheTitleGitHubShowsAfterALostTitleResponse(t *testing.T) {
 			} else {
 				w.require(t, "after a complete read, GitHub showing the wait")
 			}
-			if shown := r.requireRun(t, "after a complete read", head, "action_required", waitTitle); shown.ID != gaveWay.ID {
+			shown := r.requireRun(t, "after a complete read", head, "action_required", waitTitle)
+			if shown.ID != gaveWay.ID {
 				t.Errorf("the head's run is %d, want run %d with the wait's title", shown.ID, gaveWay.ID)
+			}
+			if !tc.giveWayOnGitHub && shown.Summary != waitSummary {
+				t.Errorf("the wait GitHub shows reads %q, want its own summary %q kept", shown.Summary, waitSummary)
 			}
 		})
 	}
