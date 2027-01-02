@@ -8,8 +8,9 @@ body: |-
   issue's tree, under a source of its own issue. `GET
   /api/v2/issues/{key}/tree?view=conversation` gives each requirement `served_by_descendants`, the
   checks of the issues below that serve it, in the order they were made, each with its address, its
-  issue, its words, its author, `made_at`, `state`, `revision`, the requirements it serves that the
-  reader sees and its check fields; it is absent where there is none. A check that is gone, one the
+  issue, `parent` (the node it stands under in its issue, or its issue where the reader may not see
+  that node), its words, its author, `made_at`, `state`, `revision`, the requirements it serves that
+  the reader sees and its check fields; it is absent where there is none. A check that is gone, one the
   reader may not see and one of an issue the reader may not see are left out, and a read names no
   requirement the reader may not see. A delete of a requirement that a check of an issue below
   serves is no longer refused: that check keeps it, and its own tree draws the statement as removed.

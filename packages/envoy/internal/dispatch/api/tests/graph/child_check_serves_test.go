@@ -75,9 +75,9 @@ func conversationBody(t *testing.T, handler http.Handler, issue, login string) s
 
 // A check of an issue below serves a requirement of an issue above it, and the tree of the issue
 // above draws that check under each of its requirements the check serves, in the order the checks
-// were made, with the address of each requirement it serves. A check of the issue itself is no such
-// row: it is a node of the tree. The issue below keeps its own place for the check, under a source
-// of its own.
+// were made, with the address of each requirement it serves and of the node it stands under in its
+// own issue. A check of the issue itself is no such row: it is a node of the tree. The issue below
+// keeps its own place for the check, under a source of its own.
 // If this test fails because it is brittle, delete it.
 func TestACheckBelowServesAStatementAboveAndTheTreeDrawsItUnderEachOne(t *testing.T) {
 	t.Parallel()
@@ -89,8 +89,9 @@ func TestACheckBelowServesAStatementAboveAndTheTreeDrawsItUnderEachOne(t *testin
 		"project": "TREE", "title": "A tree under it", "spec": "Its spec.\n", "parent": rig.issue})
 	under := rig.newIssue("an issue two below", map[string]string{
 		"project": "TREE", "title": "A tree two below", "spec": "Its spec.\n", "parent": child})
+	childSource := rig.sourceIn(child)
 	below := rig.checkMade("a check of the issue below serving both requirements above", child, "alice",
-		"The page draws **both** statements.", rig.sourceIn(child), first.Address, second.Address)
+		"The page draws **both** statements.", childSource, first.Address, second.Address)
 	deeper := rig.checkMade("a check two issues below serving the first requirement", under, "alice",
 		"The page draws the first statement.", rig.sourceIn(under), first.Address)
 
@@ -110,6 +111,9 @@ func TestACheckBelowServesAStatementAboveAndTheTreeDrawsItUnderEachOne(t *testin
 	}
 	if got, want := item.Serves, []string{first.Address, second.Address}; !slices.Equal(got, want) {
 		t.Errorf("the check of the issue below serves %v, want %v", got, want)
+	}
+	if want := strings.Replace(childSource, "/message/", "/comment/", 1); item.Parent != want {
+		t.Errorf("the check of the issue below stands under %q, want the message of its own issue, %q", item.Parent, want)
 	}
 	for _, node := range nodes {
 		if slices.Contains(servingAddresses(node), own.Address) {
@@ -183,8 +187,9 @@ func TestACheckServesNoRequirementOutsideItsOwnIssueAndTheIssuesAboveIt(t *testi
 }
 
 // The tree of the issue above draws no check of an issue the reader may not see, none the reader
-// may not see, and none that is gone, and names no requirement the reader may not see. An issue
-// with none reads as it did before the member was added.
+// may not see, and none that is gone, and names no requirement the reader may not see. A check
+// that stands under a node the reader may not see names its issue as the node it stands under. An
+// issue with none reads as it did before the member was added.
 // If this test fails because it is brittle, delete it.
 func TestTheTreeDrawsNoCheckBelowTheReaderMayNotSee(t *testing.T) {
 	t.Parallel()
@@ -228,5 +233,18 @@ func TestTheTreeDrawsNoCheckBelowTheReaderMayNotSee(t *testing.T) {
 	rig.requirementIn(alone, "The read of a statement nothing below serves.")
 	if body := conversationBody(t, rig.handler, alone, "alice"); strings.Contains(body, "served_by_descendants") {
 		t.Errorf("the read of an issue with no check below holds served_by_descendants: %s", apitest.CutBody(body))
+	}
+	place := rig.requirementIn(child, "Only **alice** reads the place of this check.")
+	placed := rig.checkMade("a check of the issue below under a requirement of its own", child, "alice",
+		"The check under a place only alice reads.", place, place, statement.Address)
+	apitest.SeedExec(t, rig.database, "keep the requirement of the issue below for alice",
+		`update graph_nodes set visibility = 'author' where kind = 'requirement' and id = $1`, addressedNode(place).ID)
+	for _, reader := range []struct{ login, parent string }{{"alice", place}, {"bob", "dispatch://" + child}} {
+		node := conversationNodeOf(t, conversationOf(t, rig.handler, rig.issue, reader.login), statement.Address)
+		index := slices.Index(servingAddresses(node), placed.Address)
+		if index < 0 || node.DescendantChecks[index].Parent != reader.parent {
+			t.Errorf("%s's read of the statement draws %+v, want the check %s standing under %s",
+				reader.login, node.DescendantChecks, placed.Address, reader.parent)
+		}
 	}
 }

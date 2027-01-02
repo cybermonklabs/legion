@@ -26,6 +26,9 @@
         "string"
       ]
     },
+    "parent": {
+      "type": "string"
+    },
     "revision": {
       "type": "string"
     },
@@ -62,6 +65,7 @@
   "required": [
     "address",
     "issue",
+    "parent",
     "text",
     "author",
     "made_at",
