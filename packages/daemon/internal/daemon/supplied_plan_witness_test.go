@@ -209,9 +209,32 @@ func suppliedPlanGraphText(graph []suppliedPlanTask) string {
 var errSuppliedPlanLogIncomplete = errors.New("the log is incomplete")
 
 type suppliedPlanWitness struct {
-	issue                    string
-	receipt, run, step, task string
-	started                  *time.Time
+	issue, artifact, planID, selector string
+	writer, project                   string
+	graph                             []suppliedPlanTask
+	receipt, run, step, task          string
+	started                           *time.Time
+}
+
+func (w suppliedPlanWitness) selectionHolds(event suppliedPlanLogEvent) error {
+	if event.Type != "plan.recorded" || event.ID <= 0 || event.CreatedAt.IsZero() {
+		return fmt.Errorf("the selection of %s is no recorded plan event: type %q, id %d, at %s", w.issue, event.Type, event.ID, event.CreatedAt)
+	}
+	if event.Actor.Kind != "session" || !event.Actor.Proven || event.Actor.ID != w.writer || event.Actor.Project != w.project {
+		return fmt.Errorf("event %d names the actor %+v, want the proven session %s of %s", event.ID, event.Actor, w.writer, w.project)
+	}
+	if event.Payload.Issue != w.issue || event.Payload.ID != w.planID || event.Payload.ArtifactID != w.artifact ||
+		event.Payload.Version != 1 || event.Payload.Generation != 1 || event.Payload.Source != "owner" ||
+		event.Payload.SelectorSession != w.selector {
+		return fmt.Errorf("event %d binds the issue %s, the plan %s, version %d of the document %s, %s generation %d and the selector %q; want %s, %s, version 1 of %s, owner generation 1 and %q",
+			event.ID, event.Payload.Issue, event.Payload.ID, event.Payload.Version, event.Payload.ArtifactID,
+			event.Payload.Source, event.Payload.Generation, event.Payload.SelectorSession,
+			w.issue, w.planID, w.artifact, w.selector)
+	}
+	if graph := suppliedPlanEventGraph(event); !sameSuppliedPlanGraph(graph, w.graph) {
+		return fmt.Errorf("event %d holds the task graph %s, want %s", event.ID, suppliedPlanGraphText(graph), suppliedPlanGraphText(w.graph))
+	}
+	return nil
 }
 
 func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []suppliedPlanLogRow) error {
@@ -306,8 +329,11 @@ func suppliedPlanWitnessGraph() []suppliedPlanTask {
 func suppliedPlanWitnessOf() suppliedPlanWitness {
 	started := suppliedPlanWitnessAt.Add(time.Minute)
 	return suppliedPlanWitness{
-		issue: suppliedPlanWitnessIssue, receipt: suppliedPlanWitnessReceipt, run: suppliedPlanWitnessRun,
-		step: suppliedPlanWitnessStep, task: "i", started: &started,
+		issue: suppliedPlanWitnessIssue, artifact: suppliedPlanWitnessArtifact, planID: suppliedPlanWitnessPlan,
+		selector: suppliedPlanWitnessSelector, writer: suppliedPlanWitnessWriter, project: suppliedPlanWitnessProject,
+		graph:   suppliedPlanWitnessGraph(),
+		receipt: suppliedPlanWitnessReceipt, run: suppliedPlanWitnessRun, step: suppliedPlanWitnessStep,
+		task: "i", started: &started,
 	}
 }
 
@@ -410,6 +436,9 @@ func TestSuppliedPlanWitnessReadsTheSuppliedGraphInEitherView(t *testing.T) {
 	if keys := suppliedPlanDocumentKeys(version); keys["i"] != suppliedPlanWitnessIssue+"/plan-md#b-i@1" {
 		t.Errorf("the version 1 view pins the task i to %q, want the document's own block key", keys["i"])
 	}
+	if err := suppliedPlanWitnessOf().selectionHolds(event); err != nil {
+		t.Errorf("the witness refuses the supplied selection: %v", err)
+	}
 }
 
 func TestSuppliedPlanWitnessRefusesAViewThatOmitsMerges(t *testing.T) {
@@ -419,12 +448,41 @@ func TestSuppliedPlanWitnessRefusesAViewThatOmitsMerges(t *testing.T) {
 	if graph := suppliedPlanEventGraph(event); sameSuppliedPlanGraph(graph, want) {
 		t.Errorf("the event view without the implementer's merges reads as the supplied graph %s", suppliedPlanGraphText(graph))
 	}
+	if err := suppliedPlanWitnessOf().selectionHolds(event); err == nil {
+		t.Error("the witness admits a selection whose implementer states no merges")
+	}
 	_, graph, err := suppliedPlanDocumentGraph(suppliedPlanWitnessIssue, suppliedPlanWitnessDocument(t, true))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sameSuppliedPlanGraph(graph, want) {
 		t.Errorf("the version 1 view without the implementer's merges reads as the supplied graph %s", suppliedPlanGraphText(graph))
+	}
+}
+
+func TestSuppliedPlanWitnessRefusesASelectionWithoutItsEvidence(t *testing.T) {
+	t.Parallel()
+	witness := suppliedPlanWitnessOf()
+	for _, test := range []struct {
+		name   string
+		change func(*suppliedPlanLogEvent)
+	}{
+		{"another actor", func(event *suppliedPlanLogEvent) { event.Actor.ID = "supplied-plan-worker" }},
+		{"an unproven actor", func(event *suppliedPlanLogEvent) { event.Actor.Proven = false }},
+		{"an actor of another project", func(event *suppliedPlanLogEvent) { event.Actor.Project = "OTHER" }},
+		{"another document", func(event *suppliedPlanLogEvent) { event.Payload.ArtifactID = suppliedPlanWitnessPlan }},
+		{"another version", func(event *suppliedPlanLogEvent) { event.Payload.Version = 2 }},
+		{"another plan", func(event *suppliedPlanLogEvent) { event.Payload.ID = suppliedPlanWitnessArtifact }},
+		{"no selector", func(event *suppliedPlanLogEvent) { event.Payload.SelectorSession = "" }},
+		{"another graph", func(event *suppliedPlanLogEvent) { event.Payload.Tasks[1].Role = "implementer" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			event := suppliedPlanWitnessEvent(t, suppliedPlanWitnessTasks(false))
+			test.change(&event)
+			if err := witness.selectionHolds(event); err == nil {
+				t.Errorf("the witness admits a selection with %s", test.name)
+			}
+		})
 	}
 }
 

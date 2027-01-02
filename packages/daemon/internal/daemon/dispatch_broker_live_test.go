@@ -75,6 +75,8 @@ const (
 	rigPublicReaderSession = "example-public-reader"
 )
 
+const rigHiddenProject = "HIDDEN"
+
 const (
 	rigCheck  = "k4-rig"
 	rigCommit = "4425f00d4425f00d4425f00d4425f00d4425f00d"
@@ -2617,9 +2619,10 @@ func servedSuppliedPlanPages(pages [][]byte) []byte {
 	return append(append([]byte("[\n"), bytes.Join(pages, []byte(",\n"))...), "\n]\n"...)
 }
 
-func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, issue, artifact, planID, selector string, expected []suppliedPlanTask) map[string][]byte {
+func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness suppliedPlanWitness) map[string][]byte {
 	t := r.t
 	t.Helper()
+	issue, artifact := witness.issue, witness.artifact
 	files := map[string][]byte{}
 	issueBody := servedSuppliedPlanRead(t, client, r.url+"/api/v2/issues/"+issue)
 	files["issue.json"] = issueBody
@@ -2668,7 +2671,7 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, issue, a
 	files["workflow.json"] = workflowBody
 	var workflow dispatch.WorkflowSnapshot
 	if err := json.Unmarshal(workflowBody, &workflow); err != nil || workflow.Issue != issue || workflow.Plan == nil ||
-		workflow.Plan.ID != planID || workflow.Plan.ArtifactID == nil || *workflow.Plan.ArtifactID != artifact ||
+		workflow.Plan.ID != witness.planID || workflow.Plan.ArtifactID == nil || *workflow.Plan.ArtifactID != artifact ||
 		workflow.Plan.Version == nil || *workflow.Plan.Version != 1 {
 		t.Fatalf("the public reader's workflow of %s does not name the supplied plan: %v", issue, err)
 	}
@@ -2676,8 +2679,9 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, issue, a
 	from := created.ID - 1
 	through := from
 	var issueLog []json.RawMessage
+	var rows []suppliedPlanLogRow
 	var logPages [][]byte
-	selected := false
+	var selection suppliedPlanLogEvent
 	for {
 		body := servedSuppliedPlanRead(t, client, fmt.Sprintf("%s/api/v2/events?after=%d&limit=%d", r.url, through, logPageSize))
 		logPages = append(logPages, body)
@@ -2700,12 +2704,15 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, issue, a
 				continue
 			}
 			issueLog = append(issueLog, item)
+			rows = append(rows, row)
 			if row.Type == "plan.recorded" {
 				var event suppliedPlanLogEvent
 				if err := json.Unmarshal(item, &event); err != nil {
 					t.Fatal(err)
 				}
-				selected = selected || (event.Payload.Issue == issue && event.Payload.ID == planID && event.Payload.SelectorSession == selector)
+				if event.Payload.Issue == issue && event.Payload.ID == witness.planID {
+					selection = event
+				}
 			}
 		}
 		if len(page.Items) < logPageSize {
@@ -2713,14 +2720,24 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, issue, a
 		}
 	}
 	files["events-log.json"] = servedSuppliedPlanPages(logPages)
-	if !selected || through < lastEvent {
-		t.Fatalf("the public reader's event log after %d does not show the selection of %s by %s through the issue's last event", from, issue, selector)
+	if selection.ID == 0 || through < lastEvent {
+		t.Fatalf("the public reader's event log after %d does not show the selection of %s by %s through the issue's last event", from, issue, witness.selector)
+	}
+	if err := witness.selectionHolds(selection); err != nil {
+		t.Fatalf("the public reader's selection of %s: %v", issue, err)
+	}
+	if err := witness.logHolds(selection, rows); err != nil {
+		t.Fatalf("the public reader's event log of %s: %v", issue, err)
+	}
+	if err := witness.logHolds(selection, suppliedPlanEarlyStep(t, issue, selection, rows)); err == nil {
+		t.Fatalf("the public reader's event log of %s admits a positional step before its selection", issue)
 	}
 	documentBody := servedSuppliedPlanRead(t, client, r.url+"/api/v1/artifacts/"+artifact+"/versions/1?blocks=true&task-identities=true")
 	files["plan-v1.json"] = documentBody
 	version, graph, err := suppliedPlanDocumentGraph(issue, documentBody)
-	if err != nil || version.Number != 1 || !sameSuppliedPlanGraph(graph, expected) {
-		t.Fatalf("the public reader's version 1 of the plan of %s is not the supplied graph: %v", issue, err)
+	if err != nil || version.Number != 1 || !sameSuppliedPlanGraph(graph, witness.graph) {
+		t.Fatalf("the public reader's version 1 of the plan of %s is %s, want %s: %v",
+			issue, suppliedPlanGraphText(graph), suppliedPlanGraphText(witness.graph), err)
 	}
 	var blocks struct {
 		Blocks json.RawMessage `json:"blocks"`
@@ -2797,14 +2814,17 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	artifact := r.uploadSuppliedPlan(issue, planText(issue))
 	direct := r.createIssue(rigP, "A supplied plan its architect selects with its own credential", "")
 	directArtifact := r.uploadSuppliedPlan(direct, planText(direct))
+	r.createProject(rigHiddenProject, "The rig's second private project")
+	hiddenIssue := r.createIssue(rigHiddenProject, "An issue of a private project the public reader's grant leaves out", "")
 	conn, err := pgx.Connect(ctx, r.dispatch.database)
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated, err := conn.Exec(ctx, `update projects set visibility = 'private' where key = $1`, rigP)
+	private := []string{rigP, rigHiddenProject}
+	updated, err := conn.Exec(ctx, `update projects set visibility = 'private' where key = any($1)`, private)
 	closeErr := conn.Close(ctx)
-	if err != nil || closeErr != nil || updated.RowsAffected() != 1 {
-		t.Fatalf("set the isolated issuer project private: %v %v", err, closeErr)
+	if err != nil || closeErr != nil || updated.RowsAffected() != int64(len(private)) {
+		t.Fatalf("set the isolated issuer project and the second private project private: %v %v", err, closeErr)
 	}
 	architect := r.registeredRole("supplied-plan-architect")
 	worker := r.registeredRole("supplied-plan-worker")
@@ -2933,18 +2953,16 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		}
 		return answer
 	}
+	witness := suppliedPlanWitness{
+		issue: issue, artifact: artifact, planID: planID, selector: architect.session,
+		writer: dispatch.DaemonSession(rigP), project: rigP, graph: expected,
+	}
 	event := testwait.Until(t, "the authenticated HTTP log to show the committed selection", func() (suppliedPlanLogEvent, bool) {
 		read := readLog(issue, planID)
 		return read.event, read.event.ID != 0
 	})
-	if event.ID <= 0 || event.CreatedAt.IsZero() || event.Actor.Kind != "session" || !event.Actor.Proven ||
-		event.Actor.ID != dispatch.DaemonSession(rigP) || event.Actor.Project != rigP ||
-		event.Payload.Issue != issue || event.Payload.ArtifactID != artifact || event.Payload.Version != 1 ||
-		event.Payload.Generation != 1 || event.Payload.Source != "owner" || event.Payload.SelectorSession != architect.session {
-		t.Fatalf("the committed plan did not bind the authenticated writer, architect and document version: actor %+v", event.Actor)
-	}
-	if graph := suppliedPlanEventGraph(event); !sameSuppliedPlanGraph(graph, expected) {
-		t.Fatalf("the committed plan's task graph %+v, want %+v", graph, expected)
+	if err := witness.selectionHolds(event); err != nil {
+		t.Fatalf("the relayed selection of %s: %v", issue, err)
 	}
 	var hidden eventPage
 	eventURL := fmt.Sprintf("%s/api/v2/events?after=%d&before=%d", r.url, event.ID-1, event.ID+1)
@@ -3009,6 +3027,9 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 			}
 			if sameSuppliedPlanGraph(suppliedPlanEventGraph(changed), expected) {
 				t.Errorf("the event with %s still reads as the expected graph", what)
+			}
+			if err := witness.selectionHolds(changed); err == nil {
+				t.Errorf("the relayed selection with %s still holds", what)
 			}
 		}
 	})
@@ -3099,7 +3120,8 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		!slices.Equal(review.Inputs, []dispatch.WorkflowInput{{Attempt: start.ID, Attests: true}}) {
 		t.Fatal("the review did not start on the supplied version after the exact report with its implementation as input")
 	}
-	sealed := suppliedPlanWitness{issue: issue, receipt: receipt.ID, run: start.ID, step: stepID, task: "i", started: start.StartedAt}
+	sealed := witness
+	sealed.receipt, sealed.run, sealed.step, sealed.task, sealed.started = receipt.ID, start.ID, stepID, "i", start.StartedAt
 	rows := testwait.Until(t, "the sealed log to show the accepted report and positional start", func() ([]suppliedPlanLogRow, bool) {
 		read := readLog(issue, planID)
 		return read.rows, read.event.ID == event.ID && !errors.Is(sealed.logHolds(event, read.rows), errSuppliedPlanLogIncomplete)
@@ -3165,8 +3187,12 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		me.ProjectScope == nil || *me.ProjectScope != "public" {
 		t.Fatalf("Dispatch does not take the public reader for a public-scope job with no person: %v", err)
 	}
-	publicReads := map[string]map[string][]byte{
-		issue: r.publicSuppliedPlanRead(public, issue, artifact, planID, architect.session, expected),
+	if status := readSuppliedPlanProof(t, public, r.url+"/api/v2/issues/"+hiddenIssue, nil); status != http.StatusNotFound {
+		t.Fatalf("the public reader could read %s of the second private project: status %d", hiddenIssue, status)
+	}
+	publicReads := map[string]map[string][]byte{issue: r.publicSuppliedPlanRead(public, sealed)}
+	if bytes.Contains(publicReads[issue]["events-log.json"], []byte(hiddenIssue)) {
+		t.Fatalf("the public reader's event log names %s of the second private project", hiddenIssue)
 	}
 	if err := writer.PutRoleHolders(ctx, direct, []dispatch.RoleHolder{{Role: "architect", Session: architect.session}}); err != nil {
 		t.Fatal(err)
@@ -3191,18 +3217,13 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		read := readLog(direct, directPlan)
 		return read.event, read.event.ID != 0
 	})
-	if directEvent.CreatedAt.IsZero() || directEvent.Actor.Kind != "session" || !directEvent.Actor.Proven ||
-		directEvent.Actor.ID != architect.session || directEvent.Payload.Issue != direct ||
-		directEvent.Payload.ArtifactID != directArtifact || directEvent.Payload.Version != 1 ||
-		directEvent.Payload.Generation != 1 || directEvent.Payload.Source != "owner" ||
-		directEvent.Payload.SelectorSession != architect.session {
-		t.Fatalf("the architect's own selection did not bind its writer, selector and document version: actor %+v, selector %q",
-			directEvent.Actor, directEvent.Payload.SelectorSession)
+	directWitness := suppliedPlanWitness{
+		issue: direct, artifact: directArtifact, planID: directPlan, selector: architect.session,
+		writer: architect.session, project: rigP, graph: expected,
 	}
-	if graph := suppliedPlanEventGraph(directEvent); !sameSuppliedPlanGraph(graph, expected) {
-		t.Fatalf("the architect's committed task graph %+v, want %+v", graph, expected)
+	if err := directWitness.selectionHolds(directEvent); err != nil {
+		t.Fatalf("the architect's own selection of %s: %v", direct, err)
 	}
-	directWitness := suppliedPlanWitness{issue: direct}
 	directRows := readLog(direct, directPlan).rows
 	if err := directWitness.logHolds(directEvent, directRows); err != nil {
 		t.Fatalf("the direct event log of %s: %v", direct, err)
@@ -3241,13 +3262,13 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		!directStart.StartedAt.After(directEvent.CreatedAt) || len(directStart.Launches) != 1 {
 		t.Fatal("the direct issue's first start was not ordered after the architect's selection of the exact supplied version")
 	}
-	publicReads[direct] = r.publicSuppliedPlanRead(public, direct, directArtifact, directPlan, architect.session, expected)
+	publicReads[direct] = r.publicSuppliedPlanRead(public, directWitness)
 	attemptProof := func(attempt dispatch.WorkflowAttempt) map[string]any {
 		return map[string]any{"id": attempt.ID, "task": attempt.Task, "task_key": attempt.TaskKey,
 			"plan_id": attempt.PlanID, "plan_version": attempt.PlanVersion, "started_at": attempt.StartedAt, "inputs": attempt.Inputs}
 	}
 	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
-		witness, err := json.MarshalIndent(map[string]any{
+		evidence, err := json.MarshalIndent(map[string]any{
 			"event": event, "document": originalDocument, "events": rows,
 			"first_start": attemptProof(start), "review_start": attemptProof(review),
 			"implementation_report": map[string]any{"id": start.Report.ID, "run": start.Report.Run,
@@ -3258,7 +3279,7 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "supplied-plan-selection.json"), witness, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "supplied-plan-selection.json"), evidence, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		readerDir := filepath.Join(dir, "public-reader")
