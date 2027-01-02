@@ -40,8 +40,9 @@ type Message = { answer?: { questions: Question[] }; run?: Request };
 
 const ROOT = process.cwd();
 const HERE = import.meta.dir;
-/** The engine gives out the first test files while it still decides about others, and nothing says which are the last. So they wait until the
- *  engine was silent for so long, and for twice its longest pause before. A file that comes later costs a second `bun test`, and no wrong result. */
+/** The engine gives out the first test files while it still decides about others, and nothing says which are the last, except where all came. So
+ *  they wait until the engine was silent for so long, and for twice its longest pause before. A file that comes later costs a second `bun test`,
+ *  and no wrong result. */
 const SILENT_MS = 400;
 
 const args = process.argv.slice(2);
@@ -49,9 +50,15 @@ function take(name: string): string | null {
   const at = args.indexOf(name);
   return at < 0 ? null : (args.splice(at, 2)[1] ?? null);
 }
-function stop(why: string): never {
+const running = new Set<Bun.Subprocess>();
+/** Ends this program with all that it runs. The engine then knows that no more results come. */
+function end(code: number): never {
+  for (const child of running) child.kill("SIGKILL");
+  process.exit(code);
+}
+function stop(why: unknown): never {
   console.error(why);
-  process.exit(2);
+  end(2);
 }
 /** The sets that this file names. The engine and a reader find a set by its name, so each has one of its own. */
 function setsIn(file: string): Given[] {
@@ -64,9 +71,9 @@ function setsIn(file: string): Given[] {
   const names = new Set<string>();
   return (Array.isArray(all) ? all : [null]).map((one: unknown, at) => {
     const { name, in: dir, args } = isTable(one) ? one : {};
-    if (typeof name !== "string" || !/^[^\s:]+$/.test(name) || names.has(name))
+    if (typeof name !== "string" || !/^[\w.@+/-]+$/.test(name) || names.has(name))
       stop(
-        `--sets ${file}: set ${at} needs a "name" that no other has, without a colon or a space`
+        `--sets ${file}: set ${at} needs a "name" that no other has, of letters, digits and _ . @ + / -`
       );
     if (
       typeof dir !== "string" ||
@@ -111,15 +118,14 @@ function answerAll(questions: Question[]): unknown[] {
     return is;
   };
   const answers = questions.map((question) => {
-    if ("units" in question)
-      return {
-        value:
-          question.units === null
-            ? sets.flatMap((set) =>
-                set.files().map((path) => ({ unit: set.unit(path), asker: "bun" }))
-              )
-            : [],
-      };
+    if ("units" in question) {
+      if (question.units !== null) return { value: [] };
+      const value = sets.flatMap((set) =>
+        set.files().map((path) => ({ unit: set.unit(path), asker: "bun" }))
+      );
+      listed = value.length;
+      return { value };
+    }
     if ("asks" in question) {
       const file = setOf(question.asks)?.path(question.asks) ?? question.asks;
       return { value: { asks: [{ file }], complete: false } };
@@ -180,12 +186,22 @@ function read(report: string, dir: string): Map<string, Case[]> {
             ? String.fromCodePoint(Number(number))
             : (named[name.toLowerCase()] ?? all)
     );
-  for (const [, attributes = "", , body = ""] of report.matchAll(
-    /<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g
+  // The suites around a test: its file, and each `describe`. Its own attribute names them from the inside out, and `bun test` the other way.
+  const around: string[] = [];
+  for (const [tag, suite, attributes = "", , body = ""] of report.matchAll(
+    /<\/?testsuite\b([^>]*)>|<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g
   )) {
     const of = Object.fromEntries(
-      [...attributes.matchAll(/(\w+)="([^"]*)"/g)].map(([, key, value]) => [key, text(value!)])
+      [...(suite ?? attributes).matchAll(/(\w+)="([^"]*)"/g)].map(([, key, value]) => [
+        key,
+        text(value!),
+      ])
     );
+    if (suite !== undefined) {
+      if (tag.startsWith("</")) around.pop();
+      else if (!suite.endsWith("/")) around.push(of.name ?? "");
+      continue;
+    }
     const path = below(ROOT, resolve(dir, of.file ?? ""));
     const ended = /<(?:failure|error)\b/.test(body)
       ? "fail"
@@ -196,7 +212,7 @@ function read(report: string, dir: string): Map<string, Case[]> {
           : "pass";
     files.set(path, [
       ...(files.get(path) ?? []),
-      { name: `${of.classname ? `${of.classname} > ` : ""}${of.name}`, ended },
+      { name: [...around.slice(1), of.name].join(" > "), ended },
     ]);
   }
   return files;
@@ -287,8 +303,6 @@ async function say(
   if (rest) write(rest);
   return erred;
 }
-
-const running = new Set<Bun.Subprocess>();
 
 /** Runs these test files of a set, which are named by their paths from the root. */
 async function run(id: number, set: TestSet, paths: string[]) {
@@ -453,6 +467,8 @@ async function run(id: number, set: TestSet, paths: string[]) {
 }
 
 const waiting: Request[] = [];
+/** How many test files the engine heard of last. */
+let listed = 0;
 /** When the engine or this program said something last, and the longest pause between an answer of ours and the engine's next word. */
 let spoke = performance.now();
 let pause = 0;
@@ -483,8 +499,12 @@ async function runAll(id: number, units: string[]) {
 async function work() {
   if (isBusy) return;
   isBusy = true;
+  const isAll = () => waiting.reduce((sum, { units }) => sum + units.length, 0) === listed;
   while (waiting.length) {
-    while (performance.now() - spoke < Math.max(SILENT_MS, Math.min(2 * pause, 10 * SILENT_MS)))
+    while (
+      !isAll() &&
+      performance.now() - spoke < Math.max(SILENT_MS, Math.min(2 * pause, 10 * SILENT_MS))
+    )
       await Bun.sleep(SILENT_MS / 4);
     const requests = waiting.splice(0);
     await runAll(
@@ -496,7 +516,7 @@ async function work() {
   isBusy = false;
 }
 
-send({ plugin: { speaks: 3, takes: 8, name: "bun-test", version: `5 ${FACTS_VERSION}` } });
+send({ plugin: { speaks: 3, takes: 8, name: "bun-test", version: `6 ${FACTS_VERSION}` } });
 for await (const line of console) {
   if (!line.trim()) continue;
   const message: Message = JSON.parse(line);
@@ -505,9 +525,8 @@ for await (const line of console) {
   spoke = performance.now();
   if (message.run) {
     waiting.push(message.run);
-    void work();
+    work().catch(stop);
   }
 }
-// The engine is gone: end what runs.
-for (const child of running) child.kill("SIGKILL");
-process.exit(0);
+// The engine is gone.
+end(0);

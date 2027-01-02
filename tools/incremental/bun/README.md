@@ -44,7 +44,7 @@ incremental-engine run --watch --accept plug-in --store "$STORE" --root "$PROJEC
 - Each set with something to run gets one `bun test`. As many of them run side by side as their workers fit on the processors, so their tests must not get in each other's way.
 - The result of a test file stands under `<set>:<path>`, such as `web:packages/web/src/page.test.ts`. A test file in two sets has two results.
 - What a set prints comes in one piece when it is through, below `== web: bun test in <directory>`.
-- A name has no space and no colon. With a new name, the whole set runs again.
+- A name is made of letters, digits and `_ . @ + / -`. With a new name, the whole set runs again.
 
 ## What decides
 

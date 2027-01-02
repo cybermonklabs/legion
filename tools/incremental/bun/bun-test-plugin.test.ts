@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   constants,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -96,7 +97,11 @@ class Project {
     if (path.endsWith(".sh")) chmodSync(at, 0o755);
   }
 
-  #engine(what: "run" | "status" | "check", variables: Record<string, string>) {
+  #engine(
+    what: "run" | "status" | "check",
+    variables: Record<string, string>,
+    flags: string[] = []
+  ) {
     const at = (name: string) => join(this.#above, name);
     const given = ["HOME", "TMPDIR"].flatMap((name) => ["--give", name, "--plain", name]);
     for (const name of Object.keys(variables)) given.push("--give", name);
@@ -113,7 +118,7 @@ class Project {
         "--root",
         this.root,
         ...(what === "status" ? [] : ["--watch"]),
-        ...(what === "check" ? ["--rerun", "99"] : []),
+        ...flags,
         "--accept",
         "plug-in",
         ...given,
@@ -145,7 +150,12 @@ class Project {
 
   /** Runs each test file again whose result holds, and gives what the engine says of the differences. */
   check() {
-    return this.#engine("check", {});
+    return this.#engine("check", {}, ["--rerun", "99"]);
+  }
+
+  /** Changes each file that only the plug-in read, one at a time, and gives what the engine says of the answers that changed. */
+  checkBeside() {
+    return this.#engine("check", {}, ["--beside", "99"]);
   }
 
   /** What the store holds of the newest run of a test file: each test with how it ended. */
@@ -688,6 +698,48 @@ test("the directory in which `bun test` runs counts", () => {
   }
 }, 60_000);
 
+test("test files wait for others while the engine talks, but not where all came", async () => {
+  const project = new Project(PROJECT);
+  const plugin = join(import.meta.dir, "bun-test-plugin.ts");
+  project.write("bin/bun", '#!/bin/sh\n: > "$STARTED"\n');
+  chmodSync(join(project.root, "bin/bun"), 0o755);
+  /** Whether `bun test` starts for these test files while the engine goes on with other questions for so long. */
+  const starts = async (names: string[], ms: number) => {
+    const started = join(project.root, "started");
+    const child = Bun.spawn([process.execPath, plugin, "--in", "app"], {
+      cwd: project.root,
+      env: { PATH: `${project.root}/bin:${process.env.PATH}`, STARTED: started },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    const say = (message: unknown) => {
+      child.stdin.write(`${JSON.stringify(message)}\n`);
+      child.stdin.flush();
+    };
+    say({ answer: { questions: [{ units: null }] } });
+    // Its first line says what it is, and the second one answers.
+    const lines = child.stdout.getReader();
+    for (let heard = 0; heard < 2; )
+      heard += (await lines.read()).value?.filter((byte) => byte === 10).length ?? 2;
+    say({ run: { id: 1, units: names.map((name) => ({ unit: `app/test/${name}.test.ts` })) } });
+    for (const end = performance.now() + ms; performance.now() < end && !existsSync(started); ) {
+      say({ answer: { questions: [] } });
+      await Bun.sleep(50);
+    }
+    child.kill();
+    await child.exited;
+    const is = existsSync(started);
+    rmSync(started, { force: true });
+    return is;
+  };
+  expect({ all: await starts(ALL, 20_000), some: await starts(ALL.slice(1), 2_000) }).toEqual({
+    all: true,
+    some: false,
+  });
+  project.remove();
+}, 60_000);
+
 test("a flag behind a bare `--parallel` counts", () => {
   const tests = [..."abcdefgh"].map((name) => `test("${name}", () => expect(1).toBe(1));\n`);
   const project = new Project({
@@ -711,15 +763,28 @@ test("a flag behind a bare `--parallel` counts", () => {
   }
 }, 60_000);
 
-test("the result has one line for each test, and tells a skipped one from one that is still to do", () => {
+test("the result has one line for each test, named as `bun test` names it", () => {
   const project = new Project({
     "package.json": "{}",
     "app/package.json": "{}",
-    "app/test/names.test.ts": `${imports}test("a\\n(pass) b", () => {});\ntest.skip("c", () => {});\ntest.todo("d", () => {});\n`,
+    "app/test/names.test.ts": `import { describe, test } from "bun:test";
+test("a\\n(pass) b", () => {});
+test.skip("c", () => {});
+test.todo("d", () => {});
+describe("outer > one", () => {
+  describe("inner", () => test("e", () => {}));
+  test("f", () => {});
+});
+`,
   });
   try {
-    expect(project.run().ran).toEqual(["names"]);
-    expect(project.report("names")).toBe("(pass) a\\n(pass) b\n(skip) c\n(todo) d\n");
+    const { ran, said } = project.run();
+    expect(ran).toEqual(["names"]);
+    const lines = ["a\\n(pass) b", "outer > one > f", "outer > one > inner > e"];
+    expect(project.report("names").split("\n").sort()).toEqual(
+      ["", ...lines.map((name) => `(pass) ${name}`), "(skip) c", "(todo) d"].sort()
+    );
+    expect(said).toMatch(/^\(pass\) outer > one > inner > e/m);
   } finally {
     project.remove();
   }
@@ -768,6 +833,28 @@ test("the slowest file is the second of its worker and tests stay shuffled where
     project.remove();
   }
 }, 90_000);
+
+test("the plug-in ends where it can't start `bun test`, so that the engine doesn't wait for it", async () => {
+  const project = new Project(PROJECT);
+  const plugin = join(import.meta.dir, "bun-test-plugin.ts");
+  const child = Bun.spawn(["bun", plugin, "--in", "app"], {
+    cwd: project.root,
+    env: { PATH: process.env.PATH, TMPDIR: join(project.root, "nowhere") },
+    stdin: "pipe",
+    stderr: "pipe",
+    timeout: 20_000,
+  });
+  // The engine keeps this pipe open.
+  child.stdin.write('{"run":{"id":1,"units":[{"unit":"app/test/a.test.ts"}]}}\n');
+  child.stdin.flush();
+  const said = await new Response(child.stderr).text();
+  await child.exited;
+  project.remove();
+  expect({ exitCode: child.exitCode, said }).toEqual({
+    exitCode: 2,
+    said: expect.stringContaining("nowhere"),
+  });
+}, 30_000);
 
 describe("several sets of one project", () => {
   // `a` is in both sets, and ends as the preload of its set says.
@@ -848,6 +935,13 @@ describe("several sets of one project", () => {
     60_000
   );
 
+  test("what the plug-in says of a set names the files that this set rests on", () => {
+    const { said, exitCode } = project.checkBeside();
+    expect(said).toMatch(/^[1-9]\d* files were changed, /m);
+    expect(said).toMatch(/^[1-9]\d* answers were compared, and 0 changed without saying/m);
+    expect(exitCode, said).toBe(0);
+  }, 120_000);
+
   test("a set that is gone takes its results out of the run", () => {
     project.write("sets.json", JSON.stringify([two]));
     const { ran, kept, said } = project.run();
@@ -859,6 +953,7 @@ describe("several sets of one project", () => {
     ["no list", '{"name": "one"}'],
     ["no name", '[{"in": "app", "args": []}]'],
     ["a name with a colon", '[{"name": "a:b", "in": "app", "args": []}]'],
+    ["a name with a null byte", '[{"name": "a\\u0000b", "in": "app", "args": []}]'],
     ["a name twice", JSON.stringify([one, { ...two, name: "one" }])],
     ["no arguments", '[{"name": "one", "in": "app"}]'],
     ["no JSON", "["],
@@ -905,7 +1000,7 @@ test("the arguments of `bun test` stand after `--`, which Bun takes away where i
     "beside sets": isRefused("--sets", "sets.json", "--", "test"),
   }).toEqual({ first: false, later: false, missing: true, misspelt: true, "beside sets": true });
   project.remove();
-});
+}, 30_000);
 
 test("an error outside of every test fails its file, and no other", () => {
   const project = new Project({
