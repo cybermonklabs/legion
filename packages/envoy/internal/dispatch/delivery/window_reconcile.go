@@ -51,9 +51,8 @@ type WindowReconcile struct {
 	rulesMu             sync.Mutex
 	readinessWaitMu     sync.Mutex
 	readinessWaitWarned map[string]time.Time
-	readinessDueMu      sync.Mutex
-	readinessDueAt      map[string]time.Time
-	readinessComplete   map[string]bool
+	readinessScheduleMu sync.Mutex
+	readinessSchedules  map[string]windowReadinessSchedule
 	rules               *BranchRulesReader
 	events              WindowEventFeed
 	verdictAppID        string
