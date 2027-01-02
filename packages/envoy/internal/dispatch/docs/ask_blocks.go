@@ -41,6 +41,7 @@ type settlementReconciliation struct {
 	invalid          map[string]string
 	readable         []string
 	copiedFrom       map[string]string
+	copySources      map[string]copiedSource
 	opened           map[string]string
 	openings         map[string]*asks.Event
 	sources          askBlockSources
@@ -165,6 +166,9 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 				continue
 			}
 			node = held
+			if source != "" && standing[blockID].Ask != source {
+				r.copied = append(r.copied, copiedBlock{blockID: blockID, source: r.copySources[blockID]})
+			}
 		}
 		claims = append(claims, graphstore.Claim{
 			FromKind: refs.BlockNodeKind, FromID: node, Kind: graphstore.LinkCopiedFrom,
@@ -455,6 +459,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		reconciled.markInvalid(invalid, owner, artifactID, actor)
 		reconciled.repair(invalid.node, invalid.id, withoutStoredAskAttributes)
 	}
+	reconciled.copySources = sources
 	reconciled.copiedFrom = make(map[string]string, len(blocks)+len(invalidBlocks))
 	for _, invalid := range invalidBlocks {
 		reconciled.copiedFrom[invalid.id] = ""
@@ -471,10 +476,8 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 	for _, block := range blocks {
 		ask, exists := rows[block.id]
 		if !exists {
-			if source, copied := sources[block.id]; copied {
-				if reconciled.repair(block.node, block.id, askReadableWrite) {
-					reconciled.copied = append(reconciled.copied, copiedBlock{blockID: block.id, source: source})
-				}
+			if _, copied := sources[block.id]; copied {
+				reconciled.repair(block.node, block.id, askReadableWrite)
 				continue
 			}
 		}

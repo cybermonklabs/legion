@@ -609,19 +609,6 @@ func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 	asks := copiedAskSource(t, service, original)
 	copied := createIssueDocument(t, service.store, 1, "# Copy")
 	seedServiceText(t, service, copied, copiedAsksDocument)
-	writeStoredState := func(states map[string]pmdoc.AskState) {
-		editLiveTree(t, service, copied, func(tree *pmdoc.Node) *pmdoc.Node {
-			for block, state := range states {
-				view := pmdoc.AskOf(blockByID(tree, block))
-				view.SetState(state)
-				view.SetCopiedFrom(asks[block])
-			}
-			return tree
-		})
-	}
-	writeStoredState(map[string]pmdoc.AskState{
-		"copy-answered": pmdoc.AskStateAnswered, "copy-resolved": pmdoc.AskStateResolved, "copy-open": pmdoc.AskStateOpen,
-	})
 	settleCurrentGeneration(t, service, copied)
 	classified := func() []string {
 		var lines []string
@@ -664,11 +651,13 @@ func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 
 	region := "us-east-1"
 	answerAskOnItsNode(t, service, asks["copy-open"], model.AskAnswer{User: "bob", Selected: []string{}, Text: &region, At: time.Date(2026, 10, 9, 9, 0, 0, 0, time.UTC)})
-	writeStoredState(map[string]pmdoc.AskState{"copy-open": pmdoc.AskStateOpen})
+	editLiveTree(t, service, copied, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[0].Children[0].Text = "Context, again"
+		return tree
+	})
 	settleCurrentGeneration(t, service, copied)
-	after := classified()
-	if len(after) != 4 || !strings.Contains(after[3], "block=copy-open ") || !strings.Contains(after[3], "source_state=answered") {
-		t.Fatalf("the settlement after the open source was answered logged %d copy lines more, want one naming copy-open answered:\n%s", len(after)-3, strings.Join(after, ""))
+	if after := classified(); len(after) != 3 {
+		t.Fatalf("the settlement after the open source was answered logged %d copy lines more, want none, since it takes no block for a copy:\n%s", len(after)-3, strings.Join(after, ""))
 	}
 }
 
