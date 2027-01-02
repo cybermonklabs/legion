@@ -231,6 +231,7 @@ _PARTS = {
     "going_%d_test" % part: _part(
         ["going_%d" % part],
         check = _SKIPS_CHECK,
+        parallel = 4,
         tags = [
             "cpu:4",
             "resources:memory:5000",
