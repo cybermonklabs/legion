@@ -308,6 +308,7 @@ const (
 
 type reopenAbove struct {
 	cause string
+	actor model.Actor
 	moves []reopenMove
 }
 
@@ -341,9 +342,9 @@ func (moved reopenedIssues) AppendEntries(ctx context.Context, entries []core.St
 }
 
 func (s *Server) planReopenAbove(
-	documentCtx context.Context, tx pgx.Tx, ledger *docs.Ledger, rule core.ParentStatusRule, cause string, chain []string,
+	documentCtx context.Context, tx pgx.Tx, ledger *docs.Ledger, rule core.ParentStatusRule, cause string, chain []string, writer model.Actor,
 ) (reopenAbove, error) {
-	above := reopenAbove{cause: cause}
+	above := reopenAbove{cause: cause, actor: core.ParentStatusRuleActor.After(writer)}
 	if len(chain) == 0 {
 		return above, nil
 	}
@@ -357,7 +358,7 @@ func (s *Server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restored, err := s.restoreAsks(documentCtx, tx, ledger, key, core.ParentStatusRuleActor)
+		restored, err := s.restoreAsks(documentCtx, tx, ledger, key, above.actor)
 		if err != nil {
 			return reopenAbove{}, err
 		}
@@ -375,7 +376,7 @@ func reopenAboveComment(before model.Issue, cause string) string {
 func (s *Server) prepareReopenAboveComments(ctx context.Context, tx pgx.Tx, above *reopenAbove) error {
 	for index := range above.moves {
 		move := &above.moves[index]
-		comment, err := conversationkit.Of(s.Server).PrepareIssueComment(ctx, tx, core.IssueOwner(move.before.Key), core.ParentStatusRuleActor, reopenAboveComment(move.before, above.cause))
+		comment, err := conversationkit.Of(s.Server).PrepareIssueComment(ctx, tx, core.IssueOwner(move.before.Key), above.actor, reopenAboveComment(move.before, above.cause))
 		if err != nil {
 			return err
 		}
@@ -425,13 +426,13 @@ func (s *Server) queueReopenAboveEvents(
 			return nil, nil, nil, err
 		}
 		scope.explain(&payload)
-		updated, err := s.queueIssueChangeEvent(ledger, model.IssueUpdated, core.ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
+		updated, err := s.queueIssueChangeEvent(ledger, model.IssueUpdated, above.actor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		appended = append(appended, updated)
 		if after.Parent != nil {
-			child, err := s.queueChildStatusEvent(ledger, core.ParentStatusRuleActor, move.before.Status, after)
+			child, err := s.queueChildStatusEvent(ledger, above.actor, move.before.Status, after)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -442,7 +443,7 @@ func (s *Server) queueReopenAboveEvents(
 		if move.comment != nil {
 			commented, stored, err = conversationkit.Of(s.Server).QueuePreparedIssueComment(ctx, tx, ledger, move.comment)
 		} else {
-			commented, stored, err = conversationkit.Of(s.Server).QueueIssueComment(ctx, tx, ledger, core.IssueOwner(key), core.ParentStatusRuleActor, reopenAboveComment(move.before, above.cause))
+			commented, stored, err = conversationkit.Of(s.Server).QueueIssueComment(ctx, tx, ledger, core.IssueOwner(key), above.actor, reopenAboveComment(move.before, above.cause))
 		}
 		if err != nil {
 			return nil, nil, nil, err

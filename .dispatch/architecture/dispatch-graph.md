@@ -25,6 +25,7 @@ depends_on:
   pgmigrate: build
 paths:
   - packages/envoy/internal/dispatch/graphstore
+  - packages/envoy/checks/graph-kinds
   - packages/envoy/internal/dispatch/graphcensus
   - packages/envoy/internal/dispatch/prioritystore
   - packages/envoy/internal/dispatch/workflowstore
@@ -44,7 +45,7 @@ paths:
   - packages/envoy/internal/dispatch/api/apitest/module_graph.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_graph.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/graph.txt
-  - packages/envoy/internal/dispatch/api/tests/access/module_graph_test.go
+  - packages/envoy/internal/dispatch/api/tests/sight/module_graph_test.go
   - packages/envoy/internal/dispatch/api/tests/documents/module_graph_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_graph_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_graph_test.go

@@ -321,6 +321,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 		viewer.Sees = slices.Clone(src.Viewer.Sees)
 		viewer.Lists = slices.Clone(src.Viewer.Lists)
 		viewer.Issued = slices.Clone(src.Viewer.Issued)
+		viewer.LoginProjects = slices.Clone(src.Viewer.LoginProjects)
 		buf.actor.Viewer = &viewer
 	}
 	return &buf.actor
@@ -587,8 +588,8 @@ func (s *Server) LoadIssueWithProgress(ctx context.Context, q core.Queryer, key 
 	return LoadIssueForm(ctx, q, key, IssueRowFormAt(ctx, true))
 }
 
-func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRowForm) (model.Issue, model.IssueProgress, error) {
-	issue, progress, err := form.Scan(q.QueryRow(ctx, IssueRowStatements[form], key))
+func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRowForm, visibility ...any) (model.Issue, model.IssueProgress, error) {
+	issue, progress, err := form.Scan(q.QueryRow(ctx, IssueRowStatements[form], append([]any{key}, visibility...)...))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

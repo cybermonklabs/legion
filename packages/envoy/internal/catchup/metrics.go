@@ -3,6 +3,7 @@ package catchup
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
@@ -26,6 +27,7 @@ const (
 	outcomeNoKnownEnd      = "no_known_end"
 	outcomeStored          = "stored"
 	outcomeTooHigh         = "too_high"
+	outcomeBusy            = "busy"
 
 	outcomeNoReplyAddress = "no_reply_address"
 
@@ -46,9 +48,15 @@ var callOutcomes = map[string][]string{
 	native.SessionCallVerbRefuse: {
 		native.SessionRefuseStatusRefused, native.SessionRefuseStatusNotHere, outcomeTooHigh, native.SessionCallRefusalOtherMailbox,
 	},
+	native.SessionCallVerbRead: {
+		native.SessionReadPageStatusPage, native.SessionReadPageStatusRefused, native.SessionReadPageStatusOtherLog,
+		native.SessionReadOneStatusMessage, native.SessionReadOneStatusTooLarge, native.SessionReadOneStatusEnded, native.SessionReadOneStatusNotForYou,
+		outcomeBusy, outcomeNoKnownEnd, native.SessionCallRefusalOtherMailbox,
+	},
 	verbReport:    {calls.StatusReport, calls.StatusNotKnownHere, outcomeNoReplyAddress},
 	verbGiveAgain: {"marked", "nothing", "replaced", "old_path", "not_replaced", calls.StatusNotKnownHere, outcomeNoReplyAddress},
 	verbSetPlace:  {"set", "right", "not_there", calls.StatusNotKnownHere, outcomeNoReplyAddress},
+	verbMoveEnd:   {native.MoveEndStatusEnded, native.MoveEndStatusCounted, native.MoveEndStatusChanged, native.MoveEndStatusLaterStay, outcomeNoReplyAddress},
 }
 
 const (
@@ -64,6 +72,8 @@ type series struct {
 	dropped        *metrics.FixedCounter
 	calls          *metrics.Counter
 	copies         *metrics.FixedCounter
+	leftOut        *metrics.FixedCounter
+	texts          *metrics.FixedHistogram
 	callsDropped   *metrics.FixedCounter
 	answersRefused *metrics.FixedCounter
 	writes         *metrics.FixedHistogram
@@ -95,7 +105,13 @@ func newSeries(s *Service) series {
 		copies: s.registry.NewFixedCounter("envoy_catchup_copies_total", "Copies of mail by what became of them. confirmed and refused count a copy once, repeated each time that a page has it again, read_later each time that a text is read more than a minute after the log stored its message.", metrics.Label{Name: "what", Values: []string{
 			string(calls.Confirmed), string(calls.Rejected), string(calls.Repeated), string(calls.Expired), string(calls.ReadLater),
 		}}),
-		callsDropped:   s.registry.NewFixedCounter("envoy_catchup_calls_dropped_total", "Calls of sessions, other than heartbeats, and of the operator, that the NATS client dropped, since the replica did not take them fast enough."),
+		leftOut: s.registry.NewFixedCounter("envoy_catchup_stored_left_out_total", "Stored messages of a topic that a page of read passed over, by why.", metrics.Label{Name: "why", Values: []string{
+			string(calls.LeftWithheld), string(calls.LeftForged), string(calls.LeftUnreadable),
+		}}),
+		texts: s.registry.NewFixedHistogram("envoy_catchup_text_seconds", "Time of one read of a message by its number, by the kind of call that asked. mail also has the copies that every other call looks at, the operator's and the move tool's too, and those that a look at waiting mail reads.", metrics.DefaultBuckets, metrics.Label{Name: "call", Values: []string{
+			native.SessionCallVerbMail, native.SessionCallVerbRead,
+		}}),
+		callsDropped:   s.registry.NewFixedCounter("envoy_catchup_calls_dropped_total", "Calls of sessions, other than heartbeats, of the operator and of the move tool, that the NATS client dropped, since the replica did not take them fast enough."),
 		answersRefused: s.registry.NewFixedCounter("envoy_catchup_answers_refused_total", "Answers that the NATS server refused after the replica had sent them."),
 		writes:         s.registry.NewFixedHistogram("envoy_catchup_write_seconds", "Time of a write of a presence until the store confirmed or refused it, or 3 seconds passed.", metrics.DefaultBuckets),
 		recordTries: s.registry.NewFixedGauge("envoy_catchup_own_record_try_timestamp_seconds", "When this replica itself last tried to write the read service's record of itself, by outcome, and 0 where it never did. other_faster is a write of this replica that the store refused, since another was stored in between; held_back is a try that it left on purpose.", metrics.Label{Name: "outcome", Values: []string{
@@ -118,7 +134,7 @@ func newSeries(s *Service) series {
 }
 
 func newCallCounter(registry *metrics.Registry) *metrics.Counter {
-	counter := registry.NewCounter("envoy_catchup_calls_total", "Calls of sessions, other than heartbeats, and of the operator, by what became of them.")
+	counter := registry.NewCounter("envoy_catchup_calls_total", "Calls of sessions, other than heartbeats, of the operator and of the move tool, by what became of them.")
 	for call, own := range callOutcomes {
 		for _, outcome := range append(own, native.SessionCallRefusalUnavailable, native.SessionCallRefusalBadRequest, outcomeNoRequestID, outcomeNotSent) {
 			counter.Declare(callLabels(call, outcome)...)
@@ -129,6 +145,12 @@ func newCallCounter(registry *metrics.Registry) *metrics.Counter {
 
 func callLabels(call, outcome string) [][2]string {
 	return [][2]string{{"call", call}, {"outcome", outcome}}
+}
+
+func (s series) readTexts(took []time.Duration) {
+	for _, d := range took {
+		s.texts.Observe(d.Seconds(), native.SessionCallVerbRead)
+	}
 }
 
 func (s series) countCall(call, outcome string) { s.calls.Inc(callLabels(call, outcome)...) }

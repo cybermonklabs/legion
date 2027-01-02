@@ -116,6 +116,7 @@ go_test(
         "displaced_test.go",
         "early_refusal_test.go",
         "end_cause_test.go",
+        "end_left_tree_test.go",
         "end_task_test.go",
         "end_test.go",
         "endedwork_test.go",
@@ -285,6 +286,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
     embed = [":supervise"],
     services = ["postgres"],  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     tools = ["jj"],  # keep

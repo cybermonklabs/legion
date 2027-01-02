@@ -54,17 +54,17 @@ func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error
 	if err != nil {
 		return "", err
 	}
-	keys, err := l.keysOfRowFrom(name, true, true, true, false, cache)
+	keys, err := l.keysOfRowFrom(name, asStored{cache})
 	if err != nil {
 		return "", err
 	}
-	freshKeys, err := l.keysOfRowFrom(name, false, true, false, false, cache)
+	freshKeys, err := l.keysOfRowFrom(name, afreshWithCopies{afresh{cache}})
 	if err != nil {
 		return "", err
 	}
 	fresh := "select * into k from (" + freshKeys + ") expected;\n"
 	if table.HasTargets() && slices.ContainsFunc(table.edges(), func(parent RowSecurityParent) bool { return parent.Copy && l.gives(parent) }) {
-		openKeys, err := l.keysOfRowFrom(name, false, false, false, false, cache)
+		openKeys, err := l.keysOfRowFrom(name, afresh{cache})
 		if err != nil {
 			return "", err
 		}
@@ -79,7 +79,7 @@ func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
 		wasUnfilled += " or old." + table.OwnerColumn() + " is not distinct from " + deploymentOwned
 	}
-	if l.missingSource(edgesThatCopy(table.Parents, true), nil) != "" {
+	if l.missingSource(edgesThatCopy(table.Parents, true), inPlace{}) != "" {
 		wasUnfilled += " or old." + table.KeyColumn() + " = '" + NobodyTarget + "'"
 	}
 	stored, err := l.storedKeysSQL(name)
@@ -225,7 +225,9 @@ func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error
 	case "definitions":
 		body.WriteString(l.awaitedTextAuthorStep(name, "answer_awaited"))
 	case "going_request_sources":
-		body.WriteString(unnamedHolderStep)
+		if !table.ClosedUnplaced {
+			body.WriteString(unnamedHolderStep)
+		}
 	}
 	body.WriteString(form.fixed + "return new;\n")
 	reads, err := cache.readSQL(guardParent)
@@ -383,6 +385,9 @@ func (l RowSecurityList) markerSteps(name string) string {
 	}
 	if slices.ContainsFunc(table.edges(), func(parent RowSecurityParent) bool { return parent.Copy }) {
 		fmt.Fprintf(&sql, "if tg_op = 'UPDATE' and not was_unfilled then was_unfilled := %s; end if;\n", strings.Join(outdated, " or "))
+	}
+	if table.NobodyWhen == unnamedHolder {
+		sql.WriteString(judgedAsStored)
 	}
 	return sql.String()
 }

@@ -168,7 +168,9 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	if _, err := tx.Exec(ctx, `with released as (
 		delete from pull_request_links mine using pull_request_links other
 		where mine.issue = $1 and lower(mine.repo) = lower($2) and lower(other.repo) = lower($3) and other.number = mine.number
-		returning mine.repo, mine.number
+		returning mine.repo, mine.number, other.issue <> mine.issue as displaced
+	), invalidated as (`+invalidateLinkRevisions+`
+		where key = $1 and exists (select 1 from released where displaced)
 	) `+markReleasedLinks, issue, from, to); err != nil {
 		return RenameWrite{}, fmt.Errorf("delete the links of %s that %s holds twice: %w", issue, to, err)
 	}

@@ -80,6 +80,8 @@ const markReleasedLinks = `insert into processed_events (source, event_id, link_
 	on conflict (source, event_id) do update set
 	link_freed_seq = greatest(processed_events.link_freed_seq, excluded.link_freed_seq), processed_at = now()`
 
+const invalidateLinkRevisions = `update issues set links_owed_seq = greatest(links_owed_seq, links_seq, 1), links_seq = 0`
+
 func encodePullRequestLinkKeys(links []PullRequestLink) ([]byte, error) {
 	given := make([]namedPullRequestLink, len(links))
 	for at, link := range links {

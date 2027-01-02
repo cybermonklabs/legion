@@ -130,7 +130,7 @@ func (h *hold) ticks(ctx context.Context) {
 
 func (h *hold) watches(ctx context.Context) {
 	for ctx.Err() == nil {
-		if _, err := h.finder.wire.leads(ctx); err != nil && ctx.Err() == nil {
+		if _, err := h.finder.wire.leads(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, stores.ErrNoPlace) {
 			h.Silent(err)
 		}
 		_ = h.Clock.Sleep(ctx, watchEvery)

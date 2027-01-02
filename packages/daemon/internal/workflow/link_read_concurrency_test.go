@@ -142,6 +142,66 @@ func TestNativeLinkWritersSerializeBothRenameSpellings(t *testing.T) {
 	}
 }
 
+func TestARenameRecordsDebtForALinkHeldByAnotherIssue(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	records := record.NewStore()
+	first, second := clearedIssue("LEGION-301"), clearedIssue("LEGION-302")
+	const from, to = "old/widgets", "new/widgets"
+	const revision = 5
+	first.Repo, first.GitHubRepo = from, from
+	second.Repo, second.GitHubRepo, second.Rank = to, to, "V"
+	seedIssue(t, pool, first)
+	seedIssue(t, pool, second)
+	renames := ghrepo.MustRenames(ghrepo.MustRename(from, to))
+	engine := New(records, Config{Project: first.Project, RepositoryRenames: renames, Repositories: testRepositories}, nil, testCore)
+	engine.UseNativeLinks(NativeLinks{Owns: func(key string) bool { return key == first.Key }})
+	take := func(repo string) {
+		t.Helper()
+		var ticket int64
+		seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+			ticket, err = records.LinkReadTicket(ctx, tx)
+			return err
+		})
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			read := intake.DispatchIssue{Key: first.Key, Seq: revision, Observed: true, LinksKnown: true,
+				Links: []intake.PullRequestLink{{Repo: repo, Number: 5}}}
+			result, err := engine.TakeReadLinks(ctx, tx, read, ticket)
+			if err == nil && (result.Stale || len(result.Held)+len(result.Freed) != 0) {
+				t.Errorf("take %s#5 at revision %d: %+v", repo, revision, result)
+			}
+			return err
+		})
+		if links := storedLinks(t, pool, first.Key); len(links) != 1 || links[0].Repo != repo || links[0].Number != 5 {
+			t.Fatalf("read at revision %d recorded %+v, want %s#5", revision, links, repo)
+		}
+	}
+	take(from)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return records.ReplacePullRequestLinks(ctx, tx, second.Key, []record.PullRequestLink{{Repo: to, Number: 5}})
+	})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := record.RenameIssueRepository(ctx, tx, first.Key, from, to)
+		return err
+	})
+	if links := storedLinks(t, pool, first.Key); len(links) != 0 {
+		t.Fatalf("the rename left %+v on the read's issue while another issue held the destination", links)
+	}
+	if links := storedLinks(t, pool, second.Key); len(links) != 1 || links[0].Repo != to || links[0].Number != 5 {
+		t.Fatalf("the rename changed the destination holder's links to %+v", links)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error { return records.ReplacePullRequestLinks(ctx, tx, second.Key, nil) })
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		owed, err := records.LinksOwed(ctx, tx, first.Project)
+		if err == nil && (len(owed) != 1 || owed[0].Key != first.Key || owed[0].Through != revision) {
+			t.Fatalf("after the destination holder released the link, debt = %+v, want only %s at revision %d", owed, first.Key, revision)
+		}
+		return err
+	})
+	take(to)
+}
+
 func TestNativeLinkWriteRetriesWhenALateRowWasOutsideTheLockSet(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)

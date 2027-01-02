@@ -101,17 +101,28 @@ func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, 
 	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, bound)
 	defer cancel()
 	entry, state, err := readEntry(ctx, d.clk(), d.sessions, sessionID, bound, notGone, read)
+	away := d.recipientOf(ctx, sessionID, entry, err)
+	if away.path == onNewPath {
+		sought, err := d.soughtAway(ctx, nil, sessionID, entry, state, err, away)
+		target := sendTarget{soughtSession: sought, sessionID: sessionID}
+		return target, target.readErr(err)
+	}
 	target := sendTargetOf(d, sessionID, entry, state, err)
+	target.away = away
 	if errors.Is(err, bus.ErrRefused) {
 		return target, err
 	}
 	if errors.Is(err, nats.ErrKeyNotFound) && target.recordErr == nil && !target.recorded && !d.known.BucketMissing() {
 		target.known, target.recorded, target.recordErr = d.known.Read(ctx, sessionID)
 	}
-	if target.recordErr != nil {
-		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, target.recordErr)
+	return target, target.readErr(err)
+}
+
+func (t sendTarget) readErr(err error) error {
+	if t.recordErr != nil {
+		return fmt.Errorf("read the known-session record of session %s: %w", t.sessionID, t.recordErr)
 	}
-	return target, err
+	return err
 }
 
 func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) sendTarget {
@@ -122,6 +133,10 @@ func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry,
 	return target
 }
 
+func (t sendTarget) namesProjects() bool {
+	return t.hasEntry || t.onNewPath() && t.away.entry.SessionID != ""
+}
+
 func (t sendTarget) verdict(address, payload string) forwardVerdict {
 	if t.hasEntry {
 		return deliveryModeVerdict(address, t.entry, payload)
@@ -129,9 +144,9 @@ func (t sendTarget) verdict(address, payload string) forwardVerdict {
 	return recordDeliveryModeVerdict(address, t.known, payload)
 }
 
-func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, probe relayProber) {
+func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, probe relayProber) (probed bool) {
 	heard, err := relayUnprobed, error(nil)
-	if t.entry.Delivery == session.DeliveryConsumer {
+	if probed = t.entry.Delivery == session.DeliveryConsumer; probed {
 		heard, err = probe(ctx)
 	}
 	if heard == relayFailed {
@@ -139,6 +154,7 @@ func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, pro
 			slog.String("session_id", t.sessionID), slog.String("error", err.Error()))
 	}
 	t.judged = judgeSession(sessionReading{standing: true, heard: heard, modeless: len(t.entry.Capabilities) == 0, alias: t.alias})
+	return probed
 }
 
 func (t *sendTarget) connection(ctx context.Context, d *listenerDeps, logger *logging.Logger, connectedOnly bool) string {
@@ -169,15 +185,12 @@ func sendAnswered(answered bool) error {
 }
 
 type sendDuty struct {
-	address   string
-	subject   string
-	payload   string
-	hold      *privateHold
-	read      *legionEntryRead
-	probe     relayProber
-	readAgent func(context.Context) error
-	lookUp    func(context.Context) error
-	handOff   func(context.Context) (bool, error)
+	address       string
+	subject       string
+	payload       string
+	connectedOnly bool
+	probe         relayProber
+	handOff       func(context.Context) (handed bool, repeat *keyedRepeat, err error)
 }
 
 type sendDecision struct {
@@ -187,37 +200,23 @@ type sendDecision struct {
 }
 
 func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
-	if !target.hasEntry {
-		if duty.readAgent != nil {
-			if err := duty.readAgent(ctx); err != nil {
-				return sendDecision{}, err
-			}
-		}
-		var needsList bool
-		if target.soughtSession, needsList = target.withAgent(*duty.read, duty.hold); needsList {
-			return sendDecision{}, errPrivateProjectsUnknown
-		}
-	}
-	if duty.lookUp != nil {
-		if err := duty.lookUp(ctx); err != nil {
-			return sendDecision{}, err
-		}
-	}
 	var decision sendDecision
 	if !target.hasEntry {
 		heard, probeErr := relayUnprobed, error(nil)
-		if target.recorded {
-			probe := duty.probe
-			if probe == nil {
-				probe = d.probeOf(target.sessionID)
-			}
-			heard, probeErr = probe(ctx)
+		if target.recorded && !target.onNewPath() {
+			heard, probeErr = duty.probe(ctx)
 		}
 		target.judged = judgeSession(sessionReading{heard: heard, undeclared: !listenerwire.DeclaresDeliveryMode(target.known.Capabilities)})
 		if target.judged == sessionUnread {
 			return sendDecision{}, &sessionUnreadError{sessionID: duty.address, err: probeErr}
 		}
+		if target.onNewPath() && target.away.runs {
+			target.judged = sessionConnected
+		}
 		if target.judged == sessionStopped {
+			if duty.connectedOnly && target.repeat == nil && target.recorded && target.away.err != nil {
+				return sendDecision{}, target.away.err
+			}
 			stopped, err := decideStopped(ctx, d, target, duty)
 			if err != nil || stopped.outcome != "" {
 				return stopped, err
@@ -232,17 +231,21 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 }
 
 func decideStopped(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
-	if target.repeat == nil && duty.handOff != nil {
-		handed, err := duty.handOff(ctx)
+	if target.repeat == nil && duty.handOff != nil && target.away.path == onOldPath {
+		handed, repeat, err := duty.handOff(ctx)
 		if err != nil {
 			return sendDecision{}, err
 		}
 		if handed {
 			return sendDecision{outcome: listenerwire.DispatchOutcomeHandedOff}, nil
 		}
+		target.repeat = repeat
 	}
 	if target.repeat != nil {
 		return sendDecision{wakeOwed: target.repeat.handoff == nil}, nil
+	}
+	if !target.recorded && target.away.path == pathNotKnown {
+		return sendDecision{}, target.away.err
 	}
 	if !target.recorded {
 		return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil
@@ -278,27 +281,61 @@ func directSendReceiver(
 	return "", ""
 }
 
+func enrollWhileProbing(
+	ctx context.Context, d *listenerDeps, logger *logging.Logger, target sendTarget, item contracts.Envelope,
+	send *listenerwire.DirectSend, connectedOnly bool, until time.Time,
+) (enrolled func() (epoch, streamID string)) {
+	var epoch, streamID string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		epoch, streamID = directSendReceiver(ctx, d, logger, target, item, send, connectedOnly, until)
+	}()
+	return func() (string, string) {
+		<-done
+		return epoch, streamID
+	}
+}
+
 func receivesFirstHandling(entry session.SessionEntry) bool {
 	return entry.Delivery == session.DeliveryConsumer && len(entry.Capabilities) != 0
 }
 
-func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.Envelope, read *legionEntryRead) func(context.Context) (bool, error) {
-	return func(ctx context.Context) (bool, error) {
+func answeredByRepeat(ctx context.Context, d *listenerDeps, item contracts.Envelope, repeat *keyedRepeat) error {
+	switch {
+	case repeat == nil:
+		return nil
+	case repeat.handoff != nil:
+		_, answers := storedHandoffRecipient(ctx, d, nil, nil, item, repeat.handoff)
+		return sendAnswered(answers)
+	}
+	return repeat.unread
+}
+
+func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.Envelope, keyed string, read *legionEntryRead) func(context.Context) (bool, *keyedRepeat, error) {
+	return func(ctx context.Context) (bool, *keyedRepeat, error) {
 		data, err := json.Marshal(item)
 		if err != nil {
-			return false, fmt.Errorf("encode the message to %s: %w", sessionID, err)
+			return false, nil, fmt.Errorf("encode the message to %s: %w", sessionID, err)
 		}
 		frame, _ := copyrules.ReadStoredFrame(subject, data)
 		switch d.privateProjects.handOffVerdict(checkedCopyScope(sessionID, subject, frame)).action {
 		case framePass:
 		case frameGiveBack:
-			return false, errPrivateProjectsUnknown
+			return false, nil, errPrivateProjectsUnknown
 		default:
-			return false, nil
+			return false, nil, nil
 		}
 		handed, err := d.handoff.handOffToLegion(ctx, legionHandoffTarget{
-			envelope: item, session: sessionID, stampSender: true, checkFinishedBody: d.stampedTooLarge, mustRead: true, read: read,
+			envelope: item, session: sessionID, stampSender: true, checkFinishedBody: d.stampedTooLarge, mustRead: true, read: read, msgID: keyed,
 		})
-		return handed != nil, err
+		if err != nil || handed == nil || !handed.ack.Duplicate {
+			return handed != nil, nil, err
+		}
+		repeat, err := handed.repeat(ctx, d.client, true)
+		if err != nil {
+			return false, nil, &handoffFailed{handoff: handed, err: err}
+		}
+		return false, repeat, answeredByRepeat(ctx, d, item, repeat)
 	}
 }

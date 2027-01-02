@@ -7,8 +7,6 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-const issueListTimesVersion = 20261220171500
-
 func issueListTimesMismatches(t *testing.T, ctx context.Context, s *Store) int {
 	t.Helper()
 	var n int
@@ -116,26 +114,5 @@ func TestTheIssueListTimesTriggerKeepsOneRowAtEachIssuesTimes(t *testing.T) {
 	}
 	if n := issueListTimesMismatches(t, ctx, s); n != 0 {
 		t.Fatalf("after a delete %d issues or rows of issue_list_times disagree", n)
-	}
-}
-
-// TestTheIssueListTimesMigrationFillsEveryIssueStoredBeforeIt: issues written on a database
-// migrated through the version before 20261220171500, one of them closed, each have their row, at
-// their updated_at and closed_at, once 20261220171500 applies.
-func TestTheIssueListTimesMigrationFillsEveryIssueStoredBeforeIt(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s := openMigratedTestStore(t, issueListTimesVersion-1)
-	seedIssueListTimesProjects(t, ctx, s, "PA-1", "PA-2", "PA-3")
-	migrateThrough(t, s, issueListTimesVersion)
-	var rows, closed int
-	if err := s.Pool.QueryRow(ctx, `select count(*)::int, count(closed_at)::int from issue_list_times`).Scan(&rows, &closed); err != nil {
-		t.Fatalf("count issue_list_times: %v", err)
-	}
-	if rows != 3 || closed != 1 {
-		t.Fatalf("issue_list_times holds %d rows, %d of them closed, after the migration; want one for each of the 3 issues, 1 closed", rows, closed)
-	}
-	if n := issueListTimesMismatches(t, ctx, s); n != 0 {
-		t.Fatalf("after the migration %d issues or rows of issue_list_times disagree", n)
 	}
 }

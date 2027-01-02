@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), which needs the person scope: the ask waits on them " +
 			"from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the " +
 			"ask follows its issue again; either way the row records who handed it on and when (asked_of_by, asked_of_at). " +
-			issuekit.LimitedAssigneeDescription +
+			issuekit.AskedOfDescription +
 			"A body naming both, or neither, is 400 INVALID_ASK. A bearer names its session in actor on a reword; a hand-on " +
 			"is the person's act, recorded as the person the credential acts for, and a token the secrets broker minted " +
 			"for a person's pod, which acts for its person but is not the person, is refused it, 403 PERSON_POD_TOKEN. " +
@@ -49,14 +49,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       routing.ScopeProject, ProjectOf: routing.ProjectPathAsk, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
-		Refusals: core.DocumentWriteRefusals(
+		Refusals: core.DocumentWriteRefusals(core.StaleContentRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.AssigneeNotSignedInRefusal, core.ValuePastBoundRefusal,
 			core.IssueClosedRefusal, core.DocumentDeletedRefusal, askBlockMissingRefusal, core.DocumentPastSizeBoundRefusal, core.AskInvalidRefusal,
-			core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal, core.WordsChangedRefusal,
+			core.WordsChangedRefusal,
 			apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
-		),
+		)...),
 	}
 })

@@ -36,8 +36,7 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 				cleared_read = false
 			where pull_request_links.issue <> excluded.issue
 			returning old.issue as displaced, new.repo, new.number),
-		invalidated as (
-			update issues set links_owed_seq = greatest(links_owed_seq, links_seq, 1), links_seq = 0
+		invalidated as (`+invalidateLinkRevisions+`
 			where key in (select displaced from written where displaced is not null)),
 		released as (
 			select repo, number from gone union select repo, number from written where displaced is not null),

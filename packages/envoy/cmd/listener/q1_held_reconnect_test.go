@@ -97,6 +97,9 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 	if !l.relays.runs.wait(ctx) {
 		t.Fatal("the session relays still ran at the test's deadline after their receive term ended")
 	}
+	if err := l.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the listener's main connection, so that no read of the ended receive term reaches the hold later: %v", err)
+	}
 
 	stream := l.hold.Hold("$JS.API.STREAM.INFO." + bus.Stream)
 	readCtx, endRead := context.WithCancel(ctx)

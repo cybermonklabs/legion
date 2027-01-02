@@ -48,6 +48,7 @@ import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamToolChild,
 } from "@legion/contracts/agent-stream-tools";
+import { cutText } from "@legion/contracts/text-cut";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
@@ -97,11 +98,11 @@ import { toolCallTitle } from "./agent-stream-tool-title";
 import {
   type AgentStreamToolDescriber,
   type AgentStreamToolFrames,
-  callsTool,
   describedCall,
   describedResult,
   resultChildren,
   TOOL_STARTS_KEPT,
+  toolCallIds,
 } from "./agent-stream-tools";
 import { contentText } from "./card-content";
 import { LoopSlice } from "./loop-slice";
@@ -109,6 +110,7 @@ import { storedFacts, storedTag, stringField } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 export { conversationPlace } from "./agent-stream-history";
+export { type SizedImage, sizedImage } from "./agent-stream-images";
 
 export interface AgentStreamEvent {
   readonly role: "event";
@@ -381,7 +383,7 @@ export function agentStreamKey(raw: unknown): string | null {
 }
 
 function retainedText(text: string, max: number): string {
-  return text.length <= max ? text : Buffer.from(text.slice(0, max), "utf16le").toString("utf16le");
+  return text.length <= max ? text : Buffer.from(cutText(text, max), "utf16le").toString("utf16le");
 }
 
 function detachedEvent(host: HostMessage): HostMessage {
@@ -465,7 +467,11 @@ function renderArguments(value: unknown): string {
   }
 }
 
-function conversationParts(content: unknown, tools?: AgentStreamToolFrames): AgentStreamPart[] {
+function conversationParts(
+  content: unknown,
+  tools?: AgentStreamToolFrames,
+  unanswered?: (toolCallId: string) => boolean
+): AgentStreamPart[] {
   const { partChars, toolChars } = AGENT_STREAM_LIMITS;
   if (typeof content === "string") {
     return content === "" ? [] : [{ text: capAgentStreamText(content, partChars), type: "text" }];
@@ -488,7 +494,12 @@ function conversationParts(content: unknown, tools?: AgentStreamToolFrames): Age
         toolName: name,
         type: "tool-call",
         ...(title === undefined ? {} : { title }),
-        ...describedCall(tools, part, { arguments: part.arguments, id: part.id, name }),
+        ...describedCall(
+          tools,
+          part,
+          { arguments: part.arguments, id: part.id, name },
+          unanswered?.(part.id) === true
+        ),
       });
     } else if (typeof part.type === "string") {
       parts.push({ text: blockPlaceholder(part.type), type: "text" });
@@ -687,6 +698,11 @@ function fitsHistory(frame: AgentStreamFrame): boolean {
   return jsonBytes(frame) + JSON_ARRAY_BYTES <= AGENT_STREAM_LIMITS.historyBytes;
 }
 
+interface CallEnds {
+  readonly through: number;
+  readonly answered: (toolCallId: string) => boolean;
+}
+
 interface FramePresentation {
   readonly byteLimit?: number;
   readonly tools?: AgentStreamToolFrames | undefined;
@@ -697,6 +713,7 @@ interface FramePresentation {
   readonly publishedAt?: number | undefined;
   readonly page?: "replay" | "earlier" | undefined;
   readonly images?: MintImageCursor | undefined;
+  readonly ended?: CallEnds | undefined;
 }
 
 function frameFor(
@@ -712,6 +729,7 @@ function frameFor(
     publishedAt,
     page,
     images,
+    ended,
   }: FramePresentation = {}
 ): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | null | undefined {
   const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
@@ -897,7 +915,13 @@ function frameFor(
       at: entry.at,
       id: entry.key.slice(2),
       ...(hasHistory && { historyTie: historyTie(entry) }),
-      parts: conversationParts(content, tools),
+      parts: conversationParts(
+        content,
+        tools,
+        ended !== undefined && entry.at <= ended.through
+          ? (toolCallId) => !ended.answered(toolCallId)
+          : undefined
+      ),
       role: message.role === "assistant" ? "assistant" : "user",
       streaming: entry.streaming,
       ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
@@ -1004,6 +1028,7 @@ export class AgentStreamPublisher {
   #subagentsJson: string | undefined;
   readonly #toolStarts = new Map<string, number>();
   readonly #toolEnds = new Set<string>();
+  #endedThrough: number | undefined;
   readonly #children = new Map<
     string,
     { readonly listed: Map<string, AgentStreamToolChild>; omitted: number }
@@ -1214,6 +1239,7 @@ export class AgentStreamPublisher {
     this.#pendingOrder = undefined;
     this.#ordering = undefined;
     this.#pageIndex = undefined;
+    this.#endedThrough = undefined;
   }
 
   publishReplacement(subject: string): void {
@@ -1529,7 +1555,8 @@ export class AgentStreamPublisher {
   toolStarted(subject: string, toolCallId: string): void {
     if (this.#deps.describeTools === undefined || this.#toolStarts.has(toolCallId)) return;
     const previous = [...this.#history.values()].findLast(
-      ({ message }) => message.role === "assistant" && callsTool(message.host.content, toolCallId)
+      ({ message }) =>
+        message.role === "assistant" && toolCallIds(message.host.content).includes(toolCallId)
     );
     if (previous === undefined) return;
     this.#toolStarts.set(toolCallId, this.#deps.now());
@@ -1559,6 +1586,47 @@ export class AgentStreamPublisher {
       this.#history.set(key, entry);
       this.#show(subject, entry);
     }
+  }
+
+  turnEnded(subject: string, through = this.#newestPlace()): void {
+    const before = this.#endedThrough;
+    if (through === undefined || (before !== undefined && through <= before)) return;
+    this.#endedThrough = through;
+    if (this.#deps.describeTools === undefined) return;
+    for (const previous of [...this.#history.values()]) {
+      if (
+        previous.streaming ||
+        previous.message.role !== "assistant" ||
+        previous.at > through ||
+        (before !== undefined && previous.at <= before) ||
+        toolCallIds(previous.message.host.content).every((id) => this.#answered(id))
+      ) {
+        continue;
+      }
+      const entry = { ...previous, seq: ++this.#seq };
+      this.#history.set(previous.key, entry);
+      this.#show(subject, entry);
+    }
+  }
+
+  #newestPlace(): number | undefined {
+    let newest: number | undefined;
+    for (const { at } of this.#history.values()) {
+      if (newest === undefined || at > newest) newest = at;
+    }
+    return newest;
+  }
+
+  #answered(toolCallId: string, rows?: TranscriptRows): boolean {
+    const key = `t:${toolCallId}`;
+    return this.#history.has(key) || rows?.has(key) === true;
+  }
+
+  #callEnds(rows?: TranscriptRows): CallEnds | undefined {
+    const through = this.#endedThrough;
+    return through === undefined
+      ? undefined
+      : { answered: (toolCallId) => this.#answered(toolCallId, rows), through };
   }
 
   reposition(subject: string, key: string, position: AgentStreamPosition): void {
@@ -1617,6 +1685,7 @@ export class AgentStreamPublisher {
     const history = this.#attachedHistory(subject);
     const shown = frameFor(entry, this.#cleared, {
       describeFailure: this.#deps.describeFailure,
+      ended: this.#callEnds(),
       hasHistory: history !== undefined,
       images: this.#images(history),
       tools: this.#tools,
@@ -2037,6 +2106,7 @@ export class AgentStreamPublisher {
     const ordered = [...this.#history.values()].sort(
       history === undefined ? (left, right) => left.at - right.at : compareHistory
     );
+    const ended = this.#callEnds();
     const tail: AgentStreamFrame[] = [];
     const clear = this.#cleared === undefined ? 0 : jsonBytes(this.#cleared) + 1;
     if (this.#turn !== undefined) tail.push(this.#turn);
@@ -2061,6 +2131,7 @@ export class AgentStreamPublisher {
         after: after ?? 0,
         byteLimit: replayFrameBytes,
         describeFailure: this.#deps.describeFailure,
+        ended,
         hasHistory: history !== undefined,
         images: this.#images(history),
         tools: this.#tools,
@@ -2160,6 +2231,7 @@ export class AgentStreamPublisher {
     return buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) =>
       frameFor(entry, this.#cleared, {
         describeFailure: this.#deps.describeFailure,
+        ended: this.#callEnds(),
         hasHistory: true,
         images: this.#images(history),
         page: "earlier",
@@ -2221,6 +2293,7 @@ export class AgentStreamPublisher {
       buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
         const presentation = {
           describeFailure: this.#deps.describeFailure,
+          ended: this.#callEnds(index.rows),
           hasHistory: true,
           images: this.#images(history),
           page: "earlier" as const,

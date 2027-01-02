@@ -2506,8 +2506,8 @@ func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 // `before_merge` arm of commitStands read a commit at none of the heads it does hold as
 // `other_commit`. All three then answered `pass_stands` no, which is a reviewer's approval
 // refused over a database hiccup, against the rule the three reasons are kept apart for
-// (model.ReasonReadFailed, "a read Dispatch makes did not answer") and against
-// the reader's own: a database hiccup must not make a reviewer refuse an approval.
+// (model.ReasonReadFailed, "a read Dispatch makes did not answer"): a database hiccup must not
+// make a reviewer refuse an approval.
 //
 // The other two states keep the answers they had. An issue that resolves to no repository is
 // "an issue that resolves to no repository" of

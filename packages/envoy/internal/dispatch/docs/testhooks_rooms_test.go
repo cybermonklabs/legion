@@ -149,15 +149,13 @@ func TestDisablingAwarenessOutageRenewalKeepsConnectionChangeAnnouncements(t *te
 		host.readers.Store(true)
 		relay := newAwarenessRelay(host)
 		defer relay.Close()
+		faults, err := roombus.NewFaults(roombus.FaultSettings{OutageRenewalOff: true})
+		if err != nil {
+			t.Fatal(err)
+		}
 		service := &Service{
 			clock: now, roomBus: roombus.New(host.switchedTransport, "cut-off-process", roombus.Options{}),
-			awarenessRelay: relay, hooks: newTestHooks(),
-		}
-		if err := (&Service{}).DisableAwarenessOutageRenewalForTest(); !errors.Is(err, ErrTestHooksOff) {
-			t.Fatalf("disable outage renewal without test hooks: %v, want ErrTestHooksOff", err)
-		}
-		if err := service.DisableAwarenessOutageRenewalForTest(); err != nil {
-			t.Fatal(err)
+			awarenessRelay: relay, roomFaults: faults,
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()

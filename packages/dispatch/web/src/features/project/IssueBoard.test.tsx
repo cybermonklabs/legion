@@ -21,7 +21,6 @@ import {
   installBoardViewport,
   showColumnEnd,
 } from "../../__tests__/board-reads";
-import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
@@ -60,6 +59,7 @@ import type {
 } from "../../api/types";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { issueStatuses } from "../../lib/issue-status";
 import { runningAgent } from "../credentials/agent-fixture";
 import { issuePriority } from "../issue/issue-priority";
 import {
@@ -74,7 +74,6 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
 
@@ -688,12 +687,18 @@ test("a board card's opened labels stay open after the card moves to another col
       const old = boardPageQuery("CORE", {}, { status: "todo" }).queryKey;
       const updated = boardPageQuery("CORE", {}, { status: "in_progress" }).queryKey;
       queryClient.setQueryData(old, {
-        pages: [{ items: [], limit: 50, offset: 0, total: 0 }],
+        pages: [{ items: [], limit: 50, offset: 0, total: 0, next: null }],
         pageParams: [0],
       });
       queryClient.setQueryData(updated, {
         pages: [
-          { items: [issue({ labels, status: "in_progress" })], limit: 50, offset: 0, total: 1 },
+          {
+            items: [issue({ labels, status: "in_progress" })],
+            limit: 50,
+            offset: 0,
+            total: 1,
+            next: null,
+          },
         ],
         pageParams: [0],
       });
@@ -3094,17 +3099,25 @@ async function openFilters(): Promise<void> {
   }
 }
 
-function bar(): HTMLElement {
-  return controlBar("the Board");
-}
-
 async function pickOption(picker: "Labels", option: string): Promise<void> {
   const user = userEvent.setup();
-  const trigger = screen.getByRole("button", { name: new RegExp(`^${picker}( · \\d+)?$`) });
+  const trigger = screen.getByRole("button", {
+    name: `Filter by ${picker === "Labels" ? "label" : picker}`,
+  });
   if (trigger.getAttribute("aria-expanded") === "false") {
     await user.click(trigger);
   }
   await user.click(await screen.findByRole("option", { name: option }));
+}
+
+async function setFlag(label: string, choice: "Any" | "Only"): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: `Filter by ${label.toLowerCase()}` }));
+  await user.click(
+    within(screen.getByRole("listbox", { name: `${label} options` })).getByRole("option", {
+      name: choice,
+    })
+  );
 }
 
 function renderControlRow(
@@ -3131,7 +3144,6 @@ function renderControlRow(
 }
 
 test("Needs you keeps only issues with open asks and lives in the URL", async () => {
-  const user = userEvent.setup();
   const { getMyState, listIssues, view } = renderControlRow([
     issue({ key: "CORE-1", open_asks: 1, title: "Answer me" }),
     issue({ key: "CORE-2", title: "Quiet" }),
@@ -3140,11 +3152,14 @@ test("Needs you keeps only issues with open asks and lives in the URL", async ()
   try {
     await screen.findByText("Answer me");
     await openFilters();
-    await user.click(screen.getByRole("button", { name: "Needs you" }));
+    await setFlag("Needs you", "Only");
+    expect(screen.getByRole("button", { name: "Filter by needs you" }).textContent).toBe(
+      "Needs youOnly"
+    );
     expect(screen.getByText("Answer me")).toBeTruthy();
     expect(screen.queryByText("Quiet")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?needs-you=1");
-    await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
+    await setFlag("Needs you", "Any");
     expect(screen.getByTestId("location-search").textContent).toBe("");
     expect(await screen.findByText("Quiet")).toBeTruthy();
   } finally {
@@ -3155,7 +3170,6 @@ test("Needs you keeps only issues with open asks and lives in the URL", async ()
 });
 
 test("Unread keeps only issues with events past last_read_seq and lives in the URL", async () => {
-  const user = userEvent.setup();
   const { getMyState, listIssues, view } = renderControlRow(
     [
       issue({ key: "CORE-1", last_seq: 4, title: "Unread" }),
@@ -3170,7 +3184,7 @@ test("Unread keeps only issues with events past last_read_seq and lives in the U
   try {
     await screen.findByRole("link", { name: /CORE-1.*Unread/ });
     await openFilters();
-    await user.click(screen.getByRole("button", { name: "Unread" }));
+    await setFlag("Unread", "Only");
     expect(screen.getByRole("link", { name: /CORE-1.*Unread/ })).toBeTruthy();
     expect(screen.queryByText("Read")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?unread=1");
@@ -3181,30 +3195,25 @@ test("Unread keeps only issues with events past last_read_seq and lives in the U
   }
 });
 
-test("Roots only keeps only issues with no parent, counts on the trigger, and lives in the URL", async () => {
-  const user = userEvent.setup();
+test("Roots keeps only issues with no parent, counts on the trigger, and lives in the URL", async () => {
   const { getMyState, listIssues, view } = renderControlRow([
     issue({ key: "CORE-1", title: "Root" }),
     issue({ key: "CORE-2", parent: "CORE-1", title: "Child" }),
   ]);
-  const roots = () => screen.getByRole("button", { name: "Roots only" });
+  const roots = () => screen.getByRole("button", { name: "Filter by roots" });
   try {
     await screen.findByText("Child");
     await openFilters();
-    expect(roots()).toHaveAttribute("aria-pressed", "false");
-    await user.click(roots());
-    expect(roots()).toHaveAttribute("aria-pressed", "true");
+    expect(roots().textContent).toBe("RootsAny");
+    await setFlag("Roots", "Only");
+    expect(roots().textContent).toBe("RootsOnly");
     expect(screen.getByText("Root")).toBeTruthy();
     expect(screen.queryByText("Child")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?roots=1");
     expect(screen.getByRole("button", { name: "Filter · 1" })).toBeTruthy();
 
-    await user.click(roots());
-    expect(screen.getByTestId("location-search").textContent).toBe("");
-    expect(await screen.findByText("Child")).toBeTruthy();
-
-    await user.click(roots());
-    await user.click(within(bar()).getByRole("button", { name: "Remove Roots only filter" }));
+    await setFlag("Roots", "Any");
+    expect(roots().textContent).toBe("RootsAny");
     expect(screen.getByTestId("location-search").textContent).toBe("");
     expect(await screen.findByText("Child")).toBeTruthy();
   } finally {
@@ -3214,7 +3223,7 @@ test("Roots only keeps only issues with no parent, counts on the trigger, and li
   }
 });
 
-test("label chips send every selection to the API and retain only AND matches", async () => {
+test("label picks send every selection to the API and retain only AND matches", async () => {
   const { getMyState, listIssues, view } = renderControlRow([
     issue({ key: "CORE-1", labels: ["frontend", "api"], title: "Navigation" }),
     issue({ key: "CORE-2", labels: ["frontend", "docs"], title: "Guidance" }),
@@ -3259,7 +3268,9 @@ test("restores every filter from the URL and writes changes back to it", async (
     await waitFor(() =>
       expect(listIssues).toHaveBeenCalledWith({ label: ["docs"], project: "CORE" })
     );
-    await user.click(screen.getByRole("button", { name: "Labels · 1" }));
+    const labels = screen.getByRole("button", { name: "Filter by label" });
+    expect(labels.textContent).toBe("Labelsdocs");
+    await user.click(labels);
     expect(screen.getByRole("option", { name: "docs" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("location-search").textContent).toBe("?label=docs");
 
@@ -3274,10 +3285,11 @@ test("restores every filter from the URL and writes changes back to it", async (
     expect(screen.getByTestId("location-search").textContent).toBe(
       "?label=docs&label=frontend&q=guid"
     );
-    await user.click(screen.getByRole("button", { name: "Remove Search: guid filter" }));
+    expect(screen.getByRole("button", { name: "Filter · 3" })).toBeTruthy();
+    await user.clear(screen.getByRole("searchbox", { name: "Search issues" }));
 
     await openFilters();
-    await user.click(screen.getByRole("button", { name: "Labels · 2" }));
+    await user.click(screen.getByRole("button", { name: "Filter by label" }));
     await user.click(screen.getByRole("button", { name: "Clear labels" }));
     expect(screen.getByTestId("location-search").textContent).toBe("");
   } finally {
@@ -3298,21 +3310,22 @@ test("collapses filter controls by default and retains the disclosure preference
     await screen.findByText("Core work");
     const disclosure = screen.getByRole("button", { name: "Filter" });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: "Labels" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filter by label" })).not.toBeInTheDocument();
 
     await user.click(disclosure);
-    await user.click(screen.getByRole("button", { name: "Needs you" }));
+    await setFlag("Needs you", "Only");
     expect(screen.getByRole("button", { name: "Filter · 1" })).toHaveAttribute(
       "aria-expanded",
       "true"
     );
 
     await user.click(screen.getByRole("button", { name: "Filter · 1" }));
-    await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
-    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
     expect(
       window.localStorage.getItem(userPreferenceStorageKey("alice", "project.issue-filters"))
     ).toBe("collapsed");
+    await openFilters();
+    await setFlag("Needs you", "Any");
+    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
   } finally {
     view.unmount();
     getMyState.mockRestore();
@@ -3360,7 +3373,7 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
     const trigger = screen.getByRole("button", { name: "Filter · 1" });
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     const panel = screen.getByRole("dialog", { name: "Filter" });
-    expect(within(panel).getByRole("button", { name: "Labels · 1" })).not.toHaveFocus();
+    expect(within(panel).getByRole("button", { name: "Filter by label" })).not.toHaveFocus();
     expect(document.activeElement).toBe(document.body);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBeNull();
 
@@ -3370,7 +3383,7 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBe("expanded");
     expect(
       within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
-        name: "Remove Label: bug filter",
+        name: "Filter by label",
       })
     ).toHaveFocus();
   } finally {

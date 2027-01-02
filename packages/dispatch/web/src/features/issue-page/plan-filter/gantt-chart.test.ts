@@ -1,15 +1,15 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { StepTask } from "@legion/contracts";
-
 import type {
   ArtifactBlock,
   BlockAttributeValue,
   IssueDetails,
   IssueSteps,
   StepRecord,
-} from "../../../api/types";
+  StepTask,
+} from "@legion/contracts";
+
 import { stepRecord } from "../../steps/step-record-fixture";
 import { artifact, issueDetails, node } from "../decisions-filter/decisions-fixtures";
 import type { NodeChip, TreeNode } from "../issue-tree";

@@ -117,6 +117,7 @@ type followNews struct {
 	followsSlept  bool
 	listWasAsked  bool
 	listAskIsOver bool
+	hasLosses     bool
 	replaced      []ReplacedSession
 	leavesOut     *LeftOutSessions
 
@@ -131,8 +132,8 @@ type followNews struct {
 const endPauseMost = time.Second
 
 type followLimits struct {
-	putOff, repeat, repeatMost, stalled time.Duration
-	spread                              func(time.Duration) time.Duration
+	putOff, repeat, repeatList, repeatMost, stalled time.Duration
+	spread                                          func(time.Duration) time.Duration
 }
 
 type followWait struct {
@@ -175,6 +176,8 @@ type followSent struct {
 	other   string
 	passive bool
 	isOwed  bool
+
+	onceAnswered time.Time
 }
 
 type follows struct {
@@ -194,6 +197,7 @@ type follows struct {
 	reconcile followNeed
 	differs   native.SessionListBase
 	restate   followNeed
+	unsettled bool
 
 	asksHost     bool
 	asked        bool
@@ -231,7 +235,9 @@ type follows struct {
 	newsAt time.Time
 
 	context      string
+	pathChange   *uint64
 	tokenAsked   bool
+	wantsToken   bool
 	rights       followRights
 	restated     map[followContexts]time.Time
 	restateAt    time.Time
@@ -530,6 +536,9 @@ func (f *follows) next(now time.Time, isHeld bool) (due followDue) {
 		}
 		f.given, due.news = true, f.news[0]
 	}
+	if f.online && f.wantsToken && !f.tokenAsked && !f.state().isTheEnd() {
+		f.tokenAsked, due.token = true, true
+	}
 	if !f.online || !f.call.isDue(now) || !f.goes(now) || f.tokenAsked || f.pausedUntil().After(now) {
 		return due
 	}
@@ -556,14 +565,18 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 		f.call.tries = f.restateTries
 		f.restateTries++
 	}
+	tries := f.call.tries
 	f.call.goes(f.calls, now, f.limits.repeat, f.limits.repeatMost, f.limits.spread)
+	onceAnswered, state := f.call.at, f.state()
+	if state != listEnds {
+		f.call.at = now.Add(f.limits.spread(doubled(f.limits.repeatList, tries, f.limits.repeatMost)))
+	}
 	r := &native.SessionListRequest{RequestID: callID(f.calls)}
 	hadNames := f.sent.request.Replaces != nil && !f.sent.start
-	f.sent = followSent{saves: f.saves, base: f.base(), context: f.context, at: now, passive: f.isPassive()}
+	f.sent = followSent{saves: f.saves, base: f.base(), context: f.context, at: now, onceAnswered: onceAnswered, passive: f.isPassive()}
 	if f.foreignRights() {
 		f.sent.other = f.rights.context
 	}
-	state := f.state()
 	if state == listEnds {
 		if !f.lingers {
 			f.call.at = now.Add(f.endPause)
@@ -574,7 +587,7 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 	r.Start, r.Base, r.NewSession = f.signs.is, f.sent.base, f.fresh
 	f.sent.start = r.Start
 	if r.Start {
-		r.PathChangeSaved = f.known.path
+		r.PathChange, r.PathChangeSaved = f.pathChange, f.known.path
 		r.Replaces = f.names.forStart(f.fresh || state == listGoesWhole)
 	}
 	switch {
@@ -633,6 +646,9 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 	f.sent = f.tries[at]
 	f.tries = slices.Delete(f.tries, at, at+1)
 	isNewest := f.call.ends(number)
+	if isNewest && f.sent.onceAnswered.Before(f.call.at) {
+		f.call.at = f.call.earliest(f.sent.onceAnswered)
+	}
 	defer f.endsWhatIsThrough(now)
 	if a != nil && a.Result != nil && a.Result.Status == native.SessionListStatusEnded && f.sent.request.End == "" {
 		a = nil
@@ -642,7 +658,7 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 			c.countsTry(f.sent.changes, -1)
 		}
 	}
-	if a != nil && a.Result != nil && a.Result.List != nil {
+	if a != nil && a.Result != nil && a.Result.List != nil && !(f.ending && f.handsOver && a.Result.Status == native.SessionListStatusChanged) {
 		f.listID = a.Result.List.ListID
 	}
 	state := f.state()
@@ -680,7 +696,7 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 			f.tries = others
 		}
 		return
-	case f.sent.stale && a.Refusal.Code != native.SessionCallRefusalUnavailable:
+	case f.sent.stale && !(isNewest && a.Refusal.Code == native.SessionCallRefusalUnavailable):
 		return
 	case a.Refusal == nil:
 		f.answers++
@@ -946,7 +962,7 @@ func (f *follows) listOf(l *native.SessionList) followed {
 }
 
 func (f *follows) tell(n followNews) {
-	if n.list == nil && len(n.answered)+len(n.changes)+len(n.replaced) == 0 && !n.gone && !n.listWasAsked && !n.listAskIsOver {
+	if n.list == nil && len(n.answered)+len(n.changes)+len(n.replaced) == 0 && !n.gone && !n.listWasAsked && !n.listAskIsOver && !n.hasLosses {
 		return
 	}
 	last := len(f.news) - 1
@@ -969,6 +985,10 @@ func (f *follows) tell(n followNews) {
 	f.numbers++
 	n.number = f.numbers
 	f.news = append(f.news, &n)
+}
+
+func (f *follows) hasNewsToCome() bool {
+	return len(f.news) > 1 || len(f.news) == 1 && !f.given
 }
 
 func (n *followNews) tellsAsOn() []string {

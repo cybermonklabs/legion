@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 
 const orders = [
+  {
+    name: "a pause before the third answer of a row makes the next one longer",
+    start: "idle",
+    order:
+      "the host changes a topic → another program follows a topic → list is answered → another program ends a topic → list is answered → time passes → the host changes another topic → list is answered → another program follows a topic → list is answered → another program ends a topic → list is answered → time passes → time passes",
+  },
   {
     name: "the end names the list of an answer to a sign-in from before another log was heard",
     start: "a restored-topic save already finished",

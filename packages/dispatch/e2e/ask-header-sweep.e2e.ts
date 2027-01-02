@@ -16,6 +16,7 @@ import {
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
 } from "../web/src/features/margin/margin-width";
+import { expectAgentNamed } from "./agent-name";
 import {
   answerAsk,
   createAsk,
@@ -638,8 +639,13 @@ async function failCopies(page: Page): Promise<void> {
 
 const FAILED_COPY = '[data-copy-status="failed"]';
 
+function expectPlannerNamed(header: Locator, what: string): Promise<void> {
+  return expectAgentNamed(header, planner.session_id, planner.title, `${what}: the asker's name`);
+}
+
 async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
+  await expectPlannerNamed(header, what);
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
   await header.locator("[data-copy-ref] button").first().click();
   const words = header.locator(FAILED_COPY);
@@ -897,6 +903,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
     expect.soft(host.failures, `${what}, ${when}, at its host's width`).toEqual([]);
     return [host, ...(await holdsAt(header, drawn, widths, `${what}, ${when}`))];
   };
+  if (drawn !== PERSON_CARD) await expectPlannerNamed(header, what);
   const before = await read("before its copy");
   await header.locator("[data-copy-ref] button").first().click();
   const status = header.locator('[data-copy-status="copied"]');

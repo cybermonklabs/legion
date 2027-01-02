@@ -26,7 +26,7 @@ func StateTupleCount(t *testing.T, database *store.Store) int64 {
 	return CountRows(t, database, `select count(*) from graph_tuples where kind = $1`, graphstore.AttributeState)
 }
 
-func RequireGoneRefused(t *testing.T, name string, response *httptest.ResponseRecorder, address string) {
+func RequireGoneRefused(t *testing.T, response *httptest.ResponseRecorder, address string) {
 	t.Helper()
-	RequireRefusedNaming(t, name, response, http.StatusConflict, apicode.NodeGone.V1Name(), address)
+	RequireRefused(t, response, http.StatusConflict, apicode.NodeGone.V1Name(), address)
 }

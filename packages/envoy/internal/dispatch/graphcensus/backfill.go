@@ -455,7 +455,6 @@ func requireBackfillIndexes(ctx context.Context, database *store.Store) error {
 		return nil
 	}
 	return fmt.Errorf("refused: the index(es) %s are absent or invalid, and without them each batch reads a whole table. "+
-		"Each is an index a release owes, so the background index build of a serving Dispatch process builds it, "+
-		"first dropping an INVALID index of its name (packages/envoy/internal/dispatch/store/background-index-builds.md): "+
-		"run this again once the catalog reads it valid", strings.Join(missing, ", "))
+		"The newest baseline in packages/envoy/internal/dispatch/store/migrations makes each, and no background job builds it again: "+
+		"drop an INVALID index of its name, build it by its definition there, and run this again once the catalog reads it valid", strings.Join(missing, ", "))
 }

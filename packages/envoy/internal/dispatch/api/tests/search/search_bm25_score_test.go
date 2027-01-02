@@ -35,7 +35,7 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 	nearIssue := apitest.CreateInteractionIssue(t, handler, "ORRNEAR", "Survey near", strings.Repeat("orrery ", 30)+bm25Padding(1025))
 	farIssue := apitest.CreateInteractionIssue(t, handler, "ORRFAR", "Survey far", strings.Repeat("orrery ", 31)+bm25Padding(1120))
 	near, far := nearIssue.Key, farIssue.Key
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	apitest.DrainSearchItems(t, ctx, database)
 	nearItem, farItem := "issue "+near, "issue "+far
@@ -46,7 +46,7 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	}
 
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lodestar", Kinds: comments, Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lodestar", Kinds: comments, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	shallow, _ := searchkit.SearchBM25ReadSQLForTest(searchkit.SearchOneProjectForTest, searchkit.SearchSinceForTest, searchkit.SearchKindsCandidateKindsForTest(comments), 0, searchkit.SearchBM25WideForTest, withRescore(searchkit.SearchBM25ProductionDepthsForTest, 2))
 	for _, read := range []struct {
@@ -308,7 +308,7 @@ func bm25TextReadLoops(t testing.TB, plan json.RawMessage) float64 {
 	return loops
 }
 
-func explainAndReadBM25(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest) (float64, searchkit.SearchBM25ReadForTest) {
+func explainAndReadBM25(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters) (float64, searchkit.SearchBM25ReadForTest) {
 	t.Helper()
 	text, path := testserver.Bm25ReadOf(t, database, parameters)
 	plan := testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, format json) ", text, path, parameters)
@@ -318,7 +318,7 @@ func explainAndReadBM25(t testing.TB, ctx context.Context, database *store.Store
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForTest)
+	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForAPI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +344,7 @@ func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
 	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, searchkit.SearchBM25WideForTest), searchkit.SearchBM25WideForTest, parameters)
 	loops := bm25TextReadLoops(t, plan)
@@ -365,7 +365,7 @@ func TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
 	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest), searchkit.SearchBM25NarrowForTest, parameters)
 	loops := bm25TextReadLoops(t, plan)
@@ -396,7 +396,7 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	if !ok {
 		t.Fatal("comment kind is not accepted")
 	}
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Kinds: kinds, Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Kinds: kinds, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
 	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
 	if loops != 0 {
@@ -423,7 +423,7 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	if !ok {
 		t.Fatal("issue kind is not accepted")
 	}
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Kinds: kinds, Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Kinds: kinds, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
 	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
 	if loops != 0 {
@@ -463,7 +463,7 @@ func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 	if !ok {
 		t.Fatal("issue kind is not accepted")
 	}
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Kinds: kinds, Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Kinds: kinds, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
 	textReads, read := explainAndReadBM25(t, ctx, database, parameters)
 	if textReads != 1 {
@@ -500,7 +500,7 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 		return values
 	}
 	defaults := settingsOf(w.database.Pool)
-	tx, err := api.ServerBeginKeywordReadForTest(w.served, ctx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), searchkit.SearchStatementBoundForTest)
+	tx, err := api.ServerBeginKeywordReadForTest(w.served, ctx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}), searchkit.SearchStatementBoundForAPI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 	if slices.Equal(applied, defaults) {
 		t.Fatalf("the transaction did not apply the BM25 settings: %v", applied)
 	}
-	read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForTest)
+	read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForAPI)
 	if err != nil || len(searchkit.SearchBM25ReadIdsForTest(&read)) != 0 {
 		t.Fatalf("the empty BM25 read answered %+v, %v", read, err)
 	}

@@ -247,7 +247,8 @@ jobs:
           df -h /
           df -i / || true
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: &checkout-stall
           GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
           GIT_HTTP_LOW_SPEED_TIME: '120'
@@ -541,15 +542,12 @@ jobs:
             inventory_checkout=$tree
             git worktree add --quiet --detach "$tree" "$TESTED_SHA"
             trap 'git worktree remove --force "$tree"' EXIT
-            while IFS= read -r -d '' path; do
-              parent="$tree/${path%/*}"
-              if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
-                printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
-                exit 1
-              fi
-              rm -f -- "$tree/$path"
-            done < "$scratch/checkers"
-            tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+            if [[ "$(realpath -m -- "$tree/bazel")" != "$tree/bazel" ]]; then
+              echo '::error::bazel is a symlink, so the inventory cannot run there.'
+              exit 1
+            fi
+            rm -f -- "$tree/bazel/check-inventory.sh"
+            cp -- "$GITHUB_WORKSPACE/bazel/check-inventory.sh" "$tree/bazel/"
             # Both the current and historical Bun checker load this compiler as executable JavaScript.
             cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
@@ -656,27 +654,18 @@ jobs:
           fi
           # The previous step's pull request inventory without the comparison server: check-inventory.sh
           # then queries the base's rules itself, as it does there when the comparison does not match. The
-          # checkout is this step's own, so Build and test cannot change it, and holds the base's checkers.
+          # checkout is this step's own, so Build and test cannot change it. It keeps the pull request's
+          # checkers, which that script runs after the base's.
           scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")
-          checker_paths() {
-            git ls-tree -rz --name-only "$1" -- bazel/ |
-              awk -v RS='\0' -v ORS='\0' '/^bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)$/ && !/_test\.py$/'
-          }
-          checker_paths "$TESTED_SHA" > "$scratch/head-checkers"
-          checker_paths "$LEGION_BASE_SHA" > "$scratch/trusted-checkers"
-          LC_ALL=C sort -zu -- "$scratch/head-checkers" "$scratch/trusted-checkers" > "$scratch/checkers"
           tree=$scratch/source
           git worktree add --quiet --detach "$tree" "$TESTED_SHA"
           trap 'git worktree remove --force "$tree"' EXIT
-          while IFS= read -r -d '' path; do
-            parent="$tree/${path%/*}"
-            if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
-              printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
-              exit 1
-            fi
-            rm -f -- "$tree/$path"
-          done < "$scratch/checkers"
-          tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+          if [[ "$(realpath -m -- "$tree/bazel")" != "$tree/bazel" ]]; then
+            echo '::error::bazel is a symlink, so the inventory cannot run there.'
+            exit 1
+          fi
+          rm -f -- "$tree/bazel/check-inventory.sh"
+          cp -- "$GITHUB_WORKSPACE/bazel/check-inventory.sh" "$tree/bazel/"
           # Both the current and historical Bun checker load this compiler as executable JavaScript.
           cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
@@ -1014,67 +1003,15 @@ jobs:
           bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
-        if: *report
+        # The step's script is a file of the checkout.
+        if: &checked-out always() && steps.package-check.outcome != 'failure' && steps.checkout.outcome == 'success'
         timeout-minutes: 4
-        run: |
-          set -euo pipefail
-          export BEP_DIR="$RUNNER_TEMP/bazel-bep"
-          bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" publish || :
-          # Run after a failure or step timeout as well as after a successful Bazel exit.
-          if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
-            "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
-          fi
-          [[ -f "$BEP_DIR/bep.json" ]] || exit 0
-          [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
-          TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
-          export TESTLOGS
-          collector=.github/scripts/ci-collect-test-reports.py
-          collector_ref=$LEGION_BASE_SHA
-          collector_entry=$(git ls-tree "$collector_ref" -- "$collector")
-          if [[ -z "$collector_entry" ]]; then
-            # The change introducing the collector can use only its reviewed blob.
-            collector_ref=$TESTED_SHA
-            if [[ $(git rev-parse --verify "$collector_ref:$collector") != 7b310f554fa22186b01a8ee4b065dfff17f7894f ]]; then
-              echo '::error::The comparison base has no report collector and the tested collector differs from the reviewed file.'
-              exit 1
-            fi
-          fi
-          git show "$collector_ref:$collector" > "$RUNNER_TEMP/ci-collect-test-reports.py"
-          python3 -I "$RUNNER_TEMP/ci-collect-test-reports.py"
+        run: exec bash -e .github/scripts/ci-steps/collect-test-reports.sh
 
       - name: Check for slow test cases
-        if: *report
+        if: *checked-out
         timeout-minutes: 2
-        run: |
-          set -euo pipefail
-          if [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" ]]; then
-            echo 'No test phase ran, so this step times no case.'
-            exit 0
-          fi
-          script=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/slow_tests.py)
-          if [[ -z "$script" ]]; then
-            echo '::notice::The comparison base has no bazel/slow_tests.py, so this step times no case.'
-            exit 0
-          fi
-          reader=$LEGION_BASE_SHA
-          if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main &&
-                ${LEGION_BASE_KIND:-} == merged-range && $reader == 2121ea9672b281b644972373e0ce0eab79e9347c ]]; then
-            reviewed=dac2230d587fde04e6ae4fd37dabafde6b841f73
-            if git merge-base --is-ancestor "$reviewed" "$TESTED_SHA"; then
-              reader=$reviewed
-            elif (( $? != 1 )); then
-              echo '::error::Could not check the ancestry of the added-shard reader.'
-              exit 1
-            fi
-          fi
-          git show "$reader:bazel/slow_tests.py" > "$RUNNER_TEMP/slow_tests.py"
-          if [[ $reader != "$LEGION_BASE_SHA" &&
-                $(git hash-object "$RUNNER_TEMP/slow_tests.py") != c3d7f4e6760d78cb624de4b614f1db050414f6e7 ]]; then
-            echo '::error::The added-shard reader differs from the reviewed file.'
-            exit 1
-          fi
-          python3 -I "$RUNNER_TEMP/slow_tests.py" cases --bep "$RUNNER_TEMP/bazel-bep/bep.json" \
-            --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
+        run: exec bash -e .github/scripts/ci-steps/slow-test-cases.sh
 
       - name: Check for runner out-of-memory kills
         if: *report
