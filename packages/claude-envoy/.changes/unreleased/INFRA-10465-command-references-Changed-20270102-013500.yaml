@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `dispatch read` reads the links from and to an issue, a document, an ask, a comment, a message or
+  a block at `GET /api/v2/references`, and no longer calls `GET /api/v1/references` or
+  `GET /api/v1/issues/{key}/references`. It reads the list page by page, to its end. What it prints
+  is the same, except in two cases. If the list changes during each of three readings, the command
+  says so in its place, and asks you to run it again. If the server has no
+  `GET /api/v2/issues/{key}/reference-summary`, the read of an issue says that the links in texts
+  are unavailable, where it listed them before.
+time: 2027-01-02T01:35:00Z
+custom:
+  Issue: INFRA-10465

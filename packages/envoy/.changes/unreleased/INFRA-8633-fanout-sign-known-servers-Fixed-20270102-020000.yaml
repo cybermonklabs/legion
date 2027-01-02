@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-infra fanout sign` refuses names of servers that leave out one on which the log stands, or that
+  misspell one. It no longer names a server for a repair that gave no answer for a message which nobody else
+  showed, since that server can hold the last copy. A run that ends right after its last turn says why.
+time: 2027-01-02T02:00:00Z
+custom:
+  Issue: INFRA-8633

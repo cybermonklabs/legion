@@ -44,7 +44,7 @@ var deliveryRankWrites = []deliveryRankWrite{
 	{name: "a rank order is counted", function: "delivery_rank_setting_revision()",
 		write: `insert into project_rank_orders (project_key, rank_order) values ('PUB', 'board_rank_alone')`, stored: "PUB=1"},
 	{name: "a visibility is counted", function: "delivery_rank_visibility_revision()",
-		write: `update projects set visibility = 'private' where key = 'PUB'`, stored: "PUB=1"},
+		write: `update projects set visibility = 'private' where key = 'PUB'`, stored: "PUB=1 wake:PUB:staged"},
 	{name: "a task leaves the plan", function: "delivery_rank_queue_inputs()",
 		write: `update workflow_task_slots set cancelled = true where issue_key = 'PUB-1'`, stored: bothOrdersMoved},
 	{name: "a task gets a pull request", function: "delivery_rank_queue_inputs()",
