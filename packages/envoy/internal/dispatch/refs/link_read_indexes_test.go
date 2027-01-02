@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -80,6 +81,10 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 				err = fmt.Errorf("document %s has no excerpt: %v", document, excerpts)
 			}
 			return excerpts, err
+		},
+		"the item that a block became": func(ctx context.Context, q *store.Pool) (any, error) {
+			moved, found, err := graphstore.MovedTo(ctx, q, "dispatch://"+fixture.issue+"/spec#b-moved")
+			return []any{moved, found}, err
 		},
 		"the mentions of an issue": func(ctx context.Context, q *store.Pool) (any, error) {
 			links, total, err := ClosureMentions(ctx, q, who, fixture.issue, everyProject, true, 0, 50, referencedByOrigins)

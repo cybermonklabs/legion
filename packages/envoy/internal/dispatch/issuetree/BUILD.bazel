@@ -41,6 +41,7 @@ go_test(
     size = "small",
     srcs = [
         "block_text_reads_test.go",
+        "conversation_indexes_test.go",
         "conversation_scale_test.go",
         "conversation_test.go",
         "encode_test.go",
