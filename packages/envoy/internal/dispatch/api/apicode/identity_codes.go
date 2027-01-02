@@ -113,7 +113,7 @@ var (
 var (
 	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest, "A personal token's list of projects is longer than a token lists, names a project the minting credential does not see, or is given for a read-only token.")
 
-	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "The personal token lists no project and has to: a restricted member's token reads only the projects it lists, and a personal token that lists projects makes no writing token without a list and gives such a token no scope it does not hold.")
+	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "The personal token lists no project and has to: a restricted member's token reads only the projects it lists, a personal token that lists projects makes no writing token without a list and gives such a token no scope it does not hold, and a session gets no Envoy token for a token whose person sees none of its projects any more.")
 )
 
 var (
@@ -139,6 +139,21 @@ var (
 	CredentialGrantNotFound   = v2Only("CREDENTIAL_GRANT_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no credential grant with the id the path names that the caller may see.")
 	MachineLoginNotFound      = v2Only("MACHINE_LOGIN_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no machine login with the id the path names, or hides it from the caller: a Dispatch sign-in's login, or a service's while the caller is a restricted member or Dispatch cannot say what kind of member they are.")
 	SigninNotFound            = v2Only("SIGNIN_NOT_FOUND", http.StatusNotFound, "The secrets broker holds no sign-in of the caller with the id the path names.")
+)
+
+// The codes of the route that gives a session its Envoy token. All but AgentTokenRequired are the secrets broker's.
+var (
+	AgentTokenRequired = v2Only("AGENT_TOKEN_REQUIRED", http.StatusForbidden, "A session gets its Envoy token only for a personal agent token that may write, and the request's credential is another one, such as the shared token, a service's token or a token of the secrets broker.")
+
+	AgentTokenEnded     = v2Only("AGENT_TOKEN_ENDED", http.StatusForbidden, "The secrets broker gave no Envoy token, because the agent token has ended.")
+	HoldUncheckable     = v2Only("HOLD_UNCHECKABLE", http.StatusServiceUnavailable, "The secrets broker could not read whether Dispatch holds the person, so it gave no Envoy token. Send the request again with a new proof.")
+	MembershipHeld      = v2Only("MEMBERSHIP_HELD", http.StatusForbidden, "Dispatch holds the person until they sign in to it again, so the secrets broker gave no Envoy token.")
+	NativePathRequired  = v2Only("NATIVE_PATH_REQUIRED", http.StatusConflict, "The session cannot get its messages from the Envoy hub itself: the deployment does not offer that yet, or the session gets them from a listener.")
+	ProjectNotVisible   = v2Only("PROJECT_NOT_VISIBLE", http.StatusForbidden, "The secrets broker gave no Envoy token, because the person does not see a project that the agent token lists.")
+	SessionProofInvalid = v2Only("SESSION_PROOF_INVALID", http.StatusBadRequest, "The request carries no DPoP proof or several, or its proof is not for this request, this session and this agent token, is too old, or was used before. Sign a new one.")
+	SessionTaken        = v2Only("SESSION_TAKEN", http.StatusConflict, "The session's name belongs to somebody else, or to a pod or a pane, which get their tokens in another way, or another key of the session still has a live token.")
+	SessionTokenInvalid = v2Only("SESSION_TOKEN_INVALID", http.StatusBadRequest, "The secrets broker gives no Envoy token to a session of this name.")
+	TryAgain            = v2Only("TRY_AGAIN", http.StatusServiceUnavailable, "What the Envoy token rests on changed or could not be read while the secrets broker decided. Send the request again with a new proof.")
 )
 
 // The codes of the secrets broker's refusals under /api/v2.
@@ -173,7 +188,7 @@ var (
 	NoSuchCode               = v2Only("NO_SUCH_CODE", http.StatusNotFound, "No pending machine login has the code.")
 	NotApprover              = v2Only("NOT_APPROVER", http.StatusForbidden, "The caller may not act on the record: they are not its approver or a member of the group that is its approver, or Dispatch calls them a restricted member, who approves no secret and no service's machine login.")
 	PersonRequired           = v2Only("PERSON_REQUIRED", http.StatusBadRequest, "The secrets broker refused the request: it names no person.")
-	ProjectAccessUnavailable = v2Only("PROJECT_ACCESS_UNAVAILABLE", http.StatusServiceUnavailable, "The secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released. Ask again once Dispatch answers.")
+	ProjectAccessUnavailable = v2Only("PROJECT_ACCESS_UNAVAILABLE", http.StatusServiceUnavailable, "The secrets broker could not ask Dispatch about a project, that of a requested secret or one of an agent token's, so nothing was decided, released or issued. Ask again once Dispatch answers.")
 	RecordIDInput            = v2Only("RECORD_ID_INPUT", http.StatusBadRequest, "The credential request id in the path is not one the secrets broker reads.")
 	RecordPending            = v2Only("RECORD_PENDING", http.StatusConflict, "The credential request has not expired, so there is nothing to dismiss yet.")
 	RecordTerminal           = v2Only("RECORD_TERMINAL", http.StatusConflict, "The credential request or machine login is already decided, cancelled or expired.")

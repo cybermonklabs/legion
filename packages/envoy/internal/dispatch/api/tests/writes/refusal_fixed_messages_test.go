@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -253,6 +254,8 @@ type brokerRelayRequest struct {
 	call   access.BrokerCallForTest
 }
 
+const brokerFixedSessionRoute = "POST /api/v2/agents/{session_id}/envoy-tokens"
+
 var brokerRelayRequests = []brokerRelayRequest{
 	{"GET /api/v1/credential-grants", "/api/v1/credential-grants?approver=me", nil, access.BrokerGrantsCallForTest},
 	{"POST /api/v1/credential-grants/{id}/revoke", "/api/v1/credential-grants/" + brokerFixedGrant + "/revoke", nil, access.BrokerRevokeGrantCallForTest},
@@ -266,6 +269,7 @@ var brokerRelayRequests = []brokerRelayRequest{
 	{"GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, access.BrokerPendingCallForTest},
 	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "approved"}, access.BrokerDecisionCallForTest},
 	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "dismissed"}, access.BrokerDismissalCallForTest},
+	{brokerFixedSessionRoute, "/api/v2/agents/ses_fixed_message/envoy-tokens", nil, access.BrokerEnvoyTokenCallForTest},
 	{"POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": brokerFixedMachineCode}, access.BrokerLookupCallForTest},
 	{"GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, access.BrokerMachineLoginsCallForTest},
 	{"DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/" + brokerFixedLogin, nil, access.BrokerRevokeMachineLoginCallForTest},
@@ -325,6 +329,16 @@ var brokerFixedWords = map[apicode.Code]string{
 	apicode.CredentialRequestNotFound: "no such credential request",
 	apicode.MachineLoginNotFound:      "no such machine login",
 	apicode.SigninNotFound:            "no sign-in of that person has that id",
+	apicode.AgentTokenEnded:           "the agent token has ended",
+	apicode.HoldUncheckable:           "whether Dispatch holds alice cannot be read: the broker could not ask Dispatch",
+	apicode.MembershipHeld:            "Dispatch holds alice until they sign in to Dispatch again",
+	apicode.NativePathRequired:        "the session cannot get its messages from the hub: this stack does not offer that yet, or the session gets them from a listener",
+	apicode.ProjectNotVisible:         "the token names a project that its person cannot see: CORE",
+	apicode.ProjectsRequired:          "the person is a limited member, whose token has to name its projects",
+	apicode.SessionProofInvalid:       "the DPoP proof is not for this request, this session and this agent token, or is too old, or was used before; sign a new one",
+	apicode.SessionTaken:              "the session's name is not free for this person's agent token and this key; use the session's own id, and the key that it got its last token with",
+	apicode.SessionTokenInvalid:       "the request names no session, person, agent token or list of projects that a token can name",
+	apicode.TryAgain:                  "what the token rests on changed or could not be read while this was decided; try again with a new proof",
 }
 
 var brokerFixedVariants = map[apicode.Code]map[string]string{
@@ -350,18 +364,24 @@ func brokerRefusalBody(status int, name, words string) string {
 }
 
 func brokerFixedRequest(routes []core.ApiRouteForTest, version core.ApiVersionForTest, code apicode.Code, call *access.BrokerCallForTest) (brokerRelayRequest, bool) {
+	var ofSession brokerRelayRequest
+	found := false
 	for _, route := range routes {
 		if route.Version != version || !relaysTheBroker(route) || (version == core.ApiV2ForTest && !declaresCode(route, code)) {
 			continue
 		}
 		for _, request := range brokerRelayRequests {
 			_, _, declared := brokerAnswerOf(request.call, code)
-			if request.route == route.Method+" "+route.Pattern && declared && (call == nil || slices.Equal(call.Routes, request.call.Routes)) {
+			if request.route != route.Method+" "+route.Pattern || !declared || call != nil && !slices.Equal(call.Routes, request.call.Routes) {
+				continue
+			}
+			if request.route != brokerFixedSessionRoute {
 				return request, true
 			}
+			ofSession, found = request, true
 		}
 	}
-	return brokerRelayRequest{}, false
+	return ofSession, found
 }
 
 func calledRoute(patterns []string, called string) bool {
@@ -384,9 +404,10 @@ func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows, database *stor
 	}
 	broker := apitest.NewRefusingBroker(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		IdentityTestOptions: testserver.IdentityTestOptions{AgentSecretsURL: broker.Server.URL}, Clock: clocktest.New(refusalFixtureTime), Store: database,
-		Register: apptest.RegisterModules,
+		IdentityTestOptions: testserver.IdentityTestOptions{AgentSecretsURL: broker.Server.URL, BrokerTokens: apitest.StubBrokerTokensAt(t, broker.Server.URL)},
+		Clock:               clocktest.New(refusalFixtureTime), Store: database, Register: apptest.RegisterModules,
 	})
+	agentToken := testserver.PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson)
 	table := fixedMessageTables()[0]
 	cases, _ := fixedMessageCases(routes, table)
 	reached := map[apicode.Code]*access.BrokerCallForTest{}
@@ -405,7 +426,12 @@ func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows, database *stor
 		status, brokerName, _ := brokerAnswerOf(request.call, c.code)
 		broker.Refuse(status, brokerRefusalBody(status, brokerName, words), brokerFixedRetryAfter[c.code])
 		method, _, _ := strings.Cut(request.route, " ")
-		response := apitest.DispatchRequest(t, handler, method, request.target, request.body, "alice")
+		asked := apitest.NewDispatchRequest(t, method, request.target, request.body, "alice")
+		if request.route == brokerFixedSessionRoute {
+			asked = apitest.BrokerRequest(t, method, request.target, request.body, "Bearer "+agentToken, "a proof that the broker alone reads")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, asked)
 		if calls := broker.Calls(); len(calls) != 1 || !calledRoute(request.call.Routes, calls[0]) {
 			t.Errorf("%s: %s called the broker at %q, want once at one of %q", c.name, request.route, calls, request.call.Routes)
 		}

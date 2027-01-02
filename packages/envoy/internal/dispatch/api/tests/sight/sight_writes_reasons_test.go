@@ -398,6 +398,7 @@ var sightWriteParts = map[string]int{
 }
 
 var sightUnsentWrites = map[string]string{
+	"POST /api/v2/agents/{session_id}/envoy-tokens":                                                                     "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"PATCH /api/v2/agents/{session_id}":                                                                                 "the session itself alone, and its answer is the session's own count and reason, no project's row; every person and every other session is refused",
 	"POST /api/internal/access/logins":                                                                                  "the service accounts that read the access answers alone; every person and every other session is refused",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",

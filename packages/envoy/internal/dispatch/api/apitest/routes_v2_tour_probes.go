@@ -27,7 +27,7 @@ type DpopProof struct {
 func DpopProofOf(t *testing.T, sending *http.Request) (DpopProof, bool) {
 	t.Helper()
 	header := sending.Header.Get("DPoP")
-	if header == "" {
+	if scheme, _, _ := strings.Cut(sending.Header.Get("Authorization"), " "); header == "" || !strings.EqualFold(scheme, "DPoP") {
 		return DpopProof{}, false
 	}
 	parts := strings.Split(header, ".")

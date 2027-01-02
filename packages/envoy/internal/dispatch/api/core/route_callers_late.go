@@ -386,7 +386,7 @@ func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, route ApiRout
 		}
 		return body.Actor, true
 	}
-	if route.Shape.OptionalRequest && r.ContentLength == 0 {
+	if (route.Shape.OptionalRequest || route.V2Bound() && route.Body.Kind == routing.BodyNone) && r.ContentLength == 0 {
 		return nil, true
 	}
 	if refusal := JsonContentTypeRefusal(r); refusal != nil {

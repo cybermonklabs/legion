@@ -1,0 +1,2 @@
+v2 problem v2 HOLD_UNCHECKABLE 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#hold_uncheckable","title":"Service Unavailable","status":503,"detail":"m","code":"HOLD_UNCHECKABLE","error":"m"}
+v2 v2 HOLD_UNCHECKABLE 503, v1 none	503	application/json	{}	{"code":"HOLD_UNCHECKABLE","error":"m"}

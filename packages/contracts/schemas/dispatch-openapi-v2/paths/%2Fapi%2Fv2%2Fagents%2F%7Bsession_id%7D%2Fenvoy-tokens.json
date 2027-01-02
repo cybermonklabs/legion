@@ -1,0 +1,294 @@
+{
+  "post": {
+    "description": "The session that the path names asks for an Envoy token: one with which it connects to the Envoy hub itself and gets its messages there, such as an agent on a person's own machine. It presents a personal agent token that may write as its bearer, which needs no scope, and in the DPoP header one proof (RFC 9449) signed with the session's own key: htm POST, htu this address as it was called, ath the SHA-256 of the agent token, iat now, and a new jti for each request. Any other credential is 403 AGENT_TOKEN_REQUIRED, and no proof or several is 400 SESSION_PROOF_INVALID. Answers 201 the token, which the secrets broker gives, bound to the key of the proof. It opens the hub and nothing else, carries the projects that the agent token lists and its person sees now, and is good for expires_in seconds, an hour at most and never longer than the agent token. There is no refresh: the session asks again with a new proof. An agent token that lists projects of which its person sees none, and one of a restricted member that lists none, is 400 PROJECTS_REQUIRED. The request is a use of the session by the agent token's person. A session that Dispatch knows as another person's is 403 ACTOR_SESSION_MISMATCH, and no use is recorded. Revoking the agent token ends each Envoy token that was given for it. A person's cookie and a credential that proves another session are 403 ACTOR_SESSION_MISMATCH too, and a session_id that is no session id is 400 INVALID_INPUT. The answer is never kept, so the route takes no Idempotency-Key. 404 FEATURE_OFF without a configured secrets broker, 503 AGENT_SECRETS_UNAVAILABLE when it cannot be reached, 500 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE when Dispatch cannot read its own ServiceAccount token for it, and every other refusal the broker answers under its own code, each listed in x-refusal-codes, with Dispatch's own message for that code, never the broker's words, and, for a 4xx refusal of the broker's, its answer_id, and its approve_url where the refusal carries one: at the broker's status, but its refusals of Dispatch's own ServiceAccount token at 502 and its RATE_LIMITED at 503 with the broker's Retry-After, since the broker refused Dispatch rather than the caller; its 503 ISSUER_UNAVAILABLE, while it cannot read the key set of the issuer of Dispatch's own ServiceAccount token, carries the broker's Retry-After too; a refusal under a code or at a status that is not listed is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, naming the broker's status and code and none of its words.",
+    "operationId": "postApiV2AgentsBySessionIdEnvoyTokens",
+    "parameters": [
+      {
+        "name": "session_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SessionToken"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BrokerRefusalV2Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "403": {
+        "description": "Forbidden",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BrokerRefusalV2Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BrokerRefusalV2Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "413": {
+        "description": "Request Entity Too Large",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BrokerRefusalV2Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "502": {
+        "description": "Bad Gateway",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BrokerRefusalV2Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "503": {
+        "description": "Service Unavailable",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BrokerRefusalV2Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "bearer",
+    "x-cli": {
+      "no_command": "program-only:envoy-tokens"
+    },
+    "x-refusal-codes": {
+      "ACCOUNT_LACKS_POWER": 502,
+      "ACCOUNT_NOT_LISTED": 502,
+      "ACCOUNT_TOKENS_OFF": 502,
+      "ACCOUNT_TOKEN_EXPIRED": 502,
+      "ACCOUNT_TOKEN_INVALID": 502,
+      "ACCOUNT_TOKEN_TOO_LONG_LIVED": 502,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500,
+      "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
+      "AGENT_SECRETS_UNAVAILABLE": 503,
+      "AGENT_TOKEN_ENDED": 403,
+      "AGENT_TOKEN_REQUIRED": 403,
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DATABASE_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "FEATURE_OFF": 404,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "HOLD_UNCHECKABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_INPUT": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUER_UNAVAILABLE": 503,
+      "LOGIN_CHANGED": 409,
+      "MEMBERSHIP_HELD": 403,
+      "NATIVE_PATH_REQUIRED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECTS_REQUIRED": 400,
+      "PROJECT_ACCESS_UNAVAILABLE": 503,
+      "PROJECT_NOT_VISIBLE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RATE_LIMITED": 503,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_ENDED": 503,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SERVICE_ENDED": 502,
+      "SESSION_PROOF_INVALID": 400,
+      "SESSION_SCOPE": 403,
+      "SESSION_TAKEN": 409,
+      "SESSION_TOKEN_INVALID": 400,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "TRY_AGAIN": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
+    },
+    "x-write-scope": "session"
+  }
+}

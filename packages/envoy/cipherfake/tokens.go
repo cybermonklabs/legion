@@ -490,14 +490,21 @@ func (b *Broker) proofKey(r *http.Request) (string, *OAuthError) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if !b.firstUse(claims.ID, now) {
+		return "", invalidProof("the DPoP proof was used before")
+	}
+	return thumbprint, nil
+}
+
+func (b *Broker) firstUse(proofID string, now time.Time) bool {
 	for id, usedAt := range b.usedProofs {
 		if now.Sub(usedAt) > 2*proofSkew {
 			delete(b.usedProofs, id)
 		}
 	}
-	if _, used := b.usedProofs[claims.ID]; used {
-		return "", invalidProof("the DPoP proof was used before")
+	if _, used := b.usedProofs[proofID]; used {
+		return false
 	}
-	b.usedProofs[claims.ID] = now
-	return thumbprint, nil
+	b.usedProofs[proofID] = now
+	return true
 }

@@ -657,6 +657,12 @@ func (v *Verifier) originFor(r *http.Request) *proofOrigin {
 	return &v.origins[0]
 }
 
+// ProofTarget is the address that r's DPoP proof has to name, for a caller that lets the secrets broker check the proof: r's path
+// at the origin that the proof names, or at the first of Options.Origins where the proof names none of them.
+func (v *Verifier) ProofTarget(r *http.Request) string {
+	return v.originFor(r).url.String() + r.URL.EscapedPath()
+}
+
 func claimedTarget(proof string) string {
 	_, rest, found := strings.Cut(proof, ".")
 	if !found {

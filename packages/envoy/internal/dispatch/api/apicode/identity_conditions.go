@@ -49,6 +49,17 @@ var (
 	BrokerRefusalUndeclared = Condition{"secrets broker refusal undeclared"}
 )
 
+var (
+	// EnvoyTokenWithoutAgentToken is a request for a session's Envoy token under a credential that is no
+	// personal agent token.
+	EnvoyTokenWithoutAgentToken = Condition{"Envoy token asked without a personal agent token"}
+	// SessionProofMissing is a request for a session's Envoy token with no DPoP header or with several.
+	SessionProofMissing = Condition{"no single proof of the session's key"}
+	// AgentTokenReachesNoProject is a request for a session's Envoy token under an agent token that has
+	// to be held to projects and has none that its person sees.
+	AgentTokenReachesNoProject = Condition{"agent token with no project that its person sees"}
+)
+
 // The condition of the routes that read a person's linked GitHub account, which belongs to the
 // immutable account a verified browser sign-in named.
 var (
@@ -68,6 +79,7 @@ var (
 	BrokerAccountTokenInvalid      = Condition{"ACCOUNT_TOKEN_INVALID relayed from the secrets broker"}
 	BrokerAccountTokenTooLongLived = Condition{"ACCOUNT_TOKEN_TOO_LONG_LIVED relayed from the secrets broker"}
 	BrokerAccountTokensOff         = Condition{"ACCOUNT_TOKENS_OFF relayed from the secrets broker"}
+	BrokerAgentTokenEnded          = Condition{"AGENT_TOKEN_ENDED relayed from the secrets broker"}
 	BrokerApproverAccountInput     = Condition{"APPROVER_ACCOUNT_INPUT relayed from the secrets broker"}
 	BrokerApproverIsGroup          = Condition{"APPROVER_IS_GROUP relayed from the secrets broker"}
 	BrokerApproverReplaced         = Condition{"APPROVER_REPLACED relayed from the secrets broker"}
@@ -81,6 +93,7 @@ var (
 	BrokerDispatchSigninOff        = Condition{"DISPATCH_SIGNIN_OFF relayed from the secrets broker"}
 	BrokerGrantIDInput             = Condition{"GRANT_ID_INPUT relayed from the secrets broker"}
 	BrokerGrantMoving              = Condition{"GRANT_MOVING relayed from the secrets broker"}
+	BrokerHoldUncheckable          = Condition{"HOLD_UNCHECKABLE relayed from the secrets broker"}
 	BrokerInternal                 = Condition{"INTERNAL relayed from the secrets broker"}
 	BrokerInvalidDecision          = Condition{"INVALID_DECISION relayed from the secrets broker"}
 	BrokerInvalidDismissal         = Condition{"INVALID_DISMISSAL relayed from the secrets broker"}
@@ -91,10 +104,14 @@ var (
 	BrokerKeyBindsReadToken        = Condition{"KEY_BINDS_READ_TOKEN relayed from the secrets broker"}
 	BrokerKeyHoldsLiveCredential   = Condition{"KEY_HOLDS_LIVE_CREDENTIAL relayed from the secrets broker"}
 	BrokerMemberKindUncheckable    = Condition{"MEMBER_KIND_UNCHECKABLE relayed from the secrets broker"}
+	BrokerMembershipHeld           = Condition{"MEMBERSHIP_HELD relayed from the secrets broker"}
+	BrokerNativePathRequired       = Condition{"NATIVE_PATH_REQUIRED relayed from the secrets broker"}
 	BrokerNoSuchCode               = Condition{"NO_SUCH_CODE relayed from the secrets broker"}
 	BrokerNotApprover              = Condition{"NOT_APPROVER relayed from the secrets broker"}
 	BrokerPersonRequired           = Condition{"PERSON_REQUIRED relayed from the secrets broker"}
 	BrokerProjectAccessUnavailable = Condition{"PROJECT_ACCESS_UNAVAILABLE relayed from the secrets broker"}
+	BrokerProjectNotVisible        = Condition{"PROJECT_NOT_VISIBLE relayed from the secrets broker"}
+	BrokerProjectsRequired         = Condition{"PROJECTS_REQUIRED relayed from the secrets broker"}
 	BrokerRateLimited              = Condition{"RATE_LIMITED relayed from the secrets broker"}
 	BrokerRecordIDInput            = Condition{"RECORD_ID_INPUT relayed from the secrets broker"}
 	BrokerRecordPending            = Condition{"RECORD_PENDING relayed from the secrets broker"}
@@ -106,8 +123,12 @@ var (
 	BrokerScopesRequired           = Condition{"SCOPES_REQUIRED relayed from the secrets broker"}
 	BrokerServiceEnded             = Condition{"service_ended relayed from the secrets broker"}
 	BrokerServiceLogsInWithToken   = Condition{"SERVICE_LOGS_IN_WITH_TOKEN relayed from the secrets broker"}
+	BrokerSessionProofInvalid      = Condition{"SESSION_PROOF_INVALID relayed from the secrets broker"}
+	BrokerSessionTaken             = Condition{"SESSION_TAKEN relayed from the secrets broker"}
+	BrokerSessionTokenInvalid      = Condition{"SESSION_TOKEN_INVALID relayed from the secrets broker"}
 	BrokerSigninIDInput            = Condition{"SIGNIN_ID_INPUT relayed from the secrets broker"}
 	BrokerStateInput               = Condition{"STATE_INPUT relayed from the secrets broker"}
+	BrokerTryAgain                 = Condition{"TRY_AGAIN relayed from the secrets broker"}
 )
 
 var (

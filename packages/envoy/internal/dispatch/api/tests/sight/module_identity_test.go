@@ -32,6 +32,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/me: a person's token",
 	"GET /api/v2/users",
 	"PATCH /api/v2/me/agent-tokens/{id}",
+	"POST /api/v2/agents/{session_id}/envoy-tokens",
 	"POST /api/v2/machine-login-lookups",
 	"POST /api/v2/me/agent-tokens",
 	"POST /api/v2/session-moves",

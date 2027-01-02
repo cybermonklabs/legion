@@ -33,6 +33,9 @@ A session of the token's own person is taken from any machine, and so is a sessi
 Where the token's person or the session's recorded person is a limited member, a personal token may name only a session that nobody else has used, and gets the same `403 ACTOR_SESSION_MISMATCH` for any other, and Dispatch records no use.
 A session that Dispatch has never seen belongs to whoever names it first, until a secrets-broker token proves it for somebody else.
 A Legion daemon's session, `legion-daemon:<PROJECT>`, is the exception: no personal token may name one, and each gets the same `403 ACTOR_SESSION_MISMATCH`, whether or not the project or its daemon exists.
+A session under a personal token gets its messages from the Envoy hub itself with an Envoy token, which it asks for at `POST /api/v2/agents/{session_id}/envoy-tokens` with the personal token as its bearer and one DPoP proof of its own key.
+The route asks who may name the session: one that Dispatch knows as another person's is `403 ACTOR_SESSION_MISMATCH`, between two full members too, and a session that several people have used counts as another person's until its newest sign-in is the token's person's.
+The secrets broker gives the token for the projects that the personal token lists and its person still sees, for an hour at most, and the session asks again with a new proof.
 The events of a direct conversation carry its words, so the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` follow the same rule for a credential that names a person and lacks the person scope: they leave out each event of a direct conversation with a session that acts for another person, with no refusal.
 A secrets-broker token still reads the events its own session took part in: a conversation with that session, an event the session wrote, or a message delivered to it.
 The shared token and a service-account token name no person, so this rule judges them in one case alone: a use of a limited member's session is refused.
@@ -63,6 +66,7 @@ The person whose token, sign-in or login it is has to send each of the first thr
 - Revoke a personal token with `DELETE /api/v2/tokens/{id}`: your own, or anyone's as a full member whom `DISPATCH_ADMINS` names.
   For anyone's, the credential lists no project and is no approve-only token.
   The token's owner then sees in Settings who revoked it and when.
+  The secrets broker also ends each Envoy token that a session got for it, once Dispatch has told it of the revoke.
   The read role finds the id by the token's first characters after `dsp_`: `select id, owner, name from agent_tokens where prefix = '<8 characters>'`, and the same on `agent_read_tokens`.
 
 - One the broker narrowed from a person's sign-in: the sign-in's revoke (`DELETE /api/v2/me/signins/{id}`).

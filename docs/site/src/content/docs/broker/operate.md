@@ -504,7 +504,8 @@ Before you turn it on, see that each of these holds:
 - Dispatch keeps a session's name for the person who used it first, whoever asks for it, also after the broker's own record of the name has expired.
   So another person gets no token for that name, and none of the messages that wait for it.
 - Every broker of the stack runs this release before Dispatch tells it of an agent token that ends.
-  An older broker refuses such a loss, and every other loss in the same request with it.
+  An older broker refuses such a loss.
+  Dispatch sends these losses in a request of their own, so the losses of people and of projects still arrive.
 - Dispatch tells the broker of each agent token that ends, as a loss with `agent_token` at `POST /v1/access-losses`, and the losses arrive: `envoy_dispatch_access_loss_oldest_seconds` at Dispatch goes back to 0 after one.
 - The broker gives no new token for an agent token that has ended, also after a restart, since the end stands in its database.
   A database that was restored from a backup does not know the ends since then, so Dispatch itself must still refuse an agent token that was revoked after the backup.
@@ -521,8 +522,9 @@ To turn it off, unset it and start each again: no session gets a new token, and 
 To end them at once, revoke their agent tokens in Dispatch.
 
 Once Dispatch tells of agent tokens that end, do not go back to a release from before this one: keep a broker that takes such a loss, and repair a fault in a newer release.
-An older broker starts on the migrated database, but it refuses each request that tells of such an end, with every other loss in it.
-Dispatch then tells all of them again, and until a broker takes them, the tokens of a person who lost a project stay good.
+An older broker starts on the migrated database, but it refuses each request that tells of such an end.
+Dispatch tells these ends last and in a request of their own, so the losses of people and of projects still arrive.
+It tells the ends again until a broker takes them, and until then the tokens that were given for those agent tokens stay good until they run out.
 Turning the setting off and waiting an hour does not make the way back safe, since Dispatch can still have such an end to tell.
 
 **To end one pod, or the tokens of a Google service account or an AWS role**, the operator's entry of

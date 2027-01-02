@@ -31,7 +31,7 @@
 # The tables of testdata/standing_tables.txt stood before this rule and need neither.
 access_group_members link | which people are in which group
 access_groups actor | the named groups of people to whom a project can be opened
-access_losses delivery | each loss of access that the secrets broker has still to be told: a person lost a project, a person became a restricted member, or a project turned private
+access_losses delivery | each loss of access that the secrets broker has still to be told: a person lost a project, a person became a restricted member, a project turned private, or an agent token was revoked
 agent_read_tokens actor | the personal tokens that can only read | until agent_tokens holds its rows, then INFRA-10507 deletes it | into agent_tokens
 agent_sessions actor | the agent sessions: the project of each, the projects that its tokens listed, and its person while nobody else has used it
 agent_tokens actor | the personal tokens with which a person's programs act

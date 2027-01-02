@@ -346,3 +346,38 @@ func TestWithoutABrokerOnlyOldNotesGo(t *testing.T) {
 	r.wantKept("with no broker set", young)
 	r.wantOldest("with no broker set", 24*60*60-1)
 }
+
+func (r *rig) noteToken(at time.Time) string {
+	r.Helper()
+	var id string
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		insert into access_losses (agent_token, recorded_at) values (gen_random_uuid()::text, $1) returning id::text
+	`, at).Scan(&id); err != nil {
+		r.Fatalf("write a note of an agent token: %v", err)
+	}
+	return id
+}
+
+//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
+func TestTheNotesOfAgentTokensHoldUpNoOther(t *testing.T) {
+	r := newRig(t)
+	token := r.noteToken(start.Add(-time.Hour))
+	first := r.note(start)
+	r.run(r.broker())
+	r.wantAsked("the request of the person's note", first)
+	r.wantOldest("with a token's note that is an hour older", 3600)
+	r.answer <- http.StatusNoContent
+	r.wantAsked("the request right after it", token)
+	r.answered(http.StatusBadRequest)
+	r.wantKept("after a broker that knows no such note refused it", token)
+
+	second := r.note(start.Add(time.Millisecond))
+	r.clock.Advance(lookEvery)
+	r.wantAsked("the request of the next person's note", second)
+	r.answer <- http.StatusNoContent
+	r.wantAsked("the token's note again", token)
+	r.wantOldest("while the token's note waits", 3601)
+	r.answered(http.StatusNoContent)
+	r.wantKept("after each yes")
+	r.wantOldest("after each yes", 0)
+}

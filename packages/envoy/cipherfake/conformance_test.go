@@ -2,6 +2,7 @@ package cipherfake_test
 
 import (
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -406,6 +407,33 @@ func tell(t *testing.T, b half, losses ...cipherwire.AccessLoss) reply {
 		t.Fatal(err)
 	}
 	return b.base().post(t, accessLosses, string(encoded))
+}
+
+func tokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func sessionTokenAsked(t *testing.T, key *ecdsa.PrivateKey) cipherwire.SessionTokenRequest {
+	t.Helper()
+	return sessionTokenAskedAt(t, key, "https://dispatch.example/api/v2/agents/outside-agent/envoy-tokens")
+}
+
+func sessionTokenAskedAt(t *testing.T, key *ecdsa.PrivateKey, at string) cipherwire.SessionTokenRequest {
+	t.Helper()
+	proof, err := ciphertest.SignDPoP(key, http.MethodPost, at, "", tokenHash("an agent token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cipherwire.SessionTokenRequest{
+		Session: "outside-agent", Person: owner, Projects: []string{"EXAMPLE"}, AgentToken: uuid.NewString(),
+		AgentTokenHash: tokenHash("an agent token"), Proof: proof, ProofMethod: http.MethodPost, ProofURL: at,
+	}
+}
+
+func askSessionToken(t *testing.T, b half, asked cipherwire.SessionTokenRequest) reply {
+	t.Helper()
+	return said[cipherwire.SessionToken](t)(b.base().approver().SessionToken(t.Context(), asked))
 }
 
 func workerTrade(t *testing.T, b half) url.Values {
@@ -1005,6 +1033,46 @@ var conformance = []struct {
 	}},
 	{"losses: no bearer", "401 ACCOUNT_TOKEN_INVALID", func(t *testing.T, b half) reply {
 		return server{url: b.base().url}.post(t, accessLosses, oneLoss)
+	}},
+
+	{"session token: a session that is no address", "400 SESSION_TOKEN_INVALID", func(t *testing.T, b half) reply {
+		asked := sessionTokenAsked(t, newKey(t))
+		asked.Session = ""
+		return askSessionToken(t, b, asked)
+	}},
+	{"session token: an agent token that is no id", "400 SESSION_TOKEN_INVALID", func(t *testing.T, b half) reply {
+		asked := sessionTokenAsked(t, newKey(t))
+		asked.AgentToken = "token"
+		return askSessionToken(t, b, asked)
+	}},
+	{"session token: a member that the request has not", "400 SESSION_TOKEN_INVALID", func(t *testing.T, b half) reply {
+		return b.base().post(t, "/v1/session-tokens", `{"role":"`+owner+`"}`)
+	}},
+	{"session token: an agent token past its end", "403 AGENT_TOKEN_ENDED", func(t *testing.T, b half) reply {
+		asked := sessionTokenAsked(t, newKey(t))
+		asked.AgentTokenExpiresAt = new(time.Now().Add(-time.Minute))
+		return askSessionToken(t, b, asked)
+	}},
+	{"session token: a proof of another agent token", "400 SESSION_PROOF_INVALID", func(t *testing.T, b half) reply {
+		asked := sessionTokenAsked(t, newKey(t))
+		asked.AgentTokenHash = tokenHash("another agent token")
+		return askSessionToken(t, b, asked)
+	}},
+	{"session token: a proof of another session's address", "400 SESSION_PROOF_INVALID", func(t *testing.T, b half) reply {
+		asked := sessionTokenAsked(t, newKey(t))
+		asked.Session = "another-outside-agent"
+		return askSessionToken(t, b, asked)
+	}},
+	{"session token: a proof of another route of the session", "400 SESSION_PROOF_INVALID", func(t *testing.T, b half) reply {
+		return askSessionToken(t, b, sessionTokenAskedAt(t, newKey(t), "https://dispatch.example/api/v2/agents/outside-agent/envoy-messages"))
+	}},
+	{"session token: no proof", "400 SESSION_PROOF_INVALID", func(t *testing.T, b half) reply {
+		asked := sessionTokenAsked(t, newKey(t))
+		asked.Proof = ""
+		return askSessionToken(t, b, asked)
+	}},
+	{"session token: no bearer", "401 ACCOUNT_TOKEN_INVALID", func(t *testing.T, b half) reply {
+		return server{url: b.base().url}.post(t, "/v1/session-tokens", "{}")
 	}},
 
 	{"metadata", "200 {device_authorization_endpoint:string dpop_signing_alg_values_supported:[ES256] " +

@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "access_token": {
+      "type": "string"
+    },
+    "authority": {},
+    "envoy_list_differs": {
+      "type": "string"
+    },
+    "envoy_path": {
+      "type": "string"
+    },
+    "envoy_path_place": {
+      "type": "integer"
+    },
+    "envoy_path_problem": {
+      "type": "string"
+    },
+    "expires_in": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "token_type": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "access_token",
+    "token_type",
+    "expires_in",
+    "authority",
+    "envoy_path"
+  ],
+  "type": "object"
+}

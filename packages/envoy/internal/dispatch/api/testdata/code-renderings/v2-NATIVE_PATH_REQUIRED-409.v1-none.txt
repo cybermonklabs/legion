@@ -1,0 +1,2 @@
+v2 problem v2 NATIVE_PATH_REQUIRED 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#native_path_required","title":"Conflict","status":409,"detail":"m","code":"NATIVE_PATH_REQUIRED","error":"m"}
+v2 v2 NATIVE_PATH_REQUIRED 409, v1 none	409	application/json	{}	{"code":"NATIVE_PATH_REQUIRED","error":"m"}

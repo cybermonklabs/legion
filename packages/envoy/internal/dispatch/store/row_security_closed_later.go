@@ -1,7 +1,7 @@
 package store
 
 var rowSecurityClosedLater = map[string]string{
-	"access_losses":               "a write that takes a project from a person, or limits them, leaves a note of it there",
+	"access_losses":               "a write that takes a project from a person, limits them, or revokes an agent token, leaves a note of it there",
 	"applied_deliveries":          "the results of an issue read there whether GitHub's deliveries arrive, and which receipts of CI are still owed",
 	"artifact_version_pass_owed":  "the delete of an untouched document takes its entry away there",
 	"backlink_counts":             "a question's page and the lists of questions read their counts of references there",

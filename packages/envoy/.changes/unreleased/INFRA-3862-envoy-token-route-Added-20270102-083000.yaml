@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  A session on a person's own machine can get its token for the Envoy hub from Dispatch: the new route
+  `POST /api/v2/agents/{session_id}/envoy-tokens` takes a personal agent token as its bearer and one DPoP proof
+  of the session's own key, and answers 201 with the token that the secrets broker gives. The token carries the
+  projects that the agent token lists and its person sees now, and is good for an hour at most and never longer
+  than the agent token. The route asks who may name the session: one that Dispatch knows as another person's is
+  403 `ACTOR_SESSION_MISMATCH`.
+
+  Revoking an agent token now also ends each Envoy token that was given for it: Dispatch notes the revoke and
+  tells the broker (`agent_token` in `POST /v1/access-losses`). Only the revoke of an agent token for which
+  Dispatch has asked the broker for an Envoy token leaves such a note.
+
+  The route needs a broker that serves `POST /v1/session-tokens`, so release the broker first. Until the broker's
+  `BROKER_AGENT_TOKEN_SESSIONS` is on, the route answers 409 `NATIVE_PATH_REQUIRED`. The texts of two refusals of
+  the secrets broker are more general now: `PROJECT_ACCESS_UNAVAILABLE` and `REQUEST_ENDED`.
+
+  Migration `20270102080500_envoy_token_notes` adds a column to `agent_tokens` and one to `access_losses`. An
+  older Dispatch runs on the same database, and a token that it revokes leaves no note.
+time: 2027-01-02T08:30:00Z
+custom:
+    Issue: INFRA-3862
