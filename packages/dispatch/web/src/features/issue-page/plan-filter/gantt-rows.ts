@@ -133,6 +133,8 @@ export interface GanttArrow {
 export interface GanttLayout {
   readonly arrows: readonly GanttArrow[];
   readonly axis: GanttAxis;
+  /** The reader's last look, drawn as a line of round dots with its words (`CheckedMark`). */
+  readonly checked?: { readonly at: number; readonly words: string };
   readonly due?: number;
   readonly finish?: { readonly at: number; readonly late: boolean; readonly words: string };
   readonly now: number;

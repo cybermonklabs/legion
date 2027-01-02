@@ -69,8 +69,9 @@ var (
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
 // over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
-// ask's type (askrows.Type). The subject and newest write resolve against documents for
-// the reader whose credential param binds.
+// ask's type (askrows.Type), and every thread its newest write by an agent session that is not
+// deleted (agent_write), which is where a check-in's report stands. The subject and newest write
+// resolve against documents for the reader whose credential param binds.
 func MyRepliesPageRestFor(param string) string {
 	return `
 	subjects as (
@@ -99,7 +100,9 @@ func MyRepliesPageRestFor(param string) string {
 	       ` + refs.ScopeColumnByKind(`case
 	         when p.kind = 'ask' and p.last_reply_id = p.thread_id then 'ask'
 	         else 'comment'
-	       end`, `p.last_reply_id`, param) + `
+	       end`, `p.last_reply_id`, param) + `,
+	       agent_key.id::text, agent_key.kind, agent_write.author, agent_write.body, agent_write.created_at,
+	       ` + refs.ScopeColumnByKind(`agent_key.kind`, `agent_key.id`, param) + `
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
@@ -147,6 +150,30 @@ func MyRepliesPageRestFor(param string) string {
 		where w.created_at > p.read_through
 		  and not (w.author->>'kind' = 'user' and user_threads_login(w.author->>'id') = $1)
 	) counted on true
+	-- The newest write of a session is the greatest key of its time, kind and id, not an order by:
+	-- a sort here would be one more sort in the page read, which no Reply read makes.
+	left join lateral (
+		select max(to_char(w.created_at at time zone 'UTC', 'YYYYMMDDHH24MISSUS') || w.kind || w.id::text) as newest
+		from (
+			select a.id, 'ask' as kind, a.author, a.created_at where p.kind = 'ask' and a.id is not null
+			union all
+			select c.id, 'comment', c.author, c.created_at from comments c
+			where p.kind = 'ask' and c.ask_id = p.thread_id and c.deleted_at is null
+			union all
+			select c.id, 'comment', c.author, c.created_at from comments c
+			where p.kind = 'comment' and (c.id = p.thread_id or c.reply_to = p.thread_id) and c.deleted_at is null
+		) w
+		where w.author->>'kind' = 'session'
+	) agent_newest on true
+	left join lateral (
+		select right(agent_newest.newest, 36)::uuid as id, substr(agent_newest.newest, 21, length(agent_newest.newest) - 56) as kind
+		where agent_newest.newest is not null
+	) agent_key on true
+	left join lateral (
+		select a.author, a.question as body, a.created_at where agent_key.kind = 'ask'
+		union all
+		select c.author, c.body, c.created_at from comments c where agent_key.kind = 'comment' and c.id = agent_key.id
+	) agent_write on true
 	left join issues i on i.key = p.issue_key
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
@@ -168,13 +195,17 @@ var MyCheckInRows = `
 	  and ($2::text = '' or u.issue_key = $2::text)
 	  and ($3::uuid is null or u.artifact_id = $3::uuid)`
 
-// PageCheckIns is the check-in that is not removed of each thread of $1 (uuid[]), in the columns
-// used by GET /api/v2/issues/{key}?include=check_in (checkins.RowColumns and checkins.SilentSinceSQL), so
-// one decoder (checkins.ScanRow) and one rule (checkins.Judge) serve both and the Inbox cannot
-// judge a check-in otherwise. Its thread comes last, as the key the read files it under, since
-// ScanRow reads the leading columns.
-const PageCheckIns = `
-	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `, ci.thread_id::text as thread_key
+// PageCheckIns reads each thread's check-in that is not removed ($1, uuid[]). It reads the
+// state as checkins.ScanRow expects, then the newest report's body where the viewer ($2) can
+// see it. The thread comes last, as the key the read files it under.
+var PageCheckIns = `
+	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `,
+	       (select case when ` + access.ProjectClause("c.project_key", "$2") + ` then c.body end
+		from public.comments c
+		where c.check_in_id = ci.id and c.deleted_at is null
+		order by c.check_in_due_at desc
+		limit 1) as report_body,
+	       ci.thread_id::text as thread_key
 	` + checkins.RowFrom + `
 	where ci.thread_id = any($1) and ci.state <> 'removed'`
 

@@ -40,15 +40,14 @@ const (
 // server.started's emits. These records name the issue in their payload and leave its last_seq alone.
 var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType, MilestoneRecordedEventType}
 
-// RecordEventFields is the fields this build adds to events that existed before it, each
-// `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload),
-// `result.recorded`'s `request_id`, `attempt_id` and `ran` (CheckResultEventPayload), and the
-// `check_in_report` of a check-in report's `comment.created`, `comment.edited`, `comment.resolved`
-// and `comment.deleted` (Comment.CheckInReport). A build that adds none says so with an empty
-// list rather than none, so a reader tells it from a build of an earlier release.
+// RecordEventFields lists fields this build adds to existing events, each as
+// `<event type>:<field>`. The server.started announcement carries the list in
+// emits_fields and stores it in its row. An empty list distinguishes a build
+// that adds no fields from an older build that did not announce fields.
 var RecordEventFields = []string{
 	"handoff.recorded:waits_for",
+	"milestone.recorded:expected_change",
+	"milestone.recorded:status_change",
 	"result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran",
 	"comment.created:check_in_report", "comment.edited:check_in_report", "comment.resolved:check_in_report", "comment.deleted:check_in_report",
 }

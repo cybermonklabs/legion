@@ -30,12 +30,13 @@ function dayOf(at: number, timeZone: string | undefined): string {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function whenWords(at: number, now: number, timeZone: string | undefined): string {
+function whenWords(at: number, now: number, timeZone: string | undefined, zone: boolean): string {
   const time = new Intl.DateTimeFormat("en-GB", {
     hour: "2-digit",
     hourCycle: "h23",
     minute: "2-digit",
     timeZone,
+    ...(zone ? { timeZoneName: "short" } : {}),
   }).format(at);
   const day = dayOf(at, timeZone);
   if (day === dayOf(now, timeZone)) return `at ${time}`;
@@ -57,14 +58,37 @@ export function footWords(
     readonly state: string;
   },
   now: number,
-  timeZone?: string
+  timeZone?: string,
+  zone = false
 ): string {
   const every = scheduleWords(checkIn.interval_hours).toLowerCase();
   if (checkIn.state === "paused") return `Check-in paused, ${every}`;
   if (checkIn.next_due_at === null) return `Check-in ${every}, stopped while the issue is closed`;
   const at = Date.parse(checkIn.next_due_at);
-  const when = whenWords(at, now, timeZone);
+  const when = whenWords(at, now, timeZone, zone);
   return at < now ? `Check-in due ${when}, then ${every}` : `Next check-in ${when}, then ${every}`;
+}
+
+/** How long until `span` ms have passed, in a few letters: "40 min", "3 h", "2 d". */
+function shortSpan(span: number): string {
+  const minutes = Math.max(1, Math.round(span / 60_000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
+}
+
+/** The check-in's next time from now, for the pane's head ("Next check-in in 3 h"); its clock time
+ *  and schedule are `footWords`. */
+export function nextCheckInWords(
+  checkIn: { readonly next_due_at: string | null; readonly state: string },
+  now: number
+): string {
+  if (checkIn.state === "paused") return "Check-in paused";
+  if (checkIn.next_due_at === null) return "Check-in stopped while the issue is closed";
+  const at = Date.parse(checkIn.next_due_at);
+  return at < now
+    ? `Check-in due ${shortSpan(now - at)} ago`
+    : `Next check-in in ${shortSpan(at - now)}`;
 }
 
 export function checkInGroupWords(count: number, unanswered: boolean): string {

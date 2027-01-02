@@ -49,6 +49,10 @@ import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
 import { CompactInboxBadge } from "./features/inbox/CompactInboxBadge";
+import {
+  CheckInChartSlot,
+  CheckInStandingSlot,
+} from "./features/inbox/check-ins/check-in-chart-slots";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
@@ -85,6 +89,7 @@ import {
   routeProjectOf,
   threadsTabRoute,
 } from "./features/refs/page-routes";
+import { useHoldProjectKeys } from "./features/refs/project-keys";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether } from "./features/refs/reference-reads-together";
@@ -167,6 +172,19 @@ import {
 } from "./theme/shell-classes";
 
 const noPushUI = () => ({ default: () => null });
+// The Inbox's check-in chart and row chips read the issue's timeline, which the issue page owns;
+// the Inbox takes them from these slots (features/inbox/check-ins/check-in-chart-slots.ts).
+const CheckInChart = lazy(() =>
+  import("./features/issue-page/timeline/check-in/CheckInChart").then((module) => ({
+    default: module.CheckInChart,
+  }))
+);
+const CheckInStanding = lazy(() =>
+  import("./features/issue-page/timeline/check-in/CheckInStanding").then((module) => ({
+    default: module.CheckInStanding,
+  }))
+);
+
 const PushBrowser = lazy(() =>
   import("./features/push/PushBrowser").then(
     ({ PushBrowser }) => ({ default: PushBrowser }),
@@ -332,6 +350,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
   useOpenedDocumentAsks();
+  useHoldProjectKeys();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
     (stored) => stored === "hidden",
@@ -977,7 +996,11 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
       ) : null}
       <TextAskCard.Provider value={TextAskBlockCard}>
         <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
-          <AppShell user={user} />
+          <CheckInChartSlot.Provider value={CheckInChart}>
+            <CheckInStandingSlot.Provider value={CheckInStanding}>
+              <AppShell user={user} />
+            </CheckInStandingSlot.Provider>
+          </CheckInChartSlot.Provider>
         </StandaloneParagraphClassifier.Provider>
       </TextAskCard.Provider>
     </KeymapProvider>

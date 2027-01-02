@@ -1,6 +1,10 @@
 {
   "additionalProperties": false,
   "properties": {
+    "agent_reply": {
+      "$ref": "#/components/schemas/MyReplyReply",
+      "description": "The newest write by an agent session in the thread that is not deleted: a comment or a message with kind reply, or the ask itself with kind ask. It is reply itself where reply's author is a session. Absent where no session wrote in the thread, or where each write of a session is deleted."
+    },
     "anchor": {
       "$ref": "#/components/schemas/Anchor"
     },

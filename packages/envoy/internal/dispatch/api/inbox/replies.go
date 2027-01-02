@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -514,7 +515,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	var second pgx.Batch
 	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
-	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins, s.CheckInClock().Now())
+	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins, s.CheckInClock().Now(), string(visibility))
 	var labels map[string][]string
 	if read.issueLabels {
 		labels = queueIssueLabels(&second, rows)
@@ -544,6 +545,10 @@ func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]display
 		if session := row.Session; session != nil && titles != nil {
 			session.Name = delivery.SessionTitle(titles, session.ID)
 		}
+		if row.Kind == myReplyKindAgent && row.Reply.Author.Kind == "session" {
+			agent := row.Reply
+			row.AgentReply = &agent
+		}
 	}
 	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range rows {
@@ -558,6 +563,13 @@ func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]display
 			}
 			reader.FirstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
 			reader.TextIn(mode, &row.Reply.FirstLineTree, row.Reply.FirstLine)
+			if agent := row.AgentReply; agent != nil {
+				mode := pmdoc.DisplayBody
+				if agent.Kind == "ask" {
+					mode = pmdoc.DisplayLatest
+				}
+				reader.TextIn(mode, &agent.FirstLineTree, agent.FirstLine)
+			}
 		}
 	})
 	for index := range rows {
@@ -676,7 +688,9 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	var readThrough time.Time
 	var projectKey string
 	var version int64
-	var rootScope, replyScope *string
+	var rootScope, replyScope, agentID, agentKind, agentBody, agentScope *string
+	var agentAuthor []byte
+	var agentAt *time.Time
 	if err := scanned.Scan(
 		&row.ThreadID, &row.Kind, &row.Ref,
 		&issueKey, &issueTitle, &row.IssueStatus, &project, &slug, &name,
@@ -684,6 +698,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
 		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope,
+		&agentID, &agentKind, &agentAuthor, &agentBody, &agentAt, &agentScope,
 	); err != nil {
 		return displaymodel.MyReplyRow{}, false, fmt.Errorf("scan my reply: %w", err)
 	}
@@ -735,10 +750,21 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
 	row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(rootScope))
 	row.Reply.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(replyScope))
+	if agentID != nil {
+		agent := displaymodel.MyReplyReply{ID: *agentID, Kind: "reply", CreatedAt: *agentAt, NamedDocument: model.NamedDocumentOf(model.ScopeNamed(agentScope))}
+		if *agentKind == "ask" {
+			agent.Kind = "ask"
+		}
+		if err := json.Unmarshal(agentAuthor, &agent.Author); err != nil {
+			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply's agent author: %w", err)
+		}
+		agent.FirstLine, _ = refs.FirstLine(conversationkit.ShownCommentBody(ctx, agent.Author, *agentBody), origins)
+		row.AgentReply = &agent
+	}
 	return row, answerWrite, nil
 }
 
-func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, showGates bool, origins text.Origins, now time.Time) (map[string][]displaymodel.ApprovalGateLine, map[string]string) {
+func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, showGates bool, origins text.Origins, now time.Time, visibility string) (map[string][]displaymodel.ApprovalGateLine, map[string]string) {
 	var issueKeys, sessions []string
 	for index := range page {
 		row := &page[index]
@@ -754,7 +780,7 @@ func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymo
 	if len(issueKeys) != 0 {
 		gates = documentkit.QueueApprovalGates(ctx, b, issueKeys)
 	}
-	queueMyReplyCheckIns(b, page, now)
+	queueMyReplyCheckIns(b, page, now, visibility)
 	return gates, delivery.QueueSessionTitles(b, sessions)
 }
 
@@ -787,7 +813,7 @@ func queueMyReplyAnswers(b *pgx.Batch, page []displaymodel.MyReplyRow, answered 
 	})
 }
 
-func queueMyReplyCheckIns(b *pgx.Batch, page []displaymodel.MyReplyRow, now time.Time) {
+func queueMyReplyCheckIns(b *pgx.Batch, page []displaymodel.MyReplyRow, now time.Time, visibility string) {
 	var ids []string
 	rowOf := make(map[string]*displaymodel.MyReplyRow)
 	for index := range page {
@@ -801,7 +827,7 @@ func queueMyReplyCheckIns(b *pgx.Batch, page []displaymodel.MyReplyRow, now time
 	if len(ids) == 0 {
 		return
 	}
-	b.Queue(inboxsql.PageCheckIns, ids).Query(func(rows pgx.Rows) error {
+	b.Queue(inboxsql.PageCheckIns, ids, visibility).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var thread string
 			mark, err := checkInRowMark(rows, now, &thread)
@@ -821,13 +847,19 @@ func queueMyReplyCheckIns(b *pgx.Batch, page []displaymodel.MyReplyRow, now time
 
 func checkInRowMark(row pgx.Row, now time.Time, extra ...any) (*displaymodel.CheckInRowMark, error) {
 	var silent *time.Time
-	read, err := checkins.ScanRow(row, append([]any{&silent}, extra...)...)
+	var reportBody *string
+	read, err := checkins.ScanRow(row, append([]any{&silent, &reportBody}, extra...)...)
 	if err != nil {
 		return nil, fmt.Errorf("read a thread's check-in: %w", err)
 	}
 	mark, next := checkins.Judge(read, silent, now)
+	fromYou := false
+	if reportBody != nil {
+		report, err := checkinreport.Parse(*reportBody)
+		fromYou = err == nil && report.NeedsReader()
+	}
 	return &displaymodel.CheckInRowMark{
-		ID: read.ID, State: read.State, NextDueAt: next, Mark: mark,
+		ID: read.ID, State: read.State, NextDueAt: next, Mark: mark, FromYou: &fromYou,
 	}, nil
 }
 

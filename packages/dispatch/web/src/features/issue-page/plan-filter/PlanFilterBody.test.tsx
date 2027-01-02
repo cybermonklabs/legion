@@ -68,6 +68,7 @@ import {
 } from "../timeline/timeline-fixture";
 import { TIMELINE_WORDS } from "../timeline/timeline-words";
 import { NO_FAILED_READS } from "../tree-read-state";
+import { useIssueKeymap } from "../useIssueKeymap";
 import { axisFor, axisTicksFor } from "./GanttChart";
 import { type GanttTick, wallClock } from "./gantt-time";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
@@ -211,6 +212,11 @@ function IssueScope(): ReactNode {
   return null;
 }
 
+function IssueKeys(): ReactNode {
+  useIssueKeymap(KEY);
+  return null;
+}
+
 function Place(): ReactNode {
   const { hash, pathname } = useLocation();
   const focused = useFocusedNode();
@@ -252,6 +258,7 @@ function renderBody(
     addressActs,
     client: given,
     container,
+    keys = false,
     milestones = [],
     plan,
     published,
@@ -266,6 +273,7 @@ function renderBody(
     addressActs?: RefObject<AbortController | undefined>;
     client?: QueryClient;
     container?: HTMLElement;
+    keys?: boolean;
     milestones?: readonly MilestoneRead[] | null;
     plan?: readonly TreeNode[];
     published?: PublishedReferences;
@@ -318,6 +326,7 @@ function renderBody(
             <MarginProvider>
               <FocusedNodeProvider>
                 <IssueScope />
+                {keys ? <IssueKeys /> : null}
                 <Place />
                 <Publisher published={names} />
                 <ViewStage {...(addressActs === undefined ? {} : { acts: addressActs })}>
@@ -611,6 +620,59 @@ test("a plan task's row puts its task in Details by a key or a press, Enter shut
     expect(facts()[0]).toBe("");
     await user.click(row("t1"));
     expect([focusedTimelineRow(), ...facts()]).toEqual(["t1", D("t1"), start]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("each row of the Plan chart carries the marks the page's row readers use, so t then p lands on the chart's first row, a milestone too, and a plan task's row names its node", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const part: Partial<MilestoneRead> = {
+    done_at: null,
+    due_date: null,
+    due_date_by: null,
+    due_date_set_at: null,
+    id: "m1",
+    missing_tasks: [],
+    name: "First part",
+    order: 0,
+    tasks: ["t2"],
+    updated_at: "2026-11-24T12:00:00.000Z",
+    updated_by: { id: "architect", kind: "session" },
+  };
+  const view = renderBody(issue([task("t1"), task("t2", { needs: ["t1"] })]), {
+    keys: true,
+    milestones: [part as MilestoneRead],
+    timeline: timelineRead([
+      timelineTask("t1"),
+      timelineTask("t2", { needs: ["t1"] }),
+      timelineTask("x", { estimate_minutes: null, in_plan: false, label: "Other work" }),
+    ]),
+    written: ["t1", "t2"],
+  });
+  try {
+    const marks = (key: string) => {
+      const row = view.container.querySelector(`[data-timeline-task="${key}"]`);
+      return [
+        row?.hasAttribute("data-node-row"),
+        row?.getAttribute("data-node-id"),
+        row?.getAttribute("data-node-type"),
+      ];
+    };
+    await waitFor(() => expect(marks("t1")).toEqual([true, D("t1"), "plan_task"]));
+    expect(marks("x")).toEqual([true, "x", null]);
+    const first = timelineRows(view.container)[0] ?? "";
+    expect(first).toStartWith("milestone:");
+    expect(marks(first)).toEqual([true, first, null]);
+    await user.keyboard("tp");
+    await waitFor(() => expect(focusedTimelineRow()).toBe(first));
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(focusedTimelineRow()).not.toBe(first));
+    const moved = focusedTimelineRow() ?? "";
+    expect(document.activeElement?.getAttribute("data-node-id")).toBe(
+      view.container.querySelector(`[data-timeline-task="${moved}"]`)?.getAttribute("data-node-id")
+    );
   } finally {
     view.unmount();
   }
@@ -2614,17 +2676,33 @@ test("a date that would stand on the hour before it takes the next step", () => 
 
 test("dates of months that would touch take the multiple of 28 days that gives them room", () => {
   const years = ["2025-01-01T12:00:00Z", "2026-11-24T19:00:00Z"] as const;
-  expect(axisWords("en-US", years, 228), "196 days").toEqual([
-    "Jan 2",
-    "Jul 17",
-    "Jan 29",
-    "Aug 13",
-  ]);
+  expect(axisWords("en-US", years, 228), "196 days").toEqual(["Jul 17", "Jan 29", "Aug 13"]);
   expect(axisWords("pt-BR", years, 228), "224 days").toEqual([
-    "2 de jan.",
     "14 de ago.",
     "26 de mar.",
     "5 de nov.",
+  ]);
+});
+
+test("a tick nearer the axis's start than its words are wide is left out, as its words would stand outside the chart", () => {
+  const near = ["2026-12-31T20:00:00Z", "2027-01-08T00:00:00Z"] as const;
+  expect(axisWords("en-US", near, 228), "Jan 1 is 5.3 px from the start").toEqual([
+    "Jan 3",
+    "Jan 5",
+    "Jan 7",
+  ]);
+  const fits = ["2026-12-31T04:00:00Z", "2027-01-04T04:00:00Z"] as const;
+  const cut = ["2026-12-31T06:00:00Z", "2027-01-04T06:00:00Z"] as const;
+  expect(axisWords("en-US", fits, 228), "Jan 1's 46 px at 47.5 px").toEqual([
+    "Jan 1",
+    "Jan 2",
+    "Jan 3",
+    "Jan 4",
+  ]);
+  expect(axisWords("en-US", cut, 228), "Jan 1's 46 px at 42.8 px").toEqual([
+    "Jan 2",
+    "Jan 3",
+    "Jan 4",
   ]);
 });
 

@@ -615,7 +615,7 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 			`u.thread_id = any(` + pageThreads + `))`,
 		agents,
 		titles,
-		`array(select row(checked.*) from (` + bindFragment(inboxsql.PageCheckIns, pageThreads) + `) checked)`,
+		`array(select row(checked.*) from (` + bindFragment(inboxsql.PageCheckIns, pageThreads, viewer) + `) checked)`,
 	}
 }
 

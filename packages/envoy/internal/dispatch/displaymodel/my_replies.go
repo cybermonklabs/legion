@@ -26,6 +26,7 @@ type MyReplyRow struct {
 	DeletedAt        *time.Time             `json:"deleted_at,omitempty"`
 	DeletedBy        *model.Actor           `json:"deleted_by,omitempty"`
 	Reply            MyReplyReply           `json:"reply"`
+	AgentReply       *MyReplyReply          `json:"agent_reply,omitempty" description:"The newest write by an agent session in the thread that is not deleted: a comment or a message with kind reply, or the ask itself with kind ask. It is reply itself where reply's author is a session. Absent where no session wrote in the thread, or where each write of a session is deleted."`
 	RootAuthor       *model.Actor           `json:"root_author,omitempty"`
 	ReadThrough      *time.Time             `json:"read_through,omitempty"`
 	Unread           bool                   `json:"unread"`
@@ -39,12 +40,13 @@ type MyReplyRow struct {
 	model.NamedDocument
 }
 
-// CheckInRowMark gives the state, next due time and mark of the check-in in this thread.
+// CheckInRowMark gives the check-in's standing and whether its latest report needs the reader.
 type CheckInRowMark struct {
 	ID        string            `json:"id"`
 	State     string            `json:"state" enum:"active,paused"`
 	NextDueAt *time.Time        `json:"next_due_at" description:"Null while the check-in is paused or its issue is closed."`
 	Mark      model.CheckInMark `json:"mark"`
+	FromYou   *bool             `json:"from_you,omitempty" description:"True when the latest report is visible to the reader and has a From you item asking them to do something."`
 }
 
 type MyReplyReply struct {

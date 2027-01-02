@@ -28,6 +28,14 @@ export function useProjectKeys(): ReadonlySet<string> | undefined {
   return projects.data ?? (projects.fetchStatus === "fetching" ? PROJECTS_PENDING : undefined);
 }
 
+/** Holds the project list for the whole page, at every width: a phone's shut drawer and a hidden
+ *  sidebar draw no list, and without one every key-shaped word (SHA-256, UTF-8) is read as an
+ *  issue and asks Dispatch for a summary that is not there. Nothing redraws when the list
+ *  changes; the readers above take it from the cache. */
+export function useHoldProjectKeys(): void {
+  useQuery({ ...projectsQuery(), notifyOnChangeProps: [] });
+}
+
 export function keyMayNameIssue(key: string, projects: ReadonlySet<string> | undefined): boolean {
   return projects === undefined || projects.has(issueProject(key));
 }

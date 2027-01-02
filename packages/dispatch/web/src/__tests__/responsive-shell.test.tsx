@@ -39,6 +39,7 @@ import {
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
+import { keyMayNameIssue } from "../features/refs/project-keys";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 import { userPreferenceStorageKey } from "../hooks/userPreference";
 
@@ -289,6 +290,20 @@ test("with the new page stored, a link to a row of the tree draws today's page w
     get.mockRestore();
     window.localStorage.removeItem(pageKey);
   }
+});
+
+test("the phone's Inbox holds the project list with the drawer shut, so a key-shaped word such as SHA-256 whose prefix is no project is not read as an issue", async () => {
+  answerInboxAndSettings();
+  const client = renderShellAt(390, 0, 0, [], "/");
+
+  await waitFor(() =>
+    expect(
+      document.querySelector("[data-inbox-phone-bar] [aria-label='Open navigation']")
+    ).not.toBeNull()
+  );
+  expect(screen.queryByRole("navigation", { name: "Navigation" })).not.toBeInTheDocument();
+  await waitFor(() => expect(client.getQueryData(["projects"])).toHaveLength(1));
+  expect(keyMayNameIssue("SHA-256", new Set(["CORE"]))).toBe(false);
 });
 
 test("compact top bar draws the count read's number", async () => {
