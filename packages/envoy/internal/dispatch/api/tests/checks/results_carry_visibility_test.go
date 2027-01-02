@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -19,7 +19,7 @@ import (
 // carry of the parent's own pass is read by that caller.
 func TestACarriedPassIsReadByWhomThePassIsReadBy(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := routedrives.NewSightFixture(t)
 	rig := checkNodeRig{t: t, handler: fixture.Rig.Handler, database: fixture.Rig.Database, project: apitest.SightSeen, issue: fixture.Seen.Issue}
 	requirement := rig.requirement(rig.issue)
 	fields := map[string]string{"negative_control": "Break the fixture and watch its check fail."}
