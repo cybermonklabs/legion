@@ -352,6 +352,18 @@ func Seen(viewer string, columns ...Column) string {
 		where `+access.OwnedRowClause(ownerProject, documentSession, viewer), columns)
 }
 
+// Listed is Seen for the list of every project, where a full member finds each ask while no project is
+// private (access.EveryRowSeen).
+func Listed(viewer string, columns ...Column) string {
+	return selectOf(`
+		where `+ListedClause(ownerProject, documentSession, viewer), columns)
+}
+
+// ListedClause is the rule of Listed for an ask of project, or on a file of the conversation of session.
+func ListedClause(project, session, viewer string) string {
+	return `(` + access.EveryRowSeen(viewer) + ` or ` + access.OwnedRowClause(project, session, viewer) + `)`
+}
+
 var presentTables = regexp.MustCompile(`\bfrom (asks|issues|artifacts|projects|comments|graph_tuples|artifact_deletions) `)
 
 // Now makes a select of this package read the present tables while the request reads a past time.
