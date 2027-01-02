@@ -5,7 +5,6 @@ import type {
   Ask,
   Comment,
   CommentWithTrees,
-  DecisionEntry,
   DispatchEvent,
   DisplayTree,
 } from "@legion/contracts";
@@ -15,6 +14,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
+import type { DecisionEntry } from "../../api/node-list";
 import { issueAsksQuery, issueCommentsKey, userStateQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";

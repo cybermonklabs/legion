@@ -9,13 +9,11 @@ import type {
   CheckResult,
   Comment,
   Decision,
-  DecisionEntry,
   DecisionLink,
   DisplayTree,
   IssueCheckResults,
   IssueChild,
   IssueCoverage,
-  IssueDecisions,
   IssueDetails,
   Message,
   MessageRead,
@@ -25,6 +23,7 @@ import type {
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { movedThreads } from "../../__tests__/comment-fixture";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -312,9 +311,7 @@ function entryOf(
     declined_note: null,
     document: {
       artifact_id: document.id,
-      block: node,
       block_id: decision.block_id,
-      ref: decision.ref.slice(0, decision.ref.indexOf("#")),
     },
     from_ask: decision.kind === "person" ? [] : (decision.asks ?? []),
     kept: decision.kept,
@@ -343,10 +340,7 @@ function entryOf(
 
 function decisions(made: readonly Decision[]): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: made.map((one) => entryOf(one)),
-    open_questions: [],
   };
 }
 
@@ -1840,9 +1834,7 @@ test("a person's decision is the answered ask's own node, which carries what it 
         ? null
         : {
             artifact_id: spec.id,
-            block: `${spec.ref_key}#${ask.block_id}`,
             block_id: ask.block_id,
-            ref: `dispatch://${KEY}/spec`,
           },
     kind: "person",
     multiple: false,
@@ -1850,7 +1842,7 @@ test("a person's decision is the answered ask's own node, which carries what it 
     options: [],
     question: ask.question,
     selected: [],
-    urgency: ask.urgency,
+    urgency: "med",
   }));
   const root = buildIssueTree({
     asks: [own, inSpec],
@@ -1860,10 +1852,7 @@ test("a person's decision is the answered ask's own node, which carries what it 
       requirement("r1", "The requirement the question in the spec raised."),
     ]),
     decisions: {
-      decisions: [],
-      document: null,
       entries: [...entries, entryOf(settling)],
-      open_questions: [],
     },
     documents: [
       {
@@ -1949,8 +1938,6 @@ test("a reading sits under the ask or the decision it reads", () => {
   };
   const decided = decision("d1", "Read it once.", []);
   const read: IssueDecisions = {
-    decisions: [],
-    document: null,
     entries: [
       {
         ...entryOf(personal),
@@ -1961,9 +1948,7 @@ test("a reading sits under the ask or the decision it reads", () => {
         decided_by: { id: answer.user, kind: "user" },
         document: {
           artifact_id: spec.id,
-          block: `${spec.ref_key}#q1`,
           block_id: "q1",
-          ref: `dispatch://${KEY}/spec`,
         },
         kind: "person",
         multiple: false,
@@ -1972,11 +1957,10 @@ test("a reading sits under the ask or the decision it reads", () => {
         question: inSpec.question,
         readings: [reading("q1-reading"), reading("q2-reading")],
         selected: [],
-        urgency: inSpec.urgency,
+        urgency: "med",
       },
       { ...entryOf(decided), readings: [reading("d1-reading")] },
     ],
-    open_questions: [],
   };
   const parentsOf = (root: TreeNode, id: string): string[] =>
     placementsOf(root, blockNodeId(SPEC, id)).map((one) => one.parent);

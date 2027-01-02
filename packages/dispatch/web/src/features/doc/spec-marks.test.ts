@@ -1,12 +1,7 @@
 import { expect, test } from "bun:test";
-import type {
-  ArtifactBlock,
-  DecisionEntry,
-  DecisionLink,
-  GraphReferences,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { ArtifactBlock, DecisionLink, GraphReferences } from "@legion/contracts";
 import { graphNode } from "../../__tests__/graph-fixture";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import {
   changedSinceRead,
@@ -54,9 +49,7 @@ function entry(blockId: string, shaped: DecisionLink[], replaced = false): Decis
     declined_note: null,
     document: {
       artifact_id: "choices-id",
-      block: `CORE-1/choices-md#${blockId}`,
       block_id: blockId,
-      ref: "dispatch://CORE-1/artifact/choices-md",
     },
     from_ask: [],
     kept: null,
@@ -83,8 +76,6 @@ function entry(blockId: string, shaped: DecisionLink[], replaced = false): Decis
 }
 
 const decisions: IssueDecisions = {
-  decisions: [],
-  document: null,
   entries: [
     entry("d-1", [link("p-plan", true), link("p-scope", false)]),
     entry(
@@ -93,7 +84,6 @@ const decisions: IssueDecisions = {
       true
     ),
   ],
-  open_questions: [],
 };
 
 test("every spec block a stale link names is stale, each once, in the order the read names them", () => {
@@ -104,7 +94,12 @@ test("every spec block a stale link names is stale, each once, in the order the 
 });
 
 test("an open and a declined ask mark nothing stale, and an answered one does", () => {
-  const ask = (id: string, state: string, to: string, declined = false): DecisionEntry => ({
+  const ask = (
+    id: string,
+    state: DecisionEntry["answer_state"],
+    to: string,
+    declined = false
+  ): DecisionEntry => ({
     ...entry(id, [link(to, true)]),
     answer_state: state,
     declined,

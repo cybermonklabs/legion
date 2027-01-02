@@ -1,11 +1,9 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type {
   Comment,
-  DecisionEntry,
   HandoffSummary,
   IssueAskRow,
   IssueCoverage,
-  IssueDecisions,
   IssueDetails,
   LegionIssueResponse,
   MyRepliesResponse,
@@ -28,6 +26,7 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { ASK_HAND_ON_WORDS } from "../ask-body/ask-body-words";
@@ -153,6 +152,7 @@ function Harness({ store, page }: { store: Store; page: "new" | "today" }): Reac
   const trees = page === "new";
   const { items } = useWaitingItems(KEY, { trees });
   const names = useDashboardNames(store.issue, {
+    decisions: undefined,
     references: [],
     settled: false,
     texts: items.flatMap((item) =>
@@ -918,7 +918,7 @@ function written(like: DecisionEntry, change: Written): DecisionEntry {
     ...like,
     changed_at: change.at,
     changed_version: change.version,
-    document: { ...spec, block: `${KEY}/spec#${block}`, block_id: block },
+    document: { ...spec, block_id: block },
     node: { id: `${KEY}/spec#${block}`, kind: "block" },
     ref: `dispatch://${KEY}/spec#b-${block}`,
     text,

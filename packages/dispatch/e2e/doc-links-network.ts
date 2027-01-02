@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 
-import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
+import {
+  NODE_ADDRESSES_MAX,
+  REFERENCE_TARGETS_MAX,
+} from "@legion/contracts/dispatch-api-constants";
 import type { Page, Request, Route } from "@playwright/test";
 
 import { isLiveSocket } from "./live-socket-watch";
@@ -47,7 +50,7 @@ const SUMMARY = /^\/api\/v\d+\/issues\/([^/]+)\/summary$/;
 const DOCUMENT_SUMMARY = /^\/api\/v\d+\/projects\/([^/]+)\/artifacts\/([^/]+)\/summary$/;
 const QUESTIONS = /^\/api\/v\d+\/references\/questions$/;
 const GRAPH = /^\/api\/v\d+\/references$/;
-const MULTI_ROUTE = /^\/api\/v\d+\/reference-(?:reads|targets)$/;
+const MULTI_ROUTE = /^\/api\/v\d+\/(?:nodes|reference-(?:reads|targets))$/;
 const NAMED_POST = new RegExp(`^dispatch://[^/]+/(ask|comment|message)/(${UUID})$`);
 const NAMED_PROJECT_DOCUMENT = /^dispatch:\/\/([A-Z][A-Z0-9]*)\/artifact\/([^/#@]+)$/;
 const NAMED_ISSUE = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/;
@@ -447,6 +450,7 @@ export function multiFullness(entries: readonly Entry[]): MultiFullness[] {
   }
   const verdicts: MultiFullness[] = [];
   for (const [kind, group] of kinds) {
+    const itemsMax = kind.endsWith("/nodes") ? NODE_ADDRESSES_MAX : REFERENCE_TARGETS_MAX;
     for (const [index, entry] of group.entries()) {
       const multi = entry.multi;
       if (multi === null) continue;
@@ -456,7 +460,7 @@ export function multiFullness(entries: readonly Entry[]): MultiFullness[] {
       const full =
         shortestLaterChars === null
           ? null
-          : multi.items.length >= REFERENCE_TARGETS_MAX ||
+          : multi.items.length >= itemsMax ||
             multi.queryChars + 1 + shortestLaterChars > QUERY_CHARS_MAX;
       verdicts.push({
         full,
@@ -466,8 +470,7 @@ export function multiFullness(entries: readonly Entry[]): MultiFullness[] {
         queryChars: multi.queryChars,
         seq: entry.seq,
         shortestLaterChars,
-        withinBounds:
-          multi.items.length <= REFERENCE_TARGETS_MAX && multi.queryChars <= QUERY_CHARS_MAX,
+        withinBounds: multi.items.length <= itemsMax && multi.queryChars <= QUERY_CHARS_MAX,
       });
     }
   }

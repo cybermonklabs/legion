@@ -19,7 +19,7 @@ import { expectQueriesSettled, watchApiRequests } from "./traffic";
 const EDITOR_LIBRARY = /\/assets\/lib-[\w-]{8}\.js$/;
 
 const CITED_READ =
-  /^\/api\/v[12]\/((reference-targets|reference-reads|references)\b|issues\/[^/?]+(\/summary)?(\?|$)|(asks|comments|artifacts)\/)/;
+  /^\/api\/v[12]\/((nodes|reference-reads|references)\b|issues\/[^/?]+(\/summary)?(\?|$)|(asks|comments|artifacts)\/)/;
 
 declare global {
   interface Window {

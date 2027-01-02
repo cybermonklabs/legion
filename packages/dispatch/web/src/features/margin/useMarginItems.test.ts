@@ -5,11 +5,9 @@ import type {
   AskWithTrees,
   Comment,
   CommentWithTrees,
-  DecisionEntry,
   DecisionLink,
   DispatchEvent,
   IssueAskRow,
-  IssueDecisions,
 } from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
@@ -23,6 +21,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1351,9 +1350,7 @@ function decisionOf(
     declined_note: null,
     document: {
       artifact_id: `${document}-id`,
-      block: `CORE-1/${document}#${blockId}`,
       block_id: blockId,
-      ref: `dispatch://CORE-1/artifact/${document}`,
     },
     from_ask: [],
     kept: null,
@@ -1380,8 +1377,6 @@ function decisionOf(
 }
 
 const issueDecisions: IssueDecisions = {
-  decisions: [],
-  document: null,
   entries: [
     decisionOf("d-1", [
       decisionLink("d-1", "p-a"),
@@ -1393,10 +1388,14 @@ const issueDecisions: IssueDecisions = {
     decisionOf("d-3", [decisionLink("d-3", "p-a")], { replaced: true }),
     decisionOf("d-4", [decisionLink("d-4", "p-c")]),
   ],
-  open_questions: [],
 };
 
-function askOf(id: string, state: string, to: string, declined = false): DecisionEntry {
+function askOf(
+  id: string,
+  state: DecisionEntry["answer_state"],
+  to: string,
+  declined = false
+): DecisionEntry {
   const answered = state === "answered";
   return {
     ...decisionOf(id, [decisionLink(id, to)]),

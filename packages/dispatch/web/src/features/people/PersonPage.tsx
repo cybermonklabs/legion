@@ -2,7 +2,6 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
-import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -40,10 +39,11 @@ export function PersonPage(): ReactNode {
   const nodes = useInfiniteQuery({
     queryKey: ["people", login, "nodes"],
     queryFn: ({ pageParam, signal }) =>
-      api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }, signal),
-    initialPageParam: 0,
-    getNextPageParam: ({ items, offset, total }) =>
-      nextOffsetPage({ offset: offset ?? 0, rows: items, total }),
+      pageParam === null
+        ? api.listPersonNodes(login, PAGE_SIZE, signal)
+        : api.nextNodes(pageParam, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: ({ next }) => next,
   });
 
   if (nodes.isError) {
@@ -52,7 +52,7 @@ export function PersonPage(): ReactNode {
   if (nodes.isPending) {
     return <LoadingSkeleton label="Loading this person's nodes" />;
   }
-  const rows = nodes.data.pages.flatMap((page) => page.items ?? []);
+  const rows = nodes.data.pages.flatMap((page) => page.items);
 
   return (
     <section aria-label="Person">

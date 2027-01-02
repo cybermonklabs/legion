@@ -4,7 +4,8 @@ import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tans
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiErrorMessage, isAgentListRefilling } from "../../api/client";
-import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
+import type { ReferenceTargetsAnswer } from "../../api/node-list";
+import { referenceTargetsQuery } from "../../api/queries";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
 import { ListMoreControl } from "../../components/ShowMore";

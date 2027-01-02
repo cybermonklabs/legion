@@ -191,10 +191,16 @@ const MaxCommentMentions = 10
 // cannot drift apart.
 const KnownSessionsMax = 100
 
-// ReferenceTargetsMax is the most references one GET /api/v1/reference-targets may name. Generated
-// from REFERENCE_TARGETS_MAX in packages/contracts so the server's refusal and the dashboard's
-// batches are one number.
+// ReferenceTargetsMax is the most reads one GET /api/v1/reference-reads may name, and the most
+// references one GET /api/v1/reference-targets may name. Generated from REFERENCE_TARGETS_MAX in
+// packages/contracts so the server's refusal and the dashboard's batches of reference-reads are one
+// number.
 const ReferenceTargetsMax = 256
+
+// NodeAddressesMax is the most addresses one GET /api/v2/nodes may name by ref. Generated from
+// NODE_ADDRESSES_MAX in packages/contracts so the server's refusal and the page's batches are one
+// number.
+const NodeAddressesMax = 200
 
 // HandoffBodiesMaxIDs is the most handoff ids one GET /api/v1/issues/{key}/handoffs/bodies names.
 // Generated from HANDOFF_BODIES_MAX_IDS in packages/contracts so the server's refusal and the

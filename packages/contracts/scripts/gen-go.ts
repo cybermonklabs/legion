@@ -132,6 +132,7 @@ import {
   MAX_ISSUE_LABELS,
   MAX_ISSUE_PAGE_LIMIT,
   MAX_THREAD_PAGE_LIMIT,
+  NODE_ADDRESSES_MAX,
   NO_LIVE_SESSION,
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
@@ -677,10 +678,16 @@ const MaxCommentMentions = ${MAX_COMMENT_MENTIONS}
 // cannot drift apart.
 const KnownSessionsMax = ${KNOWN_SESSIONS_MAX}
 
-// ReferenceTargetsMax is the most references one GET /api/v1/reference-targets may name. Generated
-// from REFERENCE_TARGETS_MAX in packages/contracts so the server's refusal and the dashboard's
-// batches are one number.
+// ReferenceTargetsMax is the most reads one GET /api/v1/reference-reads may name, and the most
+// references one GET /api/v1/reference-targets may name. Generated from REFERENCE_TARGETS_MAX in
+// packages/contracts so the server's refusal and the dashboard's batches of reference-reads are one
+// number.
 const ReferenceTargetsMax = ${REFERENCE_TARGETS_MAX}
+
+// NodeAddressesMax is the most addresses one GET /api/v2/nodes may name by ref. Generated from
+// NODE_ADDRESSES_MAX in packages/contracts so the server's refusal and the page's batches are one
+// number.
+const NodeAddressesMax = ${NODE_ADDRESSES_MAX}
 
 // HandoffBodiesMaxIDs is the most handoff ids one GET /api/v1/issues/{key}/handoffs/bodies names.
 // Generated from HANDOFF_BODIES_MAX_IDS in packages/contracts so the server's refusal and the

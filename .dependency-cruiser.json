@@ -387,6 +387,7 @@
           "^packages/dispatch/web/src/features/refs/draft-party-reader\\.ts$",
           "^packages/dispatch/web/src/features/refs/file-address\\.ts$",
           "^packages/dispatch/web/src/features/refs/github-snippets\\.ts$",
+          "^packages/dispatch/web/src/features/refs/head-refs\\.ts$",
           "^packages/dispatch/web/src/features/refs/issue-reference-name\\.ts$",
           "^packages/dispatch/web/src/features/refs/kind-icons\\.tsx$",
           "^packages/dispatch/web/src/features/refs/known-sessions\\.ts$",

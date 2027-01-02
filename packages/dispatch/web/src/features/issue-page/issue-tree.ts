@@ -9,10 +9,10 @@ import type {
   IssueCheckResults,
   IssueChild,
   IssueCoverage,
-  IssueDecisions,
   IssueDetails,
   ReferenceTarget,
 } from "@legion/contracts";
+import type { IssueDecisions } from "../../api/node-list";
 import { storedReading } from "../decision-card/stored-reading";
 import type { ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";

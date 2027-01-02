@@ -6,7 +6,6 @@ import {
   type DisplayTree,
   ID_AMBIGUOUS,
   type IDCandidate,
-  type IssueDecisions,
   type IssueDetails,
   type MessageRead,
 } from "@legion/contracts";
@@ -42,7 +41,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { movedThreads } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
@@ -57,6 +55,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
+import type { IssueDecisions } from "../../api/node-list";
 import {
   issueAsksQuery,
   issueCoverageQuery,

@@ -51,6 +51,7 @@ import {
   viewportAt,
   waitingCount,
 } from "./issue-page-p";
+import { asksForDecisions } from "./node-list-reads";
 import { readPresses } from "./press-areas";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
@@ -579,19 +580,16 @@ interface HeldReads {
   readonly release: () => void;
 }
 
-async function holdReads(page: Page, paths: readonly string[]): Promise<HeldReads> {
+async function holdReads(page: Page, held: (read: URL) => boolean): Promise<HeldReads> {
   const gate = Promise.withResolvers<void>();
   let asked = 0;
-  await page.route(
-    (url) => paths.includes(url.pathname),
-    async (route) => {
-      if (route.request().method() === "GET") {
-        asked += 1;
-        await gate.promise;
-      }
-      await route.fallback();
+  await page.route(held, async (route) => {
+    if (route.request().method() === "GET") {
+      asked += 1;
+      await gate.promise;
     }
-  );
+    await route.fallback();
+  });
   return { asked: () => asked, release: () => gate.resolve() };
 }
 
@@ -605,12 +603,15 @@ test("the head does not move while its reads come in, at every width", async ({ 
       await page.goto("about:blank");
       await page.unrouteAll({ behavior: "wait" });
       await page.setViewportSize(viewportAt(width));
-      const issueRead = await holdReads(page, [`/api/v1/issues/${seeded.key}`]);
-      const laterReads = await holdReads(page, [
-        `/api/v1/issues/${seeded.parentKey}`,
-        "/api/v1/me/replies",
-        `/api/v1/issues/${seeded.key}/decisions`,
-      ]);
+      const issueRead = await holdReads(
+        page,
+        ({ pathname }) => pathname === `/api/v1/issues/${seeded.key}`
+      );
+      const later = [`/api/v1/issues/${seeded.parentKey}`, "/api/v1/me/replies"];
+      const laterReads = await holdReads(
+        page,
+        (read) => later.includes(read.pathname) || asksForDecisions(read, seeded.key)
+      );
       const opened = page.goto(`/issues/${seeded.key}/conversation`);
       await expect
         .poll(issueRead.asked, { message: `the page never read the issue ${at}` })

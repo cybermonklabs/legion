@@ -16,7 +16,7 @@ new file mode 100644
 @@ -0,0 +1,44 @@
 +// Planted fault (e2e/planted-faults/b6): 1 s after the page's fetches have all answered, as
 +// `useDwell`'s timer waits, the page reads the summary of each issue its rows cite, which the
-+// batched read of reference targets already answered, a prefetch on a page timer. The row of
++// batched read of cited nodes already answered, a prefetch on a page timer. The row of
 +// `issue-page-g.e2e.ts` that reads every row at both widths claims no row reads a target of its
 +// own; only a wait that runs the page's timers sees these reads.
 +const realFetch = window.fetch.bind(window);
@@ -38,7 +38,7 @@ new file mode 100644
 +const interceptFetch = (...args: Parameters<typeof fetch>) => {
 +  const [input] = args;
 +  const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
-+  if (url.pathname === "/api/v1/reference-targets") {
++  if (url.pathname === "/api/v2/nodes") {
 +    for (const ref of url.searchParams.getAll("ref")) {
 +      const key = /^dispatch:\/\/([^/#@]+)$/.exec(ref)?.[1];
 +      if (key !== undefined) cited.add(key);

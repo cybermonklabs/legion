@@ -15,6 +15,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table.
+  `web/src/api/node-list.ts` holds the types of an issue's decisions: it turns the items of `GET /api/v2/nodes` into the forms that the page reads for decisions and for the nodes that a text cites.
   Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
@@ -107,6 +108,7 @@ Each concern goes through one module (paths under `web/src/`):
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
+  A request whose JSON text holds U+0000 was never saved: no address of Dispatch stores that character, so each refusal of it that has a code is final, whatever the code (`refusedForItsNul`).
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of a keyed write reads it through `endedWithoutVerdict`, and gives the last answer of Dispatch after the doubt.
   A row that names a conflict offers no Retry, so it reads `endedWithoutVerdict` alone: after a doubt it says the doubt and the last answer.
   An alert takes the sentence from `doubtedNote` where it says in words of its own what the next press does, and from `stoppedNote` or `keptNote` where its Retry sends the same write.

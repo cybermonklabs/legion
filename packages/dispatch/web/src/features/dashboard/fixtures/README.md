@@ -1,7 +1,7 @@
 # Dashboard's captured fixtures
 
-Each file here is an answer a real server gave, saved with the command that read it.
-The unit tables of `features/dashboard/` read these files and never a body written by hand.
+Each file here but `decisions.json` is an answer a real server gave, saved with the command that read it.
+The unit tables of `features/dashboard/` read these files and never another body written by hand.
 
 ## `handoffs.json`
 
@@ -65,7 +65,7 @@ Every `read.ok` is true: no read of the sampler's own, which fails against the a
 
 ## The reads of one Dashboard seed
 
-`issue.json`, `asks-open.json`, `decisions.json`, `changes.json`, `coverage.json`, `results.json` and `my-replies.json` are reads Dashboard makes (R8), of the one issue that `seedDashboard` (`e2e/dashboard-seed.ts`) seeds, as the server at this branch's head answered the person the seed signs in as, `alice`.
+`issue.json`, `asks-open.json`, `changes.json`, `coverage.json`, `results.json` and `my-replies.json` are reads Dashboard makes (R8), of the one issue that `seedDashboard` (`e2e/dashboard-seed.ts`) seeds, as the server at this branch's head answered the person the seed signs in as, `alice`.
 `tiles.test.ts` and `waiting-items.test.ts` read them.
 The stack is the end-to-end harness's, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin`, at 2026-11-25T22:21Z.
 
@@ -81,11 +81,13 @@ curl -sS -c "$COOKIE" -o /dev/null "$BASE/auth/_dev/signin?login=alice"
 get() { curl -sS -b "$COOKIE" -H 'Dispatch-Trees: 1' "$BASE$1"; }
 get /api/v1/issues/ACME-1 > issue.json
 get '/api/v1/issues/ACME-1/asks?state=open' > asks-open.json
-get /api/v1/issues/ACME-1/decisions > decisions.json
 get /api/v1/issues/ACME-1/coverage > coverage.json
 get /api/v1/issues/ACME-1/results > results.json
 get '/api/v1/me/replies?issue=ACME-1&state=unread' > my-replies.json
 ```
+
+`decisions.json` holds the decisions of the same issue and is written by hand.
+It has the form that `issueDecisionsOf` (`web/src/api/node-list.ts`) gives the page from `GET /api/v2/nodes?issue=ACME-1&kind=decision`.
 
 `changes.json` is the comments of the spec, the read Dashboard finds a Change in, after one Change.
 At 2026-11-25T22:25:12Z that read answered `[]`.

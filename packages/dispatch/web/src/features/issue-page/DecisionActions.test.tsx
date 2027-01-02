@@ -1,13 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type {
-  Artifact,
-  ArtifactText,
-  Comment,
-  Decision,
-  DecisionEntry,
-  DecisionKeep,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { Artifact, ArtifactText, Comment, Decision, DecisionKeep } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -32,6 +24,7 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, NetworkError } from "../../api/client";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
@@ -108,9 +101,7 @@ function entryOf(row: Decision): DecisionEntry {
     declined_note: null,
     document: {
       artifact_id: document_.id,
-      block: node,
       block_id: row.block_id,
-      ref: `dispatch://${KEY}/spec`,
     },
     from_ask: row.asks ?? [],
     kept: row.kept,
@@ -139,10 +130,7 @@ function entryOf(row: Decision): DecisionEntry {
 
 function readOf(rows: readonly Decision[]): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: rows.map(entryOf),
-    open_questions: [],
   };
 }
 

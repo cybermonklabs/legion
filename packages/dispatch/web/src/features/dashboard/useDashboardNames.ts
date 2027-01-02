@@ -1,6 +1,7 @@
 import type { IssueDetails } from "@legion/contracts";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
+import type { IssueDecisions } from "../../api/node-list";
 import { referenceTargetsQuery } from "../../api/queries";
 import { citedReferences } from "../issue-page/row-references";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
@@ -9,6 +10,7 @@ import { type PublishedReferences, usePublishReferenceNames } from "../refs/refe
 import { EVENT_FRESH } from "../refs/reference-queries";
 
 export interface DashboardNameSources {
+  readonly decisions: IssueDecisions | undefined;
   readonly texts: readonly string[];
   readonly references: readonly string[];
   readonly settled: boolean;
@@ -23,7 +25,7 @@ const NO_REFERENCES: readonly string[] = [];
 
 export function useDashboardNames(
   issue: IssueDetails | undefined,
-  { references, settled, texts }: DashboardNameSources
+  { decisions, references, settled, texts }: DashboardNameSources
 ): DashboardNames {
   const cited = useMemo(() => {
     const refs = new Set<string>();
@@ -44,9 +46,9 @@ export function useDashboardNames(
   }).data?.targets;
   const naming = useMemo(() => {
     if (issue === undefined || targets === undefined) return undefined;
-    const context = treeContext({ issue, targets });
+    const context = treeContext({ decisions, issue, targets });
     return { context, names: chipNaming(targets.map((target) => context.chipOf(target.ref))) };
-  }, [issue, targets]);
+  }, [decisions, issue, targets]);
   const published = useMemo(
     (): PublishedReferences => ({ ...(naming?.names ?? NO_TARGET_NAMING), asked: new Set(cited) }),
     [cited, naming]

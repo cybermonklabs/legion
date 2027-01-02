@@ -58,7 +58,7 @@ import {
   withRenamedVersion,
 } from "./corrected-post-marks";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
-import type { ReferenceTargetsAnswer } from "./queries";
+import type { ReferenceTargetsAnswer } from "./node-list";
 import { keepingUnanswered, replaceQueryData } from "./query-client";
 import { byViewer } from "./write-events";
 

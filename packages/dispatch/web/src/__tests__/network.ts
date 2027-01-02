@@ -110,7 +110,6 @@ const SINGLE_READS = [
   "comments/*",
   "issues/*/summary",
   "projects/*/artifacts/*/summary",
-  "reference-targets",
   "references",
   "references/questions",
   "agents/*/artifacts/*",
@@ -158,8 +157,6 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
         return api.getIssueSummary(second);
       case "projects/*/artifacts/*/summary":
         return api.getProjectDocumentSummary(second, fourth);
-      case "reference-targets":
-        return api.getReferenceTargets(query.getAll("ref"));
       case "references":
         return api.getReferences(query.get("to") ?? "", { kind: query.get("kind") ?? undefined });
       case "references/questions": {

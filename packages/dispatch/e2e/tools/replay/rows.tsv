@@ -2912,7 +2912,7 @@ chromium	issue-page-g.e2e.ts	a long jump that lands on the reader's own rows kee
 chromium	issue-page-g.e2e.ts	a long row in the first view is drawn cut on the first frame it is drawn in, and its height holds 60 frames later @phone	7.231	passed	1
 chromium	issue-page-g.e2e.ts	an author is drawn by name and shape, and an agent's decision by its uncertainty @phone	6.895	passed	1
 chromium	issue-page-g.e2e.ts	a row's Reply and Answer set the page's writer, and a decision asked to change draws it	5.799	passed	1
-chromium	issue-page-g.e2e.ts	a row drawn from its fallback parse keeps its body container when reference-targets supplies its tree	3.79	passed	1
+chromium	issue-page-g.e2e.ts	a row drawn from its fallback parse keeps its body container when the read of cited nodes supplies its tree	3.79	passed	1
 iphone	issue-page-g.e2e.ts	a node draws its kind at the right of its row and every node starts at one left edge @phone	13.121	passed	1
 iphone	issue-page-g.e2e.ts	a long jump into the middle of the page keeps the first row wholly in view where it stood as the rows there are cut @phone	7.532	passed	1
 iphone	issue-page-g.e2e.ts	a long jump that lands on the reader's own rows keeps the first of them where it stood as the row above them is cut @phone	6.966	passed	1

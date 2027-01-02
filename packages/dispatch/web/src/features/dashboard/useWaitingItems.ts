@@ -1,10 +1,8 @@
 import type {
   AskApprovalDocument,
   Comment,
-  DecisionEntry,
   IssueAskRow,
   IssueCoverage,
-  IssueDecisions,
   IssueDetails,
   MyRepliesResponse,
   MyReplyRow,
@@ -12,6 +10,7 @@ import type {
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api } from "../../api/client";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { issueCoverageQuery, issueOpenAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { approvalDocuments } from "../doc/approval-documents";

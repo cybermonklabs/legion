@@ -8,7 +8,7 @@ var _ = shotReadPathsByModule.Add("shotReadPathsByModule", map[string]func(c sho
 	"graph": func(c shotCorpus) map[string]string {
 		return map[string]string{
 			"/api/v1/reference-reads": shotReferenceReads(c),
-			"/api/v2/nodes":           "/api/v2/nodes?person=" + shotPerson + "&limit=50&offset=0",
+			"/api/v2/nodes":           "/api/v2/nodes?person=" + shotPerson + "&limit=50",
 		}
 	},
 })

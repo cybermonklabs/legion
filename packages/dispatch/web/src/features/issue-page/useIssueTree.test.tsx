@@ -19,8 +19,10 @@ import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
+import type { IssueDecisions } from "../../api/node-list";
 import { referenceTargetsQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import { decision } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { PostDeletion } from "../refs/post-marks";
 import {
@@ -29,6 +31,7 @@ import {
   useKnownEditedReferences,
   useKnownReferences,
 } from "../refs/reference-names";
+import { entryOf } from "./decisions-filter/decisions-fixtures";
 import type { TreeNode } from "./issue-tree";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
@@ -161,11 +164,13 @@ function stubTreeReads(
     asks = [],
     blocks = [task],
     comments = [],
+    decisions = [],
     held,
   }: {
-    readonly asks?: readonly IssueAskRow[];
+    readonly asks?: readonly IssueAskRow[] | Error;
     readonly blocks?: readonly ArtifactBlock[];
     readonly comments?: readonly Comment[];
+    readonly decisions?: IssueDecisions["entries"];
     readonly held?: { readonly read: TreeRead; readonly until: Promise<void> };
   } = {}
 ) {
@@ -178,7 +183,7 @@ function stubTreeReads(
     }),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => {
       await answered("decisions");
-      return { decisions: [], document: null, entries: [], open_questions: [] };
+      return { entries: decisions };
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");
@@ -192,6 +197,7 @@ function stubTreeReads(
     }),
     spyOn(api, "listIssueAsks").mockImplementation(async () => {
       await answered("asks");
+      if (asks instanceof Error) throw asks;
       return [...asks];
     }),
     spyOn(api, "listComments").mockImplementation(async () => {
@@ -1341,36 +1347,105 @@ test("another issue's spec a comment cites alone is read with its issue and publ
   }
 });
 
+const DECLINED = {
+  anchor: null,
+  answer: null,
+  artifact_id: null,
+  asked_of: null,
+  asked_of_at: null,
+  asked_of_by: null,
+  author: { id: "session-1", kind: "session" },
+  block_id: null,
+  created_at: "2026-11-10T09:00:00Z",
+  edited_at: null,
+  id: "a-declined",
+  issue_key: KEY,
+  kind: "question",
+  last_reply: null,
+  multiple: false,
+  options: null,
+  question: "On a phone, where does the box sit?",
+  resolution: {
+    actor: { id: "alice", kind: "user" },
+    at: "2026-11-13T09:00:00Z",
+    kind: "declined",
+    reason: "",
+  },
+  state: "resolved",
+  urgency: "normal",
+} satisfies IssueAskRow;
+
+const TWO_LINES = "Which store?\n\nThe **cold** rows need one.";
+const LONG_LINK = `https://example.com/${"x".repeat(195)}`;
+
+test.each([
+  [
+    "its words past the first line, which is all a names read gives",
+    { asks: [{ ...DECLINED, question: TWO_LINES }] },
+    "Which store? The cold rows need one.",
+  ],
+  [
+    "its words past the first line where the read of the questions failed",
+    {
+      asks: new Error("the questions are not read"),
+      decisions: [
+        {
+          ...entryOf(decision("d1")),
+          node: { id: DECLINED.id, kind: "ask" },
+          question: TWO_LINES,
+          ref: `dispatch://${KEY}/ask/${DECLINED.id}`,
+        },
+      ],
+    },
+    "Which store? The cold rows need one.",
+  ],
+  [
+    "the 240 characters of it that the server gave, a link whole",
+    {
+      asks: [
+        { ...DECLINED, question: `See [the design](${LONG_LINK}) first: which store do we keep?` },
+      ],
+    },
+    "See the design first:",
+  ],
+])("a question of the issue is pointed to by %s", async (_name, reads, words) => {
+  const reference = `dispatch://${KEY}/ask/${DECLINED.id}`;
+  const stubs = stubTreeReads(
+    async (refs) => ({
+      targets: namedTargets(refs).targets.map((target) =>
+        target.ref === reference ? { ...target, kind: "ask", name: "Which store?" } : target
+      ),
+    }),
+    { ...reads, comments: [{ ...comment, body: `See ${reference}.` }] }
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const view = renderHook(
+      () => {
+        useIssueTree(issue);
+        return useKnownReferences().pointers.get(reference);
+      },
+      { wrapper }
+    );
+    await waitFor(() => expect(view.result.current).toBe(words));
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
 test("what a declined ask's note cites is asked for in the one names read", async () => {
   const cited = "dispatch://CORE-9";
   const asked: string[][] = [];
   const declined = {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "session-1", kind: "session" },
-    block_id: null,
-    created_at: "2026-11-10T09:00:00Z",
-    edited_at: null,
-    id: "a-declined",
-    issue_key: KEY,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    options: null,
-    question: "On a phone, where does the box sit?",
-    resolution: {
-      actor: { id: "alice", kind: "user" },
-      at: "2026-11-13T09:00:00Z",
-      kind: "declined",
-      reason: `Ask about ${cited} first.`,
-    },
-    state: "resolved",
-    urgency: "normal",
-  } satisfies IssueAskRow;
+    ...DECLINED,
+    resolution: { ...DECLINED.resolution, reason: `Ask about ${cited} first.` },
+  };
   const stubs = stubTreeReads(
     async (refs) => {
       asked.push([...refs]);

@@ -19,7 +19,7 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses({
   project: "stub",
   request:
-    "PUT //stub/api/v1/me/documents/604245a4-bc7d-4998-ad8a-d76a1b89e757/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+    "PUT //stub/api/v1/me/documents/8abe9612-eaac-436a-a8fe-11d7798f4dc3/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
   row: "the project List view roves with j/k and opens the focused row with Enter and o",
 });
 

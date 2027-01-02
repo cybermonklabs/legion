@@ -1,14 +1,12 @@
 import { describe, expect, test } from "bun:test";
-
 import type {
   Comment,
-  DecisionEntry,
   IssueAskRow,
   IssueCoverage,
-  IssueDecisions,
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionHeading } from "../issue/decision-heading";
 import asksOpenBody from "./fixtures/asks-open.json";
@@ -79,7 +77,7 @@ function heldAsD1(
   return {
     ...decision,
     changed_at: changedAt,
-    document: { artifact_id: `${slug}-id`, block: node, block_id: "d1", ref },
+    document: { artifact_id: `${slug}-id`, block_id: "d1" },
     node: { id: node, kind: "block" },
     ref: `${ref}#b-d1`,
   };

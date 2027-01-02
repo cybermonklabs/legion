@@ -4,17 +4,16 @@ import (
 	"context"
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 )
 
-const addressesMax = 200
-
 func (read reading) byAddress(ctx context.Context) (ops.NodeList, error) {
 	sent := read.in.Ref
-	if len(sent) > addressesMax {
-		return ops.NodeList{}, refused(byAddress, "ref takes at most %d addresses, and the request sends %d", addressesMax, len(sent))
+	if len(sent) > contracts.NodeAddressesMax {
+		return ops.NodeList{}, refused(byAddress, "ref takes at most %d addresses, and the request sends %d", contracts.NodeAddressesMax, len(sent))
 	}
 	kit := graphkit.Of(read.Server)
 	named, err := kit.NamedTargets(ctx, read.who, sent)

@@ -3,6 +3,7 @@ import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-ca
 import { blockWords } from "../decision-card/block-words";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
+import { headRefs } from "../refs/head-refs";
 import { type CitedPost, citesPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
@@ -14,6 +15,8 @@ import { NODE_TYPE_NAMES, NODE_TYPES, type NodeType, PRESET_NAMES } from "./page
 import { blockNodeId, nodeIdOf, titleReading } from "./statement-rules";
 
 export const ACTOR: Pick<AgentText, "label"> = { label: actorLabelText };
+
+const QUESTION_NAME_CHARACTERS = 240;
 
 export interface TreeContext {
   readonly chipOf: (reference: string) => NodeChip;
@@ -50,6 +53,15 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     ...(reads.issue.children ?? []).map((child): [string, string] => [
       buildDispatchReference({ key: child.key, kind: "issue" }),
       child.title,
+    ]),
+  ]);
+  const questions = new Map([
+    ...(reads.decisions?.entries ?? []).flatMap(({ question, ref }): [string, string][] =>
+      question === null ? [] : [[ref, question]]
+    ),
+    ...[...(reads.issue.open_asks ?? []), ...(reads.asks ?? [])].map((ask): [string, string] => [
+      buildDispatchReference({ id: ask.id, key, kind: "ask" }),
+      ask.question,
     ]),
   ]);
   const titledIssue = (issueKey: string): { readonly title: string } | undefined => {
@@ -100,9 +112,11 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     if (target === undefined) return undefined;
     if (target.kind === "ask" || target.kind === "comment" || target.kind === "message") {
       if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
-      return target.kind === "ask" || !citesPost(route)
-        ? { taskComments: EMPTY_CUT, tree: storedReading(target.name, target) }
-        : { words: "" };
+      if (target.kind !== "ask" && citesPost(route)) return { words: "" };
+      const question = questions.get(reference);
+      const text =
+        question === undefined ? target.name : headRefs(question, QUESTION_NAME_CHARACTERS, "");
+      return { taskComments: EMPTY_CUT, tree: storedReading(text, target) };
     }
     if (target.kind === "issue") {
       return { taskComments: WHOLE_TEXT, tree: titleReading(titles.get(reference) ?? target.name) };

@@ -6,7 +6,6 @@ import type {
   DecisionLink,
   IssueCheckResults,
   IssueCoverage,
-  IssueDecisions,
   IssueDetails,
 } from "@legion/contracts";
 import { shortDay } from "@legion/design/forms";
@@ -29,6 +28,7 @@ import { nextFrame } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../../__tests__/scroll-box";
 import { api } from "../../../api/client";
+import type { IssueDecisions } from "../../../api/node-list";
 import {
   artifactBlocksQuery,
   issueAsksQuery,

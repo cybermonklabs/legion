@@ -3,13 +3,10 @@ import type {
   ArtifactText,
   AskRead,
   Comment,
-  DecisionEntry,
   DecisionKeep,
   DecisionLink,
-  IssueDecisions,
   IssueDetails,
   ReferenceTarget,
-  ReferenceTargets,
 } from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -34,6 +31,7 @@ import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api } from "../../api/client";
+import type { DecisionEntry, IssueDecisions, ReferenceTargetsAnswer } from "../../api/node-list";
 import { DispatchQueryClient } from "../../api/query-client";
 import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
@@ -71,9 +69,7 @@ function item(decision: Partial<DecisionEntry>): DecisionMarginItem {
     declined_note: null,
     document: {
       artifact_id: "choices-id",
-      block: "CORE-1/choices-md#d-1",
       block_id: "d-1",
-      ref: "dispatch://CORE-1/artifact/choices-md",
     },
     from_ask: [],
     kept: null,
@@ -377,10 +373,7 @@ test("Keep on one copy settles the other", async () => {
     key: "CORE-1",
   } as unknown as IssueDetails);
   client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
-    decisions: [],
-    document: null,
     entries: [item({}).decision],
-    open_questions: [],
   });
   const keep = spyOn(api, "keepDecision").mockResolvedValue({
     artifact_id: DOCUMENT_ID,
@@ -436,10 +429,7 @@ for (const action of [
       key: "CORE-1",
     } as unknown as IssueDetails);
     const initial: IssueDecisions = {
-      decisions: [],
-      document: null,
       entries: [item({}).decision],
-      open_questions: [],
     };
     const kept: DecisionKeep = {
       artifact_id: DOCUMENT_ID,
@@ -559,10 +549,7 @@ function marginDecisions(reread: Promise<IssueDecisions>) {
     key: "CORE-1",
   } as unknown as IssueDetails);
   client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
-    decisions: [],
-    document: null,
     entries: [item({}).decision],
-    open_questions: [],
   });
   const reads = spyOn(api, "getIssueDecisions").mockReturnValue(reread);
   const text = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -605,10 +592,7 @@ function keptDecisions(): IssueDecisions {
     kept_by: "alice",
   };
   return {
-    decisions: [],
-    document: null,
     entries: [item({ kept, waiting_review: false }).decision],
-    open_questions: [],
   };
 }
 
@@ -674,10 +658,7 @@ test("offline, a Keep that lands with no answer stays held until the decisions r
     key: "CORE-1",
   } as unknown as IssueDetails);
   const initial: IssueDecisions = {
-    decisions: [],
-    document: null,
     entries: [item({}).decision],
-    open_questions: [],
   };
   const kept: DecisionKeep = {
     artifact_id: DOCUMENT_ID,
@@ -1212,7 +1193,7 @@ function tie({ block, ref }: (typeof SHAPED)[number]): DecisionLink {
 
 test("a refused read of the statements' names is told after the decisions' region and outside it, and the Retry names the statements and clears the alert", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<ReferenceTargets>();
+  const held = Promise.withResolvers<ReferenceTargetsAnswer>();
   const names = spyOn(api, "getReferenceTargets")
     .mockReturnValueOnce(held.promise)
     .mockImplementation(async (refs) => ({
@@ -1227,9 +1208,7 @@ test("a refused read of the statements' names is told after the decisions' regio
       ...item({
         document: {
           artifact_id: "choices-id",
-          block: "CORE-1/choices-md#d-2",
           block_id: "d-2",
-          ref: "dispatch://CORE-1/artifact/choices-md",
         },
         node: { id: "CORE-1/choices-md#d-2", kind: "decision" },
         ref: "dispatch://CORE-1/artifact/choices-md#b-d-2",

@@ -80,6 +80,7 @@ import type {
   CommentBodyInput,
   CommentBodyV2,
   MeInbox,
+  NodeList as NodePage,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import {
@@ -94,6 +95,14 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import {
+  BY_ADDRESS,
+  decisionsOf,
+  type IssueDecisions,
+  issueDecisionsOf,
+  type ReferenceTargetsAnswer,
+  referenceTargetOf,
+} from "./node-list";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -2179,8 +2188,12 @@ export class DispatchApiClient {
     return this.read("/api/v1/me/agreements", {}, query);
   }
 
-  listPersonNodes(person: string, page: { limit: number; offset: number }, signal?: AbortSignal) {
-    return this.read("/api/v2/nodes", {}, { person, ...page }, { signal });
+  listPersonNodes(person: string, limit: number, signal?: AbortSignal) {
+    return this.read("/api/v2/nodes", {}, { limit, person }, { signal });
+  }
+
+  nextNodes(next: string, signal?: AbortSignal): Promise<NodePage> {
+    return this.json(next, { signal });
   }
 
   listMyReplies(
@@ -2535,8 +2548,16 @@ export class DispatchApiClient {
     return blocksOf(await this.read("/api/v2/artifacts/{id}", { id }, { include: ["blocks"] }));
   }
 
-  getIssueDecisions(key: string, view?: "spec-marks") {
-    return this.read("/api/v1/issues/{key}/decisions", { key }, { view });
+  async getIssueDecisions(key: string, view?: "spec-marks"): Promise<IssueDecisions> {
+    const same = sameRead();
+    let page = await this.read("/api/v2/nodes", {}, decisionsOf(key, view));
+    const pages = [page];
+    while (page.next !== null) {
+      const { next } = page;
+      page = await same(() => this.nextNodes(next));
+      pages.push(page);
+    }
+    return issueDecisionsOf(pages);
   }
 
   keepDecision(id: string, blockId: string, textSha256: string, bounds: WriteBounds) {
@@ -2646,8 +2667,13 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/collaborators", { key });
   }
 
-  getReferenceTargets(refs: readonly string[]) {
-    return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+  async getReferenceTargets(refs: readonly string[]): Promise<ReferenceTargetsAnswer> {
+    const { items } = await this.read(
+      "/api/v2/nodes",
+      {},
+      { ...BY_ADDRESS, include: [...BY_ADDRESS.include], ref: [...refs] }
+    );
+    return { targets: items.map(referenceTargetOf) };
   }
 
   #referenceReadsRouteAbsent = false;

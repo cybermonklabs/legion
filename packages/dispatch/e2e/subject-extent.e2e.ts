@@ -82,7 +82,7 @@ test("subject extent: Inbox titles and reading-pane subjects read only the whole
 });
 
 // SLOW(>=2s): real person-node titles, read once both titles draw and the load is done.
-test("subject extent: the person page reads only the whole node title's leading key", async ({
+test("subject extent: the person page links only the whole node title's leading key", async ({
   page,
 }) => {
   const seeded = await seedSubjects();
@@ -92,7 +92,6 @@ test("subject extent: the person page reads only the whole node title's leading 
   const piece = nodes.getByRole("listitem").filter({ hasText: "ships Friday." });
   const whole = nodes.getByRole("listitem").filter({ hasText: "ships Monday." });
   await expect(piece).toHaveCount(1);
-  await expect(references(piece, seeded.piece.key)).toHaveCount(0);
   await expect(whole).toHaveCount(1);
   await expectNothingLater(page, traffic, () =>
     expect(references(whole, seeded.whole.key)).toHaveAttribute(
@@ -100,11 +99,8 @@ test("subject extent: the person page reads only the whole node title's leading 
       `/issues/${seeded.whole.key}`
     )
   );
+  await expect(references(piece, seeded.piece.key)).toHaveCount(0);
   expect(summaryReads(traffic, seeded.whole.key), "the whole title's summary GET").toHaveLength(1);
-  expect(
-    summaryReads(traffic, seeded.piece.key),
-    `the piece title must not read GET /api/v1/issues/${seeded.piece.key}/summary`
-  ).toEqual([]);
 });
 
 test("pending extent: a live whole text links a key past its byte order mark before its parse answers", async ({

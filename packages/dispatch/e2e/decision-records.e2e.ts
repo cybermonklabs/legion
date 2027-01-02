@@ -210,7 +210,7 @@ test("a decision whose answer carries no reading is drawn block by block", async
   await expect(card.getByText("Notices live in a table.")).toHaveCount(1);
   await expect(card).not.toContainText("##");
   expect([...taken], "the decision's reading was taken out").toContain(
-    `/api/v1/issues/${issue.key}/decisions text_tree`
+    `/api/v2/nodes?issue=${issue.key}&kind=decision&limit=200 text_tree`
   );
 
   await card.getByRole("button", { name: "Change" }).click();

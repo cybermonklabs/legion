@@ -1,4 +1,4 @@
-import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "@legion/contracts";
+import type { DisplayTree, IssueAskRow, IssueDetails } from "@legion/contracts";
 import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   type FocusEvent,
@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { primarySpec } from "../../api/issue-cache";
+import type { DecisionEntry } from "../../api/node-list";
 import { ownStopOf } from "../../components/focus-place";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { focusIsLoose, watchFocusLeaving } from "../../lib/roving";
