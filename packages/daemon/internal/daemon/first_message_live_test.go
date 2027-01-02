@@ -148,17 +148,6 @@ func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, iss
 	return true
 }
 
-func recordFirstMessagePullRequest(t *testing.T, r *rig, issue string, repo firstMessageRepository) {
-	t.Helper()
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo.name,
-			Number: firstMessagePullRequest, Branch: "legion/" + issue, HeadSHA: repo.head,
-			State: record.PullRequestOpen, Failing: []string{}})
-	}); err != nil {
-		t.Fatalf("record %s's pull request: %v", issue, err)
-	}
-}
-
 func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token) {
 	t.Helper()
 	now := time.Now().UTC()
@@ -230,21 +219,6 @@ func firstMessageRecordedClaim(t *testing.T, r *rig, token claim.Token) (supervi
 		t.Fatalf("read claim %s: %v", token, err)
 	}
 	return c, found
-}
-
-func firstMessageAwaitBlockedStart(t *testing.T, r *rig, token claim.Token) {
-	t.Helper()
-	r.await("taskless worker to reach its held role registration", 3*time.Minute, func() bool {
-		view, found := r.heldClaim(token)
-		pane := r.rt.current(token)
-		if !found || pane == nil || !r.front.heldRole(token) {
-			return false
-		}
-		if view.Pending != nil {
-			t.Fatalf("%s received phase work before its first message: %+v", token, view.Pending)
-		}
-		return true
-	})
 }
 
 func firstMessageAwaitInput(t *testing.T, r *rig, token claim.Token, text string) {

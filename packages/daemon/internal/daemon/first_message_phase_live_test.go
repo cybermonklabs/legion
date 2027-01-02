@@ -3,27 +3,13 @@
 package daemon
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -74,57 +60,6 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	firstMessageAwaitKeptTaskInput(t, r, tester, text)
 }
 
-type firstMessagePhase struct {
-	r                   *rig
-	issue               string
-	implementer, tester claim.Token
-	model               *completionStandin
-	call                *paneCall
-}
-
-func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhase {
-	t.Helper()
-	r := startFirstMessageRig(t, script, title, nil)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project,
-		map[string]any{"default_repository": liveRepo}, nil)
-	issue := firstMessageIssue(t, r, title, false)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue,
-		map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
-	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
-
-	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue,
-		title: title, number: 123, home: r.home, profile: r.profile,
-		dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
-	completion.initWorkspace(t.TempDir())
-	completion.serveGitHub()
-	r.githubAPI = completion.github.url
-	model := newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
-	call := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
-		"report": completion.report("implement")}, true)
-	t.Cleanup(call.release)
-
-	implementer := r.token(issue, claim.RoleImplementer)
-	tester := r.token(issue, claim.RoleTester)
-	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Prove the first message."})
-	seedFirstMessagePlan(t, r, issue, implementer)
-	if err := r.st.PutDelivery(context.Background(), implementer, supervise.Delivery{
-		ID: "first-message-predecessor", Task: "Prove the first message.", PlanTask: "p",
-		Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: liveRepo,
-			Number: completion.number, Branch: "legion/" + issue, HeadSHA: completion.head, Base: "main", Failing: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	assertFirstMessageClaimVisible(t, r, implementer)
-	assertNoFirstMessageClaim(t, r, tester)
-	return firstMessagePhase{r: r, issue: issue, implementer: implementer, tester: tester, model: model, call: call}
-}
-
 func pointFirstMessageModel(t *testing.T, r *rig, base string) {
 	t.Helper()
 	models := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", "models.yml")
@@ -136,37 +71,4 @@ func pointFirstMessageModel(t *testing.T, r *rig, base string) {
 		t.Fatalf("profile does not name the rig model once: %s", body)
 	}
 	writeProofFile(t, models, strings.Replace(string(body), r.standin.url, base, 1))
-}
-
-func holdFirstPhaseCompletion(t *testing.T, r *rig) (<-chan struct{}, func()) {
-	t.Helper()
-	target, err := url.Parse(r.cfg.DaemonURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ready, released := make(chan struct{}), make(chan struct{})
-	var reachedOnce, releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(released) }) }
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodPost && req.URL.Path == "/legion/v1/handoff/complete" {
-			reachedOnce.Do(func() { close(ready) })
-			select {
-			case <-released:
-			case <-req.Context().Done():
-				return
-			}
-		}
-		proxy.ServeHTTP(w, req)
-	}))
-	_ = server.Listener.Close()
-	server.Listener, err = testport.ListenLoopback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.Start()
-	r.cleanupAfterPanes(server.Close)
-	t.Cleanup(release)
-	r.rt.daemonURL = server.URL
-	return ready, release
 }
