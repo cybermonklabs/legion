@@ -946,6 +946,41 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		// The seal's close and the committed record follow the effect whose reply was lost.
 		require.Equal(t, result.Sequence+2, info.State.LastSeq)
 	})
+	t.Run("lost seal reply, then the next command delivers once", func(t *testing.T) {
+		ctx := t.Context()
+		rig := setupHistoricalMailTest(t, true)
+		rig.quarantine(t, nil)
+		// The permit's pending record, then its seal, whose reply is lost: the effect is never sent.
+		lost := rig.proxy.WithholdPublishAck(bus.Stream, rig.request.Sequence+2)
+		_, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+		require.ErrorIs(t, err, store.ErrHistoricalDispatchMailUnknown)
+		select {
+		case <-lost.Held():
+		default:
+			t.Fatal("the seal's reply passed through the fault injection")
+		}
+		lost.Drop()
+		result, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+		require.NoError(t, err, "the next command after the unknown outcome")
+		require.False(t, result.AlreadyDelivered)
+		rig.requireDelivery(t, ctx, result, historicalTestSession)
+		subject := contracts.LegacyAgentSubject(historicalTestSession)
+		var copies []uint64
+		for from := rig.request.Sequence + 1; ; {
+			stored, err := rig.client.NextStoredMessage(ctx, subject, from)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				break
+			}
+			require.NoError(t, err)
+			copies = append(copies, stored.Sequence)
+			from = stored.Sequence + 1
+		}
+		require.Equal(t, []uint64{result.Sequence}, copies, "the mail's copies after the original")
+		retry, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+		require.NoError(t, err)
+		require.True(t, retry.AlreadyDelivered)
+		require.Equal(t, result.Sequence, retry.Sequence)
+	})
 }
 
 type historicalMailReady chan string
