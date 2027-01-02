@@ -26,6 +26,7 @@ func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
 	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
+	columns := flag.String("read-columns", "", "append the columns and relations of the isolated test template given by the replay to this file")
 	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
 	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
 	flag.Usage = func() {
@@ -34,19 +35,23 @@ func main() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if *apply != "" && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
-		exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
+	if (*apply == "") != (*columns == "") && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
+		if *apply != "" {
+			exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
+		} else {
+			exitOnError(writeReplayColumns(context.Background(), *columns))
+		}
 		return
 	}
 	if *records {
-		if flag.NArg() != 1 || *replay || *static || *apply != "" {
+		if flag.NArg() != 1 || *replay || *static || *apply != "" || *columns != "" {
 			flag.Usage()
 			os.Exit(2)
 		}
 		exitOnError(checkRecords(os.Stdout, flag.Arg(0), *release))
 		return
 	}
-	if flag.NArg() != 2 || *apply != "" || *release || *replay && *static {
+	if flag.NArg() != 2 || *apply != "" || *columns != "" || *release || *replay && *static {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -121,7 +126,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
-	var added []string
+	var added, ifTableNew []column
 	var problems []error
 	var accepted strings.Builder
 	var lasting string
@@ -153,7 +158,8 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 		loaded = append(loaded, part)
 		filenames = append(filenames, filename)
 		sqls = append(sqls, string(sql))
-		added = append(added, addedColumns(string(sql))...)
+		columns, created := addedColumns(string(sql))
+		added, ifTableNew = append(added, columns...), append(ifTableNew, created...)
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
 			index.Migration = filename
@@ -182,7 +188,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 			return err
 		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, added)
+		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, added, ifTableNew)
 	}
 	return finishWithoutReplay(out, problems, indexes, run)
 }

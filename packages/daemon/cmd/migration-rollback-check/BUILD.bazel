@@ -37,10 +37,13 @@ go_test(
     srcs = ["rollback_test.go"],
     data = ["//packages/daemon/internal/testrollback:rollback.go"],  # keep
     embed = [":migration-rollback-check_lib"],
+    services = ["postgres"],
     tools = ["go_stdlib"],  # keep
     deps = [
         "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/testpg/testdb",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
@@ -33,6 +34,7 @@ const replayDSN = "LEGION_ROLLBACK_MIGRATION_DSN"
 const replayMarker = "rollback replay applied candidate migrations: "
 const replayClone = "rollback replay used a candidate-migrated clone"
 const replayDatabases = "LEGION_ROLLBACK_DATABASES"
+const replayColumns = "LEGION_ROLLBACK_COLUMNS"
 const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
@@ -69,6 +71,64 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	}
 	fmt.Fprintf(out, "%s%d\n", replayMarker, applied)
 	return nil
+}
+
+func writeReplayColumns(ctx context.Context, path string) error {
+	dsn := os.Getenv(replayDSN)
+	if dsn == "" {
+		return fmt.Errorf("%s is required", replayDSN)
+	}
+	pool, err := pg.Open(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("open rollback test template: %w", err)
+	}
+	defer pool.Close()
+	var lines strings.Builder
+	err = pool.Read(pg.InClass(ctx, pg.ClassBoot), pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		lines.Reset()
+		rows, err := tx.Query(ctx, pg.Read(`
+			select n.nspname, c.relname, a.attname
+			from pg_catalog.pg_attribute a
+			join pg_catalog.pg_class c on c.oid = a.attrelid
+			join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+			where c.relkind in ('r', 'p', 'f') and a.attnum > 0 and not a.attisdropped
+				and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+			union all
+			select n.nspname, c.relname, ''
+			from pg_catalog.pg_class c
+			join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+			where n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		`))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var schema, table, name string
+			if err := rows.Scan(&schema, &table, &name); err != nil {
+				return err
+			}
+			lines.WriteString(replayCatalogLine(column{relation: relation{schema: schema, table: table}, name: name}) + "\n")
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return fmt.Errorf("read the relations and columns of the rollback test template: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(lines.String())
+	return errors.Join(err, file.Close())
+}
+
+func replayCatalogLine(entry column) string {
+	line := strconv.Quote(entry.schema) + " " + strconv.Quote(entry.table)
+	if entry.name != "" {
+		line += " " + strconv.Quote(entry.name)
+	}
+	return line
 }
 
 func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
@@ -185,7 +245,7 @@ func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int
 	return nil
 }
 
-func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck, added []string) error {
+func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck, added, ifTableNew []column) error {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		return errors.New("rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN")
 	}
@@ -246,23 +306,35 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	}
 
 	// Some previous-release tests observe sessions across the shared PostgreSQL server.
-	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added)
+	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added, ifTableNew)
 }
 
-// replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
-// the candidate-migrated one, and compares the runs. added holds each column that the candidate
-// migrations add, as <table>.<column>. On the candidate-migrated schema it leaves out each subtest one
-// level below a test that newColumnSubtests names, and says so.
-func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string) error {
+func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added, ifTableNew []column) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)
-	skip := newColumnSubtests(baseline, added)
-	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
-	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending, skip)
-	for _, column := range skip {
-		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test; the candidate migrations add that column, and no subtest of that name ran on the untouched %s schema\n", column, release)
+	var catalogErr error
+	if len(added)+len(ifTableNew) > 0 && len(baseline.catalog) == 0 {
+		catalogErr = fmt.Errorf("UNKNOWN: the replay read no relation or column of a test template on the untouched %s schema, so it cannot tell which columns the candidate migrations add", release)
+	} else {
+		ifTableNew = slices.DeleteFunc(slices.Clone(ifTableNew), func(c column) bool { return baseline.catalog[column{relation: c.relation}] })
+		added = slices.DeleteFunc(slices.Clone(added), func(c column) bool { return baseline.catalog[c] })
 	}
-	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
+	var names []string
+	for _, c := range slices.Concat(added, ifTableNew) {
+		names = append(names, c.table+"."+c.name)
+	}
+	skip := newColumnSubtests(baseline, names)
+	names = slices.Sorted(maps.Keys(skip))
+	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
+	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending, names)
+	for _, name := range names {
+		noun := "column"
+		if len(skip[name]) > 1 {
+			noun = "columns"
+		}
+		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test, with every subtest below it. go test gives that name to a subtest named for the %s %s, which the candidate migrations add, and no subtest of that name, nor any subtest below one, ran on the untouched %s schema\n", name, noun, strings.Join(skip[name], " and "), release)
+	}
+	return errors.Join(baselineErr, catalogErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
 
 // writeReplayWaysBack writes, beside the candidate migrations, the way back of each one the previous
@@ -331,46 +403,78 @@ func keepsItsRow(version int, block string) bool {
 	return !deletes.MatchString(block)
 }
 
-// newColumnSubtests returns, sorted, each column of added, <table>.<column>, that is the name of no
-// subtest one level below a test of the untouched run. A previous daemon test can read the columns of a
-// table and run a subtest named for each, and fail one for a column it does not know, as 49.0.0's
-// TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement does. On the candidate-migrated schema
-// such a test runs a subtest for each column the candidate adds, which has no untouched result to
-// compare, and its failure also fails the test. A column that named a subtest on the untouched schema
-// stays in the run, so the comparison still judges that subtest.
-func newColumnSubtests(baseline replaySuite, added []string) []string {
+func newColumnSubtests(baseline replaySuite, added []string) map[string][]string {
 	untouched := map[string]bool{}
+	var long []string
 	for _, test := range baseline.cases {
-		if _, subtest, ok := strings.Cut(test.name, "/"); ok && !strings.Contains(subtest, "/") {
+		long = append(long, test.long...)
+		if _, below, ok := strings.Cut(test.name, "/"); ok {
+			subtest, _, _ := strings.Cut(below, "/")
 			untouched[subtest] = true
 		}
 	}
-	var columns []string
-	for _, column := range added {
-		if !untouched[column] {
-			columns = append(columns, column)
+	for _, pkg := range baseline.packages {
+		long = append(long, pkg.long...)
+	}
+	for _, line := range long {
+		for _, element := range strings.Split(line, "/")[1:] {
+			if end := strings.IndexFunc(element, func(r rune) bool { return unicode.IsSpace(r) || !strconv.IsPrint(r) }); end >= 0 {
+				element = element[:end]
+			}
+			untouched[element] = true
 		}
 	}
-	slices.Sort(columns)
-	return slices.Compact(columns)
+	skip := map[string][]string{}
+	for _, column := range added {
+		name := rewriteSubtestName(column)
+		kept := strings.Contains(name, "/") || untouched[name]
+		for i, r := range name {
+			kept = kept || r == '#' && i > 0 && untouched[name[:i]]
+		}
+		if quoted := strconv.Quote(column); !kept && !slices.Contains(skip[name], quoted) {
+			skip[name] = append(skip[name], quoted)
+		}
+	}
+	for _, columns := range skip {
+		slices.Sort(columns)
+	}
+	return skip
 }
 
-// addedColumns returns each column that sql adds to a table, as <table>.<column> with no schema: the
-// columns of each CREATE TABLE and of each ADD COLUMN of an ALTER TABLE. An attribute that ALTER TYPE
-// adds is not a table's column. It returns nil for SQL the parser refuses, which the static check
-// refuses before any replay.
-func addedColumns(sql string) []string {
+func rewriteSubtestName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case unicode.IsSpace(r):
+			b.WriteByte('_')
+		case !strconv.IsPrint(r):
+			quoted := strconv.QuoteRune(r)
+			b.WriteString(quoted[1 : len(quoted)-1])
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func addedColumns(sql string) (columns, ifTableNew []column) {
 	tree, err := pgquery.Parse(sql)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	var columns []string
 	for _, statement := range tree.GetStmts() {
 		stmt := statement.GetStmt()
 		if create := stmt.GetCreateStmt(); create != nil {
 			for _, element := range create.GetTableElts() {
-				if def := element.GetColumnDef(); def != nil {
-					columns = append(columns, create.GetRelation().GetRelname()+"."+def.GetColname())
+				def := element.GetColumnDef()
+				if def == nil {
+					continue
+				}
+				added := column{relation: tableOf(create.GetRelation()), name: def.GetColname()}
+				if create.GetIfNotExists() {
+					ifTableNew = append(ifTableNew, added)
+				} else {
+					columns = append(columns, added)
 				}
 			}
 		}
@@ -381,15 +485,13 @@ func addedColumns(sql string) []string {
 		for _, command := range alter.GetCmds() {
 			cmd := command.GetAlterTableCmd()
 			if def := cmd.GetDef().GetColumnDef(); cmd.GetSubtype() == pgquery.AlterTableType_AT_AddColumn && def != nil {
-				columns = append(columns, alter.GetRelation().GetRelname()+"."+def.GetColname())
+				columns = append(columns, column{relation: tableOf(alter.GetRelation()), name: def.GetColname()})
 			}
 		}
 	}
-	return columns
+	return columns, ifTableNew
 }
 
-// runReplayTests runs each replayed package's test binary and merges the results. It leaves out each
-// subtest one level below a test whose name is in skip.
 func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending int, skip []string) (replaySuite, error) {
 	type result struct {
 		suite replaySuite
@@ -414,6 +516,7 @@ func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string,
 		maps.Copy(suite.cases, p.suite.cases)
 		maps.Copy(suite.packages, p.suite.packages)
 		maps.Copy(suite.databases, p.suite.databases)
+		maps.Copy(suite.catalog, p.suite.catalog)
 		if p.err != nil {
 			problems = append(problems, fmt.Errorf("run replay tests in %s: %w", replayPackages[i], p.err))
 		}
@@ -436,11 +539,14 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 	if err := databases.Close(); err != nil {
 		return replaySuite{}, err
 	}
-	// go test splits a -test.skip pattern at each | and / outside parentheses and tries the alternatives in
-	// order: it skips a test when the first alternative that matches its name matches all of it. An
-	// alternative that starts with / matches each top-level test in part, so it must come after
-	// replayTestSkip, or the two old catalog assertions would run; it matches all of a name only for a
-	// subtest one level down whose own name its second element matches.
+	columns, err := os.CreateTemp("", "rollback-replay-columns-")
+	if err != nil {
+		return replaySuite{}, err
+	}
+	defer os.Remove(columns.Name())
+	if err := columns.Close(); err != nil {
+		return replaySuite{}, err
+	}
 	pattern := replayTestSkip
 	if len(skip) > 0 {
 		pattern += "|/^(" + strings.Join(replayQuoted(skip), "|") + ")$"
@@ -449,7 +555,7 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 		"-test.v=test2json", "-test.paniconexit0", "-test.timeout="+timeout.String(), "-test.count=1", "-test.skip", pattern)
 	test.Dir = filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
 	test.Env = append(test.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
-		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name())
+		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name(), replayColumns+"="+columns.Name())
 	test.WaitDelay = waitDelay
 	var raw bytes.Buffer
 	test.Stdout, test.Stderr = &raw, &raw
@@ -496,7 +602,8 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 		}
 		namesErr = errors.Join(suite.unnamed(schema)...)
 	}
-	return suite, errors.Join(readErr, waitErr, logErr, testErr, namesErr)
+	columnsErr := readReplayColumns(columns.Name(), suite.catalog)
+	return suite, errors.Join(readErr, waitErr, logErr, testErr, namesErr, columnsErr)
 }
 
 func readReplayDatabases(path string, databases map[string]bool) error {
@@ -509,7 +616,7 @@ func readReplayDatabases(path string, databases map[string]bool) error {
 	}
 	names, found := strings.CutSuffix(string(contents), "\n")
 	if !found {
-		return fmt.Errorf("the rollback replay database names in %s end inside a name", path)
+		return fmt.Errorf("the rollback replay database names in %s end in a line with no newline", path)
 	}
 	for _, name := range strings.Split(names, "\n") {
 		if !replayDatabaseName.MatchString(name) {
@@ -518,6 +625,59 @@ func readReplayDatabases(path string, databases map[string]bool) error {
 		databases[name] = true
 	}
 	return nil
+}
+
+func readReplayColumns(path string, catalog map[column]bool) error {
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read the relations and columns of the rollback replay's test templates: %w", err)
+	}
+	if len(contents) == 0 {
+		return nil
+	}
+	lines, found := strings.CutSuffix(string(contents), "\n")
+	if !found {
+		return fmt.Errorf("the rollback replay's template relations and columns in %s end in a line with no newline", path)
+	}
+	for _, line := range strings.Split(lines, "\n") {
+		entry, ok := replayCatalogEntry(line)
+		if !ok {
+			return fmt.Errorf("the rollback replay's template relations and columns in %s hold %q, which is neither a schema and a relation nor a schema, a table and a column, each a nonempty name quoted as a Go string and split by one space", path, line)
+		}
+		catalog[entry] = true
+	}
+	return nil
+}
+
+func replayCatalogEntry(line string) (column, bool) {
+	var names []string
+	rest := line
+	for {
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil || !strings.HasPrefix(quoted, `"`) {
+			return column{}, false
+		}
+		name, err := strconv.Unquote(quoted)
+		if err != nil || name == "" {
+			return column{}, false
+		}
+		names = append(names, name)
+		rest = rest[len(quoted):]
+		if rest == "" {
+			break
+		}
+		var found bool
+		if rest, found = strings.CutPrefix(rest, " "); !found {
+			return column{}, false
+		}
+	}
+	switch len(names) {
+	case 2:
+		return column{relation: relation{schema: names[0], table: names[1]}}, true
+	case 3:
+		return column{relation: relation{schema: names[0], table: names[1]}, name: names[2]}, true
+	}
+	return column{}, false
 }
 
 func extractTree(ref, destination string, paths ...string) error {
@@ -670,6 +830,12 @@ func injectReplay(source string) (string, error) {
 			return fmt.Errorf("apply candidate migrations to the previous test template: %w\n%s", err, output)
 		}
 		fmt.Fprint(os.Stderr, string(output))
+	} else if columns := os.Getenv("`+replayColumns+`"); columns != "" {
+		cmd := exec.CommandContext(ctx, os.Getenv("LEGION_ROLLBACK_APPLIER"), "--read-columns", columns)
+		cmd.Env = append(os.Environ(), "LEGION_ROLLBACK_MIGRATION_DSN="+templateURL)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("read the relations and columns of the previous test template: %w\n%s", err, output)
+		}
 	}`, 1), nil
 }
 
@@ -855,6 +1021,7 @@ type replayCase struct {
 	result    string
 	elapsed   string
 	lines     []string
+	long      []string
 	reports   []replayReport
 	records   []replayStoreEntry
 	unplaced  []string
@@ -870,6 +1037,7 @@ type replaySuite struct {
 	cases     map[string]*replayCase
 	packages  map[string]*replayCase
 	databases map[string]bool
+	catalog   map[column]bool
 }
 
 func (suite replaySuite) hasTestFailures() bool {
@@ -921,6 +1089,8 @@ var (
 
 const replayNameDelimiters = " \t\n'(),.;:=/?[]"
 
+const replaySplitLine = 4096
+
 func (test *replayCase) read(output, kind string) {
 	for {
 		piece, rest, found := strings.Cut(output, "\n")
@@ -950,6 +1120,9 @@ func (test *replayCase) finish() {
 }
 
 func (test *replayCase) classify(line, kind string) {
+	if len(line) >= replaySplitLine {
+		test.long = append(test.long, line)
+	}
 	if test.name != "" && (test.crashed || kind != "frame" && (strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: "))) {
 		test.crashed = true
 		test.lines = append(test.lines, line)
@@ -998,7 +1171,7 @@ func (test *replayCase) classify(line, kind string) {
 }
 
 func newReplaySuite() replaySuite {
-	return replaySuite{cases: map[string]*replayCase{}, packages: map[string]*replayCase{}, databases: map[string]bool{}}
+	return replaySuite{cases: map[string]*replayCase{}, packages: map[string]*replayCase{}, databases: map[string]bool{}, catalog: map[column]bool{}}
 }
 
 func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
