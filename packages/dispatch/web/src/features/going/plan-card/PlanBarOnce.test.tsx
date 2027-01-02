@@ -1,6 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: two Enter presses must land before the bar draws again, and user-event waits between keys.
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
@@ -201,9 +200,10 @@ test("Enter pressed twice with words on a stopped card sends them once", async (
   const release = await stoppedBeforeItStarted(bar);
   try {
     await typeWords(bar, WAITING);
+    const enter = { bubbles: true, cancelable: true, key: "Enter" };
     await act(async () => {
-      fireEvent.keyDown(box(), { key: "Enter" });
-      fireEvent.keyDown(box(), { key: "Enter" });
+      box().dispatchEvent(new KeyboardEvent("keydown", enter));
+      box().dispatchEvent(new KeyboardEvent("keydown", enter));
     });
     await flush();
     await settle(release);
