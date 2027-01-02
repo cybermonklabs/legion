@@ -29,7 +29,7 @@ var (
 		itemLive: `
     join lateral (select 1 from artifacts la
                    where la.id = ` + store.CanonicalUUID("s.id") + `
-                     and ` + meaningVectorTestNeutral("not exists (select 1 from artifact_deletions ad where ad.artifact_id = la.id and ad.deleted_at is not null)") + `
+                     and ` + meaningVectorTestNeutral("true") + `
                    limit 1) live on true`,
 	}
 	meaningVectorCommentArm = meaningVectorArmKind{
@@ -48,7 +48,7 @@ var (
           left join lateral (select s.search from search_items s where s.kind = 'comment' and s.id = c.id::text limit 1) s on true`,
 		rowsCounted: `count(e.covers) + count(i.updated_at) + count(a.slug) + count(p.key) + count(s.search)`,
 		itemLive: `
-    join lateral (select 1 from comments lc where lc.id = ` + store.CanonicalUUID("s.id") + ` and lc.deleted_at is null limit 1) live on true`,
+    join lateral (select 1 from comments lc where lc.id = ` + store.CanonicalUUID("s.id") + ` limit 1) live on true`,
 	}
 )
 
