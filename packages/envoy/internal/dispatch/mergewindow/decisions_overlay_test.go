@@ -1119,6 +1119,41 @@ func TestBFBorrowedQueuePlacesKeepTheirReadFailureCauses(t *testing.T) {
 	}
 }
 
+func TestBFLowerQueuePlaceNamesTheLowerHolderWhoseRankIsUnread(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		rank mergewindow.DeliveryRank
+		want int
+	}{
+		{"control with known lower rank", issueAt("ACME", 50), 2},
+		{"control with known higher rank", issueAt("ACME", 20), 4},
+		{"unread rank may put the lower layer ahead", mergewindow.DeliveryRank{}, 4},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := excludedOlderPlacesStack(mergewindow.BotTake{Take: true})
+			s.PullRequests[3].Rank = row.rank
+			edges := append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(4))...)
+			a := answer(s, edges...)
+			if !row.rank.Known {
+				replayed := mergewindow.ReplayedFacts(s, a, 1)
+				if !slices.Contains(replayed, "the delivery rank of #4") {
+					t.Fatalf("fixture should replay #4's rank, got %q", replayed)
+				}
+				t.Logf("replay inputs for #1: %q", replayed)
+			}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+			t.Logf("conclusion=%q title=%q summary=%q unread=%q possible holders by fact=%v", h.Conclusion, h.Title, h.Summary, v.Unread, v.Asked)
+			requireHolderOrFact(t, row.name, h, v, mergewindow.NotJudged, 2, "the queue of #3")
+			requireHolderOrFact(t, row.name, h, v, mergewindow.NotJudged, row.want, "the queue of #4")
+			if row.want == 4 && !strings.Contains(v.Line, "whether #2 or #4 holds it") {
+				t.Errorf("summary for #1 = %q, want both #2 and #4 named as possible holders", v.Line)
+			}
+		})
+	}
+}
+
 // TestAStackNamesItsLowerLayersQueuePlacesBesideTheUpperLayersUnreadAnswer: #2 ranks above #1 and
 // conflicts with it, and #2 is stacked on #4 and #4 on #3. The queue has #3 and #4 at older
 // commits, and the merge bot excluded both their heads. While the bot's own answer for #2 waits on
