@@ -55,6 +55,7 @@ func samples() map[string][]Event {
 		"OverMoved":             {OverMoved{}},
 		"SignOffMarked":         {SignOffMarked{}},
 		"PodSessionTaken":       {PodSessionTaken{}},
+		"PodSessionRefused":     {PodSessionRefused{}},
 		"SessionConflict":       {SessionConflict{}},
 		"NewTriesSpent":         {NewTriesSpent{}},
 	}
