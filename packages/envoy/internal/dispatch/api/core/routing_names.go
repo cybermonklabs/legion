@@ -47,6 +47,8 @@ type (
 	StatusBody          = routing.StatusBody
 	UploadFile          = routing.UploadFile
 	Versions            = routing.Versions
+	Program             = routing.Program
+	InternalAddress     = routing.InternalAddress
 	WriteScope          = routing.WriteScope
 )
 
@@ -134,6 +136,21 @@ const (
 	MaxListLimit                  = routing.MaxListLimit
 	NoScopeRule                   = routing.NoScopeRule
 	OnlyInternal                  = routing.OnlyInternal
+	AnyProgram                    = routing.AnyProgram
+	LegionDaemon                  = routing.LegionDaemon
+	LegionTool                    = routing.LegionTool
+	LegionWorker                  = routing.LegionWorker
+	Launcher                      = routing.Launcher
+	Worker                        = routing.Worker
+	MergeBotCheck                 = routing.MergeBotCheck
+	WebPage                       = routing.WebPage
+	AgentPlugin                   = routing.AgentPlugin
+	CoverageProbe                 = routing.CoverageProbe
+	CtxMemory                     = routing.CtxMemory
+	DispatchCommand               = routing.DispatchCommand
+	SearchMeasure                 = routing.SearchMeasure
+	SecretsBroker                 = routing.SecretsBroker
+	SessionDatabaseGuard          = routing.SessionDatabaseGuard
 	OnlyV2                        = routing.OnlyV2
 	OutsideTeamOfRun              = routing.OutsideTeamOfRun
 	OutsideTeamOfTake             = routing.OutsideTeamOfTake

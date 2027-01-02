@@ -185,6 +185,7 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	if releaseOneCountDropped(t, side.database, `select count(*) from moved_posts_copy where done`) != 1 {
 		t.Fatalf("%s: the copy's release pass ended and the copy is not done", side.name)
 	}
+	awaitDroppedSchemaNone(t, side, "send or fail each delivery it owes", `select count(*) from delivery_intents where state = 'pending'`)
 	stop(t, side.process)
 	if err := side.database.FillKeysInBackground(testwait.Context(t), slog.New(slog.DiscardHandler), clock.Real(),
 		func(float64, int64, time.Duration, int64) time.Duration { return 0 }); err != nil {
@@ -477,7 +478,7 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // the session's answer at the v2 message reply route under its broker-delegated token stored on
 // both; each delivery intent ends with the receipt it ends with on the full schema, a Retry of a moved message's among
 // them, while another project is private; the
-// forms-index settle, the path of refs_result_forms_relay, runs with no error; the head
+// forms-index settle runs with no error; the head
 // holds the block-index lease and the moved posts' (docs.MovedPostsLease) for a tick each, which log
 // no error; the only errors the head logs are the failed builds of the indexes that its set still
 // owes on a dropped message table (store.OwableIndexes), and that such a build is overdue

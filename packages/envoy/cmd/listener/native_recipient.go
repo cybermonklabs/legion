@@ -123,6 +123,24 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 	return found
 }
 
+func (n *nativeRecipients) listedEntry(ctx context.Context, sessionID string) (entry session.SessionEntry, listed bool, err error) {
+	if n == nil {
+		return session.SessionEntry{}, false, nil
+	}
+	side := n.delivery.askSide(ctx, sessionID, nil)
+	if side.Unanswered {
+		return session.SessionEntry{}, false, &sideNotKnownError{lack: side.Lack}
+	}
+	if side.Lack != sessionpath.LacksNothing || side.Moved && side.Side == sessionpath.Old {
+		return session.SessionEntry{}, false, nil
+	}
+	found := n.look(ctx, sessionID, session.SessionEntry{}, false)
+	if found.last == nil || found.last.Kind() == listentry.MoveEnd {
+		return session.SessionEntry{}, false, nil
+	}
+	return found.entry, true, nil
+}
+
 func (n *nativeRecipients) movedAway(sessionID string, entry session.SessionEntry) bool {
 	return entry.ServedElsewhere() || n != nil && n.delivery.lastSide(sessionID, nil).Side == sessionpath.NotOld
 }

@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -254,7 +255,6 @@ type collection struct {
 
 type owedBeforeStart struct {
 	documents   int
-	items       int
 	itemBlocks  int
 	texts       int
 	settlements int
@@ -265,13 +265,12 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 	var owed owedBeforeStart
 	if err := h.database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from document_block_versions where version is null),
-		       (select count(*) from block_grammar_owed),
 		       (select count(*) from comment_block_state where owed_at is not null)
 		         + (select count(*) from message_block_state where owed_at is not null)
 		         + (select count(*) from ask_block_state where owed_at is not null),
-		       (select count(*) from refs_grammar_owed),
+		       (select count(*) from refs_forms_owed where kind <> 'message'),
 		       (select count(*) from doc_settlements_pending)
-	`).Scan(&owed.documents, &owed.items, &owed.itemBlocks, &owed.texts, &owed.settlements); err != nil {
+	`).Scan(&owed.documents, &owed.itemBlocks, &owed.texts, &owed.settlements); err != nil {
 		t.Fatalf("read what a starting server would find owed: %v", err)
 	}
 	return owed
@@ -279,24 +278,24 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 
 func (h *memoryHarness) drainBeforeStart(t *testing.T, origin string) {
 	t.Helper()
-	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
-	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
-		t.Name(), documents, items, itemBlocks, texts, 0)
+	documents, itemBlocks, texts := h.drainOwed(t, origin)
+	t.Logf("block index before start (%s): indexed %d documents, %d item blocks, %d texts; owed %d",
+		t.Name(), documents, itemBlocks, texts, 0)
 }
 
 func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string) {
 	t.Helper()
 	began := time.Now()
-	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
-	t.Logf("block index after a snapshot build (%s): indexed %d documents, %d items, %d item blocks, %d texts in %s",
-		t.Name(), documents, items, itemBlocks, texts, time.Since(began))
+	documents, itemBlocks, texts := h.drainOwed(t, origin)
+	t.Logf("block index after a snapshot build (%s): indexed %d documents, %d item blocks, %d texts in %s",
+		t.Name(), documents, itemBlocks, texts, time.Since(began))
 }
 
-func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, itemBlocks, texts int) {
 	t.Helper()
 	owed := h.readOwed(t)
-	if owed.settlements+owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
-		return 0, 0, 0, 0
+	if owed.settlements+owed.documents+owed.itemBlocks+owed.texts == 0 {
+		return 0, 0, 0
 	}
 	service := docs.New(docs.Deps{
 		Store: h.database, Events: events.NewBroker(), Origins: text.NewOrigins(origin),
@@ -307,16 +306,16 @@ func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items
 	if owed.settlements > 0 {
 		h.settleOwed(t, service)
 	}
-	if owed.documents+owed.items+owed.itemBlocks+owed.texts > 0 {
-		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service)
+	if owed.documents+owed.itemBlocks+owed.texts > 0 {
+		documents, itemBlocks, texts = h.writeOwedBlockIndex(t, service)
 	}
 	left := h.readOwed(t)
-	remaining := left.settlements + left.documents + left.items + left.itemBlocks + left.texts
+	remaining := left.settlements + left.documents + left.itemBlocks + left.texts
 	if remaining != 0 {
-		t.Fatalf("after the drain (%s) the database still owes %d documents a block index, %d items, %d item blocks, %d texts and %d settlements, which nothing in this process can clear",
-			t.Name(), left.documents, left.items, left.itemBlocks, left.texts, left.settlements)
+		t.Fatalf("after the drain (%s) the database still owes %d documents a block index, %d item blocks, %d texts and %d settlements, which nothing in this process can clear",
+			t.Name(), left.documents, left.itemBlocks, left.texts, left.settlements)
 	}
-	return documents, items, itemBlocks, texts
+	return documents, itemBlocks, texts
 }
 
 func (h *memoryHarness) settleOwed(t *testing.T, service *docs.Service) {
@@ -378,10 +377,11 @@ func (h *memoryHarness) pendingSettlements(t *testing.T) []string {
 	return pending
 }
 
-func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, itemBlocks, texts int) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
 	var cursors docs.BlockIndexCursors
+	var formsCursor refs.Owed
 	liveAheadTicks := 0
 	owed := lazyText(func() string {
 		names, err := h.owedDocumentNames(reading)
@@ -390,7 +390,7 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 		}
 		return strings.Join(names, "; ")
 	})
-	testwait.Until(t, "the drain to leave no document, item, item block or text owed a block index", func() (withOutput[string], bool) {
+	testwait.Until(t, "the drain to leave no document or item block owed a block index, and no text owed its reference forms", func() (withOutput[string], bool) {
 		tick, err := service.ReconcileBlockIndex(reading, cursors, nil)
 		if err != nil {
 			if reading.Err() == nil {
@@ -405,12 +405,20 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 			return readWith(fmt.Sprintf("write the moved posts' texts and windows a starting server would write: %v; the documents owed one:", err), owed), false
 		}
 		cursors = tick.Cursor
+		forms, err := service.ReconcileRefsForms(reading, formsCursor, apitest.ZeroFormsMemo(service.ReconcileRefsForms))
+		if err != nil {
+			if reading.Err() == nil {
+				t.Fatalf("write the reference forms a starting server would write: %v", err)
+			}
+			return readWith(fmt.Sprintf("write the reference forms a starting server would write: %v; the documents owed a block index:", err), owed), false
+		}
+		formsCursor = forms.Cursor
 		documents += tick.Documents
-		items += tick.Items
 		itemBlocks += tick.ItemBlocks
-		texts += tick.Texts
-		indexed := tick.Documents + tick.Items + tick.ItemBlocks + tick.Texts
-		if tick.OwedDocuments+tick.OwedItems+tick.OwedItemBlocks+tick.OwedTexts == 0 {
+		indexedTexts := forms.Texts + forms.Scopes + forms.Documents + forms.Gone
+		texts += indexedTexts
+		indexed := tick.Documents + tick.ItemBlocks + indexedTexts
+		if tick.OwedDocuments+tick.OwedItemBlocks+forms.OwedTexts == 0 {
 			return withOutput[string]{}, true
 		}
 		if indexed == 0 && tick.LiveAhead > 0 {
@@ -421,10 +429,10 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 		} else {
 			liveAheadTicks = 0
 		}
-		return readWith(fmt.Sprintf("the block index is still owed %d documents, %d items, %d item blocks and %d texts:",
-			tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts), owed), false
+		return readWith(fmt.Sprintf("the block index is still owed %d documents, %d item blocks and %d texts:",
+			tick.OwedDocuments, tick.OwedItemBlocks, forms.OwedTexts), owed), false
 	})
-	return documents, items, itemBlocks, texts
+	return documents, itemBlocks, texts
 }
 
 func (h *memoryHarness) owedDocumentNames(ctx context.Context) ([]string, error) {
@@ -968,7 +976,7 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	t.Helper()
 	text := &memoryWindow{
 		name: "text read", harness: textDB, kill: true,
-		during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
+		during: func(p *memoryServer) error { return p.tryGet("/api/v2/artifacts/" + artifactID + "?include=text") },
 	}
 	group.start(text)
 	afterWebsocket := memorySnapshot(t, "after websocket "+key, from, func(t *testing.T, h *memoryHarness) struct{} {
@@ -1005,7 +1013,7 @@ func (p *memoryServer) tryColdTextReads(artifactID string, readers int) error {
 	var group sync.WaitGroup
 	for index := range readers {
 		group.Go(func() {
-			answer, err := p.trySend(http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+			answer, err := p.trySend(http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
 			if err == nil && answer.status != http.StatusOK {
 				err = fmt.Errorf("read %d: status %d body %.300s", index, answer.status, answer.body)
 			}
@@ -1076,12 +1084,28 @@ func (p *memoryServer) edit(t *testing.T, artifactID string, op map[string]any) 
 	return answer
 }
 
+func (p *memoryServer) deleteBlock(t *testing.T, artifactID, block string) response {
+	t.Helper()
+	read := p.send(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+	var document struct{ Token string }
+	if read.status != http.StatusOK || json.Unmarshal(read.body, &document) != nil || document.Token == "" {
+		t.Fatalf("read the document's token: status %d body %.300s", read.status, read.body)
+	}
+	body, err := json.Marshal(map[string]any{
+		"ops": []map[string]any{{"op": "delete", "block": block}}, "precondition": map[string]string{"document": document.Token},
+	})
+	if err != nil {
+		t.Fatalf("encode the delete of block %s: %v", block, err)
+	}
+	return p.send(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
+}
+
 func (p *memoryServer) tryEdit(artifactID string, op map[string]any) (response, error) {
 	body, err := json.Marshal(map[string]any{"ops": []map[string]any{op}})
 	if err != nil {
 		return response{}, fmt.Errorf("encode the edit: %w", err)
 	}
-	return p.trySend(http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
+	return p.trySend(http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
 }
 
 func (p *memoryServer) text(t *testing.T, artifactID string) string {
@@ -1094,7 +1118,7 @@ func (p *memoryServer) text(t *testing.T, artifactID string) string {
 }
 
 func (p *memoryServer) tryText(artifactID string) (string, error) {
-	answer, err := p.trySend(http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+	answer, err := p.trySend(http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
 	if err != nil {
 		return "", err
 	}

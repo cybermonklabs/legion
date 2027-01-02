@@ -79,7 +79,7 @@ func (u *Unsent) planAnswer(ctx context.Context, ask Ask, inBlock bool, at time.
 	}
 	unchanged := fromIndex && len(question.Changed()) == 0
 	if unchanged {
-		parts = parts.SettlingForms().SettlingGrammar()
+		parts = parts.SettlingForms()
 	}
 	return refs.MergeChanges(model.ReferenceChanges{}, moved), func(b *store.WriteBatch) error {
 		parts.Queue(b)

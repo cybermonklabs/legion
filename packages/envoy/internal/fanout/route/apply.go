@@ -29,16 +29,16 @@ func (s *State) route(m Message) (Verdict, error) {
 	if closed && strings.HasPrefix(m.Subject, contracts.PrivatePrefix) {
 		return verdict, nil
 	}
-	msg, refusal := s.admit(m)
-	if refusal != "" {
-		verdict.Forged = refusal
-		return verdict, nil
-	}
 	for _, id := range s.order {
 		delete(s.recipients, id)
 	}
 	s.order, s.held = s.order[:0], Counts{}
-	if !s.addDirect(m, &verdict) && !closed {
+	direct := s.addDirect(m, &verdict)
+	msg, refusal := s.admit(m, closed && !direct)
+	if refusal != "" {
+		return Verdict{Forged: refusal}, nil
+	}
+	if !direct && !closed {
 		s.addTopics(m)
 	}
 	slices.Sort(s.order)
@@ -71,7 +71,7 @@ func (s *State) route(m Message) (Verdict, error) {
 	return verdict, nil
 }
 
-func (s *State) admit(m Message) (*mail, string) {
+func (s *State) admit(m Message, reachesNobody bool) (*mail, string) {
 	frame, refusal := copyrules.ReadStoredFrame(m.Subject, m.Data)
 	if refusal != "" {
 		return nil, refusal
@@ -84,7 +84,9 @@ func (s *State) admit(m Message) (*mail, string) {
 		return nil, ForgedPrivateName
 	}
 	if s.checkSources && m.First != "" && msg.load() == nil {
-		if reason := sourceRefusal(msg.form.Source(), first); reason != "" {
+		source := msg.form.Source()
+		envoysOwn := reachesNobody && source == native.CopyPublisherEnvoy
+		if reason := sourceRefusal(source, first); reason != "" && !envoysOwn {
 			return nil, reason
 		}
 	}

@@ -569,7 +569,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			}
 
 			if drain.formsPass {
-				tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, apitest.ZeroFormsMemo(service.ReconcileRefsForms))
+				tick, err := service.ReconcileRefsForms(ctx, refs.Owed{}, apitest.ZeroFormsMemo(service.ReconcileRefsForms))
 				if err != nil {
 					t.Fatalf("ReconcileRefsForms: %v", err)
 				}

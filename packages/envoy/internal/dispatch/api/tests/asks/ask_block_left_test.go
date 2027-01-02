@@ -26,7 +26,7 @@ func drainAskBlockChanges(t *testing.T, database *store.Store, service *docs.Ser
 	drainBlockIndexes(t, database, service)
 	ctx := context.Background()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the forms drain to owe nothing", func() (string, bool) {
-		if _, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, apitest.ZeroFormsMemo(service.ReconcileRefsForms)); err != nil {
+		if _, err := service.ReconcileRefsForms(ctx, refs.Owed{}, apitest.ZeroFormsMemo(service.ReconcileRefsForms)); err != nil {
 			t.Fatalf("one pass of the forms drain: %v", err)
 		}
 		var owed int
@@ -117,7 +117,7 @@ func TestAnAskWhoseBlockLeftItsDocumentKeepsItsQuestionsOneSource(t *testing.T) 
 			if !blockIndexHolds(t, database, issue.PrimaryArtifactID, "q1") {
 				t.Fatalf("the spec's block index does not hold the ask block q1: %s", blockIndexRows(t, database, issue.PrimaryArtifactID))
 			}
-			if _, err := database.Pool.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('ask', $1::uuid) on conflict (kind, id) do update set enqueued_at = now()`, ask); err != nil {
+			if _, err := database.Pool.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('ask', $1::uuid) on conflict on constraint refs_forms_owed_pkey do update set enqueued_at = now()`, ask); err != nil {
 				t.Fatalf("owe the block ask a new index: %v", err)
 			}
 			drainAskBlockChanges(t, database, documentService)
@@ -156,7 +156,7 @@ func TestAnAskWhoseBlockLeftItsDocumentKeepsItsQuestionsOneSource(t *testing.T) 
 			drainAskBlockChanges(t, database, documentService)
 			requireOneBacklink(t, handler, database, base, "the drain after refs.RebuildAll", question.Key, "/ask/")
 
-			returned := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			returned := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#q1}\nWhich way for " + question.Key +
 					"?\n\n* Follow east: the way it points\n* Hold: wait here\n:::\n"}},
 			}, "alice")

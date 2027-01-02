@@ -361,6 +361,58 @@
       },
       "type": "object"
     },
+    "ApiCapacityHoldView": {
+      "required": [
+        "until",
+        "cause",
+        "heldWakes",
+        "heldAdmissions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cause": {
+          "items": {
+            "$ref": "#/definitions/ApiCapacityRefusalView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "heldAdmissions": {
+          "type": "integer"
+        },
+        "heldWakes": {
+          "type": "integer"
+        },
+        "until": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCapacityRefusalView": {
+      "required": [
+        "claim",
+        "status",
+        "at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "claim": {
+          "type": "string"
+        },
+        "status": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "ApiCheckView": {
       "required": [
         "repo",
@@ -3249,6 +3301,9 @@
             "$ref": "#/definitions/ApiCapabilityState"
           },
           "type": "array"
+        },
+        "capacityHold": {
+          "$ref": "#/definitions/ApiCapacityHoldView"
         },
         "claimsToRefresh": {
           "type": "integer"

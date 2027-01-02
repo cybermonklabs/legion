@@ -165,20 +165,33 @@ func migratedTables(t *testing.T) []string {
 	return tables
 }
 
+// emptyMarks gives, for each table of events without snapshots that a refresh appends to even on an
+// empty store, the condition its rows of an empty store meet. The parts refresh
+// (events.issue_ci_parts_refresh) writes at each run one row of no issue and no part that carries
+// its mark, the point through which it read events.timeline_changes. On an empty store that point
+// names no issue, and the row holds no group, weight, fingerprint, count or union.
+var emptyMarks = map[string]string{
+	"issue_ci_parts": "project = '' AND issue_key = '' AND part_count = 0 AND part = 0 AND through.project = '' AND through.issue_key = ''" +
+		" AND fingerprint = defaultValueOfArgumentType(fingerprint) AND weight = 0 AND due IS NULL AND repo = '' AND number = 0" +
+		" AND finalizeAggregation(job_count) = 0 AND finalizeAggregation(run_only_count) = 0 AND ci_due IS NULL AND open_since IS NULL" +
+		" AND empty(queue_union) AND empty(run_union) AND empty(unsplit_union)",
+}
+
 // requireCleanStart fails the case unless each replica, read on its own before the reader starts,
 // holds no control database, exactly the tables of events but the migration ledger that the
-// migrations make (migratedTables), and no row in them other than empty snapshots a refresh writes
-// of an empty store: each one row, not deleted, of snapshot_rows 1 whose every other column but
-// snapshot_at and snapshot_id is empty, zero or NULL, as the refresh's header row writes it, and the
-// only such row of its snapshot (snapshot_at, snapshot_id). A case that keeps the pair empties it
-// table by table on each server, so a row that emptying missed is counted on the replica that holds
-// it, once, with nothing that waits for it to go. A deleted row that no merge has removed yet counts
-// as a row.
+// migrations make (migratedTables), and no row in them other than what a refresh writes of an empty
+// store. Those are empty snapshots: each one row, not deleted, of snapshot_rows 1 whose every other
+// column but snapshot_at and snapshot_id is empty, zero or NULL, as the refresh's header row writes
+// it, and the only such row of its snapshot (snapshot_at, snapshot_id). They are also the marks of
+// emptyMarks: each one row, not deleted, that meets its table's condition, and the only such row of
+// its run (computed_at). A case that keeps the pair empties it table by table on each server, so a
+// row that emptying missed is counted on the replica that holds it, once, with nothing that waits
+// for it to go. A deleted row that no merge has removed yet counts as a row.
 func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	want := migratedTables(t)
 	const listed = "WITH (SELECT groupArray(extract(create_table_query, 'APPEND TO events[.]([A-Za-z0-9_]+)')) FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' AND match(create_table_query, 'REFRESH EVERY')) AS refreshed " +
-		"SELECT name, has(refreshed, name) AND name IN (SELECT table FROM system.columns WHERE database = 'events' AND name = 'snapshot_rows') FROM system.tables " +
+		"SELECT name, has(refreshed, name), name IN (SELECT table FROM system.columns WHERE database = 'events' AND name = 'snapshot_rows') FROM system.tables " +
 		"WHERE database = 'events' AND engine NOT IN ('View', 'MaterializedView') AND name != 'legion_schema_versions' ORDER BY name"
 	const header = "SELECT name FROM system.columns WHERE database = 'events' AND table = '%s' AND name NOT IN ('snapshot_at', 'snapshot_id', 'snapshot_rows') AND default_kind NOT IN ('ALIAS', 'EPHEMERAL') ORDER BY position"
 	const physical = " SETTINGS apply_deleted_mask = 0, optimize_use_projections = 0"
@@ -186,12 +199,23 @@ func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 		if control := store.QueryOn(t, server, telemetrytest.Admin, "SELECT count() FROM system.databases WHERE name = 'control'"); control != "0" {
 			t.Fatalf("%s starts with a control database (%s), which an earlier case of this process left", server, control)
 		}
-		var tables, counts []string
+		var tables, counts, marked []string
 		snapshots := 0
 		for line := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, listed)) {
-			table, snapshot, _ := strings.Cut(strings.TrimSpace(line), "\t")
+			fields := strings.Split(strings.TrimSpace(line), "\t")
+			if len(fields) != 3 {
+				t.Fatalf("control: %s answered %q for a table of events, want its name and two flags", server, line)
+			}
+			table, refreshed, snapshot := fields[0], fields[1] == "1", fields[2] == "1"
 			rows := "count()"
-			if snapshot == "1" {
+			if mark, ok := emptyMarks[table]; ok {
+				if !refreshed || snapshot {
+					t.Fatalf("control: %s lists events.%s as refreshed %t and with snapshots %t, but this case takes its rows of an empty store as a refresh's marks", server, table, refreshed, snapshot)
+				}
+				marked = append(marked, table)
+				mark = "_row_exists AND " + mark
+				rows = "countIf(NOT (" + mark + ")) + countIf(" + mark + ") - uniqExactIf(computed_at, " + mark + ")"
+			} else if refreshed && snapshot {
 				snapshots++
 				empty := []string{"_row_exists", "snapshot_rows = 1"}
 				for column := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, fmt.Sprintf(header, table))) {
@@ -211,6 +235,9 @@ func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 		if !slices.Equal(tables, want) {
 			t.Fatalf("control: %s lists the tables of events but the migration ledger as %v, but the migrations make %v, so the rows it holds are unknown", server, tables, want)
 		}
+		if len(marked) != len(emptyMarks) {
+			t.Fatalf("control: %s lists %v of the tables whose marks this case allows, %v, so what those marks are is unknown", server, marked, slices.Sorted(maps.Keys(emptyMarks)))
+		}
 		var read, held []string
 		for line := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, strings.Join(counts, " UNION ALL "))) {
 			table, rows, _ := strings.Cut(strings.TrimSpace(line), "\t")
@@ -224,9 +251,9 @@ func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 			t.Fatalf("control: %s answered the row counts of %v, want those of %v", server, read, tables)
 		}
 		if len(held) > 0 {
-			t.Fatalf("%s starts with rows in tables of events (table, rows that are no empty refresh snapshot): %s", server, strings.Join(held, "; "))
+			t.Fatalf("%s starts with rows in tables of events (table, rows that are no empty refresh snapshot or mark): %s", server, strings.Join(held, "; "))
 		}
-		t.Logf("%s starts with no control database and no row in the %d tables of events but the migration ledger, other than empty refresh snapshots in %d of them", server, len(tables), snapshots)
+		t.Logf("%s starts with no control database and no row in the %d tables of events but the migration ledger, other than empty refresh snapshots in %d of them and the refresh marks of an empty store in %v", server, len(tables), snapshots, marked)
 	}
 }
 

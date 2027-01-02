@@ -367,20 +367,12 @@ func TestAMentionLeftOwedAnExcerptNotifies(t *testing.T) {
 		_, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', gen_random_uuid()::text, 'issue', 'CORE-1')`)
 		return err
 	})
-	for name, clear := range map[string]func() error{
-		"ClearExcerpts": func() error { return clearExcerptsOnPool(ctx, database.Pool, document) },
-		"a direct update": func() error {
-			_, err := database.Pool.Exec(ctx, `update refs set excerpt_version = null where from_id = $1`, document)
-			return err
-		},
-	} {
-		silent("recording its excerpt before "+name, record)
-		if err := clear(); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if channel := next(); channel != owedChannel {
-			t.Fatalf("%s left a mention owed and announced itself on %s, want %s", name, channel, owedChannel)
-		}
+	silent("recording its excerpt again", record)
+	if _, err := database.Pool.Exec(ctx, `update refs set excerpt_version = null where from_id = $1`, document); err != nil {
+		t.Fatalf("leave the mention owed again: %v", err)
+	}
+	if channel := next(); channel != owedChannel {
+		t.Fatalf("an update that left the mention owed announced itself on %s, want %s", channel, owedChannel)
 	}
 }
 
@@ -563,21 +555,6 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 		t.Fatalf("the excerpts are %q, want %q", stored, want)
 	}
 	requireFreshness(t, tx, "the queued record of version 2", document, 2)
-}
-
-func clearExcerptsOnPool(ctx context.Context, pool *store.Pool, fromID string) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		ClearExcerpts(b, fromID)
-		return nil
-	}); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 // Postgres joins by nested loops, which take minutes at this size, where its statistics do not know

@@ -15,7 +15,8 @@ import (
 
 const (
 	excerptLeaseNamespace   int32 = 0x4C4F4F50
-	previousRefsFormsLease        = "refs-forms-result"
+	previousRefsFormsLease        = "refs-forms-one-source"
+	resultRefsFormsLease          = "refs-forms-result"
 	storeRefsFormsLease           = "refs-forms-store"
 	decisionsRefsFormsLease       = "refs-forms-decisions"
 	legacyRefsFormsLease          = "refs-forms"
@@ -39,7 +40,7 @@ func (o processOutputs) String() string {
 
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
+var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, resultRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
 func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
 	t.Helper()

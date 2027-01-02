@@ -3,7 +3,7 @@ package advisorystore
 // Order is the published lock order, every row of the registry once each: a transaction takes a
 // row only after each row it holds that comes before it here. The recorded edges decide where a row
 // that they name stands; a row that no recorded edge names stands where the code of its writers takes
-// it: an access write takes the approval lock of the person it removes, a group's name and then that group's owner
+// it: an access write takes a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
 // repository's default-branch lock, shared, and then its link-read lock, before any owner lock
@@ -32,15 +32,20 @@ package advisorystore
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
 // connection of its own; a create and a board move only try their issue rank keys, after their
-// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; the priority
+// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; the lock on a value
+// by which a pull request finds an issue comes after those: the insert of an issue and of a link
+// takes it in its triggers, and a write of a pull request takes it shared
+// (lock_unfound_item_sources) after its repository's, its pull request's and its owners' locks and
+// before its first write of a head or a delivery row, whose triggers take the change log's lock; the priority
 // members' lock comes after every lock a transaction takes before its commit, since the deferred
 // triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
 // takes no other, but for the meaning vectors' owner lock that a deferred trigger of the same
-// commit can take after it (below); and the locks of the sessions and then of the people of
-// person_nodes come after that one and after the lock of a command bar item, which its guards take
-// at the commit (going_copies_lock), since the deferred trigger that takes them runs behind every
-// other deferred trigger (person_nodes_settle) and each batch of their fill takes one person's lock
-// with no other.
+// commit can take after it (below) and the issue trees' locks, which the commit of a marked graph
+// write only tries after it (dependency_trees_hold); and the locks of the sessions and then of the
+// people of person_nodes come after that one and after the lock of a command bar item, which its
+// guards take at the commit (going_copies_lock), since the deferred trigger that takes them runs
+// behind every other deferred trigger (person_nodes_settle) and each batch of their fill takes one
+// person's lock with no other.
 // A duty lease comes first: a pass
 // holds its duty lease on its lease connection across every lock it takes there and only ever
 // tries it, as a unit of a duty that tries it for its transaction alone does first
@@ -68,8 +73,8 @@ package advisorystore
 // (access.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
 // after those and before their dependency, owner and rank locks (api.lockGitHubIssueLinks). A write
-// of the wait graph takes the deployment's dependency lock and then, before its owner and rank
-// locks, the locks of the issue trees that it reads and changes. A batch of the key fill or of the
+// of the wait graph takes the locks of the issue trees that it reads and changes before its owner and
+// rank locks. A batch of the key fill or of the
 // session tuples fill holds its turn's key first in its transaction, and only tries the migration
 // key, shared, after it (store's takeBatchTurn); a batch of the key fill then tries the first-use
 // keys of the sessions it fills (store's tryLockFirstUses); a session's first use takes its
@@ -80,11 +85,9 @@ package advisorystore
 // writer took before that write, and a write of embeddings fires them after the triggers that take
 // the owner lock, since Postgres fires a statement's row triggers before its statement triggers,
 // and triggers of one kind in name order. A raise of a
-// Legion fence takes the fence's activation lock, shared, and then its project's gate
-// (legion.RaiseFence); the registration of a process of a build that does not check the fence takes
-// the activation lock exclusive, in SQL, after the process registry's lock; and a daemon write takes
-// its project's gate shared in the step before its commit (legion.TransactionStep), after every lock
-// it took while it wrote; legion.FenceGateNamespace says how that gate and a raise wait on each
+// Legion fence takes its project's gate (legion.RaiseFence), and a daemon write takes that gate
+// shared in the step before its commit (legion.TransactionStep), after every lock it took while it
+// wrote; legion.FenceGateNamespace says how that gate and a raise wait on each
 // other. An item's meaning vectors' owner lock is among those locks: a write that deletes the item's
 // embedding windows, as the delete of a post does (refs.TombstoneItem), takes it shared in the
 // trigger of that delete (meaning_vectors_embedding_delete_stmt) where a deleted window had an
@@ -105,8 +108,6 @@ package advisorystore
 // of them take turns before either commits, or takes no priority members' lock, as the embed
 // worker, the passes over the vectors and the block index's window arm (docs' windowItem and
 // windowDocument) do.
-// This package's README.md states it between its order markers
-// (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
 	Migration.Name,
@@ -123,10 +124,8 @@ var Order = []string{
 	IssueCreateExternal.Name,
 	ExternalLink.Name,
 	ProjectIssueDependencies.Name,
-	DeploymentIssueDependencies.Name,
 	DependencyTree.Name,
 	PersonMarks.Name,
-	MachineLoginApprovals.Name,
 	AccessGroupName.Name,
 	GroupOwner.Name,
 	ProjectArtifacts.Name,
@@ -138,6 +137,7 @@ var Order = []string{
 	OwnerIssue.Name,
 	OwnerProject.Name,
 	IssueRank.Name,
+	SourceValue.Name,
 	ProjectCopies.Name,
 	DocumentRoom.Name,
 	SpecTerms.Name,
@@ -183,7 +183,6 @@ var Order = []string{
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
 	SearchCoverageIssue.Name,
-	LegionFenceActivation.Name,
 	LegionFenceGate.Name,
 	PriorityMembers.Name,
 	CommandBarItem.Name,

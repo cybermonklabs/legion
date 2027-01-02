@@ -76,7 +76,6 @@ func timeOf(value any) (time.Time, bool) {
 
 var microsecondColumns = map[string]string{
 	"project_privacy_preparations.revision": privacyRevision,
-	"project_privacy_acks.revision":         privacyRevision,
 }
 
 const privacyRevision = "when the project's privacy was prepared, a part of the row's key"

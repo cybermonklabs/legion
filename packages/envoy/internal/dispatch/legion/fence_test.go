@@ -11,9 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -272,77 +270,5 @@ func TestARaiseMovesTheFenceOnlyUp(t *testing.T) {
 	}
 	if fence := readFence(t, database, "FENCEB"); !sameFence(fence, Fence{Project: "FENCEB"}) {
 		t.Errorf("the fence of FENCEB reads %+v after raises of FENCEA, want epoch 0", fence)
-	}
-}
-
-func insertEarlierBuild(ctx context.Context, q interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}, id string) error {
-	_, err := q.Exec(ctx, `
-		with registered as (
-			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
-			values ($1, 'c0', 'build-c0', '{k0}', 1, 1)
-			on conflict (instance) do update set heartbeat_at = now()
-			returning instance
-		), keywords as (
-			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-			select instance, 1 from registered
-			on conflict (instance) do nothing
-		)
-		insert into server_process_excerpts_owed_by_document (instance)
-		select instance from registered
-		on conflict (instance) do nothing`, id)
-	return err
-}
-
-// A raise beside a lapsed server process of a build that does not check the fence answers
-// FenceNotCheckedError naming it, reports no setup failure and changes nothing.
-func TestARaiseBesideAnEarlierBuildIsNoSetupFailure(t *testing.T) {
-	t.Parallel()
-	database := fenceRig(t)
-	ctx := context.Background()
-	earlier := uuid.NewString()
-	if err := insertEarlierBuild(ctx, database.Pool, earlier); err != nil {
-		t.Fatalf("register an earlier build while no fence stands: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() - interval '5 minutes' where instance = $1`, earlier); err != nil {
-		t.Fatalf("lapse the earlier build's heartbeat: %v", err)
-	}
-	var setupErr error
-	_, err := RaiseFence(ctx, database.Pool, "FENCEA", 1, "legion-daemon:FENCEA",
-		RaiseHooks{SetupFailed: func(err error) { setupErr = err }})
-	var notChecked *FenceNotCheckedError
-	if !errors.As(err, &notChecked) || notChecked.Project != "FENCEA" || len(notChecked.Processes) != 1 ||
-		notChecked.Processes[0].ID != earlier || !strings.Contains(err.Error(), earlier) || !strings.Contains(err.Error(), "commit c0") {
-		t.Fatalf("a raise beside a lapsed process of an earlier build: %v, want a FenceNotCheckedError naming %s of commit c0", err, earlier)
-	}
-	if setupErr != nil {
-		t.Errorf("an earlier build's refusal reported a setup failure: %v", setupErr)
-	}
-	if fence := readFence(t, database, "FENCEA"); fence.Epoch != 0 {
-		t.Fatalf("the fence after a refused raise reads %+v, want 0", fence)
-	}
-}
-
-func TestARaiseActivationTimeoutIsNotASetupFailure(t *testing.T) {
-	t.Parallel()
-	database := fenceRig(t)
-	ctx := t.Context()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the holder of the activation lock: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1, $2)`, FenceActivationNamespace, FenceActivationKey); err != nil {
-		t.Fatalf("hold the activation lock exclusively: %v", err)
-	}
-	var setupErr error
-	_, err = RaiseFence(ctx, database.Pool, "FENCEA", 1, "legion-daemon:FENCEA",
-		RaiseHooks{SetupFailed: func(err error) { setupErr = err }})
-	if !errors.Is(err, ErrFenceBusy) || setupErr != nil {
-		t.Fatalf("a raise behind the activation lock answered %v, setup failure %v; want ErrFenceBusy and no setup failure", err, setupErr)
-	}
-	if fence := readFence(t, database, "FENCEA"); fence.Epoch != 0 {
-		t.Errorf("the fence after a raise that gave up reads %+v, want 0", fence)
 	}
 }

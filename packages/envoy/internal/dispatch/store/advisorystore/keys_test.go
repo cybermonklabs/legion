@@ -146,8 +146,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return take(&SessionOwner, Exclusive, Transaction, in["login"], []string{in["login"]})
 	case &SessionTie:
 		return LockSessionTie(in["session"])
-	case &MachineLoginApprovals:
-		return LockMachineLoginApprovals(in["email"], mode)
 	case &AccessGroupName:
 		return LockAccessGroupName(in["name"])
 	case &SlackChannels:
@@ -158,8 +156,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return TakeOf(&AgentArtifacts, mode, Transaction, in["session"])
 	case &ProjectIssueDependencies:
 		return TakeOf(&ProjectIssueDependencies, Exclusive, Transaction, in["project"])
-	case &DeploymentIssueDependencies:
-		return LockDeploymentIssueDependencies(mode)
 	case &DependencyTree:
 		return LockDependencyTree(in["root"], mode)
 	case &IssueCreateExternal:
@@ -344,8 +340,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockSessionFirstUse(in["session"])
 	case &SearchUpkeepRecount:
 		return TrySearchUpkeepRecount()
-	case &LegionFenceActivation:
-		return LockLegionFenceActivation()
 	case &LegionFenceGate:
 		if mode == Shared {
 			return LockLegionFenceGateIfWrote(in["project"])
@@ -531,9 +525,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	}
 	var take Take
 	switch {
-	case function == "legion_fence_activation":
-		_, err = q.Exec(ctx, `insert into public.server_processes (instance, owner_lock_protocol, schema_version) values (gen_random_uuid(), 1, 25)`)
-		must(t, err)
 	case function == "events_row_security_stamp":
 		statement := triggerFunctionTake(t, pool, function, `perform (pg_advisory_xact_lock_shared\(1397052243, .*\));`, "(t.payload ->> 'session_id')")
 		_, err = q.Exec(ctx, statement, want.input["session"])
@@ -546,6 +537,16 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		must(t, err)
 	case row == &PersonNodesSession || row == &PersonNodesPerson:
 		_, err = q.Exec(ctx, `select public.person_nodes_lock($1, array[$2])`, row.Name, want.input["value"])
+		must(t, err)
+	case row == &SourceValue && statement.Mode == Shared:
+		_, err = q.Exec(ctx, `select public.lock_unfound_item_sources('{}', '{}', array[$1], '{}')`, want.input["issue"])
+		must(t, err)
+	case row == &SourceValue:
+		_, err = q.Exec(ctx, `create temporary table fixture_issues (key text)`)
+		must(t, err)
+		_, err = q.Exec(ctx, `create trigger fixture_value_lock before insert on fixture_issues for each row execute function public.issues_value_lock()`)
+		must(t, err)
+		_, err = q.Exec(ctx, `insert into fixture_issues values ($1)`, want.input["issue"])
 		must(t, err)
 	case row == &MeaningVectorsOwner:
 		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, pool, statement.Mode), want.input["kind"], want.input["id"])
@@ -720,4 +721,23 @@ func LockRepositoryHeadWrites(repos []string) Take {
 	}
 	t.keys = distinctKeys(t.keys)
 	return t
+}
+
+// The graph names each class by its row, so the order places each row of the registry once and
+// no other class.
+func TestTheOrderPlacesEachRowOnce(t *testing.T) {
+	t.Parallel()
+	placed := map[string]int{}
+	for _, class := range Order {
+		placed[class]++
+	}
+	for _, row := range Rows {
+		if placed[row.Name] != 1 {
+			t.Errorf("Order places %s %d times, want once", row.Name, placed[row.Name])
+		}
+		delete(placed, row.Name)
+	}
+	for class := range placed {
+		t.Errorf("Order places %s, which is no row of the registry", class)
+	}
 }

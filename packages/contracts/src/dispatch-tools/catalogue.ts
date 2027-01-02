@@ -12,6 +12,7 @@ import { dispatch_artifact_rename } from "./dispatch_artifact_rename";
 import { dispatch_artifact_restore } from "./dispatch_artifact_restore";
 import { dispatch_ask } from "./dispatch_ask";
 import { dispatch_check } from "./dispatch_check";
+import { dispatch_check_in } from "./dispatch_check_in";
 import { dispatch_comment } from "./dispatch_comment";
 import { dispatch_config } from "./dispatch_config";
 import { dispatch_delete_comment } from "./dispatch_delete_comment";
@@ -56,7 +57,6 @@ import { dispatch_review } from "./dispatch_review";
 import { dispatch_search } from "./dispatch_search";
 import { dispatch_send_to_agent } from "./dispatch_send_to_agent";
 import { dispatch_spec_form } from "./dispatch_spec_form";
-import { dispatch_spec_source } from "./dispatch_spec_source";
 import { dispatch_steps } from "./dispatch_steps";
 import { dispatch_suggest } from "./dispatch_suggest";
 import { dispatch_whoami } from "./dispatch_whoami";
@@ -103,6 +103,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       ...askFollowerWrites({ FOLLOW_TARGET_RULE, followTargetArguments, followTargetValidation }),
       dispatch_followers(),
       dispatch_comment(),
+      dispatch_check_in(),
       dispatch_suggest(),
       dispatch_accept_suggestion(),
       dispatch_reject_suggestion(),
@@ -142,7 +143,6 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_priorities(),
       dispatch_architecture_sync(),
       dispatch_architecture_source(),
-      dispatch_spec_source(),
       dispatch_open_asks(),
       dispatch_answers(),
       dispatch_whoami(),
