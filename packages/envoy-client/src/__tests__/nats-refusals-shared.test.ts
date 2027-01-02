@@ -4,6 +4,7 @@ import { projectedToken } from "@legion/cipher-client/projected-token";
 import { BrokerTokenClient } from "@legion/cipher-client/token-client";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { z } from "zod";
+import { LoggableError } from "../errors";
 import { brokerNatsCredential, keepNatsCredential } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 import { fakeConnection, readerAtRest, tokenFunctionsOf, VIOLATION } from "./nats-keeper-stand-ins";
@@ -123,7 +124,12 @@ test.each(cases.map((row) => [row.name, row] as const))(
           jest.advanceTimersByTime(1_000);
           await tradesSettled();
         }
-        const auth = credential.authenticator("nonce") as { auth_token: string } | undefined;
+        let auth: { auth_token: string } | undefined;
+        try {
+          auth = credential.authenticator("nonce") as { auth_token: string };
+        } catch (error) {
+          if (!(error instanceof LoggableError)) throw error;
+        }
         presented.push(names.get(auth?.auth_token));
         const [type, data] = HUB_STATUSES[hub];
         fake.push(type, data);
