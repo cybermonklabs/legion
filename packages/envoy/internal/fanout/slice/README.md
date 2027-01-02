@@ -65,6 +65,7 @@ A slice without a place starts where `look` says, and its place gets a new `bega
 Each owner logs the number at which it begins with the log's last number, how much it read for that and how long each step took (`took_ms`), and its own number once it has first read to the log's end.
 A mark of an earlier stay is dropped: the move back began the old side at it, so its mail is settled there.
 A gap that it still owes goes on under the new stay.
+Where a session's newest list is of an earlier stay than a copy in its mailbox, each message for it counts as given and it gets no mail; the log names it once as an error.
 Each standing mark reaches the old-log pass before the first log message is read, so owed mail goes before later mail.
 
 A copy of the former owner can land as late as 1,180 seconds after the claim, in the mailbox of any session.
@@ -231,7 +232,7 @@ A full mailbox store therefore stops no slice, and a session without mail stays 
 A copy that is slow, or that the copy writer still repeats for want of an answer, puts its session behind when the slice has read its whole look-ahead.
 The mark names the first message whose copy is not stored, and the list that counts there.
 A mark's number never moves without its list.
-Where the slice does not know the list that counts at the new number, a lowered mark goes no lower than its own list counts, and a raised one names the next list that the slice knows, from which the pass finds the one that counts.
+Where the slice does not know the list that counts at the new number, a lowered mark goes no lower than its own list counts, and a raised one keeps its own list.
 The place passes that message only after the mark is stored.
 Later mail of the session is not copied live, since the mark owes it.
 When owed copies fail, the pass hears of the same mark again and starts again from it.

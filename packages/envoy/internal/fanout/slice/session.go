@@ -42,6 +42,7 @@ type session struct {
 	judged, judging bool
 	wanted          bool
 	gapFirst        bool
+	earlierStay     bool
 	named           *native.FanoutListEntry
 	passed, entry   *StoredList
 	missing         *missingList
@@ -189,6 +190,7 @@ func (c *core) send(s *session) {
 		case contradicted, unproved:
 			return
 		case given:
+			c.tellEarlierStay(s)
 			s.open = s.open[1:]
 			s.gapFirst = s.gapFirst && !o.own
 			c.r.count.covered.Add(1)
@@ -222,6 +224,15 @@ func (c *core) tellWriter(s *session) bool {
 		})
 	}
 	return !s.tell
+}
+
+func (c *core) tellEarlierStay(s *session) {
+	if s.earlierStay || len(s.lists) == 0 || s.proof.stay <= s.lists[len(s.lists)-1].Entry.Change {
+		return
+	}
+	s.earlierStay = true
+	slog.ErrorContext(c.ctx, "fanout: a session's newest list is of an earlier stay than a copy in its mailbox, so the session gets no mail",
+		"slice", c.cfg.Slice, "session", s.name, "list_change", s.lists[len(s.lists)-1].Entry.Change, "copy_change", s.proof.stay)
 }
 
 func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
