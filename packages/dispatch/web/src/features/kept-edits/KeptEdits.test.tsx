@@ -349,7 +349,7 @@ test("an entry that applies to the current document offers Apply, which saves it
   }
 });
 
-test("an edit that is applied and refused for its size says why", async () => {
+test("an edit that is applied and refused for its size says why until it is discarded", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
   const server = serverWith("shared", 100);
@@ -382,9 +382,16 @@ test("an edit that is applied and refused for its size says why", async () => {
     });
 
     const panel = await screen.findByTestId("kept-edits");
-    expect(
-      within(panel).getByText(/this document would be over its limit of 1 MB.*It is kept/)
-    ).toHaveAttribute("role", "status");
+    const why = /this document would be over its limit of 1 MB.*It is kept/;
+    expect(within(panel).getByText(why)).toHaveAttribute("role", "status");
+    await waitFor(() => expect(transport.connections).toHaveLength(3));
+    act(() => transport.connections[2]?.callbacks.onPending({ ...waiting, kept: 1 }));
+    await user.click(await within(panel).findByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByTestId("kept-edits")).toBeNull());
+    expect(screen.queryByText(why)).toBeNull();
+    expect(transport.connections[2]?.destroyed).toBe(false);
+    act(() => transport.connections[2]?.callbacks.onPending({ ...waiting, count: 0 }));
+    await waitFor(() => expect(transport.connections[2]?.destroyed).toBe(true));
   } finally {
     getArtifactText.mockRestore();
   }

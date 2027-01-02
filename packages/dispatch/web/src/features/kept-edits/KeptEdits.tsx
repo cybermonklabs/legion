@@ -7,7 +7,15 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -301,6 +309,7 @@ function useCurrentDocument({
   applied: () => void;
   busy: boolean;
   current: DocumentConnection["doc"] | undefined;
+  forgetRefusal: () => void;
   refused: string | undefined;
   unopened: boolean;
 } {
@@ -316,6 +325,10 @@ function useCurrentDocument({
   writerDocument.current = document;
   const refusals = useRef(0);
   const opens = login !== undefined && (wanted || sending);
+  const openToSend = useCallback(() => {
+    setSending(true);
+    setOpened((count) => count + 1);
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `opened` is the trigger, not a read: each new count opens the document again
   useEffect(() => {
     if (!opens) {
@@ -376,8 +389,12 @@ function useCurrentDocument({
             writable = false;
             show();
             void outcome.then((refusal) => {
-              setRefused({ artifactId, notice: refusalNotice(refusal) });
-              if (!stopped) void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
+              if (refusal.dropped > 0) {
+                setRefused({ artifactId, notice: refusalNotice(refusal) });
+              }
+              if (stopped) return;
+              if (refusal.changed) openToSend();
+              void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
             });
           },
           onPending(state) {
@@ -416,15 +433,15 @@ function useCurrentDocument({
       setCurrent(undefined);
       setBusy(false);
     };
-  }, [artifactId, deleteCount, login, opened, opens, queryClient, runtime]);
+  }, [artifactId, deleteCount, login, opened, opens, openToSend, queryClient, runtime]);
   return {
     applied: () => {
       setRefused(undefined);
-      setSending(true);
-      setOpened((count) => count + 1);
+      openToSend();
     },
     busy,
     current,
+    forgetRefusal: () => setRefused(undefined),
     refused: refused?.artifactId === artifactId ? refused.notice : undefined,
     unopened,
   };
@@ -492,7 +509,7 @@ export function KeptEditsPanel({
         : { kind: answerKind };
     return keptGroups(rows, said, waitingReadOnly);
   }, [rows, answerKind, answerDeleteCount, waitingReadOnly]);
-  const { applied, busy, current, refused, unopened } = useCurrentDocument({
+  const { applied, busy, current, forgetRefusal, refused, unopened } = useCurrentDocument({
     artifactId,
     deleteCount: answerDeleteCount,
     document: recorded,
@@ -578,7 +595,10 @@ export function KeptEditsPanel({
                 key={entry.keys.map((key) => key.join(":")).join(" ")}
                 login={login}
                 onApply={entry.applies ? (press) => apply(entry, press) : undefined}
-                onDiscarded={() => takeOut(entry)}
+                onDiscarded={() => {
+                  forgetRefusal();
+                  takeOut(entry);
+                }}
               />
             ))}
           </ul>
