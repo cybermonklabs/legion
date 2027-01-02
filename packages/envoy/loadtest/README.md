@@ -1070,6 +1070,8 @@ The default of 500,000 is for a copy at ten times, so give a small database a sm
 
 Where a program runs the migrations of a build itself, its log says once a minute what they run: the verbs of the statement with the names of the database's own tables and functions, how long it has run, and the tables that got the most rows since the last look.
 At its end the log repeats how long the statements of each one ran, which tables refused it a lock, and how long the copying of the old messages took.
+A release that turns old messages into comments leaves their nodes to its worker.
+Until this issue's guard of comments stands, `values-kept` leaves such a comment without a node out of its comparison and posts how many there are (`comments_without_a_node_yet`).
 If the migrations fail or a server does not start, the log gives the codes and the names of migrations, tables, constraints and settings in the errors of the build.
 The rest of those words stays in the directory of the run, since it can hold values of a row.
 
@@ -1197,6 +1199,8 @@ It refuses an entry for a table that it compares, and one for a migration that t
 A saved row is a fingerprint of each field, so its output holds no value either.
 A copy can be migrated only once, so each run needs a fresh one; `PROGRAM=values-kept onesource/stored.sh` makes one from a stored dump of made-up rows.
 `onesource/on_clone.sh` runs it in a Job of its own on a masked copy on another server, and then prints no line of a log, since one can hold a text of a row.
+With `THEN`, which has the form of `BUILDS`, both scripts run the program once more on the same copy after the first run has passed, with the flags of `THEN_FLAGS` alone.
+The short answers of the first run may still be there, so the second one runs with `-own-short-answers`.
 With `-stops-on` it shows instead, each in a new small database, that the last build's migrations stop on each fault of `-stop` and name its row.
 
 Both programs start each server with `DISPATCH_VERSION_PASS=off`.

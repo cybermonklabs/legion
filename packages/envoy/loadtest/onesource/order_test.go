@@ -400,7 +400,10 @@ func (w *world) Free(context.Context) (int64, error) { return w.left, w.quiet("f
 
 func (w *world) Read(context.Context) (onesource.Record, error) { return w.kept, nil }
 
-func (w *world) Write(_ context.Context, record onesource.Record) error {
+func (w *world) Write(ctx context.Context, record onesource.Record) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	kept, err := onesource.AsKept(record)
 	w.kept = kept
 	return err

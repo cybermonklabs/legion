@@ -395,6 +395,7 @@ func (k *Keep) againstGraph(ctx context.Context, db *pgx.Conn, kind Word, from s
 		return nil, 0, Fail("the ids of each "+kind, err)
 	}
 	statement := rowAs(kind, from, len(follows) > 0)
+	waiting := 0
 	for batch := range slices.Chunk(ids, k.Saver.Batch) {
 		rows, err := db.Query(ctx, statement, batch)
 		if err != nil {
@@ -418,19 +419,35 @@ func (k *Keep) againstGraph(ctx context.Context, db *pgx.Conn, kind Word, from s
 		if err != nil {
 			return nil, 0, err
 		}
+		var bare []string
 		for _, id := range batch {
 			if held[id] == nil {
 				continue
 			}
 			read++
-			if !items[id].stands(kind) {
+			if items[id] == nil {
+				bare = append(bare, id)
+			} else if !items[id].stands(kind) {
 				differ = append(differ, Difference{kind, id, []string{factNode}})
 			} else if fields := apart(inRow(kind, held[id], documents), items[id].columns(kind), without); len(fields) > 0 {
 				differ = append(differ, Difference{kind, id, fields})
 			}
 		}
+		faults, owed, err := nodeless(ctx, db, kind, bare)
+		if err != nil {
+			return nil, 0, err
+		}
+		differ, waiting = append(differ, faults...), waiting+owed
 	}
+	k.owes(waiting)
 	return differ, read, nil
+}
+
+func (k *Keep) owes(comments int) {
+	if comments > 0 {
+		k.owed = max(k.owed, comments)
+		k.Log.Say("comments that a release made from messages have no node yet, and nobody compares their facts", Count("comments", comments))
+	}
 }
 
 func (k *Keep) tables(ctx context.Context, v *verdict, changed []string) error {

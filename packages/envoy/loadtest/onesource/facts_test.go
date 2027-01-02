@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -207,6 +208,31 @@ func TestTheFactsOfTheGraphAreThoseThatTheServerShows(t *testing.T) {
 		}
 		mustExec(t, s.conn, noRows+keptRows)
 	}
+}
+
+func TestACommentFromAMessageMayLackItsNodeUntilTheGuardOfComments(t *testing.T) {
+	t.Parallel()
+	s := withRows(t)
+	mustExec(t, s.conn, `delete from graph_nodes where id = '`+otherComment+`'; alter table comments add column moved boolean not null default false`)
+	both := func(step string, want []onesource.Difference, owed int) {
+		t.Helper()
+		if one := s.save(t, "comment", nil); !reflect.DeepEqual(one.Differ, want) || one.Owed != owed {
+			t.Errorf("%s: the server shows %+v, and %d comments wait; want %+v and %d", step, one.Differ, one.Owed, want, owed)
+		}
+		if differ := s.byColumns(t); !reflect.DeepEqual(differ, want) {
+			t.Errorf("%s: by the columns %+v; want %+v", step, differ, want)
+		}
+	}
+	named := []onesource.Difference{{Kind: "comment", ID: otherComment, Fields: []string{"node"}}}
+	both("a comment that somebody wrote", named, 0)
+	mustExec(t, s.conn, `update comments set moved = true where id = '`+otherComment+`'`)
+	both("a comment from a message", nil, 1)
+	mustExec(t, s.conn, `update graph_nodes set state = 'gone' where id = '`+keptComment+`'; update comments set moved = true`)
+	both("a comment from a message whose node is gone", []onesource.Difference{{Kind: "comment", ID: keptComment, Fields: []string{"node"}}}, 1)
+	mustExec(t, s.conn, `update graph_nodes set state = 'live' where id = '`+keptComment+`';
+		create function planted() returns trigger language plpgsql as $f$ begin raise check_violation using constraint = 'comments_follow_graph'; end $f$;
+		create constraint trigger planted after insert on comments deferrable initially deferred for each row execute function planted()`)
+	both("the same with the guard", named, 0)
 }
 
 func TestTheSecondSetNamesEachRowThatChanged(t *testing.T) {

@@ -34,7 +34,7 @@ type keptInputs struct {
 	later, stops             places
 	deletes, ours            places
 	server                   string
-	repairs, masked          bool
+	repairs, masked, again   bool
 	alone, after, longest    time.Duration
 }
 
@@ -45,6 +45,7 @@ func (in *keptInputs) flags(fs *flag.FlagSet) {
 	fs.StringVar(&in.domain, "domain", "measures.invalid", "the domain of the people who write")
 	fs.IntVar(&in.workers, "workers", 16, "the requests at one time while the rows are saved")
 	fs.IntVar(&in.batch, "batch", 2000, "the rows whose facts are read from the graph at one time")
+	fs.BoolVar(&in.again, "own-short-answers", false, "an earlier run of this program made the short answers that the database holds, so they may stay")
 	fs.IntVar(&in.short, "short-answers", 0, "ask for so many short answers, at least 3, and keep them too: such a run ends within one hour, after which the server removes them")
 	fs.Var(&in.later, "later-fact", "a fact that the graph lacks for older rows until a later migration brings it, once for each, such as answer.act; it is compared before and after the migration, and not with the graph")
 	fs.Var(&in.deletes, "main-deletes", "a table or a column that a migration of somebody else deletes with its values, as <table>[.<column>]=<migration>, where the migration is its file name without .up.sql, once for each; the run leaves it out and names it, and fails for every other deleted value that nobody compares")
@@ -125,7 +126,7 @@ func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 	marks.Names = names
 	keep := &Keep{
 		Station: station, Builds: builds, Domain: in.domain, ShortAnswers: in.short, RepairsAct: in.repairs,
-		Alone: in.alone, After: in.after, Settled: in.settle, Upkept: upkeptWithin, Longest: in.longest, Expected: Expected{Bare: true},
+		Alone: in.alone, After: in.after, Settled: in.settle, Upkept: upkeptWithin, Longest: in.longest, Expected: Expected{Bare: true, Ours: in.again},
 		Saver:       Saver{Marks: marks, Workers: in.workers, Batch: in.batch, Later: in.later},
 		MainDeletes: deletes, Ours: in.ours,
 	}

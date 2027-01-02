@@ -28,6 +28,7 @@ type Keep struct {
 	Ours         []string
 
 	unkept bool
+	owed   int
 }
 
 const shortAnswersStay = time.Hour
@@ -165,7 +166,7 @@ func (k *Keep) Run(ctx context.Context) (err error) {
 		v.want(time.Since(shorts) < shortAnswersStay, "the short answers were older than the hour after which the server removes them")
 	}
 	k.leftOut(v)
-	k.Log.Say("the result", Yes("kept", len(v.wrong) == 0), Count("faults", len(v.wrong)), Count("left_out", len(k.MainDeletes)), Yes("the_servers_kept_the_search_up", !k.unkept), Millis("took", time.Since(began)))
+	k.Log.Say("the result", Yes("kept", len(v.wrong) == 0), Count("faults", len(v.wrong)), Count("left_out", len(k.MainDeletes)), Yes("the_servers_kept_the_search_up", !k.unkept), Count("comments_without_a_node_yet", k.owed), Millis("took", time.Since(began)))
 	if len(v.wrong) > 0 {
 		return Refuse(wantRun)
 	}
@@ -368,6 +369,7 @@ func (k *Keep) save(ctx context.Context, build Build, serving *Serving, acts *Ac
 		}
 		k.differences("rows that the server failed to show", kind, build, len(saving.Rows), saving.Failed)
 		k.differences("rows against the graph", kind, build, saving.Read, saving.Differ)
+		k.owes(saving.Owed)
 	}
 	return out, nil
 }

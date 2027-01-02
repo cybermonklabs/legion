@@ -29,18 +29,24 @@ sql() { PGSERVICEFILE="$W/services.conf" PGOPTIONS='-c statement_timeout=0' psql
 source "$root/packages/envoy/loadtest/onesource/services.sh"
 
 step "build"
-servers=()
-for one in $BUILDS; do
-  build=${one%%=*} commit=${one#*=}
-  if [ ! -x "$B/envoy-dispatch-$commit" ]; then
-    [ -d "$W/tree-$commit" ] || {
-      git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$root" fetch -q --depth 1 origin "$commit"
-      git -C "$root" worktree add -q --detach "$W/tree-$commit" "$commit"
-    }
-    (cd "$W/tree-$commit/packages/envoy" && GOTOOLCHAIN=auto go build -o "$B/envoy-dispatch-$commit" ./cmd/dispatch)
-  fi
-  servers+=(-server "$build=$B/envoy-dispatch-$commit")
-done
+[ -z "${THEN:-}" ] || [ "$PROGRAM" = values-kept ] || { echo "THEN is for values-kept" >&2; exit 2; }
+build() {
+  local one build commit
+  servers=()
+  for one in $1; do
+    build=${one%%=*} commit=${one#*=}
+    if [ ! -x "$B/envoy-dispatch-$commit" ]; then
+      [ -d "$W/tree-$commit" ] || {
+        git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$root" fetch -q --depth 1 origin "$commit"
+        git -C "$root" worktree add -q --detach "$W/tree-$commit" "$commit"
+      }
+      (cd "$W/tree-$commit/packages/envoy" && GOTOOLCHAIN=auto go build -o "$B/envoy-dispatch-$commit" ./cmd/dispatch)
+    fi
+    servers+=(-server "$build=$B/envoy-dispatch-$commit")
+  done
+}
+build "${THEN:-}"; next=("${servers[@]}")
+build "$BUILDS"
 cd "$root/packages/envoy"
 go build -o "$B/envoy-listener" ./cmd/listener
 go build -o "$B/dev-oidc-issuer" ./cmd/dev-oidc-issuer
@@ -170,10 +176,17 @@ END
 fi
 
 step "$PROGRAM"
-common=("${servers[@]}" -environment-file "$W/environment" -agent-token-file "$W/agent" -dir "$OUT")
+common=(-environment-file "$W/environment" -agent-token-file "$W/agent")
 if [ "$PROGRAM" = values-kept ]; then
-  "$B/loadgen" values-kept -database-file "$W/first" "${common[@]}" "$@"
+  "$B/loadgen" values-kept -database-file "$W/first" "${servers[@]}" "${common[@]}" -dir "$OUT" "$@"
+  if [ -n "${THEN:-}" ]; then
+    step "$PROGRAM goes on with $THEN"
+    mkdir -p "$OUT/then"
+    # shellcheck disable=SC2086
+    "$B/loadgen" values-kept -database-file "$W/first" "${next[@]}" "${common[@]}" -dir "$OUT/then" -own-short-answers ${THEN_FLAGS:-}
+  fi
 else
+  common+=("${servers[@]}" -dir "$OUT")
   [ -z "${MIX:-}" ] || common+=(-load-file "$W/load.json")
   copy=$(sha256sum "$W/SHA256SUMS" | cut -c1-40)
   order=("$B/loadgen" one-source-lists -clone-file "$W/first" -clone-id first -copy-id "$copy" -clone-file "$W/second" -clone-id second -copy-id "$copy" "${common[@]}" -record "$OUT/record")

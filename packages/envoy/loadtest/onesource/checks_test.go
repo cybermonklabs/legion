@@ -131,6 +131,14 @@ func TestADatabaseThatCountsNoStatementsIsRefusedBeforeAServerStarts(t *testing.
 	if err := ready(); err != nil {
 		t.Errorf("a database that counts its statements: %v; want no refusal", err)
 	}
+	mustExec(t, conn, `set session_replication_role = replica; insert into going_requests (id, author, project, words, created_at, ends_at, card_person) values (gen_random_uuid(), '{"kind": "session", "id": "s"}', 'ONE', 'a-planted-word', now(), now(), 'owner@one.example')`)
+	if err := ready(); err == nil || !strings.Contains(err.Error(), "the copy holds short answers") {
+		t.Errorf("a copy that came with short answers: %v; want a refusal", err)
+	}
+	if err := (onesource.Expected{Ours: true}).Ready(ctx, onesource.NewLog(io.Discard, time.Now), conn); err != nil {
+		t.Errorf("a copy whose short answers an earlier run made: %v; want no refusal", err)
+	}
+	mustExec(t, conn, `delete from going_requests`)
 	mustExec(t, conn, `set pg_stat_statements.track_utility = off`)
 	if err := ready(); err == nil || !strings.Contains(err.Error(), "pg_stat_statements.track_utility is not on") {
 		t.Errorf("a database that counts no commit: %v; want a refusal", err)

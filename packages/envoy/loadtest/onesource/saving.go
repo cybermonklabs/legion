@@ -30,6 +30,7 @@ type Saving struct {
 	Refused map[string]int
 	Failed  []Difference
 	Differ  []Difference
+	Owed    int
 }
 
 var hides = []Status{http.StatusForbidden, http.StatusNotFound, http.StatusGone}
@@ -200,11 +201,16 @@ func (s *Saver) compare(ctx context.Context, db *pgx.Conn, kind Word, batch []ro
 	if err != nil {
 		return err
 	}
+	var bare []string
 	for i, one := range read {
 		if one.code != "" {
 			continue
 		}
 		item := items[batch[i].id]
+		if item == nil {
+			bare = append(bare, batch[i].id)
+			continue
+		}
 		if !item.stands(kind) {
 			out.Differ = append(out.Differ, Difference{kind, batch[i].id, []string{factNode}})
 			continue
@@ -213,7 +219,9 @@ func (s *Saver) compare(ctx context.Context, db *pgx.Conn, kind Word, batch []ro
 			out.Differ = append(out.Differ, Difference{kind, batch[i].id, fields})
 		}
 	}
-	return nil
+	faults, owed, err := nodeless(ctx, db, kind, bare)
+	out.Differ, out.Owed = append(out.Differ, faults...), out.Owed+owed
+	return err
 }
 
 func apart(a, b facts, without []string) (fields []string) {

@@ -24,7 +24,7 @@ type Expected struct {
 	Machine, Given           string
 	SharedBuffers, CacheSize float64
 	Logs                     map[string]string
-	Bare                     bool
+	Bare, Ours               bool
 }
 
 // SilentLogs are the settings of the log of a masked copy on Cloud SQL.
@@ -76,7 +76,9 @@ func (e Expected) Ready(ctx context.Context, log *Log, db *pgx.Conn) error {
 	if err != nil {
 		return err
 	}
-	if going != 0 {
+	if e.Ours {
+		log.Say("short answers of an earlier run on this copy", Count("many", going))
+	} else if going != 0 {
 		return Refuse("the copy holds short answers, whose nodes the scrub did not change with them")
 	}
 	return nil
