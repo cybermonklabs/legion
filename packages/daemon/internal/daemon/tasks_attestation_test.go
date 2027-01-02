@@ -72,7 +72,7 @@ func TestDaemonLaunchRechecksStandingPassAndTeamAuthority(t *testing.T) {
 					return nil
 				}
 				proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					prefix := "/api/v2/issues/" + issue + "/runs/"
+					prefix := "/api/internal/issues/" + issue + "/runs/"
 					runPath, matches := strings.CutPrefix(req.URL.Path, prefix)
 					attempt, launch, confirmation := strings.Cut(runPath, "/launches/")
 					if req.Method != http.MethodPut || !matches || !confirmation || attempt == "" ||

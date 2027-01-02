@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,13 @@ func TestNoReaderTakesAMissingRouteForAMissingRow(t *testing.T) {
 			_, err := client.CheckIssueAdmission(t.Context(), issue, 1, "", false)
 			return err
 		}},
+		{"the first start of an architect", dispatch.IssueNotFound, func(t *testing.T, client *dispatch.HTTPClient) error {
+			stopped, _, err := firstArchitectAdmissionStopped(t.Context(), client, record.Issue{Key: issue}, time.Now())
+			if err == nil && !stopped {
+				return errors.New("the architect starts without an answer of Dispatch")
+			}
+			return err
+		}},
 		{"the tasks that a project works for another", dispatch.ProjectNotFound, func(t *testing.T, client *dispatch.HTTPClient) error {
 			_, err := (&taskIssueQueue{client: client, work: &workflowRuntime{bootStore: &store.Store{}, dispatchProject: "LEGION"}}).outsideGrants(t.Context())
 			return err
@@ -74,7 +82,7 @@ func TestNoReaderTakesAMissingRouteForAMissingRow(t *testing.T) {
 			})); err != nil {
 				t.Errorf("at a Dispatch without the row: %v, want nothing left to do", err)
 			}
-			if err := reader.read(t, at(answerNoRoute)); !dispatch.NoRouteAtV2(err) {
+			if err := reader.read(t, at(answerNoRoute)); !dispatch.NoRoute(err) {
 				t.Errorf("at a Dispatch without the call: %v, want its NO_ROUTE, so the daemon asks again", err)
 			}
 		})
@@ -101,7 +109,7 @@ func TestATakeWaitsForADispatchThatServesIt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := g.reconcile(g.daemon(nil), g.source); !dispatch.NoRouteAtV2(err) {
+			if err := g.reconcile(g.daemon(nil), g.source); !dispatch.NoRoute(err) {
 				t.Errorf("reconcile at a Dispatch without the take = %v, want its NO_ROUTE, so the daemon sends the take again", err)
 			}
 

@@ -78,7 +78,7 @@ func TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive
 	release := sync.OnceFunc(func() { close(released) })
 	var lost atomic.Bool
 	type bindingKey struct{}
-	prefix := "/api/v2/issues/" + issue.Key + "/runs/"
+	prefix := "/api/internal/issues/" + issue.Key + "/runs/"
 	origin, err := url.Parse(f.board.base)
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive
 	readGroup := func(label string, version int) string {
 		t.Helper()
 		var snapshot dispatch.WorkflowSnapshot
-		answer := f.call(label, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, http.StatusOK)
+		answer := f.call(label, http.MethodGet, "/api/internal/issues/"+issue.Key+"/workflow", nil, http.StatusOK)
 		if err := json.Unmarshal(answer, &snapshot); err != nil {
 			t.Fatal(err)
 		}
@@ -331,7 +331,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 		t.Fatalf("the independent Verification prerequisite needs a person's v1 approval: %+v", reviewed)
 	}
 
-	answer := f.call("readiness-with-spec-v3-unapproved", http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, http.StatusOK)
+	answer := f.call("readiness-with-spec-v3-unapproved", http.MethodGet, "/api/internal/issues/"+issue.Key+"/workflow", nil, http.StatusOK)
 	var current dispatch.WorkflowSnapshot
 	if err := json.Unmarshal(answer, &current); err != nil || current.Plan == nil || current.Plan.ID != planID ||
 		!current.Approval.Required || !current.Approval.Approved || len(current.Approval.Cited) != 1 ||
