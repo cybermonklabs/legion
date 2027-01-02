@@ -51,9 +51,6 @@ Run each command from `packages/envoy`, unless it names another directory.
 - Open a copied bucket in tests with `bus.EnsureKeyValue` on a connection from `internal/bus/bustest`.
   See [Envoy's copied-bucket rules](ARCHITECTURE.md#invariants) and the [bucket command guide](infra/docs/buckets.md) for creation and recovery.
 
-- In a listener test whose rows run in parallel, make the list of private projects (`listedCopy`) in the row.
-  A row can wait so long for its turn that the listener takes an older list as unread.
-
 - A program that stores messages in the log sends a new form of message name or text on a stack only once fan-out runs there with a release that reads that form.
   Fan-out writes a gap instead of the copy for a message it cannot read, and never tries that message again.
 
