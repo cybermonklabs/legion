@@ -722,7 +722,6 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/roundtrip",
-        "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_smithy_go//logging",
         "@com_github_go_logr_stdr//:stdr",
         "@com_github_google_uuid//:uuid",
