@@ -27,9 +27,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // sessionLauncherTries is how many new tries the launchers of these tests make after a model error.
@@ -258,6 +260,19 @@ func (l *sessionLauncher) ask(text string) {
 
 func (l *sessionLauncher) prompts() int { return len(l.agent.Prompts()) }
 
+// holds writes the task launch that the agent holds to the launcher's directory of saved requests, as the
+// command that starts the task does.
+func (l *sessionLauncher) holds(launch store.SavedTaskLaunch) {
+	l.t.Helper()
+	data, err := json.Marshal(launcherwire.TaskStarted{Issue: launch.Issue, TaskKey: launch.Task, Attempt: launch.Attempt,
+		Launch: launch.Launch, BindingID: launch.BindingID, TeamRun: uuid.NewString(), Session: l.settings.Conversation,
+		At: time.Now().UTC().Truncate(time.Millisecond)})
+	path := filepath.Join(l.settings.Saved, launcherwire.TaskFile)
+	if err := errors.Join(err, os.WriteFile(path+".tmp", data, 0o600), os.Rename(path+".tmp", path)); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
 // save writes a request to the launcher's directory of saved requests, as the agent's tool does.
 func (l *sessionLauncher) save(request launcherwire.SavedRequest) string {
 	l.t.Helper()
@@ -401,6 +416,9 @@ func TestAConvertedWorkersNewTriesKeepTheirCountAcrossLauncherRestartsAndReachTh
 		}
 		return overloadedTurns(turn)
 	}
+	if _, err := r.st.OpenTreeLifecycle(ctx, r.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the tree of %s for its architect: %v", custodyTestIssue, err)
+	}
 	m, _, err := createPinnedForTest(t, r.rig.sup, ctx, supervise.Claim{Token: architect, Project: r.rig.project, Tree: custodyTestIssue,
 		Issue: custodyTestIssue, Role: claim.RoleArchitect, Session: architectLauncher.settings.Conversation, Generation: architectGeneration,
 		State: supervise.StateReady, Locator: agentPodLocator(architect, architectGeneration)})
@@ -525,6 +543,7 @@ func TestANewTryThatSavedOnlyAReportOrOnlyAWaitIsNotRepeatedAndTheDaemonReplaces
 			named := savedLaunch{issue: r.launch.Issue, attempt: r.launch.Attempt, number: r.launch.Launch, binding: r.launch.BindingID, session: session}
 			to := &savedRequestsDispatch{}
 			daemon := newLauncherDaemon(r.runs, r.launch.Claim, lastTryPod, r.launch.ProcessGeneration)
+			launcher.holds(r.launch)
 			var key string
 			var mu sync.Mutex
 			tries := 0

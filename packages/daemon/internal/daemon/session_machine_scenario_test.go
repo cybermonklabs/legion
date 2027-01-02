@@ -338,10 +338,12 @@ func TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch(t *testi
 	if end.State != string(supervise.StateExhausted) || end.LaunchFailures != limit || end.EndCause.Kind != supervise.EndFailedStart {
 		t.Fatalf("task %s ended as %+v, want exhausted after %d failed starts with a failed start as its end", silent, end, limit)
 	}
-	if !slices.ContainsFunc(silentStates, func(s sessionMachineState) bool {
-		return api.ClaimWordOf(supervise.ClaimState(s.State)) == api.ClaimFailedToStart
-	}) {
-		t.Fatalf("task %s stored the states %v, want a failed start among them", silent, silentStates)
+	for failed := 1; failed <= limit; failed++ {
+		if !slices.ContainsFunc(silentStates, func(s sessionMachineState) bool {
+			return s.LaunchFailures == failed && s.EndCause.Kind == supervise.EndFailedStart && s.EndCause.Generation == uint64(failed)
+		}) {
+			t.Fatalf("task %s stored the states %v, want failed start %d recorded as a failed start of launch %d", silent, silentStates, failed, failed)
+		}
 	}
 	for i, word := range silentServed {
 		if word == string(api.ClaimRunning) {
