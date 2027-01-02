@@ -1,7 +1,7 @@
 import type { IssueSummary } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import type { Row } from "@tanstack/react-table";
-import type { ReactNode } from "react";
+import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { DataTableRow } from "../DataTable";
 import { heldPress } from "../held-press";
 
@@ -18,6 +18,7 @@ export function IssueRow<TItem extends IssueRowItem>({
   moved,
   onStartNext,
   row,
+  rowProps,
 }: {
   allIn: boolean;
   busy: boolean;
@@ -26,11 +27,13 @@ export function IssueRow<TItem extends IssueRowItem>({
   moved: ReadonlySet<string>;
   onStartNext: ((key: string) => void) | undefined;
   row: Row<TItem>;
+  rowProps?: Omit<ComponentPropsWithoutRef<"tr">, "children">;
 }): ReactNode {
   const { issue, queue } = row.original;
   const changed = moved.has(issue.key);
   return (
     <DataTableRow
+      {...rowProps}
       aria-label={`${issue.key} ${issue.title}`}
       cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
       chosen={changed}

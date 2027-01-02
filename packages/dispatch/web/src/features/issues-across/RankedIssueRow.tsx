@@ -1,0 +1,35 @@
+import { useSortable } from "@dnd-kit/sortable";
+import { type ComponentProps, type ReactNode, useCallback } from "react";
+import { IssueRow } from "../../components/list/IssueRow";
+import type { Item } from "../project/issues-table-model";
+
+export function RankedIssueRow(props: ComponentProps<typeof IssueRow<Item>>): ReactNode {
+  const { isDragging, listeners, setNodeRef, transform, transition } = useSortable({
+    id: props.row.original.issue.key,
+  });
+  const { measure } = props;
+  const ref = useCallback(
+    (node: Element | null) => {
+      setNodeRef(node instanceof HTMLElement ? node : null);
+      measure(node);
+    },
+    [measure, setNodeRef]
+  );
+  return (
+    <IssueRow
+      {...props}
+      measure={ref}
+      rowProps={{
+        ...listeners,
+        onDragStart: (event) => event.preventDefault(),
+        style: {
+          cursor: isDragging ? "grabbing" : "grab",
+          position: "relative",
+          transform: transform === null ? undefined : `translateY(${transform.y}px)`,
+          transition,
+          zIndex: isDragging ? 20 : undefined,
+        },
+      }}
+    />
+  );
+}

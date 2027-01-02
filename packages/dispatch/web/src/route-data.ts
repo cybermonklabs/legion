@@ -110,6 +110,13 @@ export const ROUTES = [
     screen: "issue",
   },
   {
+    id: "issues",
+    paths: ["/issues"],
+    module: "features/issues-across/IssuesAcrossPage.tsx",
+    component: "IssuesAcrossPage",
+    load: "lazy",
+  },
+  {
     id: "priorities",
     paths: ["/priorities"],
     module: "features/priorities/PrioritiesPage.tsx",

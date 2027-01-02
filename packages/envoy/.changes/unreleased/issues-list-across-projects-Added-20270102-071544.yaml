@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Issues page (`/issues`, in the sidebar) lists the open issues of every project the reader may see,
+  in the one board order that Legion starts and merges them in. A drag, or Shift+J and Shift+K on a
+  focused row, moves an issue above or below its neighbour, also of another project: the move names that
+  one neighbour, so issues the page does not show keep their places.
+time: 2027-01-02T07:15:44Z
+custom:
+  Issue: INFRA-8126

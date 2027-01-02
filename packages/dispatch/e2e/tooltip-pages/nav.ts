@@ -66,6 +66,11 @@ export function navigationTooltips(
         ]
       : []),
     {
+      name: "issues",
+      trigger: nav.getByRole("link", { name: /^Issues\b/u }),
+      key: "Enter",
+    },
+    {
       name: "priorities",
       trigger: nav.getByRole("link", { name: /^Priorities\b/u }),
       key: "Enter",

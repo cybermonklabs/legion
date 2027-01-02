@@ -12,7 +12,7 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import { heldPress } from "../../components/held-press";
-import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
+import { AGENT_WORKSPACE_PATH, ISSUES_PATH } from "../../lib/app-route-paths";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { unreadRepliesLabel } from "../agents/unread";
@@ -215,6 +215,14 @@ export function Sidebar({
             to={AGENT_WORKSPACE_PATH}
           />
         ) : null}
+        <NavRow
+          active={pathname === ISSUES_PATH}
+          description="Open issues of every project, in the order Legion starts them"
+          icon="order"
+          label="Issues"
+          onNavigate={onNavigate}
+          to={ISSUES_PATH}
+        />
         <NavRow
           active={pathname === PRIORITIES_PATH || pathname.startsWith(`${PRIORITIES_PATH}/`)}
           count={faults}

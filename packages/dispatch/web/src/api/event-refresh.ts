@@ -37,7 +37,7 @@ import { issueProject } from "../lib/issue-key";
 import { checkInsKey, checkInThreadsKey, issueCheckInQuery } from "./check-ins";
 import { isArtifactDeleted } from "./client";
 import { doneIssuesKey } from "./done-issues";
-import { issueQueryListKey } from "./issue-query";
+import { issueQueryListKey, issuesAcrossKey } from "./issue-query";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentCommentsQuery,
@@ -955,6 +955,18 @@ function issueWriteTargets(
   ) {
     targets.push(documentIssueQueries);
   }
+  if (
+    created ||
+    closed ||
+    moved("rank") ||
+    moved("status") ||
+    moved("title") ||
+    moved("labels") ||
+    moved("assignee") ||
+    moved("closed_at")
+  ) {
+    targets.push({ queryKey: issuesAcrossKey });
+  }
 
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
@@ -1478,6 +1490,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 
 export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
+  { queryKey: issuesAcrossKey, discardData: true },
   {
     queryKey: ["issues", "project"],
     matchesKey: (key) => key[3] === "done" || key[3] === "count",

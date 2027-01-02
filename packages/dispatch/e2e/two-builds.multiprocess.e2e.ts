@@ -900,6 +900,14 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: `${issue}/activity`,
     },
     {
+      route: "/issues",
+      shows: (page) => [
+        heading(page, "Issues"),
+        page.getByRole("table", { name: "Issues across projects" }),
+      ],
+      url: "/issues",
+    },
+    {
       route: "/priorities",
       shows: (page) => [
         heading(page, "Priorities"),
