@@ -28,6 +28,8 @@ func (*Server) aroundMeaningFilteredBudget(_ string, budget core.MeaningFiltered
 
 func (*Server) aroundMeaningHelpers(count int) int { return count }
 
+func (*Server) aroundSearchSeen(seen searchSeen) searchSeen { return seen }
+
 func (*meaningQueue) beforeArmsOpen(snapshot, settings string) (string, string) {
 	return snapshot, settings
 }

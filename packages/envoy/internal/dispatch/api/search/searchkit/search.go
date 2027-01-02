@@ -477,7 +477,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		statements := &set.searchMeaningForms
 		if len(queueArms) > 0 {
 			statements = set.bound
-			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity)
+			if queue, err = s.openMeaningQueue(ctx, tx, parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity); err != nil {
+				return searchPage{}, SearchEndedAt(err, bound)
+			}
 		}
 		several := parameters.projectScope() == searchSeveralProjects
 		statement, shape = meaningStatementFor(statements, parameters.Project, filtered)

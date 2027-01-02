@@ -33,12 +33,26 @@ func (q *meaningQueue) readReach(ctx context.Context, tx pgx.Tx, role core.Meani
 	}
 	_, err := reading.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft()))
 	if err == nil {
-		err = reading.SendBatch(ctx, meaningQueueLocks(q.readProjects, q.lockRelations())).Close()
+		locks := &pgx.Batch{}
+		err = store.QueueReadAsOwner(ctx, reading, locks, store.OwnerWalksMeaningVectors, func(locks *pgx.Batch) {
+			queueMeaningLocks(locks, q.readProjects, q.lockRelations())
+		})
+		if err == nil {
+			err = reading.SendBatch(ctx, locks).Close()
+		}
 	}
 	var read []meaningSlice
 	if err == nil {
 		q.afterLocks(ctx, role)
-		read, err = Of(q.s).readMeaningSlices(ctx, reading, q.arms, q.readProjects)
+		if len(q.arms) > 0 && (q.readProjects == nil || len(q.readProjects) > 0) {
+			reach := &pgx.Batch{}
+			err = store.QueueReadAsOwner(ctx, reading, reach, store.OwnerWalksMeaningVectors, func(reach *pgx.Batch) {
+				Of(q.s).queueMeaningSlices(reach, q.arms, q.readProjects, &read)
+			})
+			if err == nil {
+				err = reading.SendBatch(ctx, reach).Close()
+			}
+		}
 	}
 	if role == meaningConn0 {
 		if err == nil {

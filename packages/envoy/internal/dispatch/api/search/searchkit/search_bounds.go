@@ -229,7 +229,7 @@ func (s *Server) setSearchScanAtACut(ctx context.Context, tx pgx.Tx, settings []
 func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+		tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -238,7 +238,7 @@ func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

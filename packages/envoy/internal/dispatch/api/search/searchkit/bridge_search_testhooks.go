@@ -945,6 +945,14 @@ var ServerNewMeaningQueueForTest = func(s *core.Server, parameters SearchParamet
 	return Of(s).newMeaningQueue(parameters, arms, readProjects, deadline, identity)
 }
 
+var ServerOpenMeaningQueueProjectsForTest = func(s *core.Server, ctx apicontext.Context, tx pgx.Tx, projects []string) ([]string, error) {
+	queue, err := Of(s).openMeaningQueue(ctx, tx, SearchParameters{}, nil, projects, apitime.Time{}, "")
+	if err != nil {
+		return nil, err
+	}
+	return queue.readProjects, nil
+}
+
 var ServerSearchFallbackAllowanceForTest = func(s *core.Server) apitime.Duration { return Of(s).searchFallbackAllowance() }
 
 var ServerStartQueryEmbeddingForTest = func(s *core.Server, ctx apicontext.Context, parameters SearchParameters) *QueryEmbedding {

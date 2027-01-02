@@ -149,7 +149,10 @@ func (s *Server) runRelatedMeaningQueue(
 	bound, _ := s.SearchBounds(ctx)
 	clock := parameters.boundClock()
 	deadline := clock.Now().Add(bound)
-	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity)
+	queue, err := s.openMeaningQueue(ctx, tx, parameters, arms, projects, deadline, identity)
+	if err != nil {
+		return nil, err
+	}
 	queue.fillUnread = fill == core.FillUnread
 	if err := queue.join(ctx, tx, vector); err != nil {
 		return nil, err
