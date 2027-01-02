@@ -269,6 +269,11 @@ func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string
 	return s.ReadEventPage(ctx, who, eventLogRows, query, arguments...)
 }
 
+// ReadEventLogIn is ReadEventLog in the snapshot of tx.
+func (s *Server) ReadEventLogIn(ctx context.Context, tx pgx.Tx, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	return s.readEventPage(ctx, s.eventReadsIn(tx), who, eventLogRows, query, arguments...)
+}
+
 type eventRows int
 
 const (
@@ -361,6 +366,10 @@ type eventReads struct {
 
 func (s *Server) eventReads() eventReads {
 	return eventReads{rows: s.Deps.Store.Pool, posts: s.Deps.Store.Pool, asks: s.AskReads()}
+}
+
+func (s *Server) eventReadsIn(tx pgx.Tx) eventReads {
+	return eventReads{rows: tx, posts: tx, asks: s.AskReads().InRead(tx)}
 }
 
 func (s *Server) ReadEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {

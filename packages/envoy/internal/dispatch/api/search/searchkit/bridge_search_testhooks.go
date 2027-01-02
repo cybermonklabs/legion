@@ -531,7 +531,7 @@ func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results 
 	if err := pool.SendBatchInOneTrip(ctx, batch).Close(); err != nil {
 		return err
 	}
-	read.leaveOut(ctx, results, asks, trees)
+	read.leaveOut(ctx, results, asks, "/results", trees)
 	return nil
 }
 
