@@ -127,7 +127,19 @@ func cutMainMeaningBody(cut, wordsLists string, scope searchkit.MeaningProjectSc
 	arms := searchkit.SearchMeaningUnindexedKindsForTest
 	return "meaning_projects as materialized (select p.key from projects p),\n" +
 		searchkit.JoinMeaningSearchArmsForTest(arms, [...]string{issue, "", "", ask}) +
-		searchkit.SearchMeaningRankedPageForTest(wordsLists, searchkit.SearchFusedSQLForTest, "", searchkit.SearchAsOfTextsForTest, searchkit.SearchAsOfShownForTest, seen, arms)
+		searchkit.SearchMeaningRankedPageForTest(wordsLists, searchkit.SearchFusedSQLForTest, "", cutMainTexts(), searchkit.SearchAsOfShownForTest, seen, arms)
+}
+
+func cutMainTexts() string {
+	texts := searchkit.SearchAsOfTextsForTest
+	for _, kind := range []string{"comment", "issue"} {
+		words := store.TextVersionWordsOf(kind, "tv")
+		if strings.Count(texts, words) != 1 {
+			panic("the texts of a search at a past time do not take the words of kind " + kind + " once")
+		}
+		texts = strings.Replace(texts, words, "tv.body", 1)
+	}
+	return texts
 }
 
 func cutMainWindows(kind, cut, item string, scope searchkit.MeaningProjectScopeForTest, kept, check, limit string) string {
