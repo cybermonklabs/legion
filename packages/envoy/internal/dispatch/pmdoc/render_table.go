@@ -167,6 +167,20 @@ func TableCodePipes(block *Node) (cells []TableCodePipe, err error) {
 	return cells, nil
 }
 
+// GainsTableCodePipe is whether a table cell of after that before does not hold has a TableCodePipe.
+// Where it answers false, TableCodePipes finds no code in after that it does not find in before.
+func GainsTableCodePipe(before, after []*Node) (gains bool, err error) {
+	defer recoverPanic(&gains, &err, "finding code a table cell cannot write")
+	eachChangedNode(before, after, func(*Node) {}, func(node *Node) {
+		if gains || node.Type != "table_cell" && node.Type != "table_header" || len(node.Children) != 1 {
+			return
+		}
+		_, held := codePipesOutOfCode(node.Children[0].Children)
+		gains = len(held) > 0
+	})
+	return gains, nil
+}
+
 type TableCodePipe struct {
 	Table       *Node
 	Row, Column int

@@ -912,6 +912,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, so that a refusal names the operation.
   That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with the next block that is written on both sides.
   An edit keeps what it has read until that is longer than the document, so the check of the whole edit, or an operation that brings a text back, does not read it again.
+  One function chooses the blocks, rows and children for both (`changedPlaces` in `internal/dispatch/pmdoc/changed_reading.go`), and the check of the whole edit compares to the byte the text that it does not read.
   Both read the whole text where those blocks read back otherwise, where all that the edit has changed so far holds half of the document or more, and where the marker of a list that the edit left alone turns with the list before it.
   Once a whole text does not read back as its document, the rest of the edit reads whole texts alone.
   Most edits then read less than one whose operations each read the whole document.
@@ -922,10 +923,11 @@ The six share one module, which pins their dependency versions, and one image; t
   Every spacing that an operation settles comes from the whole text in a document with a paragraph that has children and nothing in the text, as one of line breaks alone: the comparison of the whole document then finds its blocks by a search.
 
 - No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes can share each block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).
-  `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
+  A batch keeps what it read of each block, of each row of a table and of each child of a typed block by its node (`pmdoc.NodeReads`, `pmdoc.BlockTexts`), so an operation reads only the nodes that the one before it made, and a write into a kept node would also make those answers stale.
+  It forgets the nodes that have left the document, so what it keeps does not grow with the number of its operations.
   A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
   The last steps of a `replace` by blocks (`settleBlockReplacement` in `docs/edits.go`) alone are given a tree that shares blocks with the one before it.
-  They write only into blocks that the replacement made anew, and into copies of the blocks that hold an id which they look up, since a document can hold an id twice.
+  They write only into blocks that the replacement made anew, whose kept answers they drop, and into copies of the blocks that hold an id which they look up, since a document can hold an id twice.
 
 - `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.

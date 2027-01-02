@@ -193,7 +193,7 @@ func tableSnapshotsOf(tree *pmdoc.Node, ops []model.EditOp, working stillWorking
 			snapshots = append(snapshots, snapshot)
 		}
 		return err
-	}, blockReadBacks{}, working); err != nil {
+	}, newBlockReadBacks(), working); err != nil {
 		return nil
 	}
 	return snapshots

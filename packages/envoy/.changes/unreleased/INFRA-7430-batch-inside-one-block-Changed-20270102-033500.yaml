@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An agent's edit that makes many changes inside one large table or one large typed block, such as a
+  plan task, works through what each change touches. Before, each change worked through the whole
+  block, so that an edit of a large plan with many changed rows took seconds, with the document locked
+  for others.
+time: 2027-01-02T03:35:00Z
+custom:
+  Issue: INFRA-7430
