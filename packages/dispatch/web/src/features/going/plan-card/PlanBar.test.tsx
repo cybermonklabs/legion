@@ -1494,11 +1494,13 @@ test("under a finished answer that asks nothing the box asks for a follow-up, an
 test("a conversation in the bar makes the bar 80% of the window's height on a wider screen", async () => {
   const bar = openBar();
   try {
-    const dialog = () => screen.getByRole("dialog", { name: "Search" }).className.split(" ");
-    expect(dialog()).toContain("md:h-auto");
+    const dialog = () => screen.getByRole("dialog", { name: "Search" });
+    const looks = () => dialog().className.split(" ");
+    expect(looks()).toContain("md:h-auto");
+    expect(looks()).toContain("md:has-[[data-run-open]]:h-[80dvh]");
+    expect(dialog().querySelector("[data-run-open]")).toBeNull();
     await startRun(bar, "close this");
-    expect(dialog()).toContain("md:h-[80dvh]");
-    expect(dialog()).not.toContain("md:h-auto");
+    expect(dialog().querySelector("[data-run-open]")).not.toBeNull();
   } finally {
     bar.restore();
   }
