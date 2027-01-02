@@ -169,23 +169,52 @@ func TestACopyDoesNotOfferThePlanMode(t *testing.T) {
 }
 
 func TestAProgramWithoutForkOffersNoSideQuestion(t *testing.T) {
+	for name, wrap := range map[string]func(agentrun.Program) agentrun.Program{
+		"the launcher cannot limit its copies": func(program agentrun.Program) agentrun.Program { return withholds{program} },
+		"its version makes another kind of copy": func(program agentrun.Program) agentrun.Program {
+			return older{withholdsAndForks{withholds{program}, program.(agentrun.Forker)}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Copies = func(*agentruntest.Copy) { t.Error("the program made a copy") }
+				r.wrap = wrap
+				r.launch()
+				asker := r.view("write")
+				var hello acp.InitializeResponse
+				asker.call(&hello, acp.AgentMethodInitialize, map[string]any{"protocolVersion": 1})
+				if hello.AgentCapabilities.SessionCapabilities.Fork != nil {
+					t.Error("initialize offers session/fork for a program whose copies nobody limits")
+				}
+				asker.asked++
+				asker.send(map[string]any{"id": asker.asked, "method": acp.AgentMethodSessionFork, "params": map[string]any{"sessionId": r.opened, "cwd": "/"}})
+				asker.mu.Lock()
+				defer asker.mu.Unlock()
+				if refusal := asker.refused[fmt.Sprint(asker.asked)]; refusal == nil || refusal.Code != -32601 {
+					t.Errorf("session/fork got the error %v, want -32601", refusal)
+				}
+			})
+		})
+	}
+}
+
+type older struct{ withholdsAndForks }
+
+func (older) Forks(*acp.SessionForkCapabilities) bool { return false }
+
+func TestACopyOfAProgramThatDeletesNothingIsClosed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		r.agent.Copies = func(*agentruntest.Copy) { t.Error("the program made a copy") }
-		r.wrap = func(program agentrun.Program) agentrun.Program { return withholds{program} }
+		r.agent.Copies, r.agent.CopyMeta = func(*agentruntest.Copy) {}, map[string]any{"omp": map[string]any{"aside": true}}
 		r.launch()
 		asker := r.view("write")
-		var hello acp.InitializeResponse
-		asker.call(&hello, acp.AgentMethodInitialize, map[string]any{"protocolVersion": 1})
-		if hello.AgentCapabilities.SessionCapabilities.Fork != nil {
-			t.Error("initialize offers session/fork for a program whose copies nobody limits")
-		}
-		asker.asked++
-		asker.send(map[string]any{"id": asker.asked, "method": acp.AgentMethodSessionFork, "params": map[string]any{"sessionId": r.opened, "cwd": "/"}})
-		asker.mu.Lock()
-		defer asker.mu.Unlock()
-		if refusal := asker.refused[fmt.Sprint(asker.asked)]; refusal == nil || refusal.Code != -32601 {
-			t.Errorf("session/fork got the error %v, want -32601", refusal)
+		copied := asker.forks()
+		_ = asker.conn.Close()
+		synctest.Wait()
+		closed := r.got(acp.AgentMethodSessionClose)
+		if len(closed) != 1 || string(closed[0].Params) != fmt.Sprintf(`{"sessionId":%q}`, copied) {
+			t.Errorf("after the end of the connection the program got %s to close, want only %s", closed, copied)
 		}
 	})
 }
