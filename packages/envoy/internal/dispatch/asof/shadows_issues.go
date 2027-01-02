@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -172,13 +173,20 @@ func IssueAtCut(key, cut string) string {
                                 where present_issue.key = ` + key + ` and ` + IssueUnchangedAfter("present_issue", cut) + `))`
 }
 
+// throughTheCut is the last time of the events that a key function gives: the cut, and no end in a read of the present. An
+// issue can be named in any number of events after the cut, and without the time a read would look each of them up.
+const throughTheCut = `coalesce(` + store.CutArgument + `, 'infinity')`
+
 func IssuesNamingParent(parent string) string {
-	return `select e.issue_key from events e where e.type in ` + issueStateList + ` and e.payload->>'parent' = ` + parent
+	return `select e.issue_key
+		from public.dispatch_issue_parent_event_keys(array[` + parent + `::text], ` + throughTheCut + `) found
+		` + foundEvent("events", "issue_key")
 }
 
 func IssuesNamingBlocker(target string) string {
-	return `select e.issue_key from events e where e.type in ` + issueStateList +
-		` and e.payload->'blocked_by' @> jsonb_build_array((` + target + `)::text)`
+	return `select e.issue_key
+		from public.dispatch_issue_blocker_event_keys((` + target + `)::text, ` + throughTheCut + `) found
+		` + foundEvent("events", "issue_key")
 }
 
 func issueLinksShadow(cut string) string {

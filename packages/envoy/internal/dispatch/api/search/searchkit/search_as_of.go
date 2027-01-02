@@ -471,8 +471,9 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged string, filters
     from q cross join document_search d
     join public.artifacts changed on changed.id = d.artifact_id
     join projects p on p.key = changed.project_key
+    -- d's id and not changed's: no words are read of a document before d says that it changed since.
     cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
-                         where n.artifact_id = changed.id and ` + versions.IsDocument("n") + `
+                         where n.artifact_id = d.artifact_id and ` + versions.IsDocument("n") + `
                          order by n.number desc limit 1) v
     cross join lateral (select x.* from artifacts x where x.id = changed.id and v.search @@ q.tsq offset 0) a` + issueOfChanged + `
    where changed.kind = 'doc' and ` + asof.DocumentMayStand("changed", cut) + `
