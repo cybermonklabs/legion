@@ -258,7 +258,7 @@ func EarlierPendingIntentSQL(row, filter string) string {
 		        and earlier.target = %s.target
 		        and not %s
 		        and not (earlier.post_kind = 'comment' and %s)
-		        and %s = %s
+		        and (%s is not null and %s is not null)
 		        and coalesce(earlier.event_owner, '') = coalesce(%s.event_owner, '')
 		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
 		          < (coalesce(%s.event_seq, 0), coalesce(%s.event_id, 0), %s.created_at, %s.id)
