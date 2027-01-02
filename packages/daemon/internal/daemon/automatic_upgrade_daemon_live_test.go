@@ -29,6 +29,7 @@ type upgradeNative struct {
 	version  string
 	proxy    string
 	ca       string
+	direct   string
 }
 
 type upgradeDaemonBoot struct {
@@ -70,9 +71,18 @@ func upgradeNativeFromEnv(t *testing.T) *upgradeNative {
 	}
 }
 
-func (r *upgradeRun) configureNativeGitHub() {
+func (r *upgradeRun) configureNativeGitHub(kubernetesURL string) {
 	t := r.t
 	t.Helper()
+	directHosts := []string{"localhost", "127.0.0.0/8", r.host}
+	for _, endpoint := range []string{kubernetesURL, r.broker.URL} {
+		address, err := url.Parse(endpoint)
+		if err != nil || address.Hostname() == "" {
+			t.Fatal("the native proof needs a hostname for the Kind API and broker")
+		}
+		directHosts = append(directHosts, address.Hostname())
+	}
+	r.native.direct = strings.Join(directHosts, ",")
 	target, err := url.Parse(r.github)
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +128,7 @@ func (r *upgradeRun) bootNative(s *upgradeStep, path, dir, image string) {
 	})
 	process.Env = sharedScratchBroker().withDaemonIdentity(append(environ,
 		"LEGION_LISTEN_FD=3", "HTTPS_PROXY="+native.proxy, "HTTP_PROXY="+native.proxy,
-		"NO_PROXY=localhost,127.0.0.0/8,"+r.host, "SSL_CERT_FILE="+native.ca))
+		"NO_PROXY="+native.direct, "SSL_CERT_FILE="+native.ca))
 	process.ExtraFiles = []*os.File{r.apiSocket}
 	log := evidenceFile(t, filepath.Join(dir, "daemon.log"))
 	process.Stdout, process.Stderr = log, log

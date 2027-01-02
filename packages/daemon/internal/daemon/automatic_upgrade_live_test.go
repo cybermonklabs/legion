@@ -250,7 +250,9 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
-	migrateTestStore(t, ctx, r.dsn, r.st)
+	if r.native == nil {
+		migrateTestStore(t, ctx, r.dsn, r.st)
+	}
 	r.project = "U" + strings.ToUpper(upgradeHex(t, 4))
 	if r.ptoken, err = claim.ProjectToken(r.project); err != nil {
 		t.Fatal(err)
@@ -280,9 +282,6 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.origin = serveUpgradeOrigin(t, r.work, r.evidence, r.bind, r.host, upgradeRepository)
 	r.origin.setBranch(claim.IssueBranch(r.issue), r.origin.head(r.origin.branch))
 	r.github = r.origin.serveGitHub(r.evidence)
-	if r.native != nil {
-		r.configureNativeGitHub()
-	}
 	r.report.Origin = r.origin.base
 	r.model = serveUpgradeModel(t, r.bind, r.host, filepath.Join(r.evidence, "requests"), r.issue, upgradeHex(t, 4),
 		string(r.implementer), string(r.controller))
@@ -298,6 +297,9 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	rc, err := kubeClient(config.Kubernetes{Kubeconfig: r.kubeconfig, Context: r.kubeContext})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if r.native != nil {
+		r.configureNativeGitHub(rc.Host)
 	}
 	if err := sandbox.CheckInstalled(ctx, rc, agentSandbox); err != nil {
 		t.Fatalf("the cluster check: %v", err)
@@ -419,12 +421,15 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 		UseTokenCommands: r.native != nil,
 	})
 	r.cfg = loadRoleProfileConfig(t, path)
-	if r.boots == 1 {
-		r.seed(s)
-	}
 	if r.native != nil {
 		r.bootNative(s, path, dir, image)
+		if r.boots == 1 {
+			r.seed(s)
+		}
 		return
+	}
+	if r.boots == 1 {
+		r.seed(s)
 	}
 	log := slog.New(slog.NewJSONHandler(evidenceFile(t, filepath.Join(dir, "daemon.log")), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.d = startDaemonLoggingFor(t, t, r.cfg, overrides{
@@ -508,12 +513,12 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 		if err != nil {
 			return err
 		}
+		if _, err := treelifecycle.Open(ctx, tx, r.ptoken, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
+			return fmt.Errorf("open the lifecycle of %s: %w", r.issue, err)
+		}
 		return startRoles(ctx, tx, records, engine, seeded, []claim.Role{claim.RoleImplementer})
 	}); err != nil {
 		s.fail("seed the task through the daemon's start path: %v", err)
-	}
-	if _, err := r.st.OpenTreeLifecycle(ctx, r.ptoken, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
-		s.fail("open the lifecycle of %s: %v", r.issue, err)
 	}
 	r.generation = issue.Generation
 	s.note("seeded %s in implementing, its implementer %s started; origin's %s is at %s", r.issue, r.implementer, claim.IssueBranch(r.issue), head)
