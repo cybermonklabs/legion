@@ -635,9 +635,8 @@ func personalDoneFailure(ctx context.Context, tx pgx.Tx, result displaymodel.Che
 		(result.CommitRepo != nil && !strings.EqualFold(*result.CommitRepo, check.Repo)) {
 		return 0, nil
 	}
-	current, err := delivery.CurrentProgramDeploy(ctx, tx, check.Repo, check.Program)
-	if err != nil || current.ID != check.Deploy || current.Commit != result.CommitSHA {
-		return 0, err
+	if check.Commit == "" || check.Commit != result.CommitSHA {
+		return 0, nil
 	}
 	return revision, nil
 }

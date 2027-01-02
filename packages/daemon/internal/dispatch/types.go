@@ -292,8 +292,9 @@ type Event struct {
 // EventActor is who caused an event, the person that a session acts for, and whether Dispatch proved it.
 type EventActor struct {
 	Actor
-	Owner  *string `json:"owner"`
-	Proven bool    `json:"proven"`
+	Owner  *string   `json:"owner"`
+	Proven bool      `json:"proven"`
+	Act    *struct{} `json:"act,omitempty"`
 }
 
 func (a Actor) Person() bool { return a.Kind == "user" }

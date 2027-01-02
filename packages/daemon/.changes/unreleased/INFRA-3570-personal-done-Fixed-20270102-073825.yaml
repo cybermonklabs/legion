@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When a person marks an issue Done while new production results are pending, Legion keeps any failure that Dispatch records for that close.
+  It carries the failure into the next authorized start of the issue, including after a restart.
+  The ordinary close does not become a verified close.
+time: 2027-01-02T07:38:25Z
+custom:
+  Issue: INFRA-3570

@@ -187,6 +187,7 @@ type CloseProductionCheck struct {
 	Repo     string `json:"repo"`
 	Program  string `json:"program"`
 	Deploy   int64  `json:"deploy"`
+	Commit   string `json:"commit,omitempty"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between

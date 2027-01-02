@@ -340,8 +340,8 @@ func RetainedCheckDefects(ctx context.Context, q Queryer, issue string, named []
 					and boundary.payload#>'{close,production_results_pending}' = 'true'::jsonb
 					and result.check_subject = 'production'
 					and recorded.payload->>'when' in ('after_merge', 'default_branch')
-					and (boundary.payload->>'parent' is null
-						or recorded.payload->'after_personal_done' = to_jsonb(boundary.seq))))
+					and (recorded.payload->'after_personal_done' = to_jsonb(boundary.seq)
+						or (boundary.payload->>'parent' is null and boundary.payload#>'{close,production_checks}' is null))))
 		where result.check_issue_key = $1 and result.verdict = 'fail'
 			and ($2::uuid[] is null or result.id = any($2::uuid[]))
 			and ($5 or not exists (select 1 from check_result_retractions where result_id = result.id))

@@ -2,6 +2,7 @@ package checkkit
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
@@ -118,17 +119,15 @@ func (c *ComparisonReader) PreviousProductionPass(ctx context.Context, check dis
 ) (displaymodel.CheckPassStands, error) {
 	check.Results = nil
 	for _, result := range results {
-		if result.CommitSHA != previous.Commit || result.CreatedAt.Before(previous.DeployedAt) ||
-			!result.CreatedAt.Before(current.DeployedAt) || !productionResultIn(check, result, previous.Repo) {
+		if result.CommitSHA != previous.Commit || result.CreatedAt.Before(previous.DeployedAt) || result.Retracted != nil ||
+			result.CommitRepo != nil && !productionResultIn(check, result, previous.Repo) {
 			continue
 		}
 		if result.CommitRepoID != 0 {
-			if c.repositoryNow(ctx, previous.Repo).facts.ID != result.CommitRepoID {
+			id := c.repositoryNow(ctx, previous.Repo).facts.ID
+			if id != 0 && id != result.CommitRepoID {
 				continue
 			}
-		} else if result.CommitRepo == nil {
-			// The issue's repository could have changed since this measurement.
-			continue
 		}
 		check.Results = append(check.Results, result)
 	}
@@ -139,7 +138,30 @@ func (c *ComparisonReader) PreviousProductionPass(ctx context.Context, check dis
 	if err := c.answerComparedResults(ctx, &check, compared); err != nil {
 		return displaymodel.CheckPassStands{}, err
 	}
-	return check.PassStands, nil
+	stands := check.PassStands
+	if stands.Answer != model.PassStandsYes || len(stands.Results) != 1 {
+		return displaymodel.CheckPassStands{}, nil
+	}
+	passAt := slices.IndexFunc(check.Results, func(result displaymodel.CheckResult) bool { return result.ID == stands.Results[0] })
+	if passAt < 0 {
+		return displaymodel.CheckPassStands{}, nil
+	}
+	pass := check.Results[passAt]
+	if !pass.CreatedAt.Before(current.DeployedAt) ||
+		(pass.CommitRepoID != 0 && c.repositoryNow(ctx, previous.Repo).facts.ID != pass.CommitRepoID) ||
+		(pass.CommitRepoID == 0 && pass.CommitRepo == nil) {
+		return displaymodel.CheckPassStands{}, nil
+	}
+	for _, result := range check.Results {
+		if result.CheckWordsMoved != nil && *result.CheckWordsMoved {
+			continue
+		}
+		if result.Verdict == "fail" && !result.OrderTime().Before(pass.OrderTime()) ||
+			result.Supersession != nil && result.Supersession.Supersedes == pass.ID && IndependentSupersessionActor(result.Supersession.Actor, result) {
+			return displaymodel.CheckPassStands{}, nil
+		}
+	}
+	return stands, nil
 }
 
 func markNotCounted(check *displaymodel.CheckBlock, compared comparison) {

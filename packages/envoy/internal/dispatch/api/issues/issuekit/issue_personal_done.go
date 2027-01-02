@@ -119,7 +119,7 @@ func (read *verifiedCloseCheckRead) personalProductionChecks() map[string]model.
 		for _, deploy := range read.comparisons.Deploys[repo].Before {
 			if deploy.Program == shown.Program && deploy.Commit == shown.Commit && deploy.DeployedAt.Equal(shown.DeployedAt) {
 				checks[check.BlockID] = model.CloseProductionCheck{
-					Artifact: check.ArtifactID, Version: check.Version, Repo: deploy.Repo, Program: deploy.Program, Deploy: deploy.ID,
+					Artifact: check.ArtifactID, Version: check.Version, Repo: deploy.Repo, Program: deploy.Program, Deploy: deploy.ID, Commit: deploy.Commit,
 				}
 				break
 			}
@@ -129,12 +129,12 @@ func (read *verifiedCloseCheckRead) personalProductionChecks() map[string]model.
 }
 
 func (read *verifiedCloseCheckRead) mayAwaitProductionResult(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands, subject *IssueCloseCheckDelivery) bool {
-	if read.personal == nil || stands.Reason != checkkit.NoResultFromDeploy {
+	if read.personal == nil || subject == nil || stands.Reason != checkkit.NoResultFromDeploy {
 		return false
 	}
 	previous, passed := read.personal.passes[check.BlockID]
-	if !passed || subject == nil {
-		return passed
+	if !passed {
+		return false
 	}
 	check.PassStands = previous
 	return checkkit.ClosePassAtDelivery(check, subject.Repository, "", subject.MergeCommit, read.coverage).Answer == model.PassStandsYes

@@ -2,9 +2,7 @@ package issues
 
 import (
 	"context"
-
 	"fmt"
-
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -13,9 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -56,7 +52,8 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 	}
 	call.Writer, call.Key = writer, r.PathValue("key")
 	_, human, admitted := core.AdmittedCallerOf(r)
-	call.PersonalDone = r.Method == http.MethodPatch && admitted && human && writer.Actor.Kind == "user" && writer.Actor.Proven
+	call.PersonalDone = r.Method == http.MethodPatch && admitted && human && writer.Credential.IsPerson() &&
+		writer.Credential.TokenID == "" && writer.Caller.Act == nil && writer.Actor.Kind == "user" && writer.Actor.Proven && writer.Actor.Act == nil
 	call.Outliving, call.AdviceRoute = core.OutlivingTheClient(r), core.RouteName(r.Context())
 	written, err := issuekit.Of(s.Server).WriteIssue(r.Context(), call)
 	if err != nil {

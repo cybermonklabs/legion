@@ -61,10 +61,11 @@ Done, and a closed issue offers **Reopen**, which puts it back in Backlog.
 
 For an issue delivered by a merged pull request, including a child delivered through its
 parent's merge, Dispatch checks its Verification document before closing it.
-A person can close while only new production results are missing if the immediately preceding
-deployment passed those checks and both builds contain the relevant merges.
-That action records ordinary Done, not a verified close or a check result.
-A late failure on the deployed build can still become a defect for the child's next repair.
+A signed-in person who can ordinarily close the issue can close it while only new production results are missing.
+Each missing check must have a standing pass on the immediately preceding deployment, and both builds must contain every applicable delivery.
+Agents cannot use this exception, even when acting for a person.
+Dispatch records ordinary Done, not a verified close or a check result.
+A late failure for the build recorded at the close is carried into the next authorized start.
 
 A refused close leaves the issue open, including on a dry run. `409 ISSUE_CHECKS_NOT_PASSING` lists
 the first ten checks that do not pass and the number of any others. If every non-passing check

@@ -394,12 +394,22 @@ func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot
 	knownClose := local.VerifiedClosedRoot()
 	close := snapshotVerifiedRootClose(snapshot)
 	listedTodo := rootTodoAfterListedClose(snapshot, local)
-	if !knownClose && listedTodo == nil && !local.TaskRootNeedsHistory(snapshot.Revision) &&
+	mayRecoverPersonal := close != nil && fact.Todo != nil && fact.Todo.Seq > local.LastDispatchSeq && len(fact.Failures) != 0
+	if !knownClose && !mayRecoverPersonal && listedTodo == nil && !local.TaskRootNeedsHistory(snapshot.Revision) &&
 		(close == nil || close.Seq <= local.LastDispatchSeq || !claim.IsTreeRoot(local.Key, local.Tree)) {
 		return nil, false, nil
 	}
 	after := local.LastDispatchSeq
-	if listedTodo != nil {
+	var observed intake.TaskCloseObservation
+	var recovered intake.TaskReopenRecovery
+	if mayRecoverPersonal {
+		var err error
+		observed, recovered, err = intake.ReadTaskReadmissionReceipts(ctx, q.work.dispatch.IssueEvent, snapshot)
+		if err != nil {
+			return nil, false, fmt.Errorf("%w: %w", errRootSnapshotNeedsHistory, err)
+		}
+	}
+	if listedTodo != nil && !recovered.PersonalDone {
 		todo, err := readRootTodoReceipt(ctx, q.work.dispatch.IssueEvent, snapshot.Issue, *listedTodo)
 		if err != nil {
 			return nil, false, err
@@ -412,7 +422,7 @@ func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot
 			taskLifecycleApply{fromSnapshot: true})
 		return nil, resumed, err
 	}
-	if !knownClose && (close == nil || close.Seq <= after || !fact.CloseWasRoot) {
+	if !knownClose && !recovered.PersonalDone && (close == nil || close.Seq <= after || !fact.CloseWasRoot) {
 		if fact.PreviousRootCloseSeq > after {
 			return nil, false, errRootSnapshotNeedsHistory
 		}
@@ -428,9 +438,12 @@ func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot
 		fact.Todo == nil || fact.Todo.Seq <= after {
 		return nil, false, errRootSnapshotNeedsHistory
 	}
-	observed, recovered, err := intake.ReadTaskReadmissionReceipts(ctx, q.work.dispatch.IssueEvent, snapshot)
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: %w", errRootSnapshotNeedsHistory, err)
+	if observed.Event == 0 {
+		var err error
+		observed, recovered, err = intake.ReadTaskReadmissionReceipts(ctx, q.work.dispatch.IssueEvent, snapshot)
+		if err != nil {
+			return nil, false, fmt.Errorf("%w: %w", errRootSnapshotNeedsHistory, err)
+		}
 	}
 	controllerReopened := recovered.Issue.ControllerStatusMove && !recovered.Issue.DaemonActor &&
 		recovered.Change.Reopened && recovered.Hint.Event == recovered.Reopen.Event
@@ -441,13 +454,13 @@ func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot
 	if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
 		return nil, false, err
 	}
-	if knownClose {
+	if knownClose || recovered.PersonalDone && close.Seq <= after {
 		observed = intake.TaskCloseObservation{}
 	}
 	if err := q.applyRecoveredTaskClosedPeriod(ctx, observed, recovered); err != nil {
 		return nil, false, err
 	}
-	resumed, err := q.applyTaskLifecycleFact(ctx, snapshot, recovered.Hint, recovered.Change, recovered.Issue, true,
+	resumed, err := q.applyTaskLifecycleFact(intake.WithTaskClosedPeriod(ctx, recovered), snapshot, recovered.Hint, recovered.Change, recovered.Issue, true,
 		taskLifecycleApply{fromSnapshot: true})
 	return nil, resumed, err
 }

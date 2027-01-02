@@ -1645,7 +1645,7 @@ _BROWSER_BUILT_RUNFILES = _CHROMIUM_NETLINK_RUNFILE | {
 }
 
 _PERSONAL_DONE_SPEC = "e2e/close-withdraws-asks.e2e.ts"
-_PERSONAL_DONE_DAEMON = "//packages/daemon/internal/daemon:rig_binary"
+_PERSONAL_DONE_DAEMON = "//packages/daemon/internal/daemon:personal_done_rig_binary"
 
 _UTF8_LOCALE = {
     "LANG": "C.UTF-8",

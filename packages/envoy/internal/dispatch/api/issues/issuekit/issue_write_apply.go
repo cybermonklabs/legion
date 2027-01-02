@@ -285,7 +285,7 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		} else {
 			w.change.payload.Close = call.Close.Mark(actor)
 			w.change.payload.Close.ProductionResultsPending = w.opened.verified != nil && w.opened.verified.personal != nil
-			if w.change.payload.Close.ProductionResultsPending && before.Parent != nil {
+			if w.change.payload.Close.ProductionResultsPending {
 				w.change.payload.Close.ProductionChecks = w.opened.verified.personalProductionChecks()
 			}
 		}

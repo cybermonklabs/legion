@@ -24,10 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -1116,6 +1118,28 @@ func TestPersonalDoneDoesNotSkipThePrecedingDeployOrCheckVersion(t *testing.T) {
 			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC1, "no", "fail")
 			recordPersonalDoneCurrent(t, rig)
 		}},
+		{"a later measurement superseded the preceding pass after deployment", func(t *testing.T, rig testserver.CloseRig, _ *apitest.AfterMergeGitHub) {
+			recordPersonalDonePrevious(t, rig, "pass", "")
+			pass := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "pass", apitest.AfterMergeC1)
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC1, "yes", "")
+			recordPersonalDoneCurrent(t, rig)
+			later := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "pass", apitest.AfterMergeC1)
+			annotated := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/results/"+later+"/supersession",
+				apitest.SupersessionBody(pass, "A later independent measurement superseded this one."), "alice")
+			apitest.WantStatus(t, "supersede the preceding build's pass", annotated, http.StatusOK)
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC2, "unknown", "no_result_from_deploy")
+		}},
+		{"a plausible later failure has no recorded repository identity", func(t *testing.T, rig testserver.CloseRig, _ *apitest.AfterMergeGitHub) {
+			recordPersonalDonePrevious(t, rig, "pass", "pass")
+			recordPersonalDoneCurrent(t, rig)
+			failure := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "fail", apitest.AfterMergeC1)
+			tag, err := rig.Database.Pool.Exec(t.Context(), `update check_results
+				set commit_repo = null, commit_repository_id = null where id = $1`, failure)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("restore a recorded result with ambiguous identity: %d rows, %v", tag.RowsAffected(), err)
+			}
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC2, "unknown", "no_result_from_deploy")
+		}},
 		{"one preceding pass was for older approved check text", func(t *testing.T, rig testserver.CloseRig, _ *apitest.AfterMergeGitHub) {
 			recordPersonalDonePrevious(t, rig, "pass", "pass")
 			verification := apitest.ReadResults(t, rig.Handler, rig.Issue).VerificationArtifactID
@@ -1203,6 +1227,97 @@ func TestPersonalDoneDuringADeployRefusesAProvenPersonScopedSession(t *testing.T
 	}
 }
 
+func TestPersonalDoneRefusesCommandBarGrantsThatCanCloseOrdinarily(t *testing.T) {
+	t.Parallel()
+	for _, grantKind := range []string{core.GoingGrantSignIn, core.GoingGrantToken} {
+		t.Run(grantKind, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newPendingPersonalDoneRig(t)
+			options, github := testserver.AfterMergeGitHubOptions(t, nil)
+			github.Carry("main", apitest.AfterMergeM, apitest.AfterMergeC1, apitest.AfterMergeC2)
+			github.Hold(apitest.AfterMergeM, apitest.AfterMergeC1, apitest.AfterMergeC2)
+			options.Store = rig.Database
+			witness := testserver.NewCookieCommandWitnessOn(t, options)
+			input := map[string]string{"words": "Close the issue"}
+			var created *httptest.ResponseRecorder
+			if grantKind == core.GoingGrantSignIn {
+				created = apitest.DispatchRequest(t, witness.Alice, http.MethodPost, apitest.CommandBarRuns, input, "")
+			} else {
+				token := apitest.MintPersonalToken(t, witness.Alice, "", "fixture close authority", []string{model.ScopePerson})
+				created = apitest.AgentRequest(t, witness.Handler, http.MethodPost, apitest.CommandBarRuns, input, token.Token)
+			}
+			run := apitest.DecodeBody[struct{ ID string }](t, apitest.WantStatus(t, "create the command-bar run", created, http.StatusCreated)).ID
+			var storedKind string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select kind from going_run_grants where run_id = $1`, run).Scan(&storedKind); err != nil || storedKind != grantKind {
+				t.Fatalf("the run kept grant kind %q, %v; want %s", storedKind, err, grantKind)
+			}
+			server := going.Of(witness.Server.Server)
+			caller, err := server.GoingGrantCallerOn(t.Context(), rig.Database.Pool, run, time.Time{}, false)
+			if err != nil {
+				t.Fatalf("resolve the granted command-bar caller: %v", err)
+			}
+			if acting := caller.Actor.Act; acting == nil || acting.Run != run || caller.Actor.ID != apitest.CommandWitnessAlice || !caller.Actor.Credential.IsPerson() {
+				t.Fatalf("the command bar did not resolve to the person's acting grant")
+			}
+			patch := goingplan.Call{Method: http.MethodPatch, Path: "/api/v2/issues/" + rig.Issue, Body: []byte(`{"status":"done"}`)}
+			revision := rig.Revision(t)
+			answer, _, _ := server.ServeGoingWrite(t.Context(), caller, patch, nil)
+			if answer.Status != http.StatusConflict || !strings.Contains(string(answer.Body), apicode.IssueChecksNotPassing.Name()) ||
+				!strings.Contains(string(answer.Body), "c-real-live") {
+				t.Fatalf("the command bar must be refused for missing production results: %d %s", answer.Status, answer.Body)
+			}
+			requirePersonalDoneOpen(t, rig)
+			if rig.Revision(t) != revision || rig.CloseRecords(t) != 0 {
+				t.Fatal("a refused command bar close wrote history or a close request")
+			}
+			for _, check := range []string{"c-deploy-step", "c-real-live"} {
+				testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.AfterMergeC2)
+				requirePersonalDoneStanding(t, rig, check, apitest.AfterMergeC2, "yes", "")
+			}
+			answer, _, _ = server.ServeGoingWrite(t.Context(), caller, patch, nil)
+			if answer.Status != http.StatusOK {
+				t.Fatalf("the same acting grant must close once the new checks pass: %d %s", answer.Status, answer.Body)
+			}
+			mark := rig.ClosedMark(t)
+			if mark == nil || mark.Disposition != "ordinary" || mark.ProductionResultsPending || mark.Actor.Act == nil || mark.Actor.Act.Run != run {
+				t.Fatalf("the close must be ordinary and name the acting command: %+v", mark)
+			}
+		})
+	}
+}
+
+func TestPersonalDoneReadsAnApprovedCheckChangedDuringItsWrite(t *testing.T) {
+	t.Parallel()
+	rig, _ := newPendingPersonalDoneRig(t)
+	verification := apitest.ReadResults(t, rig.Handler, rig.Issue).VerificationArtifactID
+	read, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	var held atomic.Bool
+	rig.Served.Hooks.AfterCloseSettlement = func(_ context.Context, key string) {
+		if key == rig.Issue && held.CompareAndSwap(false, true) {
+			close(read)
+			<-resume
+		}
+	}
+	caller := testserver.TourPerson("alice")
+	response := apitest.StartResultRequest(rig.Handler, personalDoneRequest(t, rig, caller))
+	select {
+	case <-read:
+	case early := <-response:
+		t.Fatalf("Done answered before checking the approved document: %d %s", early.Code, early.Body)
+	case <-testwait.Context(t).Done():
+		t.Fatal("Done did not settle its sampled document")
+	}
+	apitest.ReviseDocument(t, rig.Handler, verification, "The live program answers at this deploy.",
+		"The live program reports the version written by the workflow.", 2)
+	apitest.ApproveVersion(t, rig.Handler, verification, "alice", 2)
+	release()
+	apitest.RequireRefused(t, testwait.Receive(t, "Done after the approved check changed", response),
+		http.StatusConflict, apitest.CloseCheckNotPassing, "c-real-live")
+	requirePersonalDoneOpen(t, rig)
+}
+
 func TestVerifiedCloseStillWaitsForEachResultDuringAPersonalDoneWindow(t *testing.T) {
 	t.Parallel()
 	rig, _ := newPendingPersonalDoneRig(t)
@@ -1271,7 +1386,8 @@ func TestPersonalDoneDuringADeployWaitsForOtherBlockers(t *testing.T) {
 			}) {
 				t.Fatalf("the otherwise eligible issue has blockers %+v, want %s for %s", close.Blockers, row.rule.Name(), key)
 			}
-			apitest.WantStatus(t, "personal Done respects "+row.name, patchPersonalDone(t, rig, testserver.TourPerson("alice")), http.StatusConflict)
+			apitest.RequireRefused(t, patchPersonalDone(t, rig, testserver.TourPerson("alice")),
+				http.StatusConflict, row.rule.Name(), key)
 			requirePersonalDoneOpen(t, rig)
 		})
 	}
@@ -1361,7 +1477,10 @@ func TestPersonalDoneDuringADeployKeepsTheEarlierFailureAndItsRepair(t *testing.
 			if row.repaired {
 				requireOrdinaryPersonalDone(t, rig, response)
 			} else {
-				apitest.WantStatus(t, "personal Done refuses the unresolved defect", response, http.StatusConflict)
+				apitest.RequireRefused(t, response, http.StatusConflict, apicode.CloseDefectOpen.Name(), failed)
+				responseV2 := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+rig.Issue,
+					map[string]string{"status": "done"}, "alice")
+				apitest.RequireRefused(t, responseV2, http.StatusConflict, apicode.CloseDefectOpen.Name(), failed)
 				requirePersonalDoneOpen(t, rig)
 			}
 			read := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, rig.Issue), "c-real-live", failed)
@@ -1392,10 +1511,10 @@ func TestPersonalDoneChildChecksBothOrdersOfCompetingWrites(t *testing.T) {
 		recordPersonalDonePrevious(t, child, "pass", "pass")
 		recordPersonalDoneCurrent(t, child)
 		return child, github
-	})
+	}, apitest.CloseTask("work", map[string]any{"merges": false}))
 }
 
-func testPersonalDoneDeployWriteOrders(t *testing.T, pending func(*testing.T) (testserver.CloseRig, *apitest.AfterMergeGitHub)) {
+func testPersonalDoneDeployWriteOrders(t *testing.T, pending func(*testing.T) (testserver.CloseRig, *apitest.AfterMergeGitHub), earlierTasks ...any) {
 	t.Helper()
 	for _, row := range []struct {
 		name    string
@@ -1500,11 +1619,10 @@ func testPersonalDoneDeployWriteOrders(t *testing.T, pending func(*testing.T) (t
 				apitest.WantStatus(t, "the person explicitly starts the next change",
 					apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
 						map[string]any{"status": "in_progress"}, "alice"), http.StatusOK)
-				plan := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{
-					apitest.CloseTask("repair", map[string]any{"fixes_defect": failure.ID}),
-				}})
+				tasks := slices.Concat(earlierTasks, []any{apitest.CloseTask("repair", map[string]any{"fixes_defect": failure.ID})})
+				plan := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": tasks})
 				kept := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "bind the retained production defect", plan, http.StatusOK))
-				if len(kept.Tasks) != 1 || kept.Tasks[0].FixesDefect != failure.ID || failure.ID == "" {
+				if len(kept.Tasks) != len(tasks) || kept.Tasks[len(tasks)-1].FixesDefect != failure.ID || failure.ID == "" {
 					t.Fatalf("the plan did not keep the production defect %q: %+v", failure.ID, kept.Tasks)
 				}
 			}

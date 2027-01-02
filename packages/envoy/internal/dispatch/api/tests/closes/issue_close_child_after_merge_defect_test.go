@@ -183,20 +183,54 @@ func TestPersonalDoneChecksTheChildsProtectedParentDelivery(t *testing.T) {
 	recordPersonalDonePrevious(t, child, "pass", "pass")
 	recordPersonalDoneCurrent(t, child)
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "c-real-live")
+	receipts := child.CloseRecords(t)
+	if receipts != 1 {
+		t.Fatalf("verified close refusal left %d receipts, want one", receipts)
+	}
 	requireOrdinaryPersonalDone(t, child, patchPersonalDone(t, child, testserver.TourPerson("alice")))
+	recordPersonalDoneDeploy(t, child, apitest.StrayCommit, apitest.DatabaseClock(t, child.Database))
 	older := testserver.RecordAfterMerge(t, child.Handler, child.Issue, "c-real-live", "tester", "fail", apitest.AfterMergeC1)
 	failed := testserver.RecordAfterMerge(t, child.Handler, child.Issue, "c-real-live", "tester", "fail", apitest.AfterMergeC2)
 	kept, err := core.RetainedCheckDefects(t.Context(), child.Database.Pool, child.Issue, []string{older, failed}, false)
 	if err != nil || len(kept) != 1 || kept[0].Key != failed {
-		t.Fatalf("retained child defects = %+v, %v; want only the current deployment's failure %s", kept, err, failed)
+		t.Fatalf("retained child defects = %+v, %v; want only failure %s on the build recorded at close", kept, err, failed)
 	}
-	if child.Status(t) != "done" || child.Events(t, "issue.closed") != 1 || child.CloseRecords(t) != 0 {
-		t.Fatal("the late failure turned ordinary Done into another close or reopened the child")
+	if status, events, got := child.Status(t), child.Events(t, "issue.closed"), child.CloseRecords(t); status != "done" || events != 1 || got != receipts {
+		t.Fatalf("late failures changed ordinary Done: status=%s, close events=%d, verified close receipts=%d (was %d)", status, events, got, receipts)
 	}
 	apitest.WantStatus(t, "the person explicitly starts the next change",
 		apitest.DispatchRequest(t, child.Handler, http.MethodPatch, "/api/v1/issues/"+child.Issue,
 			map[string]any{"status": "in_progress"}, "alice"), http.StatusOK)
 	apitest.WantStatus(t, "the next change can name the retained child defect",
-		child.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("fix", map[string]any{"fixes_defect": failed})}}),
+		child.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{
+			apitest.CloseTask("work", map[string]any{"merges": false}),
+			apitest.CloseTask("fix", map[string]any{"fixes_defect": failed}),
+		}}),
 		http.StatusOK)
+}
+
+func TestPersonalDoneRequiresInheritedDeliveryForDefaultBranchProductionChecks(t *testing.T) {
+	t.Parallel()
+	for _, covers := range []bool{true, false} {
+		t.Run(fmt.Sprintf("contains the inherited merge=%t", covers), func(t *testing.T) {
+			t.Parallel()
+			checks := strings.ReplaceAll(parentProductionChecks, `when="after_merge"`, `when="default_branch"`)
+			child, github, land := childDeliveredByParent(t, "PDDF", checks)
+			land()
+			recordPersonalDonePrevious(t, child, "pass", "pass")
+			commit := apitest.AfterMergeC2
+			if !covers {
+				commit = apitest.StrayCommit
+				github.Carry("main", commit)
+			}
+			recordPersonalDoneDeploy(t, child, commit, apitest.DatabaseClock(t, child.Database))
+			answer := patchPersonalDone(t, child, testserver.TourPerson("alice"))
+			if covers {
+				requireOrdinaryPersonalDone(t, child, answer)
+			} else {
+				apitest.WantStatus(t, "a rollback cannot borrow the previous pass", answer, http.StatusConflict)
+				requirePersonalDoneOpen(t, child)
+			}
+		})
+	}
 }

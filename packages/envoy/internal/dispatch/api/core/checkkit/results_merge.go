@@ -209,6 +209,16 @@ func (c *ComparisonReader) afterMergeIn(ctx context.Context, issueKey, repo stri
 	return selection
 }
 
+// ReadInheritedProductionDelivery resolves the issue's parent delivery even when its check is not after_merge.
+func (c *ComparisonReader) ReadInheritedProductionDelivery(ctx context.Context, issue, repo string) bool {
+	target, unread := c.mergeTargetOf(ctx, issue, repo, false, true)
+	if unread != "" {
+		return false
+	}
+	_, unread = c.readChildContainingPulls(ctx, issue, repo, target.at, true)
+	return unread == ""
+}
+
 // defaultBranchMerge is the merge a default_branch check compares with in target: the newest of the
 // issue's merges that target's walk takes where it landed on target's default branch itself, and
 // else the after_merge selection's merge, which target's read decided too (mergeTargetOf).
@@ -530,16 +540,24 @@ func ChildContainingMerges(ctx context.Context, q core.Queryer, issue, repositor
 // it crosses names (readMergeTarget), and the merges are every candidate's, asked nothing, which only
 // decide whether it does.
 func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo string, at mergeRepository) ([]delivery.MergedPullRequest, string) {
+	return c.readChildContainingPulls(ctx, issue, repo, at, false)
+}
+
+func (c *ComparisonReader) readChildContainingPulls(ctx context.Context, issue, repo string, at mergeRepository, retainEmpty bool) ([]delivery.MergedPullRequest, string) {
 	q := c.server.Deps.Store.Pool
 	candidates, err := ChildContainingMerges(ctx, q, issue, repo, at.crossed)
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: read protected containing merges", append([]any{"issue", issue}, apirefusal.LogFields(err)...)...)
 		return nil, model.ReasonReadFailed
 	}
+	deciding := at.crossed && at.walked == ""
+	key := core.ContainingRead{Issue: issue, Repository: repo, Crossed: at.crossed}
+	if retainEmpty && !deciding {
+		c.Used.Containing[key] = candidates
+	}
 	if len(candidates) == 0 {
 		return nil, ""
 	}
-	deciding := at.crossed && at.walked == ""
 	var pulls []delivery.MergedPullRequest
 	var proved []ChildDelivery
 	for _, candidate := range candidates {
@@ -578,7 +596,6 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 		}
 	}
 	if len(pulls) != 0 && !deciding {
-		key := core.ContainingRead{Issue: issue, Repository: repo, Crossed: at.crossed}
 		c.Used.Containing[key] = candidates
 		if c.ChildDeliveries == nil {
 			c.ChildDeliveries = make(map[core.ContainingRead][]ChildDelivery)

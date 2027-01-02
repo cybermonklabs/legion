@@ -556,6 +556,9 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 	if err := reader.PrepareAnswers(ctx, issueKey, checks, nil); err != nil {
 		return nil, err
 	}
+	if personal != nil && inputs.Basis.Repo != "" && !reader.ReadInheritedProductionDelivery(ctx, issueKey, inputs.Basis.Repo) {
+		return nil, nil
+	}
 	for i := range checks {
 		var recorded []displaymodel.CheckResult
 		if personal != nil && checks[i].Subject == "production" && checkkit.ReadsTheLiveDeploy(checks[i]) {
@@ -761,8 +764,13 @@ type closeCheckMerge struct {
 	pull                       int
 }
 
-func (merge closeCheckMerge) key() [2]string {
-	return [2]string{strings.ToLower(merge.repository), merge.commit}
+func (merge closeCheckMerge) key() closeDeliveryKey {
+	return closeDeliveryKey{strings.ToLower(merge.repository), merge.commit, merge.pull}
+}
+
+type closeDeliveryKey struct {
+	repository, commit string
+	pull               int
 }
 
 func judgedAtDelivery(check displaymodel.CheckBlock) bool {
@@ -809,7 +817,7 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 		return nil
 	}
 	var merges []closeCheckMerge
-	seen := make(map[[2]string]bool)
+	seen := make(map[closeDeliveryKey]bool)
 	for _, task := range workflow.Plan.Tasks {
 		if !workflow.EffectiveSeparatelyMerges(task) {
 			continue

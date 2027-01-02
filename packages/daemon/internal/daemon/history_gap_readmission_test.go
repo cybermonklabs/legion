@@ -5,15 +5,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type gapReadmissionBoard struct {
@@ -58,6 +61,60 @@ func (b *gapReadmissionBoard) IssueEvent(ctx context.Context, key string, id int
 		return nil, false, &dispatch.Error{Status: http.StatusForbidden, Message: "the exact Todo is unavailable"}
 	}
 	return b.xpBoard.IssueEvent(ctx, key, id)
+}
+
+func provePersonalDoneActor(event json.RawMessage) json.RawMessage {
+	return json.RawMessage(strings.Replace(string(event), `"actor":{`, `"actor":{"proven":true,`, 1))
+}
+
+func TestAuthorizedRootTodoCarriesThePersonalDoneFailureAfterRestart(t *testing.T) {
+	t.Parallel()
+	const result, commit, check = "7ac44e3d-ff55-4eab-918b-336a1ab25c99", "8d393bec13e211a3d9c8d00b5ea2fa543897ebea", "production"
+	ctx := t.Context()
+	rig := newXPRig(t, xpShape{})
+	if _, err := rig.pool.Exec(ctx, `update issues set parent = null, handout_seq = last_dispatch_seq where key = $1`, xpRoot); err != nil {
+		t.Fatal(err)
+	}
+	rig.board.put(xpRoot, "in_progress", "", true)
+	board := &gapReadmissionBoard{rootReadmissionBoard: &rootReadmissionBoard{xpBoard: rig.board}, refuse: true}
+	rig.w.dispatch, rig.queue.client = board, board
+	board.close = storeReadmissionHistoryMove(rig.board, "issue.closed", record.DoneStatus, gcPerson, []string{"status", "closed_at"},
+		map[string]any{"closed_at": time.Date(2026, 12, 27, 12, 0, 2, 0, time.UTC),
+			"close": map[string]any{"disposition": "ordinary", "production_results_pending": true}})
+	rig.board.mu.Lock()
+	key := gcEventKey{issue: xpRoot, id: board.close.Event}
+	rig.board.events[key] = provePersonalDoneActor(rig.board.events[key])
+	rig.board.mu.Unlock()
+	rig.read(board.close)
+	if closed := rig.issue(); closed.Status != record.DoneStatus || closed.ClosedOnChecksAt != nil || closed.Generation != 1 {
+		t.Fatalf("personal Done must close the original generation without verified-close state: %+v", closed)
+	}
+	failure := rig.board.store(xpRoot, "result.recorded", gcPerson,
+		map[string]any{"issue": xpRoot, "check_issue": xpRoot, "result_id": result, "check_block_id": check,
+			"verdict": "fail", "commit_sha": commit, "after_personal_done": board.close.Revision})
+	board.failures = []intake.IssueHint{failure}
+	board.todo = storeReadmissionHistoryMove(rig.board, "issue.updated", "todo", gcPerson, []string{"status", "closed_at"},
+		map[string]any{"closed_at": nil})
+
+	queue, err := newTaskIssueQueue(rig.w, board, rig.queue.apply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.life, queue.lifecycleHandlers = rig.w.life, rig.w.handlers
+	rig.w.taskIssues, rig.queue, rig.w.caughtUp = queue, queue, nil
+	reconcileRootListing(rig)
+	rig.read(board.todo)
+	if got := rig.issue(); got.Generation != 2 || got.NextChange != 2 || got.ReadmittedSeq != board.todo.Revision || got.ClosedOnChecksAt != nil {
+		t.Fatalf("authorized Todo and replay must start one next change without a verified close: %+v", got)
+	}
+	failures, err := store.ReadOnly(ctx, rig.pool, "read the next change's failed checks", func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
+		return record.NewStore().OpenDefects(ctx, tx, xpRoot)
+	})
+	if err != nil || !slices.ContainsFunc(failures, func(got record.Defect) bool {
+		return got.Kind == record.DefectKindCheck && got.Result == result && got.Head == commit && got.Check == check && got.CarriedBy == 2
+	}) {
+		t.Fatalf("the next change must carry the exact production failure: %+v (%v)", failures, err)
+	}
 }
 
 func TestAListingReadmitsARootAcrossAGapAfterItsVerifiedClose(t *testing.T) {

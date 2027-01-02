@@ -584,7 +584,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			verifiedCloseAt = issue.ClosedAt
 		}
 		var personalDoneAt *time.Time
-		if event.Type == "issue.closed" && issue.Status == record.DoneStatus && personActor != "" && event.Actor.Proven &&
+		if event.Type == "issue.closed" && issue.Status == record.DoneStatus && personActor != "" && event.Actor.Proven && event.Actor.Act == nil &&
 			issue.Close.Disposition == "ordinary" && issue.Close.requestID() == "" && issue.Close.ProductionResultsPending &&
 			issue.ClosedAt != nil && !issue.ClosedAt.IsZero() {
 			personalDoneAt = issue.ClosedAt

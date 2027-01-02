@@ -284,29 +284,6 @@ func (s *Server) readCloseChecksUnderSchema(
 		read.Refusal = err
 		return read, nil
 	}
-	var merges []closeCheckMerge
-	for _, delivery := range read.Inputs.Basis.Deliveries {
-		merges = append(merges, closeCheckMerge{repository: delivery.Repo, branch: delivery.Branch, commit: delivery.Merge, pull: delivery.Pull})
-	}
-	merges = appendContainingCloseMerges(merges, reader, key)
-	for i := range results.Checks {
-		check := &results.Checks[i]
-		if check.PassStands.Answer != model.PassStandsYes && !checkkit.MissingProductionResult(*check) {
-			continue
-		}
-		for _, merge := range mergesJudging(*check, merges) {
-			reader.ReadCloseDeliveryCoverage(ctx, *check, merge.repository, merge.commit)
-			if err := checkkit.CloseDeliveryCoverageError(*check, merge.repository, merge.commit, reader.HoldAnswers); err != nil {
-				check.PassStands.Answer, check.PassStands.Reason = model.PassStandsUnknown, model.PassStandsReasonReadFailed
-				break
-			}
-			stands := checkkit.ClosePassAtDelivery(*check, merge.repository, merge.branch, merge.commit, reader.HoldAnswers)
-			if stands.Answer != model.PassStandsYes && stands.Reason != checkkit.NoResultFromDeploy {
-				check.PassStands = stands
-				break
-			}
-		}
-	}
 	read.Comparisons = closeCheckComparisonsOf(reader, results.Checks)
 	read.Refusal = closeChecksRefusal(key, results)
 	if read.Refusal != nil && read.Inputs.ApprovedVersion != 0 {
@@ -373,6 +350,14 @@ func (s *Server) StartCloseCheckRead(ctx context.Context, q core.Queryer, key st
 }
 
 func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q core.Queryer, key string, read *core.CloseCheckRead) (recheck bool, err error) {
+	recheck, err = s.confirmCloseCheckInputs(ctx, q, key, read)
+	if err != nil {
+		return false, err
+	}
+	return recheck, read.Refusal
+}
+
+func (s *Server) confirmCloseCheckInputs(ctx context.Context, q core.Queryer, key string, read *core.CloseCheckRead) (bool, error) {
 	if read == nil {
 		return false, core.ErrStaleCloseChecks
 	}
@@ -393,7 +378,7 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q core.Queryer, key 
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.Comparisons); err != nil {
 		return false, err
 	}
-	return recheck, read.Refusal
+	return recheck, nil
 }
 
 func closeCheckComparisonsOf(reader *checkkit.ComparisonReader, checks []displaymodel.CheckBlock) core.CloseCheckComparisons {

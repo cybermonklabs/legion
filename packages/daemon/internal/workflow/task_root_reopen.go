@@ -77,14 +77,15 @@ func (e *Engine) ChangeCarry(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	return e.pendingVersion(ctx, tx, issue)
 }
 
-// StartRequestedChange starts the next generation of an issue that Dispatch reopened after its verified close: a root,
-// or a child that keeps its parent and tree.
+// StartRequestedChange starts the next generation of an issue that Dispatch reopened after verified close
+// or after personal Done with a recorded production failure.
 func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string, request Request, place ChangePlace) (*record.Issue, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	if !taskSynchronize || issue.ClosedOnChecksAt == nil || (issue.Parent == nil) != claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !taskSynchronize || (issue.ClosedOnChecksAt == nil && !intake.PersonalDoneInReadmission(ctx, key, issue.TodoMoveSeq)) ||
+		(issue.Parent == nil) != claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil, nil
 	}
 	if record.OnNextChange(*issue) && issue.Phase != phase.Done {
@@ -113,7 +114,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 		case record.DefectKindDefect:
 			ids = append(ids, defect.ID)
 		case record.DefectKindCheck:
-			if retainedClosedCheck(*issue, defect) {
+			if retainedClosedCheck(*issue, defect) || intake.PersonalDoneRetainsResult(ctx, key, issue.TodoMoveSeq, defect.Result) {
 				ids = append(ids, defect.ID)
 				// A proved failed check already gives this reopening a reason.
 				hasReason = hasReason || slices.Contains(request.retainedChecks, defect.ID)
