@@ -1229,8 +1229,8 @@ const (
 		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Open ask', $2, 'open')
 	`
 	answeredAskInsert = `
-		insert into asks (id, issue_key, author, question, anchor, state, answer)
-		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Answered ask', $2, 'answered', '{"text":"Yes."}')
+		insert into asks (id, issue_key, author, question, anchor, state)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Answered ask', $2, 'answered')
 	`
 )
 

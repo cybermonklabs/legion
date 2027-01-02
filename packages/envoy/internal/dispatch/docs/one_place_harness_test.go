@@ -199,8 +199,7 @@ func (d *onePlaceDocument) record(t *testing.T, kind onePlaceKind, id string, an
 	if kind.table == "asks" {
 		insert = `insert into asks (id, issue_key, author, question, anchor)
 			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored ask', $2)`
-		closing = `update asks set state = 'answered',
-			answer = '{"selected":[],"text":"Yes.","user":"alice","at":"2026-01-01T00:00:00Z"}' where id = $1`
+		closing = `update asks set state = 'answered' where id = $1`
 	}
 	tx, err := d.service.store.Pool.Begin(ctx)
 	if err != nil {
