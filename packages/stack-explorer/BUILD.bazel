@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 bun_test(
     name = "bun_test",
@@ -44,3 +45,5 @@ exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
+
+all_files()

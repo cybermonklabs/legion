@@ -10,7 +10,7 @@
     "./style.css": "./web/style.css"
   },
   "scripts": {
-    "test": "bun test web/frame.test.ts",
+    "test": "bun test web/frame.test.ts web/source-link.test.ts",
     "typecheck": "tsgo -p tsconfig.json"
   },
   "dependencies": {
