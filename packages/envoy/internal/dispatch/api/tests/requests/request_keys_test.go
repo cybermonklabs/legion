@@ -1237,7 +1237,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			t.Parallel()
 			checks := apitest.NewCheckRunsFake()
 			standIn := testserver.NewReadThroughStandInWithChecks(t, checks.Serve, apitest.CloseCheckRepo)
-			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}}
+			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "join document_block_history held on held.artifact_id = $1 and held.block_id = asked.block and held.version = asked.version"}}
 			database := storetest.Open(t)
 			handler, database, served := standIn.Process(t, storetest.TracedStore(t, database, fault))
 			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Keep the refresh after an answer error").Key
