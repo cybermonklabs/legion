@@ -25,6 +25,8 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)
 
+- [`lib/github-standin.ts`](./lib/github-standin.md#libgithub-standints)
+
 - [`lib/claude-transcript.sh`](./lib/claude-transcript.md#libclaude-transcriptsh)
 
 - [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)

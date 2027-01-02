@@ -59,21 +59,21 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 		}},
 		{"an insert", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "Intro.\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": eol(document)}},
 			}, "alice"), "insert")
 			return testserver.DocumentMarkdown(t, handler, artifactID)
 		}},
 		{"a replace in text", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "Intro.\n\nBody.\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": eol("One\ntwo.")}},
 			}, "alice"), "replace")
 			return testserver.DocumentMarkdown(t, handler, artifactID)
 		}},
 		{"a replace in code", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "Intro.\n\n```\nfoo\n```\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "foo", "with": eol("a\nb")}},
 			}, "alice"), "replace in code")
 			return testserver.DocumentMarkdown(t, handler, artifactID)
@@ -91,23 +91,24 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 		}},
 		{"an insert of rows into a table", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "| h |\n| :- |\n| old |\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "old", "markdown": eol("| a |\n| b |\n")}},
 			}, "alice"), "insert rows")
 			return testserver.DocumentMarkdown(t, handler, artifactID)
 		}},
 		{"a retype's attributes", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "Question here\n")
-			blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
-				"ops": []map[string]any{{"op": "retype", "block": blocks[0].ID, "type": "callout", "attributes": map[string]any{"kind": "note", "title": eol("One\ntwo")}}},
+			blocks := apitest.DocumentBlocks(t, handler, artifactID, "alice")
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
+				"ops":          []map[string]any{{"op": "retype", "block": blocks[0].ID, "type": "callout", "attributes": map[string]any{"kind": "note", "title": eol("One\ntwo")}}},
+				"precondition": apitest.UploadBase(t, handler, artifactID),
 			}, "alice"), "retype")
 			return strings.ReplaceAll(testserver.DocumentMarkdown(t, handler, artifactID), blocks[0].ID, "block")
 		}},
 		{"an answer written into its ask block", func(t *testing.T, eol func(string) string) string {
 			key, artifactID := issue(t, "Context\n")
 			blockID := "decision-" + strings.ToLower(key)
-			ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"actor": apitest.SessionActor(),
 				"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": strings.Replace(apitest.TransportAsk, "#decision", "#"+blockID, 1)}},
 			}), "write ask block")
@@ -121,7 +122,7 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 		{"a block ask's edited text", func(t *testing.T, eol func(string) string) string {
 			key, artifactID := issue(t, "Context\n")
 			blockID := "decision-" + strings.ToLower(key)
-			ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"actor": apitest.SessionActor(),
 				"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": strings.Replace(apitest.TransportAsk, "#decision", "#"+blockID, 1)}},
 			}), "write ask block")

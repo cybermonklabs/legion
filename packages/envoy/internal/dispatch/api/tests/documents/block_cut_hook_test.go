@@ -24,7 +24,7 @@ func blockCutDocument(t *testing.T, handler http.Handler, project string) (model
 	t.Helper()
 	apitest.CreateReferenceAPIProject(t, handler, project)
 	document := testserver.CreateProjectDocument(t, handler, project, "Cuts", "Row one.\n\nRow two.\n")
-	blocks := apitest.DecodeBody[[]apitest.BlockWithReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, document.ID, "alice")
 	if len(blocks) != 2 {
 		t.Fatalf("the document's blocks are %+v, want its two paragraphs", blocks)
 	}
