@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -297,12 +298,14 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 	if err != nil {
 		t.Fatalf("create the keyed agent's claim: %v", err)
 	}
-	r.runner.reportSender = (&storedMessages{}).send
+
 	start := enqueueID(t, r.pool, r.records, starts[0].row)
 	runLeased(t, r.runner, start)
 	testwait.Returns(t, "the tester's own machine's decisions in flight to end", ownMachine.Wait)
-	if said := oneMessage(t, r.pool); said.Of.Agent != keyed {
-		t.Fatalf("the start tells the news to %s, want the keyed agent %s, which works the tester's step", said.Of.Agent, keyed)
+	var said record.AgentMessage
+	row, _, waits := rowUnder(t, r.pool, start)
+	if err := json.Unmarshal(row.Payload, &said); err != nil || !waits || said.Of == nil || said.Of.Agent != keyed {
+		t.Fatalf("the start left %s (waits %t, %v), want a message to the keyed agent %s, which works the tester's step", row.Payload, waits, err, keyed)
 	}
 	if _, news := wordsOfStart(t, r.runner, start); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
 		t.Fatalf("the keyed agent is told the news %+v, want the item of the spec from 4 to 5", news)
