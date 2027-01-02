@@ -57,9 +57,10 @@ func (row RouteRow) Keyed() KeyedRoute {
 // what it names, and so its request key keeps no 4xx answer, since a refusal can name such a node
 // too: a repeat of a refused request runs again as its own caller's. Such a route also releases a 4xx
 // that an earlier build kept under the key for the same method and path, where that request has no
-// commit mark and no recovery point; any other kept 4xx stays.
-func (row RouteRow) ReleasesRefusals() bool {
-	return row.WithholdsStoredSuccess != nil
+// commit mark and no recovery point; any other kept 4xx stays. An operation says it in the hooks of its
+// binding, which a server alone puts into the row's field.
+func (route ApiRoute) ReleasesRefusals() bool {
+	return route.WithholdsStoredSuccess != nil || route.Hooks.WithholdsStoredSuccess != nil
 }
 
 // JudgingKeptSuccess is route with judge deciding who gets a kept success and what, as a row's
@@ -252,7 +253,7 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 // back as every other repeat does; or it writes the answer itself and returns false, a refusal or an answer of its own,
 // as the repeat of a thread's follow does for a title its caller may no longer see and the repeat of a run's stop does
 // with a fresh read of the run where its caller's sight can hide a row. A kept 4xx is replayed as a kept refusal is on
-// any route; RouteRow.ReleasesRefusals says which 4xx such a route keeps.
+// any route; ApiRoute.ReleasesRefusals says which 4xx such a route keeps.
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
 	if held.Kept && !ended && held.Succeeded() && route.withholdsStoredSuccess != nil && s.withheldKeptSuccess(w, r, route, held) {
 		return
