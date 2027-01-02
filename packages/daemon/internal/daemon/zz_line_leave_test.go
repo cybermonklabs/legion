@@ -428,7 +428,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			return made
 		}
 		time.Sleep(2 * time.Second)
-		startsBefore, launchesBefore := starts(), launches()
+		startsBefore, launchesBefore, runtimeBefore := starts(), launches(), r.rt
 		r.restartWith(func() {})
 		if !testwait.Holds(45*time.Second, 100*time.Millisecond, func() bool {
 			var boots int
@@ -441,8 +441,12 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		}
 		time.Sleep(20 * time.Second)
 		startsAfter, launchesAfter := starts(), launches()
-		fmt.Printf("OLD %s STOP-RESTART the old daemon stopped and started again on the old release: step starts %q before, %q after; launches %d before, %d after, the new ones %q\n",
-			name, startsBefore, startsAfter, len(launchesBefore), len(launchesAfter), launchesAfter[len(launchesBefore):])
+		made := launchesAfter
+		if r.rt == runtimeBefore {
+			made = launchesAfter[min(len(launchesBefore), len(launchesAfter)):]
+		}
+		fmt.Printf("OLD %s STOP-RESTART the old daemon stopped and started again on the old release: step starts %q before, %q after; launches %d before the stop, %d after the boot (runtime replaced %t): %q\n",
+			name, startsBefore, startsAfter, len(launchesBefore), len(made), r.rt != runtimeBefore, made)
 	}
 	time.Sleep(2 * time.Second)
 	if two != nil {
