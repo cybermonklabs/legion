@@ -38,7 +38,8 @@ FAMILIES = {
 }
 CLI_FAMILY = ("legion-cli-v", "88.9.10", "87.8.9", True, True)
 CLI_LIST = SCRIPTS.parent / "legion-cli.json"
-CLI_TARGETS = json.loads(CLI_LIST.read_text())["targets"]
+CLI_TARGETS = {"linux/amd64": "ubuntu-24.04", "linux/arm64": "ubuntu-24.04-arm",
+               "darwin/amd64": "macos-15-intel", "darwin/arm64": "macos-15"}
 HOST_TOOLS = (
     "awk", "base64", "basename", "bash", "cat", "chmod", "cmp", "comm", "cp", "cut", "date", "diff", "dirname",
     "env", "expr", "find", "git", "grep", "gzip", "head", "id", "jq", "ln", "ls", "mkdir", "mktemp", "mv", "od",
