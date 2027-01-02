@@ -59,6 +59,7 @@ Exit codes:
   0  delivered or stored
   2  nothing was sent: a wrong argument or setting, this help, no sign-in, or no right to send
   3  the role service answered something else: refused, unavailable or an error
+     (after unavailable with the reason maybe_stored, make the same send again with --id)
   4  no answer came: no hub, no role service there, or the wait ended
 `
 
@@ -182,7 +183,7 @@ func signInRoleSender(lookup func(string) (string, bool)) (*roleSender, error) {
 	}
 	sender.client, err = cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(getenv(cipherclient.BrokerURLVar)), Key: key, Subject: identity, Session: sender.session,
-		Projects: projects, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+		Projects: projects, AsksMember: true, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
 	})
 	if err != nil {
 		return nil, err

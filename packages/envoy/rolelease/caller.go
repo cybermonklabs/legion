@@ -53,46 +53,36 @@ const (
 //
 // Principal is an opaque text that is only compared, and goes into no log and no message. That of a session
 // is a digest, since the text behind it can hold an address. It is empty for a session whose sign-in names
-// none: two such sessions are not known to belong to one person. Owner is the program that suspends and
-// resumes the session.
+// none: two such sessions are not known to belong to one person.
+//
+// Limited is a session of a person who sees no public project beside those that its token names, or of whom
+// nobody says that they see more. It hears of no holder but itself.
 //
 // Ceiling is what the listener that passed the call on serves. It limits nothing where it is not known: for a
 // listener of every project, and for a caller that calls the service itself.
-//
-// Limited is set for a session whose person sees only the projects that name them, public ones too.
 type Caller struct {
 	Kind      CallerKind
 	Principal string
 	Session   string
 	Context   string
-	Owner     string
 	Projects  []string
 	SeesAll   bool
 	Limited   bool
 	Ceiling   Visibility
 }
 
-// Sees says whether the caller sees project: one that its token names, a public one unless the caller is Limited,
-// or contracts.NoProject. What its ceiling leaves out it never sees, and a ceiling leaves out contracts.NoProject.
+// Sees says whether the caller sees project: one that its token names, and if it is not Limited, a public one and
+// contracts.NoProject. What its ceiling leaves out it never sees, and a ceiling leaves out contracts.NoProject.
 func (c Caller) Sees(project string, public Public) Answer {
 	switch {
 	case !c.Reaches(project):
 		return No
-	case c.SeesAll:
+	case c.SeesAll, slices.Contains(c.Projects, project):
 		return Yes
 	case c.Limited:
-		public = func(string) Answer { return No }
-	}
-	return sees(project, c.Projects, public)
-}
-
-// MayHold says whether the caller may hold a role of project: any that it sees, but a Limited one no role of
-// contracts.NoProject. The messages of such a role name no project, so nobody can say what they speak of.
-func (c Caller) MayHold(project string, public Public) Answer {
-	if c.Limited && project == contracts.NoProject {
 		return No
 	}
-	return c.Sees(project, public)
+	return sees(project, public)
 }
 
 // Reaches says whether the listener that passed the call on serves project. A caller that calls the service itself
@@ -112,14 +102,9 @@ func (c Caller) sight() Visibility {
 	return Visibility{Known: true, Projects: distinct(c.Projects), Limited: c.Limited}
 }
 
-func (c Caller) hearsHolders() Caller {
-	c.SeesAll = c.SeesAll || c.Kind != CallerSession && c.Kind != CallerUnnamed
-	return c
-}
-
 func (c Caller) seesSession(h Holder, public Public) Answer {
 	switch {
-	case c.SeesAll, h.Session == c.Session && c.Session != "":
+	case c.SeesAll, c.Kind != CallerSession && c.Kind != CallerUnnamed, h.Session == c.Session && c.Session != "":
 		return Yes
 	case c.Limited, !h.Sees.Known:
 		return No
@@ -138,8 +123,8 @@ func (c Caller) seesSession(h Holder, public Public) Answer {
 	return seen
 }
 
-func sees(project string, named []string, public Public) Answer {
-	if project == contracts.NoProject || slices.Contains(named, project) {
+func sees(project string, public Public) Answer {
+	if project == contracts.NoProject {
 		return Yes
 	}
 	return public(project)

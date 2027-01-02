@@ -130,7 +130,8 @@ func chainCall() call {
 		from: func(subject, reply string) (native.RoleServiceCaller, bool) {
 			kind, identity, ok := native.ParseRoleChainSubject(subject)
 			inbox, err := native.RoleChainReplyPrefix(kind, identity)
-			return native.RoleServiceCaller{Kind: kind, Identity: identity}, ok && err == nil && strings.HasPrefix(reply, inbox+".") && !strings.HasPrefix(reply, inbox+"."+native.RoleReplyToken+".")
+			return native.RoleServiceCaller{Kind: kind, Identity: identity}, ok && err == nil &&
+				kind != native.RoleChainCallerListener && strings.HasPrefix(reply, inbox+"."+native.RoleReplyToken+".")
 		},
 		answer: func(ctx context.Context, engine *roleservice.Engine, _ Caller, request []byte) ([]byte, error) {
 			ask, err := native.DecodeRoleChainRequest(request)
@@ -197,7 +198,7 @@ func callerOf(caller Caller) rolelease.Caller {
 	verified := caller.Verified
 	by := rolelease.Caller{
 		Kind: rolelease.CallerKind(verified.Kind), Principal: verified.Identity, Session: verified.Session,
-		Owner: verified.Scope.Owner, Projects: slices.Clone(verified.Scope.Projects), SeesAll: verified.Scope.Scope == native.RoleScopeAll,
+		Projects: slices.Clone(verified.Scope.Projects), SeesAll: verified.Scope.Scope == native.RoleScopeAll,
 	}
 	if verified.Kind == native.RoleCallerSession || verified.Kind == native.RoleCallerUnnamed {
 		by.Principal = roleservice.PrincipalOf(verified.Scope)

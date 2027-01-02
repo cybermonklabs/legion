@@ -38,30 +38,6 @@ func codec[T any](t *testing.T, encode func(T) ([]byte, error), decode func([]by
 	}
 }
 
-func storesLimited[T any](t *testing.T, encode func(T) ([]byte, error), decode func([]byte) (T, error), full, limited T) {
-	t.Helper()
-	plain, err := encode(full)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := encode(limited)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if without := strings.Replace(string(raw), `"limited":true,`, "", 1); without != string(plain) || without == string(raw) {
-		t.Errorf("a limited member's record is %s, want that of a full one's with the word limited: %s", raw, plain)
-	}
-	if back, err := decode(raw); err != nil || !reflect.DeepEqual(back, limited) {
-		t.Errorf("a limited member's record comes back as %+v, %v\nfrom %s", back, err, raw)
-	}
-	for _, word := range []string{"false", "null", "1"} {
-		text := strings.Replace(string(raw), `"limited":true`, `"limited":`+word, 1)
-		if back, err := decode([]byte(text)); !errors.Is(err, rolelease.ErrUnreadable) {
-			t.Errorf("read as %+v, %v\nfrom %s", back, err, text)
-		}
-	}
-}
-
 func damaged(t *testing.T, raw []byte) map[string]string {
 	t.Helper()
 	texts := map[string]string{
@@ -112,6 +88,7 @@ func TestLeasesAreReadWholeOrNotAtAll(t *testing.T) {
 				l.Holder.Process, l.Holder.Context, l.Holder.Sees = "", "", seeing()
 			}),
 			heldBy(func(l *rolelease.Lease) { l.Holder.Sees.Known, l.Holder.Sees.Projects = false, nil }),
+			heldBy(func(l *rolelease.Lease) { l.Holder.Sees.Limited = true }),
 			released(gap, time.Time{}),
 			{Role: architect, GapAt: gap},
 		},
@@ -127,13 +104,12 @@ func TestLeasesAreReadWholeOrNotAtAll(t *testing.T) {
 			"a holder without a session":                 heldBy(func(l *rolelease.Lease) { l.Holder.Session = "" }),
 			"a holder with another word for its context": heldBy(func(l *rolelease.Lease) { l.Holder.Context = "ctx" }),
 			"a holder that never claimed":                heldBy(func(l *rolelease.Lease) { l.Holder.ClaimedAt = time.Time{} }),
+			"a holder that is limited to nothing known":  heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{Limited: true} }),
 			"projects out of order":                      heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("CORE", "ACME") }),
 			"a project twice":                            heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("ACME", "ACME") }),
 			"what is no project":                         heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("acme") }),
 			"a time before 1970":                         {Role: architect, GapAt: time.UnixMilli(-1)},
 		})
-	storesLimited(t, rolelease.EncodeLease, func(raw []byte) (rolelease.Lease, error) { return rolelease.DecodeLease(architect, raw) },
-		heldBy(), heldBy(func(l *rolelease.Lease) { l.Holder.Sees.Limited = true }))
 	raw, err := rolelease.EncodeLease(heldBy())
 	if err != nil {
 		t.Fatal(err)

@@ -19,6 +19,12 @@ func (c Config) ACPRole(role claim.Role) bool {
 	return slices.Contains(c.ACPRoles, role)
 }
 
+// PanesUseOnlyTheBroker reports whether no agent in a tmux pane presents the token of dispatch_token_file. A pane of
+// Codex, and one of Oh My Pi outside acp_roles, trades a session of its own at the secrets broker.
+func (c Config) PanesUseOnlyTheBroker() bool {
+	return len(c.ACPRoles) == 0 && runtime.TmuxDispatchUsesOnlyBroker(c.Backends())
+}
+
 func readACPRoles(value *yaml.Node, key string) ([]claim.Role, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -62,16 +68,24 @@ func checkACPRoles(cfg Config) error {
 		case role == claim.RoleImplementer && len(cfg.CodexIssues) > 0:
 			return fmt.Errorf("%s names %s, and %s gives some issues a %s on the daemon's own bridge to Codex: take one of the two settings out",
 				acpRolesKey, role, codexIssuesKey, role)
-		case cfg.BackendFor(role) != runtime.BackendClaude && cfg.Runtime.Kubernetes == nil:
-			return fmt.Errorf("%s names %s on %s, which needs runtime.kubernetes: under %s the launcher runs Claude Code only. Name claude in worker_backends.%s, or take %s out of %s",
-				acpRolesKey, role, runtime.Backends[cfg.BackendFor(role)].Name, cfg.Runtime.Name, role, role, acpRolesKey)
+		case cfg.BackendFor(role) == runtime.BackendCodex && cfg.Runtime.Kubernetes == nil:
+			return fmt.Errorf("%s names %s on Codex, which needs runtime.kubernetes: under %s the launcher runs Claude Code and Oh My Pi only. Name omp or claude in worker_backends.%s, or take %s out of %s",
+				acpRolesKey, role, cfg.Runtime.Name, role, role, acpRolesKey)
 		case role == claim.RoleArchitect && cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.AgentSecrets == nil:
 			return fmt.Errorf("%s names %s, which needs %s: an architect registers its plan, takes a task and closes its issue at the daemon with the key that this block gives each process",
 				acpRolesKey, role, agentSecretsKey)
+		case cfg.Runtime.Kubernetes == nil && cfg.DispatchURL != "" && cfg.DispatchTokenFile == "":
+			return fmt.Errorf("%s names %s, which needs dispatch_token_file under %s: the file holds the token that the agent and its launcher present to Dispatch",
+				acpRolesKey, role, cfg.Runtime.Name)
 		case cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.Sandbox.selectsVirtual():
 			return fmt.Errorf("%s names %s, and %s selects issues or repositories: the launcher runs no agent program in a virtual workspace so far. Empty %s or the selection",
 				acpRolesKey, role, virtualKey, acpRolesKey)
 		}
+	}
+	takesTasks := func(role claim.Role) bool { return role != claim.RoleController }
+	if k := cfg.Runtime.Kubernetes; slices.ContainsFunc(cfg.ACPRoles, takesTasks) && k != nil && !k.AgentSecrets.RegistersPodSessions() {
+		return fmt.Errorf("%s needs %s.exchange_audience: the daemon must register each pod worker's key before it can read its task",
+			acpRolesKey, agentSecretsKey)
 	}
 	return nil
 }

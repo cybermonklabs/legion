@@ -317,7 +317,6 @@ describe("readInboundCard", () => {
     const direct = readInboundCard(commentCard({ direct_session_id: reader }));
     expect(direct).toMatchObject({ dispatch: true, words: { text: "Look at the build." } });
     expect(direct?.dispatchOwner).toBeUndefined();
-    expect(readInboundCard(commentCard({}))?.words?.text).toBe("Look at the build.");
 
     const onIssue = readInboundCard(commentCard({ issue_key: "ACME-1" }));
     expect(onIssue).toMatchObject({ dispatch: true, dispatchOwner: "ACME-1", words: undefined });

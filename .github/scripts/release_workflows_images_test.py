@@ -419,7 +419,7 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_checksums_and_local_worker_tags(self):
         for filename, job, step_name, directory, assets in (
             ("worker-image.yaml", "publish_worker", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and grants", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"}),
+            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and grants", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "envoy-follow-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"}),
             ("release-envoy-infra.yaml", "publish", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
         ):
             root = self.work / filename

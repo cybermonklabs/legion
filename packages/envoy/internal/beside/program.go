@@ -42,10 +42,16 @@ var abilities = []string{"steer"}
 // AgentSocket is where the envoy command of the agent asks, and an empty one offers nothing. Role is the one that
 // Legion gave this agent; without it, the agent can take one itself. Resumed is the start after an end that gave
 // everything back, beside the same agent. Viewed serves the agent over package acprelay, where Dispatch can watch it,
-// write to it and stop it, and registers the ability acp, by which Dispatch knows that it can.
+// write to it and stop it, and registers the ability acp, by which Dispatch knows that it can. EveryEvent shows the
+// agent also the events of Dispatch that are quiet or its own.
+//
+// Harness names a conversation of Legion's harness instead of a launcher's socket: the program then submits the
+// messages of that conversation's Envoy session at the harness's gateway (Submitter), and serves no viewer and no
+// envoy command: the socket of an agent that starts it belongs to that agent.
 type Settings struct {
 	Socket      string
 	AgentSocket string
+	Harness     *HarnessSettings
 	ListenerURL string
 	NATSURLs    []string
 	DispatchURL string
@@ -57,7 +63,25 @@ type Settings struct {
 	Login       func(session string) (http.RoundTripper, []bus.DialOption, error)
 	Resumed     bool
 	Viewed      bool
+	EveryEvent  bool
 	Log         *slog.Logger
+}
+
+// HarnessSettings names a conversation of Legion's harness: the loopback address of the gateway, the token of the
+// gateway's relay service and the conversation's session ID, which is also its session at Envoy.
+type HarnessSettings struct {
+	Gateway string
+	Token   string
+	Session string
+}
+
+type sink interface {
+	Run(ctx context.Context) error
+	Session(ctx context.Context) (string, error)
+	Sources() json.RawMessage
+	Put(m Message, settled func(refused string))
+	TakeBack(id string) bool
+	Forget(id string) bool
 }
 
 var firstTurnWait = 30 * time.Second
@@ -91,7 +115,17 @@ func Run(ctx context.Context, s Settings) error {
 	dial := func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return new(net.Dialer).DialContext(ctx, "unix", s.Socket)
 	}
-	conversation := NewConversation(dial, s.Log)
+	var conversation sink
+	var launcher *Conversation
+	if h := s.Harness; h != nil {
+		s.Viewed, s.AgentSocket = false, ""
+		conversation = NewSubmitter(func(ctx context.Context) (io.ReadWriteCloser, error) {
+			return new(net.Dialer).DialContext(ctx, "tcp", h.Gateway)
+		}, h.Token, h.Session, s.Log)
+	} else {
+		launcher = NewConversation(dial, s.Log)
+		conversation = launcher
+	}
 	ended := make(chan error, 1)
 	go func() {
 		ended <- conversation.Run(ctx)
@@ -122,7 +156,7 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	l.begin()
 	l.mail = NewMail(MailConfig{
-		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, Log: s.Log,
+		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, EveryEvent: s.EveryEvent, Log: s.Log,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
@@ -146,12 +180,12 @@ func Run(ctx context.Context, s Settings) error {
 		}
 	}
 	go l.mail.Run(ctx)
-	if s.Role != "" && !s.Resumed {
+	if launcher != nil && s.Role != "" && !s.Resumed {
 		l.early.Store(true)
 		go func() {
 			first, stop := context.WithTimeout(ctx, firstTurnWait)
 			defer stop()
-			_ = conversation.FirstTurn(first)
+			_ = launcher.FirstTurn(first)
 			l.early.Store(false)
 			l.again()
 		}()
@@ -218,6 +252,7 @@ type link struct {
 	elsewhere time.Time
 	mu        sync.Mutex
 	asked     asked
+	saying    map[string]bool
 	trouble   error
 }
 
