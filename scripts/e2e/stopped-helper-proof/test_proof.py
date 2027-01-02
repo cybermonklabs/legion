@@ -106,6 +106,26 @@ def read_lines(path):
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
+LOAD = {'hold': True, 'idle_processes': 25000, 'cpus': 16, 'burners_per_cpu': 1.0, 'burners': 16, 'burner_nice': 0, 'test_nice': 19}
+
+
+def held(trace, visible=25100):
+    return trace + [event('held', 0.002, until='x.release'),
+                    event('released', 0.003, pid_namespace=NAMESPACE, visible_processes=visible, run_ns=100, wait_ns=0, loadavg='20.0 18.0 17.0')]
+
+
+def loaded(directory, change=lambda label, load: load):
+    path = directory / 'manifest.json'
+    manifest = json.loads(path.read_text())
+    for run in manifest['runs']:
+        if run['kind'] == 'stopped_helper':
+            run['load'] = change(run['label'], dict(LOAD))
+            run['marks'] = {'burners': {'mono_ns': at(0.42)}, 'burners_stopped': {'mono_ns': at(50)}}
+            trace = directory / run['trace']
+            write_lines(trace, held(read_lines(trace)))
+    path.write_text(json.dumps(manifest))
+
+
 class TheProofDriver(unittest.TestCase):
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp())
@@ -239,6 +259,36 @@ class TheProofDriver(unittest.TestCase):
         self.lines('parent.json', lambda lines: [dict(line, Action='fail') if line.get('Test') == proof.TEST and line['Action'] == 'pass' else line
                                                  for line in lines])
         self.refused('parent: the parent failed with no missed event at the cutoff')
+
+    def test_a_good_held_proof_under_load_passes(self):
+        loaded(self.directory)
+        report = proof.check(self.directory)
+        self.assertEqual(report['runs']['parent']['visible_processes'], 25100)
+        self.assertEqual(report['load'], LOAD)
+
+    def test_runs_of_different_load_settings_are_refused(self):
+        loaded(self.directory, lambda label, load: dict(load, burners=32) if label == 'parent' else load)
+        self.refused('the runs did not share one load setting')
+
+    def test_burners_that_stopped_before_the_outcome_are_refused(self):
+        loaded(self.directory)
+        path = self.directory / 'manifest.json'
+        manifest = json.loads(path.read_text())
+        next(run for run in manifest['runs'] if run['label'] == 'candidate-2')['marks']['burners_stopped'] = {'mono_ns': at(2.0)}
+        path.write_text(json.dumps(manifest))
+        self.refused("candidate-2: the burners ran from +0.420s to +2.000s, not from before the stopped helper's bound ended at +1.003s "
+                     'to the outcome at +2.541s')
+
+    def test_a_held_run_that_was_never_released_is_refused(self):
+        loaded(self.directory)
+        self.lines('candidate-1.trace.jsonl', lambda trace: [line for line in trace if line['event'] != 'released'])
+        self.refused("candidate-1: the observer's events are incomplete: missing ['released']")
+
+    def test_a_release_before_the_idle_processes_were_in_place_is_refused(self):
+        loaded(self.directory)
+        self.lines('candidate-3.trace.jsonl', lambda trace: [dict(line, **{'with': dict(line['with'], visible_processes=3000)})
+                                                             if line['event'] == 'released' else line for line in trace])
+        self.refused('candidate-3: the test was released with 3000 visible processes, fewer than the 25000 idle processes the run names')
 
     def test_product_files_in_a_worktree_are_refused(self):
         self.assertTrue(proof.test_file('packages/daemon/internal/daemon/paneacts_bound_test.go'))

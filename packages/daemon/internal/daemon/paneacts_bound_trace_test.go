@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,8 @@ import (
 )
 
 const stoppedHelperTraceEnv = "LEGION_TEST_STOPPED_HELPER_TRACE"
+
+const stoppedHelperHoldEnv = "LEGION_TEST_STOPPED_HELPER_HOLD"
 
 const stoppedHelperAnswerSpare = 5 * time.Second
 
@@ -84,7 +87,33 @@ func (c stoppedHelperClock) recordNamespace(event string) {
 			}
 		}
 	}
-	c.record(event, paneusertest.Monotonic(), map[string]any{"pid_namespace": namespace, "visible_processes": visible})
+	with := map[string]any{"pid_namespace": namespace, "visible_processes": visible}
+	if run, wait, err := paneusertest.SchedStat(); err == nil {
+		with["run_ns"], with["wait_ns"] = run, wait
+	}
+	if load, err := os.ReadFile("/proc/loadavg"); err == nil {
+		with["loadavg"] = strings.TrimSpace(string(load))
+	}
+	c.record(event, paneusertest.Monotonic(), with)
+}
+
+func (c stoppedHelperClock) hold(t *testing.T) {
+	t.Helper()
+	release := os.Getenv(stoppedHelperHoldEnv)
+	if release == "" {
+		return
+	}
+	c.record("held", paneusertest.Monotonic(), map[string]any{"until": filepath.Base(release)})
+	for {
+		if _, err := os.Stat(release); err == nil {
+			break
+		}
+		if paneusertest.Monotonic() > c.cutoff {
+			t.Fatalf("%s names %s, which did not appear before the cutoff at %s", stoppedHelperHoldEnv, release, c.at(c.cutoff))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	c.recordNamespace("released")
 }
 
 func stoppedHelperProcNames() ([]string, error) {

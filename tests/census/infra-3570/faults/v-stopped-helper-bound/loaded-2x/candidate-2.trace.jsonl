@@ -1,0 +1,36 @@
+{"event":"binary_timer_started","mono_ns":7140226076510,"pid":111383,"with":{"timeout":"1m0s"}}
+{"event":"binary_deadline","mono_ns":7200226076510,"pid":111383}
+{"event":"cutoff","mono_ns":7185226076510,"pid":111383,"with":{"as":"testwait.Margin","before_deadline":"15s"}}
+{"event":"namespace","mono_ns":7140228459219,"pid":111383,"with":{"loadavg":"25.43 25.63 46.77 8/2982 111408","pid_namespace":"pid:[4026533163]","run_ns":81080849,"visible_processes":9,"wait_ns":27220}}
+{"event":"test_executable","mono_ns":7140228485809,"pid":111383,"with":{"go":"go1.27.5","revision":"7e44b68764461e6859fd2175b0095186149a1c75"}}
+{"event":"held","mono_ns":7140228503149,"pid":111383,"with":{"until":"candidate-2.release"}}
+{"event":"released","mono_ns":7141520234835,"pid":111383,"with":{"loadavg":"25.43 25.63 46.77 14/32911 141481","pid_namespace":"pid:[4026533163]","run_ns":111696229,"visible_processes":30070,"wait_ns":514387064}}
+{"event":"first_act_host_started","mono_ns":7141520579655,"pid":111383,"with":{"bound_deadline_mono_ns":7142520567185,"op":"workspace"}}
+{"event":"store_lock_taken","mono_ns":7141522749995,"pid":111383,"with":{"n":1}}
+{"event":"stopped_helper_watched","mono_ns":7141522873385,"pid":111383,"with":{"pid":141482}}
+{"event":"stopped_helper_stopped","mono_ns":7141522921305,"pid":111383,"with":{"seen_by":"waitid WSTOPPED on its pidfd"}}
+{"event":"second_act_host_started","mono_ns":7141523027985,"pid":111383,"with":{"bound_deadline_mono_ns":21541523025505,"op":"workspace"}}
+{"event":"first_operation_ended","mono_ns":7142525092744,"pid":111383,"with":{"bound":"1s","bound_op":"workspace","cause":"the workspace helper had not finished when its bound of 1s passed"}}
+{"event":"end_process_started","mono_ns":7143220001130,"pid":141516,"with":{"read_at_mono_ns":7144734865279,"resolution_ns":10000000}}
+{"event":"end_started","mono_ns":7144736261789,"pid":141516,"with":{"deadline":"2027-01-02T13:11:30.467560463Z","run_ns":65072383,"session":141482,"wait_ns":2950140706}}
+{"event":"stopped_helper_exited","mono_ns":7146042258221,"pid":111383,"with":{"seen_by":"poll on its pidfd","state":"killed"}}
+{"event":"end_returned","mono_ns":7146093114379,"pid":141516,"with":{"error":"","run_ns":291075909,"session":141482,"wait_ns":4568166628}}
+{"event":"end_answered","mono_ns":7146093771098,"pid":141516}
+{"event":"first_act_host_returned","mono_ns":7146309302444,"pid":111383,"with":{"error":"workspace as the pane user legion-pane: the workspace helper had not finished when its bound of 1s passed"}}
+{"event":"store_lock_released","mono_ns":7146309370614,"pid":111383,"with":{"n":1}}
+{"event":"first_act_answered","mono_ns":7146309388664,"pid":111383,"with":{"error":"workspace as the pane user legion-pane: the workspace helper had not finished when its bound of 1s passed"}}
+{"event":"store_lock_taken","mono_ns":7146309481854,"pid":111383,"with":{"n":2}}
+{"event":"stopped_helper_reaped","mono_ns":7146309543194,"pid":111383,"with":{"seen_by":"waitid WNOHANG|WNOWAIT on its pidfd answers ECHILD, asked every 100µs","unreaped_at_mono_ns":7146309043954}}
+{"event":"store_lock_released","mono_ns":7146340057457,"pid":111383,"with":{"n":2}}
+{"event":"second_act_host_returned","mono_ns":7146353042593,"pid":111383,"with":{"error":"\u003cnil\u003e"}}
+{"event":"second_act_answered","mono_ns":7146353078943,"pid":111383,"with":{"error":"\u003cnil\u003e"}}
+{"event":"namespace_at_end","mono_ns":7148172527147,"pid":111383,"with":{"loadavg":"27.75 26.12 46.70 37/32938 141537","pid_namespace":"pid:[4026533163]","run_ns":157213069,"visible_processes":30102,"wait_ns":3839177593}}
+{"event":"proc_pass","mono_ns":7148172838517,"pid":111383,"with":{"entries":30069,"ns":29746932,"style":"list"}}
+{"event":"proc_pass","mono_ns":7148202647239,"pid":111383,"with":{"entries":30069,"ns":46606549,"style":"getsid"}}
+{"event":"proc_pass","mono_ns":7148249312188,"pid":111383,"with":{"entries":30069,"ns":539848054,"style":"stat"}}
+{"event":"proc_pass","mono_ns":7148789228482,"pid":111383,"with":{"entries":30069,"ns":24486034,"style":"list"}}
+{"event":"proc_pass","mono_ns":7148813757566,"pid":111383,"with":{"entries":30069,"ns":45640899,"style":"getsid"}}
+{"event":"proc_pass","mono_ns":7148859475075,"pid":111383,"with":{"entries":30069,"ns":535688885,"style":"stat"}}
+{"event":"proc_pass","mono_ns":7149395248410,"pid":111383,"with":{"entries":30069,"ns":24498064,"style":"list"}}
+{"event":"proc_pass","mono_ns":7149419788574,"pid":111383,"with":{"entries":30069,"ns":45806699,"style":"getsid"}}
+{"event":"proc_pass","mono_ns":7149465653883,"pid":111383,"with":{"entries":30069,"ns":536529965,"style":"stat"}}

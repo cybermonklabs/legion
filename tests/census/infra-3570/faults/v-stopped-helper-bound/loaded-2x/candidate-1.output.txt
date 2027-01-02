@@ -1,0 +1,6 @@
+=== RUN   TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound
+    paneacts_bound_test.go:244: from the operation's end at +2.290s to the second act's take of the store lock at +6.793s: 4.503s; the cutoff is 42.710s after the operation's end
+--- PASS: TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound (8.65s)
+PASS
+sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none
+ok  	github.com/sjawhar/legion/daemon/internal/daemon	8.722s
