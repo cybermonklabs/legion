@@ -131,7 +131,7 @@ test("the new issue page sets, changes and clears the due date in its Details ro
       row
         .locator("xpath=following-sibling::div[1]")
         .locator(":scope > div:first-child > span[data-page-chrome]"),
-      "Details does not draw Due date directly before Blocked by"
+      "Details does not draw Due date directly before Needs"
     ).toHaveText(PROPERTY_LABELS.blocked_by);
     const box = row.getByLabel(`Due date of ${key}`, { exact: true });
     const none = row.getByRole("button", { exact: true, name: `None, Due date of ${key}` });

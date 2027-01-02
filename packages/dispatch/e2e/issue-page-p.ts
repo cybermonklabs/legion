@@ -255,7 +255,7 @@ function cssValue(value: string): string {
 }
 
 export function priorityTrigger(page: Page, key: string): Locator {
-  return listTrigger(issueHeader(page), `Priority of ${key}`);
+  return listTrigger(issueHeader(page), `Priority level of ${key}`);
 }
 
 export function assigneeTrigger(page: Page, key: string): Locator {
@@ -392,7 +392,7 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
         ) ?? null;
       const always: [string, Element | null][] = [
         ["the status", header.querySelector('[role="combobox"][data-list-part="status"]')],
-        ["the priority", trigger(`Priority of ${key}`)],
+        ["the priority", trigger(`Priority level of ${key}`)],
         ["Copy issue key", header.querySelector('button[aria-label^="Copy issue key "]')],
       ];
       const named: [string, Element | null][] = [

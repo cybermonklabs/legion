@@ -89,7 +89,7 @@ func TestARefusedClaimsSentenceTellsOfTheHolderOnlyToWhoMaySeeIt(t *testing.T) {
 		}
 		return count
 	}
-	titled := "session " + apitest.SightHiddenSession + " (" + reasonTitle + ") claimed this issue at "
+	titled := "agent " + apitest.SightHiddenSession + " (" + reasonTitle + ") claimed this issue at "
 	w := newReasonWorld(t, trace, func(w *reasonWorld) {
 		w.heldBy(t, apitest.SightHiddenSession)
 		w.refusedClaims(t, http.StatusConflict, "ISSUE_CLAIMED", func(what string, _ bool, full, sentence string) {
@@ -114,8 +114,8 @@ func TestARefusedClaimsSentenceTellsOfTheHolderOnlyToWhoMaySeeIt(t *testing.T) {
 			want := full
 			if !told {
 				claimed, _, _ := strings.Cut(strings.Replace(full, " ("+reasonTitle+")", "", 1), " and is ")
-				_, asks, _ := strings.Cut(full, "; ask that session ")
-				want = claimed + " and still holds it; ask that session " + asks
+				_, asks, _ := strings.Cut(full, "; ask that agent ")
+				want = claimed + " and still holds it; ask that agent " + asks
 			}
 			if !strings.HasPrefix(full, titled) || sentence != want {
 				t.Errorf("%s, whose holder is %s: %q, want %q", what, state, sentence, want)
@@ -129,7 +129,7 @@ func TestARefusedClaimsSentenceTellsOfTheHolderOnlyToWhoMaySeeIt(t *testing.T) {
 		l.states = map[string]reasonState{daemon: {state: envoy.StateLive, seen: time.Now()}}
 	})
 	w.refusedClaims(t, http.StatusConflict, "ISSUE_CLAIMED", func(what string, told bool, _, sentence string) {
-		if told != strings.HasPrefix(sentence, "session "+daemon) || !told && !strings.HasPrefix(sentence, "system dispatch claimed this issue at ") {
+		if told != strings.HasPrefix(sentence, "agent "+daemon) || !told && !strings.HasPrefix(sentence, "system dispatch claimed this issue at ") {
 			t.Errorf("%s, whose holder is the daemon of a hidden project: %q", what, sentence)
 		}
 	})
@@ -237,7 +237,7 @@ func TestTheSentenceOnAnUnreadHolderGivesItsTitleOnlyToWhoMaySeeIt(t *testing.T)
 	w := newReasonWorld(t, nil, func(w *reasonWorld) { w.heldBy(t, apitest.SightHiddenSession) })
 	w.listener.set(func(l *reasonListener) { l.down = true })
 	w.refusedClaims(t, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", func(what string, told bool, _, sentence string) {
-		holder := "session " + apitest.SightHiddenSession
+		holder := "agent " + apitest.SightHiddenSession
 		if told {
 			holder += " (" + claimedAsTitle + ")"
 		}

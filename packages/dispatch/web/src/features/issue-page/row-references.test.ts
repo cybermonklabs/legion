@@ -14,7 +14,7 @@ import {
 
 const NAMES = new Map([
   ["dispatch://CORE-7", "The header draws the approval of each step"],
-  ["dispatch://CORE-1/ask/ask-1", "CORE-1 · question by release-planner@example.test"],
+  ["dispatch://CORE-1/ask/ask-1", "CORE-1 · ask by release-planner@example.test"],
 ]);
 
 const ISSUE = "CORE-1";
@@ -162,7 +162,7 @@ test("an issue reads as its status mark and key, its title in its name, and a po
   });
   expect(rowReferenceWords(ask, { names: NAMES, statuses: STATUSES }, ISSUE)).toEqual({
     key: undefined,
-    words: "CORE-1 · question by release-planner@example.test",
+    words: "CORE-1 · ask by release-planner@example.test",
   });
   expect(rowReferenceWords(ask, { names: new Map(), statuses: STATUSES }, ISSUE)).toEqual({
     key: undefined,
@@ -173,8 +173,8 @@ test("an issue reads as its status mark and key, its title in its name, and a po
 test("a reference still being read reads as its kind, and one read with no name as written", () => {
   const kinds = [
     ["dispatch://CORE-1/spec#b-r1", PRESET_NAMES.spec],
-    ["dispatch://CORE-2/spec#b-r1", NODE_TYPE_NAMES.document],
-    ["dispatch://CORE-1/artifact/plan-md#b-t1", NODE_TYPE_NAMES.document],
+    ["dispatch://CORE-2/spec#b-r1", NODE_REFERENCES_WORDS.kinds.artifact],
+    ["dispatch://CORE-1/artifact/plan-md#b-t1", NODE_REFERENCES_WORDS.kinds.artifact],
     ["dispatch://CORE-1/ask/ask-1", NODE_TYPE_NAMES.ask],
     ["dispatch://CORE-1/comment/c-1", NODE_TYPE_NAMES.comment],
     ["dispatch://CORE-1/message/m-1", NODE_TYPE_NAMES.message],
@@ -233,7 +233,7 @@ test("a reference is named by its citation, else its chip's line, else its publi
   }
   expect(rowReferenceWords(ofNotes, { names, statuses: NO_STATUSES }, ISSUE)).toEqual({
     key: undefined,
-    words: NODE_TYPE_NAMES.document,
+    words: NODE_REFERENCES_WORDS.kinds.artifact,
   });
   expect(rowReferenceWords(ofUnnamed, { names, statuses: NO_STATUSES }, ISSUE)).toEqual({
     key: undefined,

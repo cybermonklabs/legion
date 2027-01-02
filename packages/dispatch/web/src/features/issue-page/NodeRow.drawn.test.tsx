@@ -72,13 +72,13 @@ import {
   ANSWER_LINES,
   type AuthorKind,
   authorKind,
-  BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
   DECLARED_WORDS,
   type GapKind,
   GLYPH_NAMES,
   GLYPH_TOKENS,
   isReader,
+  NODE_REFERENCES_WORDS,
   NODE_TYPE_NAMES,
   type NodeType,
   PRESET_NAMES,
@@ -716,7 +716,7 @@ test("a typed node draws its kind as one tag at the right, and a turn draws none
   expect(drawn("message")).toMatchObject({ tag: null });
 });
 
-test("a plan's requirement row reads requirement with no statement mark, and a spec's reads as a statement", () => {
+test("a plan's requirement row reads statement with no shape, and a spec's carries the shape", () => {
   const drawn = (id: string, more: Partial<TreeNode>) => {
     const view = renderRow(
       node({ id, text: "The page draws no raw source.", type: "requirement", ...more })
@@ -737,7 +737,7 @@ test("a plan's requirement row reads requirement with no statement mark, and a s
   expect(drawn("plan-md#b-r1", {}), "a plan's requirement row drew a statement's mark").toEqual({
     bullet: false,
     colour: false,
-    tag: BLOCK_TYPE_NAMES.requirement,
+    tag: NODE_TYPE_NAMES.requirement,
     token: null,
   });
   expect(
@@ -1117,7 +1117,11 @@ test("a whole document reads alike in a plain line and a link, and by the page's
       </MemoryRouter>
     </QueryClientProvider>
   );
-  const pageWords = [PRESET_NAMES.spec, NODE_TYPE_NAMES.document, NODE_TYPE_NAMES.document];
+  const pageWords = [
+    PRESET_NAMES.spec,
+    NODE_REFERENCES_WORDS.kinds.artifact,
+    NODE_REFERENCES_WORDS.kinds.artifact,
+  ];
   const inWords = (reference: string) =>
     view.container.querySelector(`[data-node-words] a[data-row-reference="${reference}"]`)
       ?.textContent;
@@ -1235,10 +1239,10 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
       expect(
         fed.container.querySelector(`[data-node-words] a[data-row-reference="${spec}"]`)
           ?.textContent
-      ).toBe(NODE_TYPE_NAMES.document);
+      ).toBe(NODE_REFERENCES_WORDS.kinds.artifact);
       expect(
         [...fed.container.querySelectorAll("[data-chip-name]")].map((chip) => chip.textContent)
-      ).toEqual([NODE_TYPE_NAMES.document]);
+      ).toEqual([NODE_REFERENCES_WORDS.kinds.artifact]);
     });
   } finally {
     getReferenceTargets.mockRestore();
@@ -1272,11 +1276,11 @@ test("before the page's read answers, a chip names another issue's spec as a doc
               ?.textContent
         ),
         "a chip in place"
-      ).toEqual([NODE_TYPE_NAMES.document, PRESET_NAMES.spec]);
+      ).toEqual([NODE_REFERENCES_WORDS.kinds.artifact, PRESET_NAMES.spec]);
       expect(
         [...view.container.querySelectorAll("[data-chip-name]")].map((chip) => chip.textContent),
         "a tie's chip"
-      ).toEqual([NODE_TYPE_NAMES.document, PRESET_NAMES.spec]);
+      ).toEqual([NODE_REFERENCES_WORDS.kinds.artifact, PRESET_NAMES.spec]);
     });
   } finally {
     view.unmount();
@@ -1458,8 +1462,8 @@ function drawnGap(drawn: TreeNode): { chip: string | undefined; line: string | u
 test("a check whose citation names no statement says so, in words", () => {
   const gaps: GapKind[] = ["serves_not_requirement"];
   expect(drawnGap(node({ gaps, id: "verification-md#b-c1", type: "check" }))).toEqual({
-    chip: "Not a statement",
-    line: "What this says it serves is not a statement.",
+    chip: "Not a spec statement",
+    line: "What this says it serves is not a statement of the spec.",
   });
 });
 
@@ -1918,7 +1922,7 @@ test("a chip naming a deleted document draws the deleted line, not the word for 
     await waitFor(() =>
       expect(drawn()).toEqual([
         `Deleted by ${CONTROL_LABELS.unnamed_author}`,
-        NODE_TYPE_NAMES.document,
+        NODE_REFERENCES_WORDS.kinds.artifact,
       ])
     );
     const drawnChips = [...view.container.querySelectorAll("[data-node-chip]")];
@@ -2574,7 +2578,7 @@ test("a row whose reference takes its name after it is measured is measured agai
     try {
       await measureNearWords(near);
       const words = () => row.container.querySelector<HTMLElement>("[data-node-words]");
-      expect(words()?.textContent).toContain(`Read ${NODE_TYPE_NAMES.document} first.`);
+      expect(words()?.textContent).toContain(`Read ${NODE_REFERENCES_WORDS.kinds.artifact} first.`);
       expect(
         row.container.querySelector("[data-node-more]"),
         "the words were cut before the name came"

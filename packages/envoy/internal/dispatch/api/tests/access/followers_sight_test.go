@@ -181,7 +181,7 @@ func TestTheFollowersOfAThreadLeaveOutASessionThatTheReaderMayNotSee(t *testing.
 	refusesTheLimitedMember := func(when string) {
 		t.Helper()
 		refused := apitest.DispatchRequest(t, f.Handler, http.MethodPut, path, nil, followersLimited)
-		apitest.RequireRefusal(t, when+", the limited member makes the hidden session follow", refused, "FOLLOWER_INPUT", "reach session "+hiddenFollower)
+		apitest.RequireRefusal(t, when+", the limited member makes the hidden session follow", refused, "FOLLOWER_INPUT", "reach agent "+hiddenFollower)
 	}
 	refusesTheLimitedMember("once it left")
 	requireListed("once the limited member was refused", seen)

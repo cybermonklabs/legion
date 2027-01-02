@@ -64,7 +64,7 @@ test("another person's comment raises the number in both tabs, and reading it in
 
 for (const [view, address] of [
   ["Done", "/?show=done"],
-  ["Blocked on you", "/?section=needs-you"],
+  ["Asks waiting on you", "/?section=needs-you"],
 ] as const) {
   test(`in ${view}, another person's reply in the reader's thread raises the number with no reload`, async ({
     browser,

@@ -18,7 +18,7 @@ export default {
       steps_unreadable: "Could not load the steps.",
       loading_collaborators: "Loading collaborators…",
       collaborators_unreadable: "Couldn't load who worked this issue.",
-      ask_thread_unreadable: "Could not load this question's edits and who it reaches.",
+      ask_thread_unreadable: "Could not load this ask's edits and who it reaches.",
     },
     CONTROL_LABELS: {
       collaborator_reasons: {
@@ -72,7 +72,7 @@ export default {
       open_collaborators: "Open the issue's collaborators in Details",
       node_kind: "Kind",
       session_id: "Session ID",
-      session_title: "Session title",
+      session_title: "Agent title",
       retry_delivery: "Delivery to an agent again",
       handoff_fields: {
         completed: "Completed",

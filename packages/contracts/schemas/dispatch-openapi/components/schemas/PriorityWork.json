@@ -11,7 +11,7 @@
       ]
     },
     "claimed": {
-      "description": "The open issues that a session holds now.",
+      "description": "The open issues that an agent holds now.",
       "type": "integer"
     },
     "closed_last_7_days": {

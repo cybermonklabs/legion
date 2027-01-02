@@ -50,7 +50,7 @@ test.skipIf(skipped)("long-running sessions do not replay Dispatch answer lists"
             data: {
               after: `user@${anchors[index].message.timestamp}`,
               blocks: [
-                `[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\n\n${text}`,
+                `[Dispatch: what people wrote to you in the last 72 hours, newest first, word for word. Reference, not a new request.]\n\n${text}`,
               ],
               words: [],
               taken_rule: true,

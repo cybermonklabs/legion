@@ -14,7 +14,7 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   await page.goto("/");
-  await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await expect(page.getByText("Nothing is waiting on you", { exact: true })).toBeVisible();
   const mod = await modKey(page);
   const palette = page.getByRole("dialog", { name: "Search" });
   const filters = page.getByRole("dialog", { name: "Filter" });
@@ -128,7 +128,7 @@ test("on a narrow window the filter of the keyboard shortcuts has room for words
   page,
 }) => {
   await page.goto("/");
-  await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await expect(page.getByText("Nothing is waiting on you", { exact: true })).toBeVisible();
   await page.keyboard.press("?");
   const filter = page
     .getByRole("dialog", { name: "Keyboard shortcuts" })
@@ -147,7 +147,7 @@ test("a search for one long word without a hit breaks it and does not widen Sear
 }) => {
   await page.setViewportSize({ height: 800, width: 390 });
   await page.goto("/");
-  await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await expect(page.getByText("Nothing is waiting on you", { exact: true })).toBeVisible();
   await page.keyboard.press("/");
   const dialog = page.getByRole("dialog", { name: "Search" });
   await dialog

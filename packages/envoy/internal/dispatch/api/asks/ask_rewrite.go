@@ -103,14 +103,14 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 	}()
 	subject, err := reviewer.AskSubject(ctx, s.Deps.Store, run.AskID)
 	if err != nil {
-		s.failAskRewrite(ctx, run, "Dispatch could not read the question")
+		s.failAskRewrite(ctx, run, "Dispatch could not read the ask")
 		s.Log().Warn("dispatch: read an ask to rewrite", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return
 	}
 	subject.Reader, subject.Viewer = run.By.ID, run.Viewer
 	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, subject)
 	if err != nil {
-		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")
+		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the ask")
 		s.Log().Warn("dispatch: read the record of an ask to rewrite", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return
 	}
@@ -414,9 +414,9 @@ func (s *Server) ApplyAskRewrite(ctx context.Context, run AskRewriteRun, read, r
 		case state != model.RewriteRewriting:
 			return rewriteNotTaken("")
 		case ask.State != asks.StateOpen:
-			return rewriteNotTaken("the question was answered or closed while it was rewritten")
+			return rewriteNotTaken("the ask was answered or closed while it was rewritten")
 		case !sameAskWording(ask, read):
-			return rewriteNotTaken("the asking agent changed the question while it was rewritten")
+			return rewriteNotTaken("the asking agent changed the ask while it was rewritten")
 		}
 		return nil
 	}, run.Rewriting.QueueRewritten)
@@ -436,9 +436,9 @@ func refineNotTaken(applied AskRewriteWrite, ask asks.Ask, state string) string 
 	case state != model.RewriteRewritten:
 		return "another run holds the ask's rewrite"
 	case ask.State != asks.StateOpen:
-		return "the question was answered or closed before the refine"
+		return "the ask was answered or closed before the refine"
 	case ask.EditedAt == nil || *ask.EditedAt != applied.editedAt:
-		return "the question was edited after its rewrite"
+		return "the ask was edited after its rewrite"
 	}
 	return ""
 }

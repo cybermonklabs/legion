@@ -57,12 +57,12 @@ The council studies the plan Legion runs, not a draft.
      Which `needs` entries lack evidence of a dependency?
 
    - **Dropped-work check.**
-     Compare the approved requirements with the running plans across the tree.
-     Which requirement has no task, no active worker or no next step?
+     Compare the approved statements with the running plans across the tree.
+     Which statement has no task, no active worker or no next step?
      Compare each running plan with its two preceding saved versions in Dispatch, where available.
      Name outcomes that disappeared or were deferred without a way to restart.
      Distinguish missing work from an approved decision, work a child issue carries, delivered work and work that is still scheduled.
-     Name missing `serves` links and links on tasks that no longer deliver their requirement.
+     Name missing `serves` links and links on tasks that no longer deliver their statement.
      Which task is recorded as running with no step run, commit, review or message since the last goal check?
      For each open task with no worker, why is it not running now?
      If it waits, has the wait cleared, has its own result been delivered, or is the wait unnecessary?
@@ -110,15 +110,15 @@ The council studies the plan Legion runs, not a draft.
    Give each hold one line with a link to its evidence (a `dispatch://` reference or a URL; for an issue's record or step runs, `dispatch://<KEY>`), its start time and who can act.
    The start time is when the hold began, as Dispatch records it.
    Write it in RFC 3339 to the second, such as `2026-12-24T16:41:37Z`.
-   For an issue that another issue blocks, the start time is when Dispatch last added the blocker to the blocked issue's `blocked_by`:
+   For an issue that needs another issue, the start time is when Dispatch last added the needed issue to its `blocked_by`:
 
-   - Read the blocked issue's events with `dispatch api --path '/api/v2/issues/<KEY>/events?limit=200'`.
+   - Read the events of the issue that needs the other with `dispatch api --path '/api/v2/issues/<KEY>/events?limit=200'`.
      `items` holds them oldest first, at most 200 at a time; while you hold fewer than `total`, read the next page with `&offset=<events held>`.
 
    - Keep only the `issue.created`, `issue.updated` and `issue.closed` events, and drop each `issue.updated` or `issue.closed` whose `payload.changed` is present and does not list `blocked_by`.
-     Each event you keep holds in `payload.blocked_by` the issue's blockers after that event.
+     Each event you keep holds in `payload.blocked_by` the issues that it needs after that event.
 
-   - Go through the kept events of all pages in `seq` order, and find the last one whose `payload.blocked_by` names the blocker when the kept event before it did not.
+   - Go through the kept events of all pages in `seq` order, and find the last one whose `payload.blocked_by` names the needed issue when the kept event before it did not.
      Before `issue.created` the list is empty.
      The `created_at` of the event you find is the start time.
 
@@ -135,7 +135,7 @@ The council studies the plan Legion runs, not a draft.
    If nothing changed, write `No change: <reason>`, including any refusal.
    If you could not confirm the result, say what remains unconfirmed and why.
    Use `dispatch artifact --issue <ROOT> --name goal-check.md --content-file <FILE>` for a first write.
-   The first creation can appear to people or sessions that follow the issue.
+   The first creation can appear to people or agents that follow the issue.
    To replace a version, read its `Document token:` with `dispatch doc-read --issue <ROOT> --artifact goal-check-md`.
    Add `--force --precondition-json '{"document":"<TOKEN>"}'` to the upload.
    Leave recipients unspecified and read the recipients line after each write.

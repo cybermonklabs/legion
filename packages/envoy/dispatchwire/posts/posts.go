@@ -59,7 +59,7 @@ type MessageReply struct {
 	Attempt        int     `json:"attempt" required:"true"`
 	Body           *string `json:"body,omitempty" nullable:"true"`
 	Error          *string `json:"error,omitempty" nullable:"true"`
-	CommandOutcome *string `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
+	CommandOutcome *string `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original agent of an accepted direct command Send or Aside. Omit while the command is still running."`
 	InReplyToBlock *string `json:"in_reply_to_block,omitempty" nullable:"true"`
 	Quote          *string `json:"quote,omitempty" nullable:"true"`
 	Occurrence     *int    `json:"occurrence,omitempty" nullable:"true"`

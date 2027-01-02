@@ -36,7 +36,7 @@ Part | Content
 `Summary` | The change in the reader's terms, at most 100 words
 `Problem` | What goes wrong, for whom, with counts, at most 150 words
 `Goals and non-goals` | What is in and out of scope
-`Requirements` | One `:::requirement` block per outcome, with its limits and `From:` source, at most two sentences, no procedure. Number the requirements from `**R1.**`.
+`Statements` | One statement per outcome, with its limits and `From:` source, at most two sentences, no procedure. Write each statement as a `:::requirement` block, and number them from `**R1.**`.
 `Verification` | Point to the issue's `verification.md`.
 `Design` | The current choices and reasons; each material limit's value and source, with the measurement where one sets it; no history
 `Decisions` | The choices the spec rests on (Decisions below)
@@ -55,18 +55,18 @@ Part | Content
   A check that runs code is a test written with `skill://test-driven-development`: cite its red run.
 
 - **Link blocks.**
-  In `serves`, link the requirements the block covers. In `needs`, link the tasks it depends on.
-  Use block references on this issue or an ancestor, such as `dispatch://KEY/spec#b-<id>` for a requirement.
+  In `serves`, link the statements the block covers. In `needs`, link the tasks that must finish first.
+  Use block references on this issue or an ancestor, such as `dispatch://KEY/spec#b-<id>` for a statement.
 
 - **Keep children few and independent.**
   Before keeping a proposed child, argue why it should not exist.
   Keep it only for work the root's goal needs.
 
 - **Label what an agent added.**
-  In `From:`, link the person's words that ask for the outcome. Open the question that those words answer. If it was about another case, they are no source for this requirement. A child's spec links the parent's approved requirement instead.
-  Where no source asks for an outcome, or a guarantee is stronger than its source supports, give it a requirement block of its own with `From: agent-added proposal (not approved)`. It keeps that label in a child's spec.
-  Only the person's approval through the root route makes it a requirement, not a parent architect's approval or the same text in another child's spec. Then link that approval in place of the label.
-  Without it, remove the proposal alone and keep each requirement the person approved.
+  In `From:`, link the person's words that ask for the outcome. Open the question that those words answer. If it was about another case, they are no source for this statement. A child's spec links the parent's approved statement instead.
+  Where no source asks for an outcome, or a guarantee is stronger than its source supports, give it a statement of its own with `From: agent-added proposal (not approved)`. It keeps that label in a child's spec.
+  Only the person's approval through the root route makes it an approved statement, not a parent architect's approval or the same text in another child's spec. Then link that approval in place of the label.
+  Without it, remove the proposal alone and keep each statement the person approved.
   An engineering choice that adds no outcome or stronger guarantee needs no label: put it in `Design` or the plan.
 
 - **Give each delivery a finish line.**
@@ -110,7 +110,7 @@ Part | Content
    Read its answer with `wait`.
 
 3. **Name the version.** Use `dispatch doc-edit --summary`.
-   Notify workers only of changed requirements, verification or assigned work.
+   Notify workers only of changed statements, verification or assigned work.
 
 ## Old specs
 
@@ -127,7 +127,7 @@ Rewrite the affected parts in the outline and move their ask blocks with `doc-ed
   Send it once every ask block has an answer or waiver and each claim is checked.
   An unrun check never delays the request.
 
-- **Renew approval only for changed requirement wording or a weaker check.** A check moved to a smaller place that still catches its fault is not weaker.
+- **Renew approval only when the wording of a statement changes or a check gets weaker.** A check moved to a smaller place that still catches its fault is not weaker.
 
 - **After approval.** Read `skill://dispatch-writing-specs/references/approved-specs.md` before deciding where or whether to record a change to the spec or `verification.md`.
 

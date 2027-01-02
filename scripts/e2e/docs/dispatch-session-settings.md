@@ -210,7 +210,7 @@ Each item below names a check, then what it holds.
 - `picker-refusal`
 
   the injected list described above, then a pick of `google/gemini-2.5-flash`.
-  The switch line reads `The session answered: Failed to set model: No API key for google/gemini-2.5-flash`.
+  The switch line reads `The agent answered: Failed to set model: No API key for google/gemini-2.5-flash`.
   `get_state`, `/effort` and the header are unchanged.
   A reload brings back the session's own list
 

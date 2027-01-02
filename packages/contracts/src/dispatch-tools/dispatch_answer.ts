@@ -13,9 +13,9 @@ export function dispatch_answer() {
     description:
       "Answer an open ask only if the person authorized you to answer for them. Use their credential with the person scope. " +
       "Dispatch refuses pod credentials and credentials limited to approvals. " +
-      "Dispatch records their answer and the session that gave it. Supply options, text, or both. " +
+      "Dispatch records their answer and the agent that gave it. Supply options, text, or both. " +
       "The command refuses approval requests. Have the person review the version on the document page in Dispatch. " +
-      "The answer reaches the ask's current followers. The asking session follows by default.",
+      "The answer reaches the ask's current followers. The agent that asked follows by default.",
     arguments: (z) => ({
       ask: z
         .string()

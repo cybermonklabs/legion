@@ -19,11 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-const definitionAnswerDescription = "The id of a definition whose side question the session was asked takes its answer the same way: " +
+const definitionAnswerDescription = "The id of a definition whose side question the agent was asked takes its answer the same way: " +
 	"202 with the definition's id, state and stored answer, to a repeat too, and while it waits for one also to an error, which stores nothing. " +
 	"Once the question's wait has ended with no answer, either is 409 DEFINITION_ANSWER_LATE. " +
 	"To a caller that does not see what the definition is about, the id reads as one no comment has. " +
-	"To another session than the one asked, it does at /api/v2, and /api/v1 answers 403 REPLY_FORBIDDEN."
+	"To another agent than the one asked, it does at /api/v2, and /api/v1 answers 403 REPLY_FORBIDDEN."
 
 var definitionLateRefusal = apicode.Refusal{Condition: apicode.DefinitionAnsweredLate, Code: apicode.DefinitionAnswerLate}
 
@@ -33,7 +33,7 @@ type definitionAnswerRead struct {
 	Body  string `json:"body"`
 }
 
-const notTheDefinitionsWriter = "only the session a definition's side question went to answers it"
+const notTheDefinitionsWriter = "only the agent a definition's side question went to answers it"
 
 // requireAskedSession refuses an answer to the definition whose side question went to writer from any
 // other caller: at /api/v2 as one to an id that names nothing, at /api/v1 with 403 REPLY_FORBIDDEN.

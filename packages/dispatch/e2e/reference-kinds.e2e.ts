@@ -138,8 +138,8 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
     },
     {
       holder: {
-        blocks: "Documents",
-        control: "Documents",
+        blocks: "Artifacts",
+        control: "Artifacts",
         row: new RegExp(`^${SESSION_TITLE}\\b`),
       },
       kind: "document of an agent",
@@ -153,7 +153,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       kind: "ask",
       opens: (address) => `/issues/${target}/asks/${address.split("/ask/")[1]}`,
       query: "[[warmed",
-      reads: `${target} · question by ${REFERENCE_AGENT_TITLE}`,
+      reads: `${target} · ask by ${REFERENCE_AGENT_TITLE}`,
       row: /^Should the cache be warmed first/,
       shape: new RegExp(`^dispatch://${target}/ask/[\\w-]+$`),
     },
@@ -163,7 +163,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       opens: (address) =>
         `/issues/${target}/asks/${address.slice(`dispatch://${target}/ask/`.length).split("#b-")[0]}#b-${blockOf(address)}`,
       query: "[[warmed",
-      reads: `${target} · question by ${REFERENCE_AGENT_TITLE}`,
+      reads: `${target} · ask by ${REFERENCE_AGENT_TITLE}`,
       row: /^Should the cache be warmed first\?/,
       shape: new RegExp(`^dispatch://${target}/ask/[\\w-]+#b-[\\w-]+$`),
     },
@@ -507,7 +507,7 @@ test("`[[` lists a block from its holder's ArrowRight and from a whole search th
     const paragraphRow = list.getByRole("option", { name: /^The failover runbook step\./ });
 
     await openFresh(field, "[[failover");
-    await expect.poll(() => pickerRows(list)).toEqual(["Documents: failover.md"]);
+    await expect.poll(() => pickerRows(list)).toEqual(["Artifacts: failover.md"]);
     await expect(highlightedRow(list)).toContainText("failover.md");
     await field.press("ArrowRight");
     await expect(rowsOfKind(list, "Document blocks").and(paragraphRow)).toBeVisible();
@@ -522,7 +522,7 @@ test("`[[` lists a block from its holder's ArrowRight and from a whole search th
     await wholeAnswer;
     await expect
       .poll(() => pickerRows(list))
-      .toEqual(["Documents: failover.md", "Document blocks: The failover runbook step."]);
+      .toEqual(["Artifacts: failover.md", "Document blocks: The failover runbook step."]);
     await expect(paragraphRow).toContainText(`CORE/${failover.slug}`);
     await expect(paragraphRow).toContainText("failover.md");
     await paragraphRow.click();
@@ -530,7 +530,7 @@ test("`[[` lists a block from its holder's ArrowRight and from a whole search th
     await openFresh(field, "[[failover");
     await expect
       .poll(() => pickerRows(list))
-      .toEqual(["Documents: failover.md", "Document blocks: The failover runbook step."]);
+      .toEqual(["Artifacts: failover.md", "Document blocks: The failover runbook step."]);
     await list.getByRole("option", { name: /^failover\.md/ }).click();
     await expect(field).toHaveValue(documentAddress);
 

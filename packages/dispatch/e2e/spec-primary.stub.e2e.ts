@@ -1,5 +1,5 @@
 /** @stack stub
- *  The issue landing at both widths: Spec primary with the open asks in Needs you at a desktop
+ *  The issue landing at both widths: Spec primary with the open asks in Open asks at a desktop
  *  width, and the review panel toggle the phone layout draws instead. Each reads only what the
  *  page draws, so each runs against a recording rather than against a harness
  *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The phone row runs under
@@ -35,7 +35,7 @@ const test = stubbed(async () => {
   return { issue: issue.key };
 });
 
-test("issue landing keeps Spec primary and puts open asks in Needs you", async ({
+test("issue landing keeps Spec primary and puts open asks in Open asks", async ({
   page,
   scene,
 }) => {

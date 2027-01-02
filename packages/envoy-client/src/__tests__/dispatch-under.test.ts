@@ -170,7 +170,7 @@ describe("dispatch comment --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith(
-      `Replied on ask ${ASK} (comment comment-1; ask now waiting on human)`
+      `Replied on ask ${ASK} (comment comment-1; ask now waiting on person)`
     );
     const [comment] = posted();
     expect(comment?.path).toBe("/api/v2/issues/DSP-1/comments");
@@ -522,7 +522,7 @@ describe("dispatch comment --under", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("--under");
     expect(stdout).toContain(
-      "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
+      "Pass the dispatch:// address of the issue, or of an ask, comment, message, statement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
     );
     expect(stdout).toContain("--after");
     expect(stdout).toContain(
@@ -665,7 +665,7 @@ describe("dispatch ask --under", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("--under");
     expect(stdout).toContain(
-      "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write the ask under that node of the issue's conversation tree."
+      "Pass the dispatch:// address of the issue, or of an ask, comment, message, statement or check of it, to write the ask under that node of the issue's conversation tree."
     );
     expect(stdout).toContain(
       "With --under, pass the dispatch:// address of the node right above the ask's place among the nodes right under that node, or the --under address itself for the first place."

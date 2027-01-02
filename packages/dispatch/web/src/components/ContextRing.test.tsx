@@ -45,7 +45,7 @@ describe("the context ring", () => {
       const panel = screen.getByRole("dialog", { name: "Context window" });
       expect(ring.getAttribute("aria-expanded")).toBe("true");
       expect(panel.textContent).toContain("68,000 of 200,000 tokens · 34%");
-      expect(panel.textContent).toContain("When it is nearly full the session drops its oldest");
+      expect(panel.textContent).toContain("When it is nearly full the agent drops its oldest");
       expect(panel.querySelectorAll("button, input, select, a")).toHaveLength(0);
     } finally {
       view.unmount();
@@ -76,7 +76,7 @@ describe("the context ring", () => {
       expect(screen.getByTestId("agent-context-share").textContent).toBe("No reading");
       expect(screen.queryByText(/%/)).toBeNull();
       expect(screen.getByRole("dialog").textContent).toContain(
-        "The session is not reporting its context window now."
+        "The agent is not reporting its context window now."
       );
 
       view.rerender(

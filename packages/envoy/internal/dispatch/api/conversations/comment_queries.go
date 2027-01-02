@@ -133,7 +133,7 @@ func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 				return "", err
 			}
 			if !holder.Allows(target) {
-				return "", core.Errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
+				return "", core.Errorf(apicode.EnvoyUnavailable, "the listener does not name this agent as the current holder of the role")
 			}
 		}
 		successors, err := s.Deps.Envoy.Successors(r.Context(), *old)

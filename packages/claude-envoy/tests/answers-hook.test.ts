@@ -616,6 +616,16 @@ async function refresherOutcome(state: string, dispatchUrl: string | null, text:
   )
 }
 
+const EARLIER_LIST_OPENING =
+  "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]"
+
+function asEarlierRelease(text: string | undefined): string {
+  if (text?.startsWith(SESSION_ANSWERS_MARKER) !== true) {
+    throw new Error("the fixture must render a list")
+  }
+  return EARLIER_LIST_OPENING + text.slice(SESSION_ANSWERS_MARKER.length)
+}
+
 async function legacyRefresherOutcome(directory: string, dispatchUrl: string, text: string) {
   await writeFile(
     join(directory, "answers-refresh.json"),
@@ -1222,8 +1232,9 @@ for (const cache of ["matching", "absent"] as const) {
       }),
     )
     cleanup.push(() => writeFile(gate, ""))
-    const text = renderSessionAnswers(items, { now: Date.now(), total: items.length }).text
-    if (text === undefined) throw new Error("the fixture must render a list")
+    const text = asEarlierRelease(
+      renderSessionAnswers(items, { now: Date.now(), total: items.length }).text,
+    )
     if (cache === "matching") await answersRead(state, dispatch.base, items)
     const directory = join(state, "sessions", SESSION)
     await mkdir(directory, { recursive: true })
@@ -1271,8 +1282,9 @@ test("an earlier release's cached refresher list is recovered with the failure i
   const readAt = new Date(Date.now() - 60_000).toISOString()
   const reason = "Dispatch did not answer within 800 ms"
   const cached = { readAt, reason }
-  const text = renderSessionAnswers(items, { now: Date.now(), total: items.length, cached }).text
-  if (text === undefined) throw new Error("the fixture must render a list")
+  const text = asEarlierRelease(
+    renderSessionAnswers(items, { now: Date.now(), total: items.length, cached }).text,
+  )
   expect(text).toContain(`As read at ${readAt}; this read failed: ${reason}.`)
   await answersRead(state, dispatch.base, items, readAt)
   await legacyRefresherOutcome(join(state, "sessions", SESSION), dispatch.base, text)

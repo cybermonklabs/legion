@@ -281,7 +281,7 @@ export interface ClaudeRecordRuntime {
 export class ChangedWordsError extends Error {
   constructor() {
     super(
-      "Another Claude Code hook changed the words of this message, so the session did not get it as you wrote it. Send it again to try again.",
+      "Another Claude Code hook changed the words of this message, so the agent did not get it as you wrote it. Send it again to try again.",
     )
   }
 }
@@ -1002,7 +1002,7 @@ export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
 }
 
 const COMMAND_RESULT_NOT_KNOWN =
-  "its result is not known. The session stopped before it recorded one, or the command was sent before this session kept that record, so it does not run again. Send it as a new message to run it."
+  "its result is not known. The agent stopped before it recorded one, or the command was sent before this agent kept that record, so it does not run again. Send it as a new message to run it."
 
 export function createClaudeRecordDelivery(
   input: ClaudeRecordDeliveryOptions,
@@ -1327,7 +1327,7 @@ export function createClaudeRecordDelivery(
         if (withdrawn()) return { kind: "card" }
         if (await queueFull()) {
           return refused(
-            `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+            `This agent already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
           )
         }
         let turn: PreparedRecordedTurn | undefined

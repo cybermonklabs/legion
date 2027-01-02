@@ -282,7 +282,7 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", ""},
 		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", ""},
 		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed"},
-		{"ISSUE_CLAIMED", "session s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else"},
+		{"ISSUE_CLAIMED", "agent s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else"},
 		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", going.GoingRowRefusedWordsForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -314,7 +314,7 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 	}{
 		{"a refusal that passes by itself", "a newer build wrote an element of the document", apicode.DocNewerContent, "a newer build wrote an element of the document"},
 		{"a fault of the server", "internal server error", apicode.InternalError, "internal server error"},
-		{"a holder that could not be asked", "whether session s-1 (the sealed rewrite) is still working", apicode.EnvoyUnavailable, going.GoingRowRefusedWordsForTest},
+		{"a holder that could not be asked", "whether agent s-1 (the sealed rewrite) is still working", apicode.EnvoyUnavailable, going.GoingRowRefusedWordsForTest},
 	} {
 		for _, behind := range []struct {
 			name, state, reason string

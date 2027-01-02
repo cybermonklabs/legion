@@ -31,8 +31,8 @@ const (
 	MayHaveArrivedAdvice = "An agent that held this role may have received it and acted on it. " + lookFirst
 
 	lookFirst  = "Check whether the work is done before you ask for it again."
-	sendAgain  = "To deliver it, find the session that should hold this role, and send it the work again."
-	tellHolder = "If the role needs to know of it, tell the session that should hold the role."
+	sendAgain  = "To deliver it, find the agent that should hold this role, and send it the work again."
+	tellHolder = "If the role needs to know of it, tell the agent that should hold the role."
 )
 
 // UndeliveredSend is a send to a role that ended with no session known to have taken it, as the

@@ -428,7 +428,7 @@ func TestAReplyToOutsideTheOwnerIsJudgedForEachCallerUnderOneKey(t *testing.T) {
 				for _, caller := range []caller{order[0], order[1], order[0]} {
 					want := "reply_to must identify a comment on this owner"
 					if caller.told {
-						want = post + " is a direct post to your session, not a comment on this " + place.noun +
+						want = post + " is a direct post to you, not a comment on this " + place.noun +
 							": answer it with dispatch message --in-reply-to " + post + " --body ..."
 					}
 					response := caller.send(t, place.path, key, map[string]any{"body": "An answer.", "reply_to": post})

@@ -45,7 +45,7 @@ func (s *Server) MessageReplyParentRefusal(ctx context.Context, q core.Queryer, 
 	}
 	refusal := core.Errorf(apicode.MessageInput, "in_reply_to must identify a message on this issue")
 	if key == "" {
-		refusal = core.Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
+		refusal = core.Errorf(apicode.MessageInput, "in_reply_to must identify a message of this agent's conversation")
 	}
 	if !isRowID(*inReplyTo) {
 		return refusal

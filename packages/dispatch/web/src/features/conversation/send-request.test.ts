@@ -112,7 +112,7 @@ test("an earlier Compose send says what sending it again does in its kind's word
     anewMessage:
       "Sending this text again makes a new message. If the first message arrived, the same text " +
       "can be delivered twice. If you close this dialog without discarding, find this send in " +
-      "the recipient's session.",
+      "the recipient's conversation.",
     comment:
       "Send this exact text here within 24 hours of the first attempt to reuse the original key. " +
       "After that, sending it again makes a new comment. If the first comment was posted, the same " +
@@ -125,12 +125,12 @@ test("an earlier Compose send says what sending it again does in its kind's word
     expiredMessage:
       "Its key has already expired (24 hours old or more). Sending this text again makes a new " +
       "message. If the first message arrived, the same text can be delivered twice. If you close " +
-      "this dialog without discarding, find this send in the recipient's session.",
+      "this dialog without discarding, find this send in the recipient's conversation.",
     message:
       "Send this exact text here within 24 hours of the first attempt to reuse the original key. " +
       "After that, sending it again makes a new message. If the first message arrived, the same " +
       "text can be delivered twice. If you close this dialog without discarding, find this send in " +
-      "the recipient's session.",
+      "the recipient's conversation.",
   });
 });
 

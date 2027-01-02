@@ -323,7 +323,7 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 		t.Fatalf("the session reply's comment.answered carries reply_body %q, want none", answerBody)
 	}
 	apitest.RequireRefusal(t, "a follow-up naming a block", replyTo(targeted.ID, "?follow_up=true", map[string]any{"body": "And Friday.", "in_reply_to_block": "b1"}),
-		"INVALID_MESSAGE", "a follow-up is filed under the session's first reply")
+		"INVALID_MESSAGE", "a follow-up is filed under the agent's first reply")
 	retried := replyTo(targeted.ID, "", map[string]any{"body": "Tomorrow.", "in_reply_to_block": "b2"})
 	if retried.Code != http.StatusOK {
 		t.Fatalf("the retried reply: status=%d body=%s", retried.Code, retried.Body.String())

@@ -553,7 +553,7 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 	case record.AnsweredByReply:
 		fmt.Fprintf(&task, "A person answered or replied in the thread of ask %s on %s; read that thread.", answer, key)
 	case record.AnsweredByTurn:
-		fmt.Fprintf(&task, "A session's reply handed your question %s on %s to your turn, so no person is asked anything there; read its thread.",
+		fmt.Fprintf(&task, "An agent's reply handed your ask %s on %s to your turn, so no person is asked anything there; read its thread.",
 			answer, key)
 	case record.AnsweredByDecline:
 		fmt.Fprintf(&task, "A person declined to answer your ask %s on %s.", answer, key)

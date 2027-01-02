@@ -110,7 +110,7 @@ func dispatchDescription(req Request) string {
 	return "Run Dispatch's own `dispatch` command, the one your pane runs. The daemon runs it as your own session, " +
 		req.Agent.Session + ", with that session's access. Dispatch answers each call as it answers you when you run. " +
 		"Give dispatch's arguments without the leading dispatch. " +
-		"The `read` command shows an issue with its documents, comments, asks and messages, including those written since you stopped. " +
+		"The `read` command shows an issue with its artifacts, comments, asks and messages, including those written since you stopped. " +
 		"For example: " + string(read) + ".\n\n" +
 		"The tool runs these reads: " + strings.Join(dispatchtool.ReadCommands, ", ") + ". " +
 		"It runs these writes: " + strings.Join(dispatchtool.WriteCommands, ", ") + ". " +

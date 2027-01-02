@@ -62,7 +62,9 @@ test("a question without an explicit recipient on an unassigned issue follows it
     await bobPage.goto("/");
 
     await expect(inboxRow(alicePage, ask.id)).toBeVisible();
-    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
+    await expect(
+      alicePage.getByRole("button", { name: /^Asks waiting on you: 1 item/ })
+    ).toBeVisible();
     await expectInboxCount(alicePage, 1);
     await expect(inboxRow(bobPage, ask.id)).toHaveCount(0);
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(0);
@@ -71,10 +73,12 @@ test("a question without an explicit recipient on an unassigned issue follows it
     await nameDefaultFromSettings(await bob.newPage(), "alice", "bob");
 
     await expect(inboxRow(bobPage, ask.id)).toBeVisible();
-    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
+    await expect(
+      bobPage.getByRole("button", { name: /^Asks waiting on you: 1 item/ })
+    ).toBeVisible();
     await expectInboxCount(bobPage, 1);
     await expect(inboxRow(alicePage, ask.id)).toHaveCount(0);
-    await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
+    await expect(alicePage.getByText("Nothing is waiting on you")).toBeVisible();
     await expectInboxCount(alicePage, 0);
     const shot = testInfo.outputPath(`project-default-assignee-moved-${testInfo.project.name}.png`);
     await bobPage.screenshot({ fullPage: true, path: shot });
@@ -85,10 +89,12 @@ test("a question without an explicit recipient on an unassigned issue follows it
 
     await patchIssue(issue.key, { assignee: "alice" }, asker);
     await expect(inboxRow(alicePage, ask.id)).toBeVisible();
-    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
+    await expect(
+      alicePage.getByRole("button", { name: /^Asks waiting on you: 1 item/ })
+    ).toBeVisible();
     await expectInboxCount(alicePage, 1);
     await expect(inboxRow(bobPage, ask.id)).toHaveCount(0);
-    await expect(bobPage.getByText("Nothing needs you")).toBeVisible();
+    await expect(bobPage.getByText("Nothing is waiting on you")).toBeVisible();
     await expectInboxCount(bobPage, 0);
     expect((await getAsk(ask.id)).ask.waiting_on_person).toBe("alice");
   } finally {

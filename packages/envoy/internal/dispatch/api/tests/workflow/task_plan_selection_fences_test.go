@@ -1484,7 +1484,7 @@ func TestPlanSelectionRefusesOnlyDefiniteDuplicatePullBindings(t *testing.T) {
 						!slices.Equal(state.Failing, []string{workflowstore.MissingPullRequestBinding}) {
 						t.Fatalf("the later report did not produce the existing binding refusal: %+v, %v", state, err)
 					}
-					for _, want := range []string{"work", "check", "bind", "separate merge task", "depends on the work or the merge task"} {
+					for _, want := range []string{"work", "check", "bind", "separate merge task", "needs the work or the merge task"} {
 						if !strings.Contains(state.MissingEvidence[0].Detail, want) {
 							t.Errorf("the later binding refusal does not explain %q: %+v", want, state.MissingEvidence)
 						}
@@ -1515,7 +1515,7 @@ func TestPlanSelectionRefusesOnlyDefiniteDuplicatePullBindings(t *testing.T) {
 			}
 			apitest.RequireRefused(t, response, http.StatusBadRequest, "PLAN_INPUT")
 			reasons := []string{"task check", fmt.Sprintf("%s#%d", apitest.SettlementRepo, p.pull)}
-			reasons = append(reasons, "by task work", "separate merge task", "depends on the work or the merge task")
+			reasons = append(reasons, "by task work", "separate merge task", "needs the work or the merge task")
 			for _, want := range reasons {
 				if !strings.Contains(response.Body.String(), want) {
 					t.Errorf("the plan refusal does not explain %q: %s", want, response.Body.String())

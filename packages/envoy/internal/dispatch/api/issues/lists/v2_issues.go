@@ -129,8 +129,8 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no "+
 	"issue); parent=<key> an issue's children, where the reader may see that issue (a key of an issue it may not see "+
 	"answers what a key of no issue answers); label=, repeatable, the issues carrying every label named; priority=, "+
-	"repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a "+
-	"child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve "+
+	"repeatable, 0 to 3 or none, a value matching the priority level each issue resolves to, its resolved_priority, so a "+
+	"child with no priority level of its own under a P0 issue is listed under 0, and none listing the issues that resolve "+
 	"none; advances=, repeatable, a priority id, none for the work that advances no "+
 	"live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the "+
 	"issues the advances values answer, those whose own row names a priority a value matches and no issue above them "+
@@ -146,7 +146,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"roots=true keeps the rows that read as roots to their reader: no parent, or one the reader may not see; "+
 	"open_asks=true keeps open issues with an open ask; unread=true compares "+
 	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps "+
-	"issues whose claims are empty or can be taken from their current session, with the same listener refusals; "+
+	"issues whose claims are empty or can be taken from their current agent, with the same listener refusals; "+
 	"claim=unclaimed keeps only issues with no claim and needs no listener. "+
 	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
@@ -162,10 +162,10 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
 	"the reader may not see it, so the row reads as a root; its route reads no_holder where the reader may not see "+
-	"the session that it reaches or the project of its role, which route_status= reads alike; of such a session that holds its claim, last_seen "+
+	"the agent that it reaches or the project of its role, which route_status= reads alike; of such an agent that holds its claim, last_seen "+
 	"is null, holder_state is gone and takeable_at is now if the claim can be taken now, and else holder_state is "+
-	"unknown; blocked_by and needs list only the blockers the reader may "+
-	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
+	"unknown; blocked_by and needs list only the needed issues the reader may "+
+	"see; progress counts only the children it may see; resolved_priority is the priority level the row resolves to "+
 	"whatever project the issue it comes from, or any issue between, is in, which priority= reads alike, and "+
 	"priority_from is null where the reader may not see the project of the issue it names; and advances lists no "+
 	"entry inherited from, or through, an issue the reader may not see, which advances= and own= read alike (none "+
@@ -193,9 +193,9 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"check_in=<session id> keeps the issues whose check-in that is not removed names that session, paused "+
 	"check-ins and those of closed issues too, with the other filters; a value that is no session id Envoy "+
 	"routes is 400 INVALID_INPUT, and check_in beside changed_after is 400 INVALID_QUERY: when an issue's check-in goes to "+
-	"another session, the issue leaves the filter and such a list never says so, and a reminder moves "+
+	"another agent, the issue leaves the filter and such a list never says so, and a reminder moves "+
 	"next_due_at without an event of the issue. The filter is read before the page, so a row can have check_in "+
-	"null, or one that names another session, by the time the page is read: skip such a row. include=check_in "+
+	"null, or one that names another agent, by the time the page is read: skip such a row. include=check_in "+
 	"adds to each row "+apiissues.CheckInMemberText+"; the check-ins of a page are read together, in the page's snapshot. "+
 	"Beside changed_after, include=check_in lists an issue again only for an event of the issue, and a reminder "+
 	"appends none, so next_due_at and mark can be old there. "+

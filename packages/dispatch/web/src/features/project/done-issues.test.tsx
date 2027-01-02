@@ -362,7 +362,7 @@ test("Done names the level of an inherited priority alone, and its source on hov
   });
   openProject();
   const row = within(await rowShown("CORE-1"));
-  const priority = row.getByRole("button", { name: /^Priority of CORE-1/ });
+  const priority = row.getByRole("button", { name: /^Priority level of CORE-1/ });
   expect(priority).toHaveTextContent(/^P1$/);
   expect(priority).toHaveAccessibleDescription(/^P1, from CORE-9\. /);
   expect(priority.closest("[data-list-part=priority]")).toHaveAttribute("title", "P1, from CORE-9");

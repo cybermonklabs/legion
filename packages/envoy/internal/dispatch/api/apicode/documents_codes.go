@@ -189,7 +189,7 @@ var (
 	// still see: another person's answers it too, so an id tells nobody whose it is.
 	DefinitionNotFound = v2Only("DEFINITION_NOT_FOUND", http.StatusNotFound, "The caller has no definition with that id. Another person's definition answers the same, so an id tells nobody whose it is.")
 
-	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict, "The asking session answered a definition's side question after the side question's wait ended.")
+	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict, "The asking agent answered a definition's side question after the side question's wait ended.")
 )
 
 var (

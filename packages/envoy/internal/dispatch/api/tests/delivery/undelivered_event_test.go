@@ -74,11 +74,11 @@ func undeliveredRoles() []undeliveredRole {
 		another   = "legion-other-other-7-tester"
 		own       = "legion-test-test-7-tester"
 		typed     = "vlx-6771-helper"
-		ended     = "BEGAN, and Dispatch stopped at TIME: no session took it in time (`expired`)."
+		ended     = "BEGAN, and Dispatch stopped at TIME: no agent took it in time (`expired`)."
 		lookFirst = " An agent may have received it and acted on it. Check whether the work is done before you ask for it again."
 		unnamed   = "Dispatch did not deliver WHAT to a role of another project. " + ended
 
-		nobodyHolds = "no session holds this role, and Envoy kept nothing (`unclaimed`)."
+		nobodyHolds = "no agent holds this role, and Envoy kept nothing (`unclaimed`)."
 	)
 	named := func(role string) string {
 		return "Dispatch did not deliver WHAT to the role `" + role + "`. " + ended + " ADVICE"
@@ -111,10 +111,10 @@ func undeliveredRoles() []undeliveredRole {
 				"Envoy did not confirm it, so it may have arrived." + lookFirst, true},
 		{"one that nobody confirmed", another, false, rolesend.Tell("", rolesend.UnreadCause),
 			"No read of WHAT by a role of another project was recorded. BEGAN, and Dispatch stopped at TIME: " +
-				"no session confirmed it in time (`expired`)." + lookFirst, true},
+				"no agent confirmed it in time (`expired`)." + lookFirst, true},
 		{"the own project, for one that Envoy ended with no read of it", own, false, rolesend.TellAnswer("", rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "expired"}),
 			"No read of WHAT by the role `" + own + "` was recorded. BEGAN, and Dispatch stopped at TIME: " +
-				"no session confirmed it in time (`expired`). " + rolesend.MayHaveArrivedAdvice, false},
+				"no agent confirmed it in time (`expired`). " + rolesend.MayHaveArrivedAdvice, false},
 		{"another project, on a project document", another, true, nobody, unnamed, true},
 		{"the own project, on a project document", own, true, nobody, named(own), false},
 	}
@@ -256,7 +256,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 			}
 			rig.requireTold(t, rolesend.End{Role: own, Known: rolesend.TellExpiry("", false), EventID: id, FirstTried: time.Now()},
 				"Dispatch did not deliver "+what+" to the role `"+own+"`. It was first tried at TIME, and Dispatch stopped at TIME: "+
-					"no session took it in time (`expired`). "+tellHolder)
+					"no agent took it in time (`expired`). "+tellHolder)
 		})
 	}
 }

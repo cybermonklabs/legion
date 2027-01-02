@@ -34,7 +34,7 @@ const pages = [
     ready: "[data-board-card]",
     controls: [
       "Filter by label",
-      "Filter by needs you",
+      "Filter by open asks",
       "Filter by unread",
       "Filter by unclaimed",
       "Filter by roots",

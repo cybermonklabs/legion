@@ -317,7 +317,7 @@ for (const { quote, where } of [
       await expect(page.locator("body")).not.toContainText("heldword");
       await expect(page.getByRole("dialog")).toHaveCount(0);
       await expect(
-        page.getByRole("button", { name: /^Priority of .* No priority$/u })
+        page.getByRole("button", { name: /^Priority level of .* No priority level$/u })
       ).toBeVisible();
       expect((await getArtifactText(document.id)).markdown).toBe(markdown);
 

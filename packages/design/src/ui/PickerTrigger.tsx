@@ -35,7 +35,7 @@ export type PickerTriggerProps = Omit<
 const OWN_WORDS: Readonly<Partial<Record<PickerTriggerLook, string>>> = {
   plain: `${buttonLook("plain", false)} ${APP_HEIGHT_FLOOR_OFF} min-w-9! justify-center md:min-w-7!`,
   bare: `${TOUCH_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex min-w-0 max-w-full cursor-pointer items-center self-stretch rounded-[inherit] any-pointer-coarse:min-w-11 aria-disabled:cursor-default aria-disabled:opacity-60`,
-  head: `${TOUCH_TARGET} ${CARD_HEAD_LOOK} min-w-0 not-aria-disabled:hover:bg-page-hair aria-disabled:cursor-default aria-disabled:opacity-60`,
+  head: `${TOUCH_TARGET} ${CARD_HEAD_LOOK} h-auto! min-h-7 min-w-0 max-w-full pointer-coarse:min-h-9 not-aria-disabled:hover:bg-page-hair aria-disabled:cursor-default aria-disabled:opacity-60`,
 };
 
 export function PickerTrigger({

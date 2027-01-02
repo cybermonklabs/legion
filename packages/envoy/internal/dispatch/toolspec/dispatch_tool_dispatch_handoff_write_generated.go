@@ -7,7 +7,7 @@ import "encoding/json"
 
 var _ = declareTool(6000, DispatchTool{
 	Name:        "dispatch_handoff_write",
-	Description: "Record a handoff for one phase of an open issue. Each write creates the next version for that phase under your session and keeps older versions. Use dispatch handoff-read to retrieve any version. For ISSUE_CLOSED, use handoff-read to check for a saved handoff. For REQUEST_TOO_LARGE, shorten the body.",
+	Description: "Record a handoff for one phase of an open issue. Each write creates the next version for that phase with you as its writer and keeps older versions. Use dispatch handoff-read to retrieve any version. For ISSUE_CLOSED, use handoff-read to check for a saved handoff. For REQUEST_TOO_LARGE, shorten the body.",
 	Arguments: []ToolField{
 		{Name: "issue", Kind: ToolFieldString, Required: true, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 		{Name: "phase", Kind: ToolFieldString, Required: true, Description: "Phase this handoff ends, such as implement. Use a lowercase letter followed by up to 31 lowercase letters, digits or hyphens."},

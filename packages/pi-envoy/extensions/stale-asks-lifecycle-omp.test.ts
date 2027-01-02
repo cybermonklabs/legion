@@ -39,7 +39,7 @@ test.skipIf(skipped)(
     expect(due.stop.map((read) => read.session)).toEqual([id]);
     const reminder = reminderOf(due.turns);
     expect(reminder).toContain(REMINDER_HEAD);
-    expect(reminder).toContain(`1d 1h · question · waiting on human · ACME-1: The deploy`);
+    expect(reminder).toContain(`1d 1h · question · waiting on person · ACME-1: The deploy`);
     expect(reminder).toContain(QUESTION);
     expect(reminder).toContain(`ask ${ASK_ID}`);
 

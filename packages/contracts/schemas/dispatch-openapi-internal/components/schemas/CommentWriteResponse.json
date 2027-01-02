@@ -122,7 +122,7 @@
       ]
     },
     "joined_thread": {
-      "description": "The first comment of a thread this write made the calling session follow, so a person's later replies there reach it: the new comment where it starts a thread, else the thread's first comment where the session had neither written in it nor followed it, or had left it since. Absent otherwise, on a reply to an ask, on the answer to a mention's delivery and for a person's write.",
+      "description": "The first comment of a thread this write made the calling agent follow, so a person's later replies there reach it: the new comment where it starts a thread, else the thread's first comment where the agent had neither written in it nor followed it, or had left it since. Absent otherwise, on a reply to an ask, on the answer to a mention's delivery and for a person's write.",
       "type": "string"
     },
     "mentions": {

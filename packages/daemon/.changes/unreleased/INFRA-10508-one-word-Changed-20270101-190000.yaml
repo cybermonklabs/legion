@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The role prompts, the texts of the daemon's tasks and notices, and the refusals of a plan use the words of Dispatch: what a spec says must be true is a "statement", one issue "needs" another, and P0 to P3 is the "priority level".
+  A brief of a spec view that an earlier release saved still gets its new input commits.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-10508

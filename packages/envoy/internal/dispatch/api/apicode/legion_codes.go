@@ -69,7 +69,7 @@ var (
 
 var (
 	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict, "A person must approve the child's design: the child is in another project, a person's request for changes still stands, or Dispatch cannot confirm the design stays within the parent architect's authority.")
-	ParentApproverRequired    = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden, "Only the session that holds the architect claim on the child's parent issue, on that session's proven credential, approves the child's design.")
+	ParentApproverRequired    = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden, "Only the agent that holds the architect claim on the child's parent issue, on that agent's proven credential, approves the child's design.")
 )
 
 var (
@@ -78,8 +78,8 @@ var (
 	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound, "The issue or run holds no matching workflow record, for example the task, attempt, launch or report receipt the request names.")
 	RunReportConflict                = renamed("STATE_STALE", http.StatusConflict, "RUN_REPORT_CONFLICT", "The workflow request conflicts with the recorded state or lacks required evidence: for example the task, attempt, run, launch, plan or dependencies are no longer current, the source still holds its plan or needs approval, a requirements reference is unreadable, a report is held or differs from the submission, a correction or receipt disposition is not permitted, release-stop attestation is missing, a pull request's identity is refused or its head or protected merge is unconfirmed, or a merger's return does not meet the current-work, assigned-pull, head or failed-check rules.")
 	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch lacks a required pull request observation or evidence establishing the repository. Retry the same request once Dispatch has that evidence. If a rename leaves the launch's repository ID unknown, a new launch can name the current repository.")
-	NoTaskReady                      = internalOnly("NO_TASK_READY", http.StatusNotFound, "No task is ready for the session: it has no open launch left, or the text or an input of its open launch is not ready.")
-	TaskLaunchTaken                  = internalOnly("TASK_LAUNCH_TAKEN", http.StatusConflict, "The session's newest launch was taken from it: it was retired, or its task was stopped, changed, released or given to another agent. The answer names the launch in attempt and launch.")
+	NoTaskReady                      = internalOnly("NO_TASK_READY", http.StatusNotFound, "No task is ready for the agent: it has no open launch left, or the text or an input of its open launch is not ready.")
+	TaskLaunchTaken                  = internalOnly("TASK_LAUNCH_TAKEN", http.StatusConflict, "The agent's newest launch was taken from it: it was retired, or its task was stopped, changed, released or given to another agent. The answer names the launch in attempt and launch.")
 	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound, "The issue has no workflow wait with the id the request names.")
 
 	// TaskHandbackMismatch refuses a hand back whose held attempt, launches or binding differ from

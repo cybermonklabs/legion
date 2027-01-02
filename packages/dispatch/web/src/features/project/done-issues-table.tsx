@@ -19,7 +19,7 @@ function doneLayout(): LayoutColumns {
       closed: { min: 108, size: 108 },
       key: { min: 108, size: 108 },
       priority: { leaves: 0, min: 97, size: 97 },
-      title: { min: 276, size: 276 },
+      title: { min: 288, size: 288 },
     },
     0,
     PINS

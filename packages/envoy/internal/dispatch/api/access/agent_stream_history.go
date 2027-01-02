@@ -102,7 +102,7 @@ func (s *Server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	core.WriteError(w, r, apicode.AgentHistoryNoAnswer, "the session did not answer with a valid history page")
+	core.WriteError(w, r, apicode.AgentHistoryNoAnswer, "the agent did not answer with a valid history page")
 }
 
 func writeInvalidHistoryCursor(w http.ResponseWriter, r *http.Request) {

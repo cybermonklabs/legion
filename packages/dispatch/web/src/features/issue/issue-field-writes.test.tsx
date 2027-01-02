@@ -266,7 +266,7 @@ function shownPriorities() {
 }
 
 function priorityTriggers(): HTMLElement[] {
-  return screen.getAllByRole("button", { name: pickNamed("Priority of CORE-1") });
+  return screen.getAllByRole("button", { name: pickNamed("Priority level of CORE-1") });
 }
 
 async function pickPriority(user: UserEvent, priority: string, index = 0): Promise<void> {
@@ -4273,7 +4273,7 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     await jump(1_000);
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(
-      stoppedWriteNote("the priority of CORE-1", "saved", {
+      stoppedWriteNote("the priority level of CORE-1", "saved", {
         anew: "The newer change shown goes to Dispatch after it.",
         stopped: new SendStoppedError(),
       })

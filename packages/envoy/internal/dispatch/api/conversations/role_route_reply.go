@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const replyForbiddenSession = "session may reply only to its own delivery, to one sent for a role it holds while it is live, or to one the listener handed it from a session it replaced"
+const replyForbiddenSession = "an agent may reply only to its own delivery, to one sent for a role it holds while it is live, or to one the listener handed it from an agent it replaced"
 
 func AttemptIsFor(attemptSession, session string) bool {
 	return attemptSession != "" && attemptSession == session

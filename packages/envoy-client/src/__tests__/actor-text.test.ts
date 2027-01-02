@@ -11,7 +11,7 @@ describe("actorText", () => {
     [
       "a person delegating to a session",
       { ...person, act: { session: "0123456789abcdef" } },
-      "user ana@example.com, acting through session 0123456789abcdef",
+      "user ana@example.com, acting through agent 0123456789abcdef",
     ],
     [
       "a person delegating to a named token",

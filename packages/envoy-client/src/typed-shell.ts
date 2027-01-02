@@ -15,7 +15,7 @@ const SHELL_OUTPUT_BYTES = 4 * SHELL_OUTPUT_MAX;
 const SHELL_DRAIN_GRACE_MS = 1_000;
 
 const SHELL_COMMAND_HEADING =
-  "A person ran this shell command in this session from Dispatch. Nothing is asked of you; this is the command and what it printed.";
+  "A person ran this shell command here from Dispatch. Nothing is asked of you; this is the command and what it printed.";
 
 export interface ShellCommandResult {
   readonly output: string;
@@ -228,11 +228,11 @@ export function shellCommandRefusal(line: string, why: string): string {
 }
 
 export function shellCommandBusyReport(line: string, running: string): string {
-  return shellCommandRefusal(line, `this session is still running !${running}.`);
+  return shellCommandRefusal(line, `the agent is still running !${running}.`);
 }
 
 export function shellCommandShutdownReport(line: string): string {
-  return shellCommandRefusal(line, "this session is shutting down.");
+  return shellCommandRefusal(line, "the agent is shutting down.");
 }
 
 export function shellCommandMovedReport(line: string): string {
@@ -240,11 +240,11 @@ export function shellCommandMovedReport(line: string): string {
 }
 
 export function shellCommandStaleReport(line: string): string {
-  return shellCommandRefusal(line, "the session is no longer current.");
+  return shellCommandRefusal(line, "the agent is no longer current.");
 }
 
 export function shellCommandStoppedReport(line: string): string {
-  return shellCommandRefusal(line, "the session was stopped before the command started.");
+  return shellCommandRefusal(line, "the agent was stopped before the command started.");
 }
 
 export function shellCommandEnvironmentRefusal(line: string, detail: string): string {

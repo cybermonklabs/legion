@@ -69,13 +69,13 @@ const cases: readonly [string, CheckPassStands, CheckResult[], string][] = [
     "yes, from a role and a session with no role",
     { answer: "yes", roles: ["tester"], no_role: true, results: [pass.id], commit },
     [pass],
-    `A pass stands: yes, from tester and from a session with no role of the issue, as the newest result is pass pass-1 at ${commit}.`,
+    `A pass stands: yes, from tester and from an agent with no role of the issue, as the newest result is pass pass-1 at ${commit}.`,
   ],
   [
     "yes, from a session with no role alone",
     { answer: "yes", no_role: true, results: [pass.id], commit },
     [{ ...pass, role: "", session: "ses-none" }],
-    `A pass stands: yes, from a session with no role of the issue, as the newest result is pass pass-1 at ${commit}.`,
+    `A pass stands: yes, from an agent with no role of the issue, as the newest result is pass pass-1 at ${commit}.`,
   ],
   [
     "no, fail",
@@ -322,14 +322,14 @@ test("a before-merge check names a pass of a session with no role, with and with
       compared_with: [head],
       pass_stands: { answer: "yes", roles: ["tester"], no_role: true },
     })
-  ).toContain(`${headLine} yes, from tester and from a session with no role of the issue.`);
+  ).toContain(`${headLine} yes, from tester and from an agent with no role of the issue.`);
   const alone = render({
     when: "before_merge",
     compared_with: [head],
     pass_stands: { answer: "yes", no_role: true },
     results: [{ ...pass, role: "", session: "ses-none" }],
   });
-  expect(alone).toContain(`${headLine} yes, from a session with no role of the issue.`);
+  expect(alone).toContain(`${headLine} yes, from an agent with no role of the issue.`);
   expect(alone).toContain(
     `  - pass by session ses-none, with no role of DSP-1, at ${commit}. That commit is one of the compared commits.`
   );

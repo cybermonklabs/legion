@@ -210,7 +210,7 @@ func (w *issueWrite) lockEventOwners(ctx context.Context) (*IssueWriteResult, er
 	for _, notice := range w.eligibility {
 		if !slices.Contains(w.owners.named, *notice.IssueKey) {
 			return nil, core.Errorf(apicode.ParentContended,
-				"the issues that wait for %s changed while this request took its locks. Read the issue and retry.", key)
+				"the issues that need %s changed while this request took its locks. Read the issue and retry.", key)
 		}
 		addOwner(notice.IssueKey)
 	}

@@ -98,10 +98,10 @@ func RefuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
 	case ask.State != asks.StateOpen:
 		return apicode.Refuse(apicode.AskNotOpen, "only open asks may be edited")
 	case ask.Kind == "approval":
-		return apicode.Refuse(apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
+		return apicode.Refuse(apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the person has agreed to every point in it, hand the request back with `dispatch request-approval`")
 	case ofAnotherSession(ask, editor.Who) && !editor.HoldsPerson:
 		return apicode.Refuse(apicode.NotAuthor,
-			"only the asking session, or a credential holding the person scope, may edit an ask")
+			"only the asking agent, or a credential holding the person scope, may edit an ask")
 	}
 	wording := edit.of(ask)
 	return RefuseLongWording(wording.Question, wording.Options)

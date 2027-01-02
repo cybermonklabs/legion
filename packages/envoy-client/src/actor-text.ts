@@ -5,9 +5,12 @@ import {
   type WrittenActor,
 } from "@legion/contracts";
 
-export function actorText(actor: Actor | WrittenActor): string {
+export function actorText(
+  actor: Actor | WrittenActor,
+  agentWord: "agent" | "session" = "agent"
+): string {
   if (actor.kind === "user") {
-    return actorActText(`user ${actor.id}`, actor.act);
+    return actorActText(`user ${actor.id}`, actor.act, agentWord);
   }
   const service = actor.kind === "session" ? actor.service : undefined;
   if (service === undefined) {
@@ -16,8 +19,12 @@ export function actorText(actor: Actor | WrittenActor): string {
   return `${actor.kind} ${actor.id} (as ${serviceSubjectLabel(service)})`;
 }
 
-export function deletedMark(at: string, by: Actor | WrittenActor | null | undefined): string {
-  return `Deleted by ${by == null ? "its author" : actorText(by)} at ${at}`;
+export function deletedMark(
+  at: string,
+  by: Actor | WrittenActor | null | undefined,
+  agentWord: "agent" | "session" = "agent"
+): string {
+  return `Deleted by ${by == null ? "its author" : actorText(by, agentWord)} at ${at}`;
 }
 
 export function editedMark(at: string): string {

@@ -15,8 +15,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightPath, Read: core.ReadNoHistory,
 		Description: "What a report at the issue's check-in needs before it is written: check_in_id, the issue's title, " +
 			"person (the name that people see of the check-in's owner, who reads the report, or the owner's login), " +
-			"session_id (the session that sends it), state, issue_open, " +
-			"due_at (the due time a report sent now counts for: that of the newest reminder to the session, and before its " +
+			"session_id (the agent that sends it), state, issue_open, " +
+			"due_at (the due time a report sent now counts for: that of the newest reminder to the agent, and before its " +
 			"first reminder the next due time), report_id (the comment that is the report for due_at, or null while there is " +
 			"none) and tasks, the tasks under way ({task, name, state_from}, in the order of the issue's tasks), each of which " +
 			"the report gives a line or names in blocked. A task is under way where the issue's timeline (include=timeline) " +

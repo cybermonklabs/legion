@@ -1,4 +1,5 @@
 import type { Ask } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useMemo } from "react";
 import { issueAsksQuery } from "../../api/queries";
@@ -277,7 +278,7 @@ export function CommentsTab({
   if (needsYou.length > 0) {
     askRows.push(
       <h2 className={`text-sm font-semibold ${textPrimaryOnSurface}`} key="needs-you">
-        Needs you
+        {DISPATCH_NAMES.open_asks}
       </h2>
     );
   }
@@ -313,7 +314,7 @@ export function CommentsTab({
         {answeredAsksFailure === undefined ? null : (
           <QueryError
             error={answeredAsksFailure.error}
-            message="Could not load this document's asks."
+            message="Could not load this artifact's asks."
             onRetry={answeredAsksFailure.retry}
             retrying={answeredAsksPending}
           />
@@ -321,7 +322,7 @@ export function CommentsTab({
         {commentsError ? (
           <QueryError
             error={commentsError}
-            message="Could not load this document's comments."
+            message="Could not load this artifact's comments."
             onRetry={onRetryComments}
             retrying={commentsFetching}
           />
@@ -375,7 +376,7 @@ export function CommentsTab({
             !answeredAsksPending ? (
               <EmptyState
                 label="Margin review empty state"
-                message="No comments, asks, or suggestions on this document."
+                message="No comments, asks, or suggestions on this artifact."
               />
             ) : null}
           </CardPlacesHeld.Provider>

@@ -259,7 +259,7 @@ func (s *Server) addLensFindingFrom(w http.ResponseWriter, r *http.Request, inpu
 	}
 	if lens.Kind != graphstore.KindLens {
 		core.WriteError(w, r, apicode.InvalidPointer, fmt.Sprintf(
-			"a finding stands under a lens, and %s is %s", cmp.Or(lens.Ref, r.PathValue("id")), graphstore.WithArticle(lens.Kind)))
+			"a finding stands under a lens, and %s is %s", cmp.Or(lens.Ref, r.PathValue("id")), graphstore.WithArticle(graphstore.KindWord(lens.Kind))))
 		return
 	}
 	visibility := cmp.Or(input.Visibility, lens.Visibility)

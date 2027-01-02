@@ -105,7 +105,7 @@ func capturedEnds(deps *Deps) *[]rolesend.End {
 var senderIsTold = map[rolesend.Arrival][]string{
 	rolesend.NotDelivered: {
 		"Dispatch did not deliver ",
-		": it was kept for this role until its three tries were used up, and no session took it. ",
+		": it was kept for this role until its three tries were used up, and no agent took it. ",
 		tellHolder,
 	},
 	rolesend.MayHaveArrived: {

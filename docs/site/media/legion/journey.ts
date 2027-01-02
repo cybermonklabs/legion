@@ -49,7 +49,7 @@ A signed-in shopper can save the cart they are building and pick it up again lat
 - A saved cart opens from their account on another device, with the same items and quantities.
 - A saved cart untouched for 30 days is removed, and the shopper is emailed a week before.
 `,
-  requirements: `## Requirements
+  requirements: `## Statements
 
 :::requirement{#r1}
 A signed-in shopper saves the cart they are building, and the saved cart holds every line of it and its quantity.
@@ -98,7 +98,7 @@ A shopper sees when their order will arrive before they pay.
 - Each shipping option at checkout shows the date the order would arrive.
 - Choosing another shipping option shows that option's date.
 `,
-  requirements: `## Requirements
+  requirements: `## Statements
 
 :::requirement{#r1}
 Checkout shows a delivery date beside every shipping option, before the shopper pays.
@@ -169,7 +169,7 @@ export async function markRequirements(issue: Tracked, example: Example): Promis
   const api = await dispatchApi();
   await api.editArtifact(issue.spec, {
     ops: [{ before: "heading:Acceptance criteria", markdown: example.requirements, op: "insert" }],
-    summary: "Mark the requirements",
+    summary: "Mark the statements",
   });
   const marked = example.requirements.match(/^:::requirement\{/gm)?.length ?? 0;
   await expect

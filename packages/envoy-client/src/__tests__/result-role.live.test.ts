@@ -20,7 +20,7 @@ const VERIFICATION =
 const daemon = (issue: string): string =>
   `Session ${NO_ROLE} is not among the role holders of ${issue} that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.`;
 const unsent = (issue: string): string =>
-  `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role.\n`;
+  `dispatch: warning: the command did not send --role. Dispatch records the role that you hold on ${issue}. Record results without --role.\n`;
 
 interface StoredResult {
   readonly id: string;

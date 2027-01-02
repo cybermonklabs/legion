@@ -45,7 +45,7 @@ test("an issue shows its spec's task list and its children counted, on its page,
     };
 
     await page.goto(`/issues/${root.key}`);
-    await expect(page.getByTestId("issue-progress-tasks")).toHaveText("2/4 tasks");
+    await expect(page.getByTestId("issue-progress-tasks")).toHaveText("checklist 2/4");
     await expect(page.getByTestId("issue-progress-children")).toHaveText("1/2 children");
     await shot("issue");
 
@@ -58,7 +58,7 @@ test("an issue shows its spec's task list and its children counted, on its page,
 
     await navigateInApp(page, "/projects/CORE/issues");
     const rootRow = page.getByRole("row", { name: `${root.key} Tracked work`, exact: true });
-    await expect(rootRow.getByTestId("issue-progress-tasks")).toHaveText("2/4 tasks");
+    await expect(rootRow.getByTestId("issue-progress-tasks")).toHaveText("checklist 2/4");
     await expect(rootRow.getByTestId("issue-progress-children")).toHaveText("1/2 children");
     const plainRow = page.getByRole("row", { name: `${plain.key} Plain`, exact: true });
     await expect(plainRow).toBeVisible();
@@ -67,7 +67,7 @@ test("an issue shows its spec's task list and its children counted, on its page,
 
     await page.getByRole("button", { name: "Board" }).click();
     const rootCard = page.getByRole("article", { name: `${root.key} Tracked work` });
-    await expect(rootCard.getByTestId("issue-progress-tasks")).toHaveText("2/4 tasks");
+    await expect(rootCard.getByTestId("issue-progress-tasks")).toHaveText("checklist 2/4");
     await expect(rootCard.getByTestId("issue-progress-children")).toHaveText("1/2 children");
     await shot("board");
   } finally {

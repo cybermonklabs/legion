@@ -1,5 +1,5 @@
 /** @stack real broadcast sends, server-side exclusion, retry and idempotency */
-import { NO_LIVE_SESSION, shortSessionId } from "@legion/contracts";
+import { shortSessionId } from "@legion/contracts";
 
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
@@ -31,9 +31,7 @@ import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
-const EXCLUDED_AS_NOT_LIVE = new RegExp(
-  `Excluded: .*\\(${NO_LIVE_SESSION}\\)\\. Nothing was sent to them\\.`
-);
+const EXCLUDED_AS_NOT_LIVE = /Excluded: .*\(no live agent\)\. Nothing was sent to them\./;
 
 const planner: FakeSession = {
   capabilities: ["aside", "btw", "steer"],

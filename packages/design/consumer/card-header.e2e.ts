@@ -470,7 +470,8 @@ test("priority is pressable even on a closed card; urgency is the open card's na
   page,
 }) => {
   let card = await open(page, 1440);
-  const priority = (target: Locator) => target.getByRole("button", { name: /Priority of CORE-1/ });
+  const priority = (target: Locator) =>
+    target.getByRole("button", { name: /Priority level of CORE-1/ });
   const picker = page.getByRole("listbox");
   await expect(place(card, "urgency").getByRole("img", { name: "Urgency: High" })).toBeVisible();
   await expect(priority(card).locator("[data-priority-chevron]")).toBeVisible();
@@ -486,7 +487,7 @@ test("priority is pressable even on a closed card; urgency is the open card's na
 });
 
 const searchPriorities = (page: Page) =>
-  page.getByRole("combobox", { name: "Search priorities", exact: true });
+  page.getByRole("combobox", { name: "Search priority levels", exact: true });
 const markedPriority = (page: Page) =>
   searchPriorities(page).evaluate(
     (node) =>
@@ -497,14 +498,14 @@ test("an arrow on the closed priority opens its list at the priority it has, and
   page,
 }) => {
   const card = await open(page, 1440, "closed");
-  const priority = card.getByRole("button", { name: /Priority of CORE-1/ });
+  const priority = card.getByRole("button", { name: /Priority level of CORE-1/ });
   for (const key of ["ArrowDown", "ArrowUp"]) {
     await priority.press(key);
     await expect(searchPriorities(page), `${key}: the focus`).toBeFocused();
     await expect(searchPriorities(page)).toHaveValue("");
     await expect.poll(() => markedPriority(page), `${key}: the marked row`).toBe("P1");
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("listbox", { name: "Priorities" })).toHaveCount(0);
+    await expect(page.getByRole("listbox", { name: "Priority levels" })).toHaveCount(0);
     await expect(priority, `${key}, Escape: the focus`).toBeFocused();
   }
 });
@@ -513,7 +514,7 @@ test("letters typed on the closed priority before the next frame all reach its s
   page,
 }) => {
   const card = await open(page, 1440, "closed");
-  const priority = card.getByRole("button", { name: /Priority of CORE-1/ });
+  const priority = card.getByRole("button", { name: /Priority level of CORE-1/ });
   await priority.focus();
   await page.evaluate(() => {
     const frame = window.requestAnimationFrame.bind(window);
@@ -540,8 +541,8 @@ test("letters typed on the closed priority before the next frame all reach its s
 test("in a low window the marked priority stays in view below the search box", async ({ page }) => {
   const card = await open(page, 1440, "closed");
   await page.setViewportSize({ width: 1440, height: 190 });
-  await card.getByRole("button", { name: /Priority of CORE-1/ }).press("ArrowDown");
-  const popup = page.getByRole("dialog", { name: "Priority" });
+  await card.getByRole("button", { name: /Priority level of CORE-1/ }).press("ArrowDown");
+  const popup = page.getByRole("dialog", { name: "Priority level" });
   const room = await popup.evaluate((node) => [node.scrollHeight, node.clientHeight]);
   expect(room[0], "the rows do not all fit").toBeGreaterThan(room[1] ?? 0);
   for (const word of ["P2", "P3", "Unset", "P0", "P1"]) {
@@ -559,7 +560,7 @@ test("inherited priority names and links its source and selecting Unset leaves i
   page,
 }) => {
   const card = await open(page, 1440, "closed&priority=inherited");
-  const priority = card.getByRole("button", { name: "Priority of CORE-1: P0" });
+  const priority = card.getByRole("button", { name: "Priority level of CORE-1: P0" });
   const source = place(card, "urgency").getByRole("link", { name: "CORE-2" });
   await expect(priority).toHaveText("P0");
   await expect(source).toBeVisible();
@@ -588,28 +589,28 @@ test("an inherited source without a destination is visible as text, not a link",
 
 test("pending Unset keeps the prior priority and leaves the picker available", async ({ page }) => {
   const card = await open(page, 1440, "outside&priority=pending");
-  const priority = card.getByRole("button", { name: "Priority of CORE-1: P1" });
+  const priority = card.getByRole("button", { name: "Priority level of CORE-1: P1" });
   await priority.press("Enter");
   await page.getByRole("option", { name: "Unset" }).click();
   await expect(priority).toHaveAttribute("aria-busy", "true");
   await expect(priority).toHaveCSS("opacity", "0.5");
   await priority.press("Enter");
   await expect(page.getByRole("listbox")).toBeVisible();
-  await expect(priority).toHaveAccessibleName("Priority of CORE-1: P1");
+  await expect(priority).toHaveAccessibleName("Priority level of CORE-1: P1");
 });
 
 test("failed Unset keeps the prior priority, shows the refusal and can be retried", async ({
   page,
 }) => {
   const card = await open(page, 1440, "outside&priority=retry");
-  const priority = card.getByRole("button", { name: /Priority of CORE-1/ });
+  const priority = card.getByRole("button", { name: /Priority level of CORE-1/ });
   await priority.press("Enter");
   await page.getByRole("option", { name: "Unset" }).click();
-  await expect(priority).toHaveAccessibleName("Priority of CORE-1: P1");
+  await expect(priority).toHaveAccessibleName("Priority level of CORE-1: P1");
   const failure = card.getByRole("alert");
-  await expect(failure).toContainText("Could not update the priority of CORE-1.");
+  await expect(failure).toContainText("Could not update the priority level of CORE-1.");
   await failure.getByRole("button", { name: "Retry" }).click();
-  await expect(priority).toHaveAccessibleName("Priority of CORE-1: No priority");
+  await expect(priority).toHaveAccessibleName("Priority level of CORE-1: No priority level");
   await expect(failure).toHaveCount(0);
 });
 
@@ -1055,7 +1056,7 @@ test.describe("the head's press areas with a finger", () => {
 
   test("a tap on the priority puts the focus in the search box of its list", async ({ page }) => {
     const card = await open(page, 390, "closed");
-    await card.getByRole("button", { name: /Priority of CORE-1/ }).tap();
+    await card.getByRole("button", { name: /Priority level of CORE-1/ }).tap();
     await expect(searchPriorities(page)).toBeFocused();
   });
 

@@ -87,14 +87,14 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "live-view-list",
     keys: ["/"],
     label:
-      "In the live view's box, pick a delivery mode, or in a Send or Aside one of the session's commands or skills",
+      "In the live view's box, pick a delivery mode, or in a Send or Aside one of the agent's commands or skills",
   },
   {
     enabled: true,
     id: "shell-input",
     keys: ["!"],
     label:
-      "At the start of a Send or Aside in the live view's box, run the rest of the line as a shell command, if the session supports shell input",
+      "At the start of a Send or Aside in the live view's box, run the rest of the line as a shell command, if the agent supports shell input",
   },
   {
     enabled: true,
@@ -120,14 +120,14 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "pick-anything",
     keys: pickerKeys("all"),
     label:
-      "At the start of a word, in any box but a Threads message box, pick any issue, document, ask, comment, message, component, agent, role or person to link to",
+      "At the start of a word, in any box but a Threads message box, pick any issue, artifact, ask, comment, message, component, agent, role or person to link to",
   },
   {
     enabled: true,
     id: "next-item",
     keys: ["Enter", "Shift+Enter"],
     label:
-      "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent and quote marks, its outer markers written as spaces of their width, and its last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
+      "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent and quote marks, its outer markers written as spaces of their width, and its last marker: a number counts on, and a checklist item gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
   },
   {
     enabled: true,

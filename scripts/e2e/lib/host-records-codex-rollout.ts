@@ -98,7 +98,7 @@ export function readRollouts(
 }
 
 const REFERENCE_LIST =
-  "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
+  "[Dispatch: what people wrote to you in the last 72 hours, newest first, word for word. Reference, not a new request.]";
 
 function shown(rollout: Rollout, each: RolloutRow): ShownRow | undefined {
   const { payload, type } = each.row;

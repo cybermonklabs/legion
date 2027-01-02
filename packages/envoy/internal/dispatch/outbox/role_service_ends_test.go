@@ -312,7 +312,7 @@ const (
 	mayBeThere   = "Dispatch does not know whether "
 	noReadSeen   = "No read of "
 	sendAgain    = "send it the work again"
-	tellHolder   = "If the role needs to know of it, tell the session that should hold the role."
+	tellHolder   = "If the role needs to know of it, tell the agent that should hold the role."
 	lookFirst    = rolesend.MayHaveArrivedAdvice
 
 	inTheServersLog = "The details are in the server's log"
@@ -577,7 +577,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		word, opens, says, ofPost, ofEvent string
 	}{
 		{"expired", noReadSeen, "was recorded", lookFirst, lookFirst},
-		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain, tellHolder},
+		{"recipient_refused", notDelivered, "the agent that held the role could not take it", sendAgain, tellHolder},
 		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst, lookFirst},
 		{"a_later_word", mayBeThere, inTheServersLog, lookFirst, lookFirst},
 	} {

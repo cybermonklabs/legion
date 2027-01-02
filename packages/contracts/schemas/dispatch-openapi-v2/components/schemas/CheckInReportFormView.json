@@ -6,7 +6,7 @@
       "type": "string"
     },
     "due_at": {
-      "description": "The due time that a report sent now counts for: that of the newest reminder to the session, and before its first reminder the next due time.",
+      "description": "The due time that a report sent now counts for: that of the newest reminder to the agent, and before its first reminder the next due time.",
       "format": "date-time",
       "type": "string"
     },
@@ -19,7 +19,7 @@
       "type": "string"
     },
     "questions": {
-      "description": "Each reply that the check-in's owner wrote in its thread, not the comment that opens it, after the session's last comment there and that no comment answers, the newest five, oldest first: the overall line answers each.",
+      "description": "Each reply that the check-in's owner wrote in its thread, not the comment that opens it, after the agent's last comment there and that no comment answers, the newest five, oldest first: the overall line answers each.",
       "items": {
         "$ref": "#/components/schemas/CheckInFormQuestion"
       },
@@ -36,7 +36,7 @@
       ]
     },
     "session_id": {
-      "description": "The agent session that the check-in names, the one session that sends its report.",
+      "description": "The id of the agent that the check-in names, the one agent that sends its report.",
       "type": "string"
     },
     "state": {

@@ -45,9 +45,9 @@ func LeftWorkflowForGood(status string) bool {
 const EndChildRule = "The child's managing architect records a fold in Dispatch. " +
 	"From the current parent's proven session, run dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>'. " +
 	"The carrier is the issue that takes over the work. The fold leaves the child's check results and open defects as recorded. " +
-	"Before the fold, move each issue that is blocked_by the child onto the carrier: " +
+	"Before the fold, move each issue that needs the child onto the carrier: " +
 	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
-	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
+	"Done starts those issues, and the Referenced by list of dispatch read names each of them as needed by, or as blocks or blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
 	"A fold ends the child's remaining work. An ordinary close can keep workers. " +
 	"It keeps the agent and session of a retro it starts or finds open. " +

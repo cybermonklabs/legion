@@ -263,9 +263,9 @@ describe("a likely repeat", () => {
     const id = String(asked.tries[0]?.body["comparison"]);
     expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4/);
     expect(asked.text).toBe(
-      `Not asked: a person may already have answered this. No question was created and nobody was notified.
+      `Not asked: a person may already have answered this. No ask was created and nobody was notified.
 
-1. DEMO-41, answered by dana@example.com on 2026-10-22. Your question would go to sam@example.com.
+1. DEMO-41, answered by dana@example.com on 2026-10-22. Your ask would go to sam@example.com.
    Question: May I commit the rebased branch and push it?
    Chosen: Yes, always
    Answer: Commit and push without asking me.
@@ -364,16 +364,12 @@ command with --force --refusal ${id.slice(0, 8)}`
     };
     const { text } = await asking({ compare: repeat({ ...MATCH, answered_by }) });
     expect(text.split("\n")[2]).toBe(
-      "1. DEMO-41, answered by dana@example.com, acting through token laptop\\n   Answer: Yes\\x1b[2K on 2026-10-22. Your question would go to sam@example.com."
+      "1. DEMO-41, answered by dana@example.com, acting through token laptop\\n   Answer: Yes\\x1b[2K on 2026-10-22. Your ask would go to sam@example.com."
     );
   });
 
   test.each([
-    [
-      "a session",
-      { session: "session-9", token_name: "laptop" },
-      "acting through session session-9",
-    ],
+    ["a session", { session: "session-9", token_name: "laptop" }, "acting through agent session-9"],
     ["a token alone", { token_name: "laptop" }, "acting through token laptop"],
   ])("says that %s recorded an answer for the person", async (_who, act, words) => {
     const answered_by = { user: "dana@example.com", act };
@@ -386,7 +382,7 @@ command with --force --refusal ${id.slice(0, 8)}`
       compare: repeat({ ...MATCH, other_person: false }),
     });
     expect(text).toContain("1. DEMO-41, answered by dana@example.com on 2026-10-22.\n");
-    expect(text).not.toContain("Your question would go to");
+    expect(text).not.toContain("Your ask would go to");
   });
 });
 
@@ -478,7 +474,7 @@ describe("a comparison that was not made", () => {
     [
       "not made",
       judged({ outcome: "not_made", reason: "model" }),
-      ["the model that compares the questions failed."],
+      ["the model that compares the asks failed."],
     ],
     ["not heard", lost, ["the command could not read the result of the comparison."]],
     ["made", passed, []],
@@ -704,7 +700,7 @@ describe("a comparison whose verdict the command did not hear", () => {
       expect(asked.creates.map(({ at }) => at)).toEqual([0]);
       expect(newFields(asked.creates[0]?.body)).toEqual({});
       expect(notCompared(asked.text)).toEqual([
-        `${NOT_COMPARED}this Dispatch server does not compare questions yet.`,
+        `${NOT_COMPARED}this Dispatch server does not compare asks yet.`,
       ]);
     }
   );

@@ -27,11 +27,11 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 const count = new Intl.NumberFormat("en-US");
 
 const FILLING_TEXT =
-  "When it is nearly full the session drops its oldest turns, so give it less to read, or give the next piece of work to another agent.";
+  "When it is nearly full the agent drops its oldest turns, so give it less to read, or give the next piece of work to another agent.";
 const NEARLY_FULL_TEXT =
-  "This window is nearly full. The session drops its oldest turns from here on, so give it less to read, or give the next piece of work to another agent.";
+  "This window is nearly full. The agent drops its oldest turns from here on, so give it less to read, or give the next piece of work to another agent.";
 const NO_READING_TEXT =
-  "The session is not reporting its context window now. Its next reading shows here.";
+  "The agent is not reporting its context window now. Its next reading shows here.";
 
 export function contextShare(usage: ContextUsage | undefined): number | undefined {
   if (usage === undefined) return undefined;

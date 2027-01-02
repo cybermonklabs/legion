@@ -1,5 +1,6 @@
 import type { DisplayTree, SearchResultKind } from "@legion/contracts";
 import { mentionName } from "@legion/contracts/dispatch-mention-sign";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type {
   DispatchWriting,
   DispatchWritingBoxRow,
@@ -61,13 +62,13 @@ export const REF_PICKER_KIND_NAMES: Record<RefPickerKind, string> = {
   comment: "Comment",
   "comment-block": "Comment block",
   component: "Component",
-  document: "Document",
+  document: "Artifact",
   "document-block": "Document block",
   issue: "Issue",
   message: "Message",
   "message-block": "Message block",
   person: "Person",
-  requirement: "Requirement",
+  requirement: DISPATCH_NAMES.statement,
   role: "Role",
 };
 
@@ -309,7 +310,7 @@ export const REF_PICKER_PARTS_WORDS: Record<
   { readonly control: string; readonly none: string }
 > = {
   blocks: { control: "Blocks", none: "No blocks." },
-  documents: { control: "Documents", none: "No documents." },
+  documents: { control: "Artifacts", none: "No artifacts." },
 };
 
 export const REF_PICKER_INSTRUCTION = "Type to search.";

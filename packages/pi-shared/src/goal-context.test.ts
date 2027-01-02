@@ -222,7 +222,7 @@ test("the approved spec and selected plans are read at their immutable versions,
   expect(before).toContain("- r1: R1. Keep the result readable.");
   expect(before).toContain("- r2: R2. Keep the result readable.");
   expect(before).not.toContain("The body must not enter context.");
-  expect(before).toContain("60 requirements; 25 unlinked; 301 open tasks");
+  expect(before).toContain("60 statements; 25 unlinked; 301 open tasks");
   expect(before).not.toContain("Plan body");
   expect(before).not.toContain("Not the outcome");
   expect(calls.filter((path) => path.includes("version=")).sort()).toEqual(
@@ -315,7 +315,7 @@ test("child plan links still count when the root runs its default task", async (
   const text = await textOf(fixture({ defaultTask: true, taskCount: 0 }).input);
   expect(text).toContain("The root runs the default task: no plan document, no links.");
   expect(text).not.toContain("selects no plan");
-  expect(text).toContain("60 requirements; 58 unlinked; 1 open tasks");
+  expect(text).toContain("60 statements; 58 unlinked; 1 open tasks");
 });
 
 test("every size cap counts Unicode characters and the cuts return the omitted records only", async () => {
@@ -326,7 +326,7 @@ test("every size cap counts Unicode characters and the cuts return the omitted r
   expect(units(text.split("\n\n")[0] ?? "")).toBeLessThanOrEqual(600);
   expect(units(section(text, "Summary"))).toBeLessThanOrEqual(1_500);
   expect(units(section(text, "Last goal-check outcome"))).toBeLessThanOrEqual(800);
-  expect(units(section(text, "Unlinked requirements"))).toBeLessThanOrEqual(1_000);
+  expect(units(section(text, "Unlinked statements"))).toBeLessThanOrEqual(1_000);
   expect(text).not.toContain("�");
 
   const taskCut = cut(text, "tasks");
@@ -348,7 +348,7 @@ test("every size cap counts Unicode characters and the cuts return the omitted r
   expect(omittedUnlinked.some((line) => /^- r(33|34|35):/.test(line))).toBe(false);
 });
 
-test("the remaining task lines give way before the requirement headlines do", async () => {
+test("the remaining task lines give way before the statement headlines do", async () => {
   const { input } = fixture({ requirementCount: 120 });
   const text = await textOf(input);
   expect(text).not.toContain("ACME-1/selected-000");
@@ -356,7 +356,7 @@ test("the remaining task lines give way before the requirement headlines do", as
   const omitted = await omittedRecords(input, "headlines", headCut.after);
   expect(omitted).toHaveLength(headCut.count);
   const kept = new Set(
-    Array.from(section(text, "Requirement headlines").matchAll(/^- (r\d+):/gm), (m) => m[1])
+    Array.from(section(text, "Statement headlines").matchAll(/^- (r\d+):/gm), (m) => m[1])
   );
   expect(omitted.map((line) => line.split(":")[0])).toEqual(
     Array.from({ length: 120 }, (_, i) => `r${i + 1}`)
@@ -381,7 +381,7 @@ test("for an agent that the launcher runs, each part left out names the dispatch
     "task lines": "read each issue's tasks with `dispatch steps --issue <issue>`",
     "requirement headlines": "read them in the spec above with `dispatch doc-read --ref <spec>`",
     "unlinked requirements":
-      "compare the spec's requirements with the `serves` of each task in the plans above, which `dispatch doc-read --ref <plan>` prints",
+      "compare the spec's statements with the `serves` of each task in the plans above, which `dispatch doc-read --ref <plan>` prints",
   });
 });
 
@@ -513,12 +513,12 @@ test("where the goal view's 502 names its cause, the goal context and the cuts g
     expect(section(result.text, "Open plan tasks and their state"), name).toBe(
       `Could not be read: ${shown}`
     );
-    expect(section(result.text, "Unlinked requirements"), name).toBe(`Could not be read: ${shown}`);
+    expect(section(result.text, "Unlinked statements"), name).toBe(`Could not be read: ${shown}`);
     await expect(omittedRecords({ ...input, ...read }, "tasks"), name).rejects.toThrow(
       `The goal context's task lines could not be read: ${shown}`
     );
     await expect(omittedRecords({ ...input, ...read }, "unlinked"), name).rejects.toThrow(
-      `The goal context's unlinked requirements could not be read: ${shown}`
+      `The goal context's unlinked statements could not be read: ${shown}`
     );
   }
 });
@@ -570,7 +570,7 @@ test("through the goal view, an imported root that Dispatch selects no plan for 
   }
 });
 
-test("where the daemon's goal view refuses with 502, the goal context keeps the goal, the approved spec, its links and the requirement headlines, and says why the plans and tasks are missing", async () => {
+test("where the daemon's goal view refuses with 502, the goal context keeps the goal, the approved spec, its links and the statement headlines, and says why the plans and tasks are missing", async () => {
   const { input, calls } = fixture({ requirementCount: 120 });
   const { daemon, asked } = goalViewDaemon(
     { status: 502, error: "goal task state unavailable" },
@@ -591,16 +591,16 @@ test("where the daemon's goal view refuses with 502, the goal context keeps the 
     "Approved spec version: 3",
     "Spec: dispatch://ACME-1/artifact/spec@v3",
     "Goal check: dispatch://ACME-1/artifact/goal-check-md",
-    "120 requirements; the plans, unlinked requirements and open tasks could not be read",
+    "120 statements; the plans, unlinked statements and open tasks could not be read",
   ]);
-  expect(section(text, "Requirement headlines").split("\n")[0]).toBe(
+  expect(section(text, "Statement headlines").split("\n")[0]).toBe(
     "- r1: R1. Keep the result readable."
   );
   expect(section(text, "Last goal-check outcome")).toStartWith("yyy");
   expect(section(text, "Open plan tasks and their state")).toBe(
     `Could not be read: ${GOAL_VIEW_REFUSAL}`
   );
-  expect(section(text, "Unlinked requirements")).toBe(`Could not be read: ${GOAL_VIEW_REFUSAL}`);
+  expect(section(text, "Unlinked statements")).toBe(`Could not be read: ${GOAL_VIEW_REFUSAL}`);
   expect(text).not.toContain("None.");
   expect(text).not.toContain("copied-by-the-import");
   expect(text).not.toContain("Plan: dispatch://");
@@ -614,7 +614,7 @@ test("where the daemon's goal view refuses with 502, the goal context keeps the 
     `The goal context's task lines could not be read: ${GOAL_VIEW_REFUSAL}`
   );
   await expect(omittedRecords({ ...input, ...read }, "unlinked")).rejects.toThrow(
-    `The goal context's unlinked requirements could not be read: ${GOAL_VIEW_REFUSAL}`
+    `The goal context's unlinked statements could not be read: ${GOAL_VIEW_REFUSAL}`
   );
 });
 

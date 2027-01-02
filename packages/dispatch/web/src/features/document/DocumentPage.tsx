@@ -72,14 +72,14 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   const artifact = useMemo(() => row.data && { ...row.data, versions }, [row.data, versions]);
   const comparison = useComparison(artifact, version, older);
   useDocumentTitle(
-    artifact === undefined ? "Document · Dispatch" : `${artifact.name} · ${project} · Dispatch`
+    artifact === undefined ? "Artifact · Dispatch" : `${artifact.name} · ${project} · Dispatch`
   );
 
   if (artifact === undefined || row.isError) {
     const missing = (
       <ArtifactNotFound
-        label="Document not found"
-        linkText={`Back to ${project} documents`}
+        label="Artifact not found"
+        linkText={`Back to ${project} artifacts`}
         to={buildProjectPath({ kind: "documents", project })}
       >
         <KeptEditsNotFound owner={{ project }} slug={slug} />
@@ -95,8 +95,8 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
     if (row.error instanceof ApiError && row.error.status === 404) return missing;
     return (
       <ArtifactQueryStates
-        errorMessage="Could not load this document."
-        loadingLabel="Loading document…"
+        errorMessage="Could not load this artifact."
+        loadingLabel="Loading artifact…"
         query={row}
       />
     );
@@ -107,8 +107,8 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   if (!isDoc && read !== undefined && read.data === undefined && !noSuchVersion) {
     return (
       <ArtifactQueryStates
-        errorMessage="Could not load this document."
-        loadingLabel="Loading document…"
+        errorMessage="Could not load this artifact."
+        loadingLabel="Loading artifact…"
         query={read}
       />
     );

@@ -27,7 +27,7 @@ test("each narrowing that is on is one chip named Remove <its text> filter, whos
       {filterChips([
         { key: "label:docs", label: "Label: docs", remove: () => removed.push("docs") },
         { label: "Author alice", remove: () => removed.push("alice") },
-        { label: "Needs you", remove: () => removed.push("needs you") },
+        { label: "Open asks", remove: () => removed.push("needs you") },
       ])}
     </div>
   );
@@ -36,7 +36,7 @@ test("each narrowing that is on is one chip named Remove <its text> filter, whos
     expect(chips.map((chip) => chip.getAttribute("aria-label"))).toEqual([
       "Remove Label: docs filter",
       "Remove Author alice filter",
-      "Remove Needs you filter",
+      "Remove Open asks filter",
     ]);
     const author = screen.getByRole("button", { name: "Remove Author alice filter" });
     expect(author).toHaveAttribute("data-control", "chip");

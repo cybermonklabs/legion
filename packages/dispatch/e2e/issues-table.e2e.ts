@@ -128,7 +128,7 @@ test("the project List's View menu offers every grouping, and each one bands the
   }
   await shutDisplayMenu(page);
   const headings: readonly [string, string][] = [
-    ["priority", "No priority"],
+    ["priority", "No priority level"],
     ["status", "Todo"],
     ["assignee", issue.assignee ?? "Unassigned"],
     ["author", "\\S.*"],
@@ -233,17 +233,20 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     const second = await context.newPage();
     await second.goto(`/issues/${target.key}`);
     await expect(second.getByRole("heading", { level: 1, name: target.title })).toBeVisible();
-    const priority = listTrigger(second, `Priority of ${target.key}`);
+    const priority = listTrigger(second, `Priority level of ${target.key}`);
     const before = `P${target.priority}`;
-    await expect(priority).toHaveAccessibleName(`Priority of ${target.key} ${before}`);
+    await expect(priority).toHaveAccessibleName(`Priority level of ${target.key} ${before}`);
     const next = before === "P0" ? "P1" : "P0";
     await pickFromList(priority, next);
     await expect
       .poll(() => getIssue(target.key).then((issue) => issue.priority))
       .toBe(Number(next.slice(1)));
     await expect(
-      listTrigger(page.locator(`[data-issue-row="${target.key}"]`), `Priority of ${target.key}`)
-    ).toHaveAccessibleName(`Priority of ${target.key} ${next}`);
+      listTrigger(
+        page.locator(`[data-issue-row="${target.key}"]`),
+        `Priority level of ${target.key}`
+      )
+    ).toHaveAccessibleName(`Priority level of ${target.key} ${next}`);
     await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
     await expect(targetSelection).toBeChecked();
     expect(
@@ -1093,7 +1096,7 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     await remainingControl.click();
     await page.getByRole("combobox", { name: "Search Updated", exact: true }).fill("day");
     await page.keyboard.press("Escape");
-    for (const name of ["Priority", "Key", "Title"]) {
+    for (const name of ["Priority level", "Key", "Title"]) {
       await box.evaluate((element) => {
         element.scrollLeft = 0;
       });
@@ -1679,12 +1682,12 @@ test("picker keeps a pick on screen: the priority on the project table, over a l
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shown = await watchShown(page, `Priority of ${issue.key}`);
+    const shown = await watchShown(page, `Priority level of ${issue.key}`);
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("project", "CORE"));
     await page.goto("/projects/CORE");
-    const picker = listTrigger(page, `Priority of ${issue.key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
+    const picker = listTrigger(page, `Priority level of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
@@ -1702,7 +1705,7 @@ test("picker keeps a pick on screen: the priority on the project table, over a l
       "P1",
     ]);
     expect(await getIssue(issue.key)).toMatchObject({ priority: 1 });
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P1`);
   } finally {
     await context.close();
   }
@@ -1724,7 +1727,7 @@ test("picker keeps a pick on screen: the priority on the table of an item of the
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shown = await watchShown(page, `Priority of ${issue.key}`);
+    const shown = await watchShown(page, `Priority level of ${issue.key}`);
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("advances", item.id));
     await page.goto(`/priorities/${item.id}`);
@@ -1732,11 +1735,11 @@ test("picker keeps a pick on screen: the priority on the table of an item of the
     await table.getByRole("button", { exact: true, name: "Columns" }).click();
     await page
       .getByRole("dialog", { name: "Columns" })
-      .getByRole("checkbox", { name: "Priority" })
+      .getByRole("checkbox", { name: "Priority level" })
       .check();
     await page.keyboard.press("Escape");
-    const picker = listTrigger(table, `Priority of ${issue.key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
+    const picker = listTrigger(table, `Priority level of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
@@ -1755,7 +1758,7 @@ test("picker keeps a pick on screen: the priority on the table of an item of the
       "P1",
     ]);
     expect(await getIssue(issue.key)).toMatchObject({ priority: 1 });
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P1`);
   } finally {
     await context.close();
   }
@@ -1776,7 +1779,7 @@ test("picker keeps a pick on screen: the priority on a table of the Priorities v
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shown = await watchShown(page, `Priority of ${issue.key}`);
+    const shown = await watchShown(page, `Priority level of ${issue.key}`);
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("advances", "none"));
     await page.goto("/priorities?tab=none");
@@ -1784,11 +1787,11 @@ test("picker keeps a pick on screen: the priority on a table of the Priorities v
     await table.getByRole("button", { exact: true, name: "Columns" }).click();
     await page
       .getByRole("dialog", { name: "Columns" })
-      .getByRole("checkbox", { name: "Priority" })
+      .getByRole("checkbox", { name: "Priority level" })
       .check();
     await page.keyboard.press("Escape");
-    const picker = listTrigger(table, `Priority of ${issue.key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
+    const picker = listTrigger(table, `Priority level of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
@@ -1807,7 +1810,7 @@ test("picker keeps a pick on screen: the priority on a table of the Priorities v
       "P1",
     ]);
     expect(await getIssue(issue.key)).toMatchObject({ priority: 1 });
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P1`);
   } finally {
     await context.close();
   }
@@ -2339,7 +2342,7 @@ test("a group's fold arrow and the chosen row of a priority list draw their sign
     await expect(fold).toHaveAttribute("aria-expanded", "false");
     const folded = await blankPlaces([["the fold arrow of a folded group", fold]]);
     await page.goto("/projects/CORE");
-    const priority = listTrigger(page, `Priority of ${issue.key}`);
+    const priority = listTrigger(page, `Priority level of ${issue.key}`);
     await priority.dispatchEvent("click");
     await expect(priority).toHaveAttribute("aria-expanded", "true");
     const chosen = await blankPlaces([

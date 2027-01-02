@@ -199,7 +199,7 @@ func TestTheIssueReadStatesEachTimelineBoundAndTheMemberThatMarksIt(t *testing.T
 		{"carries its runs, its newest 200", "child_issues"},
 		{"its omitted_runs counts the rest", "child_issues"},
 		{"come only as folded_agent_spans, at most 2000, with omitted_folded_agent_spans counting the older spans left out", "omitted_folded_agent_spans"},
-		{"one session's writes on one issue join into one span while each comes less than 2 hours after the one before", "outside_writes"},
+		{"one agent's writes on one issue join into one span while each comes less than 2 hours after the one before", "outside_writes"},
 		{"The events that one request appends share its time and count as one write", "outside_writes"},
 		{"nor from an event that Dispatch adds for a write after it or on another issue", "outside_writes"},
 		{"or an event whose actor that log shows this reader as Dispatch", "outside_writes"},
@@ -207,7 +207,7 @@ func TestTheIssueReadStatesEachTimelineBoundAndTheMemberThatMarksIt(t *testing.T
 		{"come only as folded_outside_writes, at most 2000, with omitted_folded_outside_writes counting the older ones left out", "omitted_folded_outside_writes"},
 		{"share one read budget of 1s: signs_incomplete is true where the estimate history or the first read of the children's runs failed or ran out of it", "signs_incomplete"},
 		{"outside_writes, folded_outside_writes, each child's outside_writes and the counts of what their limits left out are null", "omitted_folded_outside_writes"},
-		{"only there is a session left out by the form of its title", "outside_writes"},
+		{"only there is an agent left out by the form of its title", "outside_writes"},
 		{"such a child keeps its first 200 in plan order and signs_incomplete is true", "signs_incomplete"},
 		{"with null runs and omitted_runs on every child and null folded_agent_spans", "folded_agent_spans"},
 		{"a null span list means the child history could not be read in it", "child_issues"},
@@ -221,7 +221,7 @@ func TestTheIssueReadStatesEachTimelineBoundAndTheMemberThatMarksIt(t *testing.T
 		}
 	}
 	for member, says := range map[string]string{
-		"outside_writes":                "the form of its title, and the title only where the reader sees the session",
+		"outside_writes":                "the form of its title, and the title only where the reader sees the agent",
 		"omitted_outside_writes":        "null where outside_writes is null",
 		"omitted_folded_outside_writes": "null where folded_outside_writes is null",
 	} {

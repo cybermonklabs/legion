@@ -43,7 +43,7 @@
       "type": "string"
     },
     "thread_url": {
-      "description": "dispatch://\u003cissue_key\u003e/comment/\u003cthread_id\u003e, the thread the session answers in.",
+      "description": "dispatch://\u003cissue_key\u003e/comment/\u003cthread_id\u003e, the thread the agent answers in.",
       "type": "string"
     }
   },

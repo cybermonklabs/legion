@@ -703,7 +703,7 @@ export class ProjectDocumentsMovedError extends Error {
 
   constructor(project: string) {
     super(
-      `The list of project ${project}'s documents changed during each of ${PROJECT_DOCUMENT_READINGS} readings, ` +
+      `The list of project ${project}'s artifacts changed during each of ${PROJECT_DOCUMENT_READINGS} readings, ` +
         "so this command did not read all of it. Run the command again."
     );
   }

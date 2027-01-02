@@ -243,12 +243,12 @@ func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 
 	person := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+agents.ID, nil, "alice")
 	requireNotAuthor(t, "a person deletes a session's comment", person, "comment", "delete",
-		"session session-0123456789abcdef", "person alice")
+		"agent session-0123456789abcdef", "person alice")
 	other := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+agents.ID, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
 	requireNotAuthor(t, "another session deletes it", other, "comment", "delete",
-		"session session-0123456789abcdef", "session session-fedcba9876543210")
+		"agent session-0123456789abcdef", "agent session-fedcba9876543210")
 	if stored := testserver.ReadThreadComment(t, handler, agents.ID); stored.Body != "the session's own comment" {
 		t.Fatalf("the comment after the refused deletes = %q, want it untouched", stored.Body)
 	}

@@ -23,7 +23,7 @@ import { caretParagraph, run, runTableInsert, slashQuery, tableFitsAt } from "./
 const BLOCK_LABELS: Record<InsertBlock, string> = {
   "bullet-list": "Bullet list",
   "numbered-list": "Numbered list",
-  "task-list": "Task list",
+  "task-list": "Checklist",
   "heading-1": "Heading 1",
   "heading-2": "Heading 2",
   "heading-3": "Heading 3",

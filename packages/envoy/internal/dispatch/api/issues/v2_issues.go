@@ -61,7 +61,7 @@ const planEventText = "A closed issue takes a write too. But while the issue's o
 	"The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
 	"owns it, so no issue event list holds it and it does not move the issue's sequence. The event is quiet: its " +
-	"notify flag is false. The outbox still uses it to wake the issue and the issues that depend on it. The same " +
+	"notify flag is false. The outbox still uses it to wake the issue and the issues that need it. The same " +
 	"write can also append events that an issue owns. For example, a message.created can tell the current " +
 	"architect that a cancelled task's pull request is still open. Such an event moves that issue's sequence."
 

@@ -13,7 +13,7 @@ Leave judgment of behavior changes to `skill://thermonuclear-deep-review`.
 
 **Done when:** you have checked every hunk, given evidence for each finding and written the verdict for the head you reviewed.
 
-Review only a diff you did not write. If you wrote it, hand it to a session that did not.
+Review only a diff you did not write. If you wrote it, hand it to an agent that did not.
 Make your own scratch directory with `mktemp -d`.
 Delete only paths you made, each by its exact path.
 Never delete by glob in a shared directory such as `$TMPDIR`.

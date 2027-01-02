@@ -169,7 +169,7 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 			}
 			text := blocked.Error()
 			for _, want := range []string{
-				"session ses-stalled (worker ses-stalled)",
+				"agent ses-stalled (worker ses-stalled)",
 				"is unresponsive since " + lastSeen.Format(time.RFC3339),
 				"keeps the claim until " + lastSeen.Add(grace).Format(time.RFC3339),
 			} {

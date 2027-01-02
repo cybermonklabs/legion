@@ -54,7 +54,7 @@ func newReferencesReadCLI(t *testing.T) *referencesReadCLI {
 	read.child = create("A part of the work", map[string]any{"parent": read.rig.Issue})
 	checks := apitest.UploadDocument(t, read.rig.Handler, "/api/v1/issues/"+read.child, "checks.md", apitest.CheckServing("k3", read.rig.Requirement))
 	read.pointer = "dispatch://" + read.child + "/artifact/" + checks.Artifact.Slug
-	read.blockedLine = "- blocks issue dispatch://" + read.blocked + " "
+	read.blockedLine = "- needed by issue dispatch://" + read.blocked + " "
 	read.childLine = "- parent of issue dispatch://" + read.child + " "
 	read.pointerLine = "- serves from artifact " + read.pointer + " "
 	return read

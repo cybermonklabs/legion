@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -262,6 +263,23 @@ type Account struct {
 	// failed try can name the agent that holds the role, or another role, and everybody who reads the issue
 	// reads the comment: so it leaves out each Why without Own, and the server's log has it.
 	Own bool
+}
+
+var causeSession = regexp.MustCompile(contracts.CauseSessionPattern)
+
+// ReaderWords is a stored cause in the words of whoever reads it, for whom an agent is no session. The cause
+// itself stays as it is stored, since Tell compares it with the Failure that an earlier release kept.
+func ReaderWords(cause string) string {
+	return causeSession.ReplaceAllString(cause, "${1} agent")
+}
+
+// ReaderReason is Why in the words of whoever reads the comment, or empty where Why is no sentence of Dispatch's
+// own (Own).
+func (a Account) ReaderReason() string {
+	if !a.Own {
+		return ""
+	}
+	return ReaderWords(a.Why)
 }
 
 // End is a send that ended undelivered, for the comment that tells of it. It names an event's copy by

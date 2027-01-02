@@ -33,8 +33,8 @@ const (
 	roleHolder     = "s-role-holder"
 	keptEnvelope   = "kept-copy-envelope"
 	toTheLog       = "The details are in the server's log."
-	sendAgain      = "To deliver it, find the session that should hold this role, and send it the work again."
-	tellHolder     = "If the role needs to know of it, tell the session that should hold the role."
+	sendAgain      = "To deliver it, find the agent that should hold this role, and send it the work again."
+	tellHolder     = "If the role needs to know of it, tell the agent that should hold the role."
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
 )
 
@@ -309,7 +309,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 	}{
 		{"kept, and nobody took it", keptUntilItsEnd(false),
 			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
-				"no session took it in time (`expired`). " + sendAgain},
+				"no agent took it in time (`expired`). " + sendAgain},
 		{"kept, and forwarded without an answer", keptUntilItsEnd(true),
 			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},

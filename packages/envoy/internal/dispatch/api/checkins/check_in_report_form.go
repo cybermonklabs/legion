@@ -24,14 +24,14 @@ type checkInReportFormView struct {
 	CheckInID string                  `json:"check_in_id" description:"The issue's check-in that is not removed."`
 	Title     string                  `json:"title" description:"The issue's title."`
 	Person    string                  `json:"person" description:"The name that people see of the check-in's owner, the person who reads the report, or the owner's login where that person has no name."`
-	SessionID string                  `json:"session_id" description:"The agent session that the check-in names, the one session that sends its report."`
+	SessionID string                  `json:"session_id" description:"The id of the agent that the check-in names, the one agent that sends its report."`
 	State     string                  `json:"state" enum:"active,paused" description:"The check-in's state."`
 	IssueOpen bool                    `json:"issue_open" description:"Whether the issue is open. A closed issue's check-in takes no report."`
-	DueAt     time.Time               `json:"due_at" description:"The due time that a report sent now counts for: that of the newest reminder to the session, and before its first reminder the next due time."`
+	DueAt     time.Time               `json:"due_at" description:"The due time that a report sent now counts for: that of the newest reminder to the agent, and before its first reminder the next due time."`
 	ReportID  *string                 `json:"report_id" description:"The comment that is the check-in's report for due_at, or null while there is none. PATCH /api/v2/comments/{id} changes that report."`
 	Tasks     []checkInReportFormTask `json:"tasks" description:"The tasks under way that every reader of the issue sees, in the order of the issue's tasks: the report gives each a line, or names it in blocked."`
 	ThreadURL string                  `json:"thread_url" description:"The address of the check-in's thread, where the report goes and where the person asks."`
-	Questions []checkInFormQuestion   `json:"questions" description:"Each reply that the check-in's owner wrote in its thread, not the comment that opens it, after the session's last comment there and that no comment answers, the newest five, oldest first: the overall line answers each."`
+	Questions []checkInFormQuestion   `json:"questions" description:"Each reply that the check-in's owner wrote in its thread, not the comment that opens it, after the agent's last comment there and that no comment answers, the newest five, oldest first: the overall line answers each."`
 }
 
 type checkInFormQuestion struct {

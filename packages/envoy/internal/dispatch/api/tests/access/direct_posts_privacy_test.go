@@ -1019,7 +1019,7 @@ func TestAnAnswerInTheNameOfAHiddenSessionIsRefusedAlikeWhereverItWrote(t *testi
 					requireAlike(t, "a comment that names the post", send, http.StatusBadRequest, "INVALID_COMMENT")
 					return
 				}
-				const told = " is a direct post to your session"
+				const told = " is a direct post to you"
 				wrote, other := send(written), send(unwritten)
 				apitest.RequireDirectRefusal(t, "a comment that names the post where the named agent wrote", wrote, http.StatusBadRequest, "INVALID_COMMENT", "")
 				apitest.RequireDirectRefusal(t, "a comment that names the post where it did not write", other, http.StatusBadRequest, "INVALID_COMMENT", told)

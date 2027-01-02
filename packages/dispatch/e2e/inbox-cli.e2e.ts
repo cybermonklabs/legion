@@ -48,7 +48,7 @@ const worker: FakeSession = {
   title: "Worker",
 };
 
-const actingThrough = `alice, acting through session ${cliSession}`;
+const actingThrough = `alice, acting through agent ${cliSession}`;
 
 interface CommandSection {
   readonly count: number;
@@ -296,9 +296,11 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     expect(printedRequests.rows.filter(printedExpired)).toEqual([
       expect.stringContaining(` · expired ${seeded.expiredDeadline} · `),
     ]);
-    const needsYou = section(sections, "Needs you").count;
+    const needsYou = section(sections, "Asks waiting on you").count;
     const unreadThreads = section(sections, "Unread threads").count;
-    expect(needsYou).toBe(section(sections, "Needs you").rows.length + pendingRequests.length);
+    expect(needsYou).toBe(
+      section(sections, "Asks waiting on you").rows.length + pendingRequests.length
+    );
     expect(unreadThreads).toBeGreaterThan(0);
     expect(unreadThreads).toBe(
       (await listMyReplies({ kind: ["reply", "agent"] }, { login: "alice" })).total
@@ -318,20 +320,22 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(later).toHaveAttribute("aria-expanded", "true");
     await expect(inboxRow(page, seeded.deferredAsk)).toBeVisible();
 
-    expect(printedAsks(section(sections, "Needs you"))).toEqual(await bandAsks(page, "human"));
+    expect(printedAsks(section(sections, "Asks waiting on you"))).toEqual(
+      await bandAsks(page, "human")
+    );
     expect(printedAsks(section(sections, "Waiting on agents"))).toEqual(
       await bandAsks(page, "agent")
     );
-    expect(printedAsks(section(sections, "Later"))).toEqual(await bandAsks(page, "later"));
+    expect(printedAsks(section(sections, "Snoozed"))).toEqual(await bandAsks(page, "later"));
     expect(section(sections, "Waiting on agents").count).toBe(
       (await bandAsks(page, "agent")).length
     );
-    expect(section(sections, "Later").count).toBe((await bandAsks(page, "later")).length);
+    expect(section(sections, "Snoozed").count).toBe((await bandAsks(page, "later")).length);
     const listed = await listedRows(page);
     expect(listed.filter((id) => !isThreadRow(id))).toHaveLength(
-      section(sections, "Needs you").rows.length +
+      section(sections, "Asks waiting on you").rows.length +
         section(sections, "Waiting on agents").rows.length +
-        section(sections, "Later").rows.length
+        section(sections, "Snoozed").rows.length
     );
     expect(listed.filter(isThreadRow)).toHaveLength(
       section(sections, "Unread threads").rows.length
@@ -358,7 +362,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
       text: "Read DISPATCH_INBOX_FLAG.",
     });
     expect(answered.status, await answered.text()).toBe(200);
-    await expect(card).toContainText(`You, acting through session ${cliSession} answered`);
+    await expect(card).toContainText(`You, acting through agent ${cliSession} answered`);
     await expect(card).toContainText("Read DISPATCH_INBOX_FLAG.");
 
     await page.goto(DONE);
@@ -374,7 +378,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     );
     await answerCard.getByRole("button", { name: "Cancel" }).click();
     const result = answerCard.locator('[data-ask-result="answered"]');
-    await expect(result).toContainText(`You, acting through session ${cliSession} answered`);
+    await expect(result).toContainText(`You, acting through agent ${cliSession} answered`);
     await expect(result).toContainText("Read DISPATCH_INBOX_FLAG.");
 
     const reviewed = await withToken(

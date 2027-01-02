@@ -68,7 +68,7 @@ func TestARolesPostIsJudgedByTheHolderThatTheRoleServiceNames(t *testing.T) {
 		epoch          int64
 	}{
 		{"the holder lacks the mode", []try{{takes("aside"), forbidden}}, model.DeliveryStateFailed, "session " + roleHolder + " (Holder) does not advertise steer",
-			": the session that holds this role does not take this kind of message (`forbidden_mode`). ", roleHolder, 7},
+			": the agent that holds this role does not take this kind of message (`forbidden_mode`). ", roleHolder, 7},
 		{"what the holder takes cannot be read", []try{{unread, delivered}}, model.DeliveryStateSent, "", "", "", 0},
 		{"the holder lacks the mode since the answer of a stored post was lost", []try{{takes("steer"), lost}, {takes("aside"), delivered}}, model.DeliveryStateSent, "", "", roleHolder, 7},
 	} {

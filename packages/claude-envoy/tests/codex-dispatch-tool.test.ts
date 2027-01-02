@@ -327,7 +327,7 @@ describe("Codex dispatch tool subcommand classification", () => {
         name,
         calls: reads.includes(name) ? ["api"] : texts.includes(name) ? ["comment"] : [],
       })
-      expect(refusal.includes("a Codex session cannot do its job")).toBe(!reads.includes(name))
+      expect(refusal.includes("a Codex agent cannot do its job")).toBe(!reads.includes(name))
       for (const call of calls) {
         expect(dispatchToolRefusal(call)).toBeUndefined()
         const readText = (path: string): string => {

@@ -9,7 +9,7 @@
       "type": "array"
     },
     "doing": {
-      "description": "Each thing that is being made now, and the session's own next step, one short text for each.",
+      "description": "Each thing that is being made now, and the agent's own next step, one short text for each.",
       "items": {
         "type": "string"
       },
@@ -23,7 +23,7 @@
       "type": "array"
     },
     "from_you": {
-      "description": "Each decision or act the session needs from the person now, with its recommendation, one short text for each. Empty where it needs nothing.",
+      "description": "Each decision or act the agent needs from the person now, with its recommendation, one short text for each. Empty where it needs nothing.",
       "items": {
         "type": "string"
       },

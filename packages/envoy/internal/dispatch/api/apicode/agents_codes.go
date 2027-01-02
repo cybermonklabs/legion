@@ -5,8 +5,8 @@ import (
 )
 
 var (
-	AgentHistoryNoAnswer = both("AGENT_HISTORY_NO_ANSWER", http.StatusConflict, "The agent's session did not answer with a valid page of its conversation history.")
-	AgentNoAnswer        = both("AGENT_NO_ANSWER", http.StatusConflict, "The agent's session was absent, did not answer, or gave an invalid answer to the request to stop its turn.")
+	AgentHistoryNoAnswer = both("AGENT_HISTORY_NO_ANSWER", http.StatusConflict, "The agent did not answer with a valid page of its conversation history.")
+	AgentNoAnswer        = both("AGENT_NO_ANSWER", http.StatusConflict, "The agent was absent, did not answer, or gave an invalid answer to the request to stop its turn.")
 )
 
 var (
@@ -15,11 +15,11 @@ var (
 
 var (
 	// InvalidSessionID prevents an agent artifact owner that no reference could name.
-	InvalidSessionID = both("INVALID_SESSION_ID", http.StatusBadRequest, "The session_id of an agent artifact route or of a read of a session's answers is empty or holds /, ?, #, white space, a control character or another character that ends a reference in text.")
+	InvalidSessionID = both("INVALID_SESSION_ID", http.StatusBadRequest, "The session_id of an agent artifact route or of a read of an agent's answers is empty or holds /, ?, #, white space, a control character or another character that ends a reference in text.")
 )
 
 var (
-	NotRemovable = v2Only("NOT_REMOVABLE", http.StatusConflict, "The session is subscribed only through a broader topic, and removing that subscription would affect every other issue and document it covers.")
+	NotRemovable = v2Only("NOT_REMOVABLE", http.StatusConflict, "The agent is subscribed only through a broader topic, and removing that subscription would affect every other issue and document it covers.")
 )
 
 var (
@@ -27,12 +27,12 @@ var (
 )
 
 var (
-	StreamUnavailable  = both("STREAM_UNAVAILABLE", http.StatusServiceUnavailable, "This deployment has no agent stream relay, or the relay could not carry the request to the agent's session.")
-	SubscriberNotFound = v2Only("SUBSCRIBER_NOT_FOUND", http.StatusNotFound, "The session is not subscribed, so there is no subscription to remove.")
+	StreamUnavailable  = both("STREAM_UNAVAILABLE", http.StatusServiceUnavailable, "This deployment has no agent stream relay, or the relay could not carry the request to the agent.")
+	SubscriberNotFound = v2Only("SUBSCRIBER_NOT_FOUND", http.StatusNotFound, "The agent is not subscribed, so there is no subscription to remove.")
 )
 
 var (
 	// AnswersCursorStale requires reading the whole list again to obtain a current cursor.
 	AnswersCursorStale         = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
-	UnsubscribeRequestNotFound = v2Only("UNSUBSCRIBE_REQUEST_NOT_FOUND", http.StatusNotFound, "The unsubscribe request's event_id is malformed, unknown, of another session, or not an unsubscribe request.")
+	UnsubscribeRequestNotFound = v2Only("UNSUBSCRIBE_REQUEST_NOT_FOUND", http.StatusNotFound, "The unsubscribe request's event_id is malformed, unknown, of another agent, or not an unsubscribe request.")
 )

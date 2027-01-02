@@ -297,12 +297,12 @@ if (!defaultRoot && fixture.approved === 3) {
 }
 if (defaultRoot) {
   assert.ok(
-    head.includes("60 requirements; 58 unlinked; 2 open tasks"),
+    head.includes("60 statements; 58 unlinked; 2 open tasks"),
     "default root preserves the child's requirement links"
   );
   assert.ok(head.includes("The root runs the default task: no plan document, no links."));
 } else {
-  assert.ok(head.includes("60 requirements; 25 unlinked; 300 open tasks"));
+  assert.ok(head.includes("60 statements; 25 unlinked; 300 open tasks"));
   assert.ok(head.includes(`dispatch://${root}/artifact/${rootPlanSlug}@v7`));
 }
 assert.ok(head.startsWith("Legion runtime: goal context\n"));
@@ -319,7 +319,7 @@ for (const [label, text, cap] of [
   ["head", head, 600],
   ["summary", section("Summary"), 1500],
   ["outcome", section("Last goal-check outcome"), 800],
-  ["unlinked requirements", section("Unlinked requirements"), 1000],
+  ["unlinked statements", section("Unlinked statements"), 1000],
 ] as const) {
   assert.ok(count(text) <= cap, `${label} is ${count(text)} characters, cap is ${cap}`);
 }
@@ -366,16 +366,16 @@ const unlinked = defaultRoot
   : requirements.slice(35);
 const readings: Record<OmittedPart, { shown: string[]; all: string[] }> = {
   tasks: { shown: taskLines, all: allTasks },
-  headlines: { shown: lines(section("Requirement headlines")), all: requirements },
-  unlinked: { shown: lines(section("Unlinked requirements")), all: unlinked },
+  headlines: { shown: lines(section("Statement headlines")), all: requirements },
+  unlinked: { shown: lines(section("Unlinked statements")), all: unlinked },
 };
 const cutPattern =
-  /^(?:… rest: )?(\d+) (task lines|requirement headlines|unlinked requirements) left out: run the legion tool's read_goal_context with part "(tasks|headlines|unlinked)"(?: and after "([^"]+)")?$/gm;
+  /^(?:… rest: )?(\d+) (task lines|statement headlines|unlinked statements) left out: run the legion tool's read_goal_context with part "(tasks|headlines|unlinked)"(?: and after "([^"]+)")?$/gm;
 const cuts = new Map<OmittedPart, { amount: number; after?: string }>();
 const cutNames = {
   tasks: "task lines",
-  headlines: "requirement headlines",
-  unlinked: "unlinked requirements",
+  headlines: "statement headlines",
+  unlinked: "unlinked statements",
 };
 for (const match of read.text.matchAll(cutPattern)) {
   const [, amount, name, part, after] = match;
@@ -389,7 +389,7 @@ for (const match of read.text.matchAll(cutPattern)) {
 assert.ok(cuts.has("unlinked"), "fixture must force an unlinked requirement cut");
 if (!defaultRoot) assert.ok(cuts.has("tasks"), "fixture must force a task cut");
 if (fixture.approved === 5) {
-  assert.equal(taskLines.length, 0, "task lines must give way before requirement headlines");
+  assert.equal(taskLines.length, 0, "task lines must give way before statement headlines");
   assert.ok(cuts.has("headlines"), "longer approved headlines must force a headline cut");
 }
 

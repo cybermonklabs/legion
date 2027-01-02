@@ -293,12 +293,12 @@ for (const failed of [
   {
     key: ["asks", issue.key],
     read: "listIssueAsks",
-    words: "Could not load this document's asks.",
+    words: "Could not load this artifact's asks.",
   },
   {
     key: issueMarginCommentsKey(issue.key, specArtifact.id),
     read: "listCommentThreads",
-    words: "Could not load this document's comments.",
+    words: "Could not load this artifact's comments.",
   },
 ] as const) {
   test(`a failed read whose error says "${failed.words}" during a press is drawn once the press has ended`, async () => {
@@ -329,7 +329,7 @@ test("a failed read of the comments during a press is drawn once the press has e
   const read = spyOn(api, "listCommentThreads").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
-  const words = "Could not load this document's comments.";
+  const words = "Could not load this artifact's comments.";
   try {
     await user.click(openerOf(first));
     const resolve = within(cardOf(first)).getByRole("button", { name: "Resolve" });
@@ -370,7 +370,7 @@ test("a failed read of the asks during a press is drawn once the press has ended
   const read = spyOn(api, "listIssueAsks").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
-  const words = "Could not load this document's asks.";
+  const words = "Could not load this artifact's asks.";
   try {
     const opener = openerOf(second);
     await user.pointer({ keys: "[MouseLeft>]", target: opener });

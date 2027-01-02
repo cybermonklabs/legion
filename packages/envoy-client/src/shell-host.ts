@@ -80,7 +80,7 @@ function managedShellRefusal(env: Readonly<Record<string, string | undefined>>, 
   const launcher = env[LAUNCHER_SOCKET_VARIABLE];
   if (!launcher && !legacyWorker(env)) return undefined;
   const why = launcher
-    ? "the launcher runs shell commands for this session."
+    ? "the launcher runs shell commands for this agent."
     : "the plugin cannot run shell commands in a managed worker.";
   return { reason: "managed", refusal: shellCommandRefusal(line, why) } as const;
 }

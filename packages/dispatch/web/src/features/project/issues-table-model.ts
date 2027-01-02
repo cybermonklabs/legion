@@ -1,4 +1,5 @@
 import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import { carriesEveryLabel } from "../../components/list/label-match";
@@ -92,7 +93,8 @@ const one = (
   ...(rest.show === undefined ? {} : { show: rest.show }),
 });
 
-export const priorityName = (value: string) => (value === "" ? "No priority" : `P${value}`);
+export const priorityName = (value: string) =>
+  value === "" ? DISPATCH_NAMES.no_priority_level : `P${value}`;
 export function ageOf(iso: string): string {
   const days = (Date.now() - new Date(iso).getTime()) / 86_400_000;
   return days < 1 ? "Today" : days < 7 ? "This week" : days < 30 ? "This month" : "Older";

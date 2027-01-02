@@ -16,8 +16,8 @@ go run ./cmd/dispatch-seed --database-url <url> [--application-name <name>] [--p
   [--answered-questions <n> --answered-in-largest <n>] [--embedder-identity <identity>]
 ```
 
-`--answered-questions` and `--answered-in-largest` set how many answered questions the default profile holds, in all and in its largest project.
-The seed adds the questions that its scale lacks, and refuses a number below what that scale answers by itself.
+`--answered-questions` and `--answered-in-largest` set how many answered asks the default profile holds, in all and in its largest project.
+The seed adds the asks that its scale lacks, and refuses a number below what that scale answers by itself.
 `--embedder-identity` gives every row of `embeddings` a vector and marks it as that embedder's, such as `azure:<endpoint host>/<deployment>`.
 Without it, about half of the rows have a vector, all under a name that no embedder has.
 With it, the seed also pauses the fill of the meaning vectors, which would otherwise run beside the measurement.

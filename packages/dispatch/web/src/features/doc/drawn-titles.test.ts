@@ -98,7 +98,7 @@ test("an ask and a comment the read answers draw as their citations, edited and 
     href: "dispatch://CORE-1/ask/ask-1",
     length: undefined,
     path: "/issues/CORE-1/asks/ask-1",
-    title: "CORE-1 · question by alice",
+    title: "CORE-1 · ask by alice",
   });
   expect(answer("dispatch://CORE-1/comment/c-1")).toEqual({
     href: "dispatch://CORE-1/comment/c-1",
@@ -144,7 +144,7 @@ test("the titles a text is drawn with before its editor take the same answers an
     href: "dispatch://CORE-1/ask/ask-1",
     length: undefined,
     path: "/issues/CORE-1/asks/ask-1",
-    title: "CORE-1 · question by alice",
+    title: "CORE-1 · ask by alice",
   });
   expect(titles.targets.get("CORE-9")).toBeNull();
   expect(titles.mentions.get("dispatch://agent/s1")).toBeUndefined();
@@ -168,8 +168,8 @@ test("a one-line excerpt reads the references the read answered by the seed's na
     },
     "dispatch://CORE-1/ask/ask-1": {
       mention: undefined,
-      name: "CORE-1 · question by alice",
-      pointer: "CORE-1 · question by alice",
+      name: "CORE-1 · ask by alice",
+      pointer: "CORE-1 · ask by alice",
     },
     "dispatch://CORE-1/comment/c-1": {
       mention: undefined,

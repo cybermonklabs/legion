@@ -28,7 +28,7 @@ const (
 
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"An agent gets what a limited member wrote only if its credential names the project in which that stands or, where it stands in no project, one that its writer sees; this holds also while no project is private. " +
-	"The same holds for an answer, a decline or a comment on another session's question that a limited member asked. " +
+	"The same holds for an answer, a decline or a comment on another agent's ask that a limited member opened. " +
 	"A session that its recorded projects, the projects it reached or the projects of a credential it used place in a private project the caller may not read " +
 	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
 	"A limited member gets the same of every session that is not their own agent. " +

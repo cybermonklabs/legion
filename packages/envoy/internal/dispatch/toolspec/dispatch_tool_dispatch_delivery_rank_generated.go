@@ -11,7 +11,7 @@ var _ = declareTool(4700, DispatchTool{
 	Arguments: []ToolField{
 		{Name: "project", Kind: ToolFieldString, Description: "Project key whose delivery rank to read; omit to rank keys of any projects."},
 		{Name: "body", Kind: ToolFieldObject, Required: true, Description: "The route's JSON request body. Use --body-json or --body-json-file (- reads stdin).", Fields: []ToolField{
-			{Name: "returned", Kind: ToolFieldArray, Description: "Issue keys of work that returned, in line order; required with project.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
+			{Name: "returned", Kind: ToolFieldArray, Description: "Issue keys of work that returned, in queue order; required with project.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
 			{Name: "starting", Kind: ToolFieldArray, Description: "Issue keys of new starts; required with project.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
 			{Name: "holding", Kind: ToolFieldArray, Description: "Issue keys that already hold a slot; only with project.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
 			{Name: "waiting", Kind: ToolFieldArray, Description: "Keys in returned or starting that wait for a slot; only with project.", Item: &ToolField{Kind: ToolFieldString, Required: true}},

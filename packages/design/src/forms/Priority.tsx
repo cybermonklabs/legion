@@ -65,7 +65,7 @@ export interface PriorityProps {
 }
 
 export function Priority({ value, compact = false, className }: PriorityProps) {
-  const word = value.level === null ? "No priority" : `P${value.level}`;
+  const word = value.level === null ? "No priority level" : `P${value.level}`;
   const from = value.inheritedFrom;
   const name = from === undefined ? undefined : `${word} · from ${from}`;
   const faceClass = "inline-flex min-w-0 items-center gap-1 text-text-muted";

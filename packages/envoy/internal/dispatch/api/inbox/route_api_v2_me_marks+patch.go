@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"target held to exist before anything is written, and " +
 			"every item written in one transaction, so a refusal of any item writes none of them; or " +
 			"the Inbox's own narrowing of its threads - filter {kind (reply, agent; both by default), priority (P0, P1, P2, P3, none, each matched " +
-			"against the priority the thread's issue resolves to: its own, else that of the nearest issue above it " +
+			"against the priority level the thread's issue resolves to: its own, else that of the nearest issue above it " +
 			"that has one, as the row's resolved_priority says), urgency (low, med, high, blocking, none), project (a " +
 			"key, none), issue or artifact}, each " +
 			"absent list meaning every value - with set read_through, marking read the unread threads it narrows " +
@@ -30,8 +30,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			markWriteText + " Needs the person scope, which a project-scoped session's token does not hold. A " +
 			"credential that proved a session, a token the secrets broker issued, writes through items the agent " +
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
-			"written. The filter form names no session, so with kind agent it marks the agent replies of each " +
-			"session whose conversation the caller may read, as POST /api/v1/me/inbox/read does.",
+			"written. The filter form names no session, so with kind agent it marks the replies of each " +
+			"agent whose conversation the caller may read, as POST /api/v1/me/inbox/read does.",
 		Handler:  (&Server{Server: s}).patchMarksV2,
 		Resource: "marks", Kind: routing.KindCollection, Key: "{kind}/{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: marksPatchV2Input{}},

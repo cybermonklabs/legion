@@ -3,6 +3,7 @@ import type { MessageDelivery } from "@legion/contracts";
 import {
   DELETED_POST_DELIVERY_ERROR,
   DELIVERY_DUPLICATE_WINDOW_MS,
+  deliveryCauseText,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
@@ -335,8 +336,7 @@ test.each([
     const duplicate = attempt({ delivery: "steer", state: "sent", duplicate: true });
     const view = render(card({ attempts: [duplicate, ...later] }));
     try {
-      const words =
-        "Already sent, so not sent again unless the session restarted since it was sent";
+      const words = "Already sent, so not sent again unless the agent restarted since it was sent";
       expect(view.container.textContent).toContain(words);
       expect(view.container.textContent).not.toMatch(/deliver/iu);
     } finally {
@@ -429,7 +429,7 @@ test("an accepted attempt stored as failed reads out its failure, and promises n
     ).toBeVisible();
     expect(screen.queryByText(/not yet confirmed in its conversation/)).not.toBeInTheDocument();
     expect(screen.queryByText(/won't deliver it twice/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/The session answered with an error/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/The agent answered with an error/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -437,13 +437,17 @@ test("an accepted attempt stored as failed reads out its failure, and promises n
 });
 
 test.each([
-  ["that found no session", `${NO_LIVE_SESSION} s1`, `${NO_LIVE_SESSION} s1.`],
-  ["whose receipt timed out", RECEIPT_TIMEOUT_CAUSE, RECEIPT_TIMEOUT_CAUSE],
-  ["whose store was not confirmed", STORE_UNCONFIRMED_CAUSE, STORE_UNCONFIRMED_CAUSE],
+  ["that found no session", `${NO_LIVE_SESSION} s1`, "no live agent s1."],
+  ["whose receipt timed out", RECEIPT_TIMEOUT_CAUSE, deliveryCauseText(RECEIPT_TIMEOUT_CAUSE)],
+  [
+    "whose store was not confirmed",
+    STORE_UNCONFIRMED_CAUSE,
+    deliveryCauseText(STORE_UNCONFIRMED_CAUSE),
+  ],
   [
     "whose kept copy's forward was not confirmed",
     KEPT_FORWARD_UNCONFIRMED_CAUSE,
-    KEPT_FORWARD_UNCONFIRMED_CAUSE,
+    deliveryCauseText(KEPT_FORWARD_UNCONFIRMED_CAUSE),
   ],
 ])(
   "a failed attempt %s names its cause, says what a Retry is, and offers each",
@@ -466,7 +470,7 @@ test("a failed attempt older than the duplicate window offers the same Retry", (
   });
   const view = render(card({ attempts: [stale] }));
   try {
-    expect(screen.getByText(`Failed: ${NO_LIVE_SESSION} s1. ${retryGuidance}`)).toBeTruthy();
+    expect(screen.getByText(`Failed: no live agent s1. ${retryGuidance}`)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   } finally {
     view.unmount();
@@ -485,7 +489,7 @@ test("an attempt the session answered with an error says so and goes out again i
   try {
     expect(
       screen.getByText(
-        `Failed: side turn failed. The session answered with an error. ${retryGuidance}`
+        `Failed: side turn failed. The agent answered with an error. ${retryGuidance}`
       )
     ).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Retry" }));
@@ -506,7 +510,7 @@ test("an attempt the message's delete ended offers no Retry or mode change and s
     expect(screen.getByText("Ended by the post's delete")).toBeTruthy();
     expect(screen.queryByText(`Failed: ${DELETED_POST_DELIVERY_ERROR}`)).toBeNull();
     expect(screen.getByText("Attempt 1:", { exact: false }).textContent).toBe(
-      "Attempt 1: Failed: no live session s1"
+      "Attempt 1: Failed: no live agent s1"
     );
     expect(screen.queryByText(new RegExp(retryGuidance))).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
@@ -516,7 +520,7 @@ test("an attempt the message's delete ended offers no Retry or mode change and s
   }
   const standing = render(card({ attempts: [failed] }));
   try {
-    expect(screen.getByText(`Failed: no live session s1. ${retryGuidance}`)).toBeTruthy();
+    expect(screen.getByText(`Failed: no live agent s1. ${retryGuidance}`)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
   } finally {
@@ -540,11 +544,11 @@ test("a failed attempt says why, when Dispatch first tried it and when it stoppe
   const view = render(card({ attempts }));
   try {
     expect(screen.getByText(/^Failed: /).textContent).toBe(
-      `Failed: ${NO_LIVE_SESSION} s1. First tried at ${momentOnPage(times.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(times.stopped_at)}. ${retryGuidance}`
+      `Failed: no live agent s1. First tried at ${momentOnPage(times.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(times.stopped_at)}. ${retryGuidance}`
     );
     expect(screen.getAllByText(/^Attempt \d/).map((line) => line.textContent)).toEqual([
       `Attempt 1: ${gaveUp}`,
-      `Attempt 2: Failed: ${NO_LIVE_SESSION} s1`,
+      "Attempt 2: Failed: no live agent s1",
       "Attempt 3: Ended by the post's delete",
     ]);
 

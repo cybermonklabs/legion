@@ -7,7 +7,7 @@ import "encoding/json"
 
 var _ = declareTool(1800, DispatchTool{
 	Name:        "dispatch_reject_suggestion",
-	Description: "Reject the suggested replacement and resolve its thread. The document keeps the original text. Any session or person may decide a suggestion on an open issue or a project document. Each suggestion takes one decision total. On ALREADY_ACTIONED, read the existing decision. On ANCHOR_ORPHANED, use dispatch resolve-comment to close the thread.",
+	Description: "Reject the suggested replacement and resolve its thread. The document keeps the original text. Any agent or person may decide a suggestion on an open issue or a project document. Each suggestion takes one decision total. On ALREADY_ACTIONED, read the existing decision. On ANCHOR_ORPHANED, use dispatch resolve-comment to close the thread.",
 	Arguments: []ToolField{
 		{Name: "comment", Kind: ToolFieldString, Required: true, Description: "Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
 	},

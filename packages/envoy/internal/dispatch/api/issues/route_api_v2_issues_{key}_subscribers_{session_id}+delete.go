@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"where Envoy does not take that change. The request stays open until the program reports it, which appends " +
 			"subscription.removed with reported: true. Each call is a request of its own, also while another is open. " +
 			"For a session with no open request on the issue: 409 NOT_REMOVABLE where only a broader topic matches, 404 " +
-			"SUBSCRIBER_NOT_FOUND for a session that is not subscribed, 503 ENVOY_UNAVAILABLE. A session the caller may " +
+			"SUBSCRIBER_NOT_FOUND for an agent that is not subscribed, 503 ENVOY_UNAVAILABLE. An agent the caller may " +
 			"not see is answered as one that is not subscribed, whatever it follows. 409 EARLIER_PAGE_REFUSED " +
 			"for a page that names its build and not the capability unsubscribe-request. Each refusal writes nothing. " +
 			"An issue that does not exist or whose project the caller cannot see answers 404 " +

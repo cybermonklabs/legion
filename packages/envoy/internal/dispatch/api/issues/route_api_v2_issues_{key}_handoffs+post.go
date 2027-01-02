@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.HandoffForbidden}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Description: fmt.Sprintf("Record a session's handoff for one phase of an issue, under a "+
+		Description: fmt.Sprintf("Record an agent's handoff for one phase of an issue, under a "+
 			"bearer credential (a cookie caller is 403 HANDOFF_FORBIDDEN): the session names itself in actor where its "+
 			"credential proves none (400 ACTOR_KIND otherwise), and a credential that proves a session may leave actor "+
 			"out, an actor naming another writer then being 403 ACTOR_SESSION_MISMATCH; step_session names the "+

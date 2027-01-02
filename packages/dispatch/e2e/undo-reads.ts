@@ -324,7 +324,7 @@ export function movedOutOfNeedsYou(
     const needsYou = agentGroupToggle(page, "needs-you");
     const keeperRow = agentRow(page, KEEPER);
     const replierRow = agentRow(page, REPLIER);
-    await expect(needsYou).toHaveAccessibleName(/^Needs you \(2[,)]/);
+    await expect(needsYou).toHaveAccessibleName(/^Waiting on you \(2[,)]/);
     await expect(keeperRow).toHaveAttribute("data-agent-section", "needs-you");
     await expect(replierRow).toHaveAttribute("data-agent-section", "needs-you");
     if (place === "into a closed group") await toggleAgentGroup(page, "active");
@@ -333,7 +333,7 @@ export function movedOutOfNeedsYou(
       field: keeperRow.getByRole("textbox", { name: "Comment" }),
       landed: () =>
         settled(async (within) => {
-          await expect(needsYou).toHaveAccessibleName(/^Needs you \(1[,)]/, within);
+          await expect(needsYou).toHaveAccessibleName(/^Waiting on you \(1[,)]/, within);
           await expect(replierRow).toHaveCount(0, within);
         }),
       read: () => putAgentState(REPLIER, { read_through: readThrough }),

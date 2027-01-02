@@ -987,7 +987,7 @@ test.describe("the middle-width Inbox", () => {
         const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
         for (const [name, value] of [
           ["Filter by type", /^Type(?!Any$)./],
-          ["Filter by priority", /^Priority(?!Any$)./],
+          ["Filter by priority level", /^Priority level(?!Any$)./],
         ] as const) {
           await expect(panel.getByRole("button", { exact: true, name })).toHaveText(value);
         }

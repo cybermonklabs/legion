@@ -1,4 +1,5 @@
 import { commandLine } from "./dispatch-command";
+import { nodeKindWord } from "./stored-words";
 
 export interface ChangedNodeFields {
   readonly address?: string | undefined;
@@ -62,7 +63,7 @@ function stateChange(node: ChangedNodeFields): string {
 }
 
 function headLine(actor: string, node: ChangedNodeFields, whose: string, address: string): string {
-  const kind = node.kind ?? "node";
+  const kind = nodeKindWord(node.kind ?? "node");
   const under = node.under === undefined || node.under === "" ? "" : ` under ${node.under}`;
   if (node.act === "proposed") {
     return node.state_before == null
@@ -86,7 +87,7 @@ function proposeAgain(issue: string, node: ChangedNodeFields): string {
   if (node.kind !== "check") return `dispatch requirement --issue ${issue} ${under} --text ...`;
   const serves =
     node.serves === undefined || node.serves.length === 0
-      ? "--serves <the requirement's address>"
+      ? "--serves <the statement's address>"
       : node.serves.map((served) => `--serves ${served}`).join(" ");
   return `dispatch check --issue ${issue} ${serves} ${under} --text ... --negative-control ...`;
 }
@@ -150,8 +151,8 @@ function markLines(
     head,
     `The branch is that ${marksAnAnswer(node) ? "answer" : "node"} with everything under it and the later posts that respond to it.`,
     node.state_after === "settled"
-      ? "Its requirements and checks are out of the spec: build on what takes its place, not on the branch."
-      : "It is superseded now, unless a requirement stands in it: then the mark waits until a person agrees.",
+      ? "Its statements and checks are out of the spec: build on what takes its place, not on the branch."
+      : "It is superseded now, unless a statement stands in it: then the mark waits until a person agrees.",
     node.state_before === "settled"
       ? answer
       : `To find what takes its place: ${commandLine("dispatch_read", { issue, view: "conversation" })}`,
@@ -182,5 +183,5 @@ export function nodeChangeHead(node: ChangedNodeFields): string {
   if (node.kind === "supersession") {
     return `${node.act ?? "changed"} supersession of ${markedBranch(node)}`;
   }
-  return `${node.act ?? "changed"} ${node.kind ?? "node"} ${node.address ?? "?"}`;
+  return `${node.act ?? "changed"} ${nodeKindWord(node.kind ?? "node")} ${node.address ?? "?"}`;
 }

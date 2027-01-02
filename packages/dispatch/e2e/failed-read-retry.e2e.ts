@@ -22,7 +22,7 @@ test("a document that failed to load offers Retry, and one that Dispatch refuses
     (route) => route.fulfill({ json: { error: "no" }, status })
   );
   await page.goto(`/projects/CORE/documents/${artifact.slug}`);
-  const line = page.getByRole("alert").filter({ hasText: "Could not load this document." });
+  const line = page.getByRole("alert").filter({ hasText: "Could not load this artifact." });
   const retry = line.getByRole("button", { name: "Retry" });
   await expect(retry).toBeVisible();
 
@@ -53,7 +53,7 @@ test("Retry is the same text button on a page of the app and on an issue's page,
   });
   const issue = await createIssue({ project: "CORE", title: "Rotate the certificate" });
   const places = [
-    [`/projects/CORE/documents/${artifact.slug}`, "Could not load this document."],
+    [`/projects/CORE/documents/${artifact.slug}`, "Could not load this artifact."],
     [`/issues/${issue.key}/activity`, ANSWER_LINES.history_unreadable],
   ] as const;
   for (const hasTouch of [false, true]) {

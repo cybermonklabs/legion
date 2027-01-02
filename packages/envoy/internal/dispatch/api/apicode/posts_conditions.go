@@ -83,7 +83,7 @@ var (
 	DirectThreadWithoutSession = Condition{"direct conversation read with no session named"}
 	// DirectThreadOfAnotherSession is a direct conversation read as a session it is not addressed
 	// to and that has not replied in it.
-	DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"}
+	DirectThreadOfAnotherSession = Condition{"direct conversation read as an agent outside it"}
 	// DirectReplyToAnOwnedComment is an answer at the direct-reply route to a comment an issue or a
 	// document owns.
 	DirectReplyToAnOwnedComment = Condition{"direct reply to a comment an issue or a document owns"}
@@ -92,7 +92,7 @@ var (
 // The conditions of the delivery attempt an accept names (PUT
 // /api/v2/messages/{id}/deliveries/{attempt}/state).
 var (
-	AcceptOfIndirectMessage      = Condition{"accept of a message not sent directly to the session"}
+	AcceptOfIndirectMessage      = Condition{"accept of a message not sent directly to the agent"}
 	AcceptOfMessageNoPersonWrote = Condition{"accept of a message no person wrote"}
 	AcceptOfAgentWrittenMessage  = Condition{"accept of a message an agent wrote for its person"}
 	AcceptOfOtherMode            = Condition{"accept of a message sent neither as a Send nor as an Aside"}
@@ -120,7 +120,7 @@ var (
 	// CorrectionOfDirectMessage is an edit or a delete of a message of a conversation with no issue.
 	CorrectionOfDirectMessage = Condition{"correction of a direct message"}
 	// BroadcastReachesNobody is a broadcast none of whose sessions can take it.
-	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
+	BroadcastReachesNobody = Condition{"broadcast reaches no agent"}
 )
 
 var (

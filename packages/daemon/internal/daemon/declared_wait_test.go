@@ -180,7 +180,7 @@ func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing
 	}{
 		{name: "its time comes", task: "The time of your wait live-wait came."},
 		{name: "its blockers are done", blockedBy: 9, wakeIn: time.Hour,
-			task: "Every issue that blocked yours when you declared your wait live-wait is done or no longer blocks it: "},
+			task: "Every issue that yours needed when you declared your wait live-wait is done or is no longer needed: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

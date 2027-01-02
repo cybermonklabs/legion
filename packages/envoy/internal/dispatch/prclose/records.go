@@ -287,7 +287,7 @@ func (row candidate) keepByLink() string {
 func (row candidate) commentBody() string {
 	since := row.enteredAt.UTC().Format(time.RFC3339)
 	if row.rule == ruleIdle {
-		return fmt.Sprintf("Dispatch closed this pull request: its issue dispatch://%s advances a priority, no Legion tree runs it, no running session claims it, and nobody changed this pull request for 7 days (last change %s). To keep it: reopen it, which counts as a change, so Dispatch waits 7 more days with no change before it closes it again; give %s to Legion or claim it from a running session; or %s\n\n%s",
+		return fmt.Sprintf("Dispatch closed this pull request: its issue dispatch://%s advances a priority, no Legion tree runs it, no running agent claims it, and nobody changed this pull request for 7 days (last change %s). To keep it: reopen it, which counts as a change, so Dispatch waits 7 more days with no change before it closes it again; give %s to Legion or claim it from a running agent; or %s\n\n%s",
 			row.issue, since, row.issue, row.keepByLink(), row.marker())
 	}
 	state := row.rule

@@ -78,7 +78,7 @@ const SIDE_QUESTION_CUT_OFF =
   "This side question got no answer: Claude Code closed or stopped before it was done. Ask it again if you still need it."
 
 const SIDE_QUESTION_TOO_EARLY =
-  "This side question did not run: this session has not answered anything since it was opened. Send it as a message, or ask again after the next answer."
+  "This side question did not run: this agent has not answered anything since it was opened. Send it as a message, or ask again after the next answer."
 
 const TAKE_BACK_TIMEOUT_MS = 5_000
 
@@ -253,7 +253,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     beforeCommand?: (token: string) => void,
   ): Promise<ComposerRecoveryResult> => {
     const pane = options.pane
-    if (pane === undefined) throw new Error("this session has no verified tmux pane")
+    if (pane === undefined) throw new Error("this agent has no verified tmux pane")
     const revision = turnRevision
     await pane.verify()
     const token = randomUUID()

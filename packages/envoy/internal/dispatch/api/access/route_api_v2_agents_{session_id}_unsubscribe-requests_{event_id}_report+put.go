@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "The session's own program reports that it carried out one unsubscribe request, so the request is " +
 			"open no longer: event_id is the one GET /api/v2/agents/{session_id}/unsubscribe-requests answers. Appends " +
 			"subscription.removed with reported true on the issue or the document the request is about, which the " +
-			"browser feed gets and no session is sent. 204, and 204 again for the same report, which writes nothing. " +
+			"browser feed gets and no agent is sent. 204, and 204 again for the same report, which writes nothing. " +
 			"Where the credential proves the session, the request can be of any project, one the credential does not " +
 			"name and a private one it cannot see included. Under a bearer credential, for the session itself alone: a " +
 			"credential that proves no session names it in actor (400 ACTOR_KIND otherwise), and another session and a " +

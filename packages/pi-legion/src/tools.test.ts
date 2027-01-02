@@ -1147,7 +1147,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
       {
         type: "text",
         text: expect.stringContaining(
-          'register_plan could not look up document "notes" on LEGION-209 in Dispatch: document "notes" not found by slug'
+          'register_plan could not look up document "notes" on LEGION-209 in Dispatch: artifact "notes" not found by slug'
         ),
       },
     ],
@@ -2486,8 +2486,8 @@ test("read_goal_context returns the three cuts using the root architect's state 
   for (const part of ["tasks", "headlines", "unlinked"] as const) {
     const section = {
       tasks: "Open plan tasks and their state",
-      headlines: "Requirement headlines",
-      unlinked: "Unlinked requirements",
+      headlines: "Statement headlines",
+      unlinked: "Unlinked statements",
     }[part];
     const cut = summary.text.split("\n").find((line) => line.includes(`with part "${part}"`));
     expect(cut).toBeDefined();
@@ -4454,7 +4454,7 @@ test("read_state's filters answer full records, and name what they cannot select
   }
 });
 
-test("read_goal_context names the goal view's 502 refusal for the task lines and unlinked requirements, still reads the requirement headlines, and never answers the daemon's copy of the tasks", async () => {
+test("read_goal_context names the goal view's 502 refusal for the task lines and unlinked statements, still reads the statement headlines, and never answers the daemon's copy of the tasks", async () => {
   const root = "LEGION-208";
   const active = claimSession("architect");
   const words = "Keep the handoff clear. ".repeat(4).trimEnd();
@@ -4530,7 +4530,7 @@ test("read_goal_context names the goal view's 502 refusal for the task lines and
     content: [
       {
         type: "text",
-        text: `The goal context's unlinked requirements could not be read: ${refusal}`,
+        text: `The goal context's unlinked statements could not be read: ${refusal}`,
       },
     ],
   });
@@ -4615,7 +4615,7 @@ test("read_goal_context gives, for each cause the goal view's 502 names, that ca
       content: [
         {
           type: "text",
-          text: `The goal context's unlinked requirements could not be read: ${refusal}`,
+          text: `The goal context's unlinked statements could not be read: ${refusal}`,
         },
       ],
     });
