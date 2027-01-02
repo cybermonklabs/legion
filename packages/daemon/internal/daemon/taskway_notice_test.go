@@ -14,7 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
@@ -44,7 +46,7 @@ func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWork
 	if rows == nil {
 		rows = []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}
 	}
-	rig.notices = newTaskwayNotices(registry, startTaskLaunches{rows: rows}, rig.authority, hold, nobodyWaits,
+	rig.notices = newTaskwayNotices(registry.Runs, startTaskLaunches{rows: rows}, rig.authority, hold, nobodyWaits,
 		func(_ context.Context, msg notify.Message) error {
 			rig.sent = append(rig.sent, msg)
 			return nil
@@ -94,6 +96,34 @@ func TestAnAgentIsToldOnceThatATaskWaits(t *testing.T) {
 	rig.passes(6 * time.Hour)
 	if len(rig.sent) != 1 || rig.authority.asked != 1 {
 		t.Fatalf("in six hours the daemon sent %d notices of one launch and asked Dispatch %d times, want one of each", len(rig.sent), rig.authority.asked)
+	}
+}
+
+func TestAnAgentHearsOfItsTaskOnlyOnceItsConversationIsOpen(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeRigOf(t)
+	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
+	registry.Ordered(rig.token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
+	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
+	rig.notices.runs = runs.openRuns
+	agent := &shimwire.LauncherAgent{Session: startTaskSession, Conversation: startTaskSession, Turn: "turn-2"}
+	for _, said := range []struct {
+		what    string
+		child   *shimwire.LauncherChild
+		notices int
+	}{
+		{"the launcher has said nothing", nil, 0},
+		{"the process before had its conversation open", &shimwire.LauncherChild{Generation: startTaskGeneration - 1, Agent: agent}, 0},
+		{"the program runs and its conversation is not open", &shimwire.LauncherChild{Generation: startTaskGeneration}, 0},
+		{"the launcher goes on with the interrupted turn", &shimwire.LauncherChild{Generation: startTaskGeneration, Agent: agent}, 1},
+	} {
+		if said.child != nil {
+			runs.AgentStateTold(rig.token, "pod-8", 1, *said.child)
+		}
+		rig.passes(time.Minute)
+		if len(rig.sent) != said.notices {
+			t.Fatalf("when %s, the agent had %d notices, want %d: %+v", said.what, len(rig.sent), said.notices, rig.sent)
+		}
 	}
 }
 
