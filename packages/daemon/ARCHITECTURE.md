@@ -765,6 +765,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The launcher says so with `unasked` in its state and in the end of the turn, and says the state again without it at the first request to the model.
   A turn that a person stopped is work, also before its first request: its end never says `unasked`, so it ends the wait.
   A launcher that does not send the field counts each turn except a compaction as work.
+  Each later state names the last turn that the launcher sent as `unasked` or as a compaction (`lastUnasked`), so a daemon that starts again knows which turn ran when the daemon before it stopped.
+  When that turn has asked the model meanwhile and the store has no time of work for it, the daemon saves one at the launcher's first state or at the end of the turn.
+  A later turn that first asks the model while no daemon runs gets none.
 
 - An agent that takes its tasks by command gets one message for each launch, and the daemon repeats none on a timer (`taskwayNotices`).
   The idempotency key names the issue, the attempt and the launch, and Envoy gives a message whose key it knows to nobody a second time.
@@ -1427,6 +1430,7 @@ So the check first copies the dump into a directory that only it can write to, h
 It reads the list of the copy, and refuses an object that no migration of the build makes.
 A user without special rights then restores the definitions alone, without a row, into a database of their own.
 They must be exactly those that the build's migrations make for the versions that the dump holds.
+An index of `claims` that the daemon builds while it serves (`Store.BuildClaimIndexes`) may be in the dump too, with exactly the daemon's definition.
 The functions come first and are compared before a table is made, because PostgreSQL works out the constant part of a generated column while it makes the table.
 Only then does the check restore a row or run the build on one: where one of these first steps does not finish, or one definition differs, the run ends with exit 2.
 It then prints one line for each definition that differs, `definition KIND NAME: only in the store`, `only in the build` or `differs`: the name alone, never the text, and at most twenty of them.

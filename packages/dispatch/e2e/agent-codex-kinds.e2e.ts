@@ -12,8 +12,9 @@ import {
   type AgentStreamPart,
   type AgentStreamToolResult,
   DELIVERY_CAPABILITIES,
+  type LiveClientFrame,
+  type LiveServerFrame,
 } from "@legion/contracts";
-import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import { disconnectLiveSockets, publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
