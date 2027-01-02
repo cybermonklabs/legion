@@ -497,7 +497,7 @@ func sameDeciders(deciding []openPull, prs []DecidedPR) bool {
 		if pull.issue != nil {
 			issue = *pull.issue
 		}
-		if pull.number != prs[i].Number || issue != prs[i].Issue {
+		if issue != prs[i].Issue {
 			return false
 		}
 	}
