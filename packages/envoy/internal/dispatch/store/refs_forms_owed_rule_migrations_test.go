@@ -58,9 +58,9 @@ func TestTheFormsQueueOwesWhatAWriteOwedInTheGrammarQueues(t *testing.T) {
 			write: `update comments set issue_key = 'CORE-2' where id = '@c1'`},
 		{name: "a comment's document", owed: "grammar:comment:c1",
 			write: `update comments set issue_key = null, artifact_id = '@d1' where id = '@c1'`},
-		{name: "a message", owed: "block:message:e1 grammar:message:e1",
+		{name: "a message", owed: "block:comment:e1 block:message:e1 grammar:comment:e1 grammar:message:e1",
 			write: `insert into messages (id, issue_key, author, body) values ('@e1', 'CORE-1', '@alice', 'See dispatch://CORE-1/spec#b-one')`},
-		{name: "a message's text", owed: "block:message:e1 grammar:message:e1",
+		{name: "a message's text", owed: "block:comment:e1 block:message:e1 grammar:comment:e1 grammar:message:e1",
 			before: `insert into messages (id, issue_key, author, body) values ('@e1', 'CORE-1', '@alice', 'First')`,
 			write:  `update messages set body = 'See dispatch://CORE-1/spec#b-one' where id = '@e1'`},
 		{name: "an ask", owed: "block:ask:a2 grammar:ask:a2",
@@ -156,7 +156,8 @@ func TestTheFormsQueueTakesEachTextOfAKindTheSeedDidNotFinish(t *testing.T) {
 	migrateThrough(t, database, refsFormsOwedTakesWaitingRows)
 
 	assertOwedIn(t, database, "refs_forms_owed",
-		owedSource{"artifact", fixture.document}, owedSource{"ask", fixture.ask}, owedSource{"message", fixture.message})
+		owedSource{"artifact", fixture.document}, owedSource{"ask", fixture.ask}, owedSource{"message", fixture.message},
+		fixture.twin(), fixture.directTwin())
 }
 
 func deleteEach(tables []string) []string {

@@ -62,7 +62,7 @@ func TestOneServersOwnLoopCorrectsStaleWindowCovers(t *testing.T) {
 			and exists (select from document_block_versions where artifact_id = $1::uuid
 				and version > 0 and store_version = version and store_owed_at is null)
 			and not exists (select from search_upkeep_marks where source = any($2))
-			and not exists (select from refs_forms_owed)
+			and not exists (select from refs_forms_owed where kind <> 'message')
 			and not exists (select from doc_settlements_pending)`
 	)
 	upkeepWaitFor(t, database, "the first server to complete its membership repair", repaired)

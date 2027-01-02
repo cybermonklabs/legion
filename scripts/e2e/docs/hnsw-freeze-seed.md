@@ -42,7 +42,7 @@ The completion barrier requires all of these facts:
 
 - `text_tree_rebuild.done` is true at the command's current `pmdoc.DisplayTreeVersionNow()`.
 
-- The reference queue, `refs_forms_owed`, is empty.
+- The reference queue, `refs_forms_owed`, holds no row but those of the kind `message`, which no current server drains.
 
 - `search_items_queue` is empty, and so is `search_coverage_deltas` while `search_upkeep_kept_triggers_stand()` answers true.
   Once the database has switched to search upkeep it answers false and no server folds `search_coverage_deltas`, so a row left there is no debt.

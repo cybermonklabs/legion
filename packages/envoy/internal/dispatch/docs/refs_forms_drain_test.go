@@ -99,8 +99,8 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 		t.Fatalf("write the ask: %v", err)
 	}
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
-	if owed := formsOwedRows(t, database); len(owed) != 4 {
-		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources", owed)
+	if owed := formsOwedRows(t, database); len(owed) != 5 {
+		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources and the message's comment", owed)
 	}
 
 	tick := reconcileRefsForms(t, service)
@@ -108,11 +108,12 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 	if tick.Texts != 3 || tick.Documents != 1 || tick.OwedTexts != 0 || tick.LiveAhead != 0 || tick.Unindexed != 0 {
 		t.Fatalf("pass = %#v, want three texts and the document indexed and nothing left owed", tick)
 	}
-	if owed := formsOwedRows(t, database); len(owed) != 0 {
-		t.Fatalf("the forms queue holds %v after the pass, want it empty", owed)
+	owed := formsOwedRows(t, database)
+	if _, left := owed["message "+message]; !left || len(owed) != 1 {
+		t.Fatalf("the forms queue holds %v after the pass, want the message's own row alone, which the older build drains", owed)
 	}
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
-	assertRef(t, database, "message", message, "issue", "CORE-2", refsGrammarWritten)
+	assertRef(t, database, "comment", message, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 	holder := holderOf(t, service, notes, "dispatch://CORE-2/plan")
@@ -172,7 +173,7 @@ func TestTheFormsDrainIndexesEachFormOfALink(t *testing.T) {
 	}
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
-	assertRef(t, database, "message", message, "ask", ask, refsGrammarWritten)
+	assertRef(t, database, "comment", message, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "ask", standing, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
 	for _, ref := range refsFrom(t, database, "artifact", spec) {

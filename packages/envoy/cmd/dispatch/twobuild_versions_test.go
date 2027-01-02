@@ -239,7 +239,6 @@ const owedWork = `
 	select (select count(*) from doc_settlements_pending),
 	       (select count(*) from document_block_versions where version is null),
 	       (select count(*) from comment_block_state where owed_at is not null)
-	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
 	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
 	       (select count(*) from refs r
@@ -247,7 +246,7 @@ const owedWork = `
 	           and r.excerpt_version < (select coalesce(max(v.number), 0) from artifact_versions v
 	                                     where v.artifact_id = r.from_id::uuid)),
 	       (select count(*) from search_items_queue),
-	       (select count(*) from refs_forms_owed),
+	       (select count(*) from refs_forms_owed where kind <> 'message'),
 	       (select count(*) from document_edit_notices where due_at is not null)`
 
 func awaitNothingOwed(t *testing.T, database *store.Store) {
@@ -271,7 +270,7 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 			t.Fatalf("list the documents owed their windows: %v", err)
 		}
 		windows := len(owed)
-		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 			items, err := refs.ItemsOwedWindows(ctx, database.Pool, kind, "", 1)
 			if err != nil {
 				t.Fatalf("list the %ss owed their windows: %v", kind, err)

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"testing"
@@ -21,13 +22,17 @@ const queueRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry colla
 	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed) stored`
 
 type queueWrite struct {
-	name, function, before, write, stored string
+	name, function, before, write, stored, bridged string
 }
 
 var queueWrites = []queueWrite{
 	{name: "a comment queues its forms", function: "refs_forms_owe()",
 		write:  `insert into comments (id, issue_key, author, body) values ('@c2', 'CORE-1', '@alice', 'See CORE-2')`,
 		stored: "forms:comment:c2"},
+	{name: "a message queues its forms and its comment's", function: "refs_forms_owe()",
+		write:   `insert into messages (id, issue_key, author, body) values ('@e1', 'CORE-1', '@alice', 'See CORE-2')`,
+		stored:  "forms:message:e1",
+		bridged: "forms:comment:e1 forms:message:e1"},
 	{name: "a document version queues its forms", function: "refs_forms_owe_version()",
 		write:  `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`,
 		stored: "forms:artifact:d1 forms:scope:d1 grammar:scope:d1"},
@@ -46,6 +51,12 @@ var queueWrites = []queueWrite{
 		before: `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', '@c1', 'issue', 'CORE-2'), ('ask', '@a1', 'issue', 'CORE-2')`,
 		write:  `delete from refs where to_kind = 'issue' and to_id = 'CORE-2'`,
 		stored: "forms:ask:a1 forms:comment:c1"},
+}
+
+// storedByTheSet is what a write stores in a database of every migration, whose bridge makes a message's comment and
+// copies what its message owes.
+func storedByTheSet(stored, bridged string) string {
+	return cmp.Or(bridged, stored)
 }
 
 func queueSQL(statement string) string {
@@ -136,8 +147,8 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 					t.Errorf("the request reads %q itself, want nothing", visible)
 				}
 				queueExec(t, tx, "reset role")
-				if stored := queueRows(t, tx); stored != test.stored {
-					t.Errorf("the write stores %q, want %q", stored, test.stored)
+				if stored := queueRows(t, tx); stored != storedByTheSet(test.stored, test.bridged) {
+					t.Errorf("the write stores %q, want %q", stored, storedByTheSet(test.stored, test.bridged))
 				}
 			})
 			inQueueTx(t, database, test.before, func(tx pgx.Tx) {

@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -272,7 +272,7 @@ func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *test
 			if held := apitest.CurrentTies(t, database, reading, graphstore.TupleAuthoredBy); len(held) != 0 {
 				t.Errorf("after this build's drain g2 states the authored_by %s, want none: version %d, which first holds it, records the authors %s, which name no session as its one writer", apitest.TuplesText(held), seeded.written, row.authors)
 			}
-			var entry *issues.DecisionEntryForTest
+			var entry *nodes.DecisionEntryForTest
 			view := testserver.ReadIssueDecisions(t, seeded.handler, seeded.issueKey)
 			for index := range view.Entries {
 				if held := &view.Entries[index]; held.Document != nil && held.Document.BlockID == "d2" {

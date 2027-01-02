@@ -106,7 +106,7 @@ owed_work() {
     owe "unversioned document blocks" "$n"
   fi
   if has_table "$db" refs_forms_owed; then
-    owe "texts whose references are owed an index" "$(sql "$db" "select count(*) from public.refs_forms_owed where kind <> 'artifact'")"
+    owe "texts whose references are owed an index" "$(sql "$db" "select count(*) from public.refs_forms_owed where kind not in ('artifact', 'message')")"
   fi
 }
 
@@ -572,7 +572,7 @@ wait_block_index_backfill() {
   note "waiting for Dispatch's block-index backfill in $db (at most $bound s)"
   deadline=$((SECONDS + bound))
   while :; do
-    pending=$(sql "$db" "select (select count(*) from public.document_block_versions where version is null$BLOCK_INDEX_SKIP) + (select count(*) from public.refs_forms_owed where kind <> 'artifact')")
+    pending=$(sql "$db" "select (select count(*) from public.document_block_versions where version is null$BLOCK_INDEX_SKIP) + (select count(*) from public.refs_forms_owed where kind not in ('artifact', 'message'))")
     [ "$pending" = 0 ] && break
     running dispatch || die "Dispatch exited while the block index still owed $pending entries; see $log"
     ((SECONDS < deadline)) || die "Dispatch still owes $pending block-index entries after $bound s; see $log"
@@ -590,7 +590,7 @@ block_index_owed() {
     n=$((n + $(sql "$1" 'select count(*) from public.document_block_versions where version is null')))
   fi
   if has_table "$1" refs_forms_owed; then
-    n=$((n + $(sql "$1" "select count(*) from public.refs_forms_owed where kind <> 'artifact'")))
+    n=$((n + $(sql "$1" "select count(*) from public.refs_forms_owed where kind not in ('artifact', 'message')")))
   fi
   printf '%s\n' "$n"
 }

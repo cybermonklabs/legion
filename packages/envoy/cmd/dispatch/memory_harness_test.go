@@ -268,7 +268,7 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 		       (select count(*) from comment_block_state where owed_at is not null)
 		         + (select count(*) from message_block_state where owed_at is not null)
 		         + (select count(*) from ask_block_state where owed_at is not null),
-		       (select count(*) from refs_forms_owed),
+		       (select count(*) from refs_forms_owed where kind <> 'message'),
 		       (select count(*) from doc_settlements_pending)
 	`).Scan(&owed.documents, &owed.itemBlocks, &owed.texts, &owed.settlements); err != nil {
 		t.Fatalf("read what a starting server would find owed: %v", err)
@@ -397,6 +397,12 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 				t.Fatalf("write the block index a starting server would write: %v; the documents owed one: %s", err, owed)
 			}
 			return readWith(fmt.Sprintf("write the block index a starting server would write: %v; the documents owed one:", err), owed), false
+		}
+		if _, err := service.ReconcileMovedPosts(reading); err != nil {
+			if reading.Err() == nil {
+				t.Fatalf("write the moved posts' texts and windows a starting server would write: %v", err)
+			}
+			return readWith(fmt.Sprintf("write the moved posts' texts and windows a starting server would write: %v; the documents owed one:", err), owed), false
 		}
 		cursors = tick.Cursor
 		forms, err := service.ReconcileRefsForms(reading, formsCursor, apitest.ZeroFormsMemo(service.ReconcileRefsForms))
@@ -655,7 +661,7 @@ func (p *memoryServer) refuseWriter() error {
 
 func noPassIn(window string, opened time.Time) error {
 	if line, found := passIn(window, opened); found {
-		return fmt.Errorf("the server ran a pass of the block index or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
+		return fmt.Errorf("the server ran a pass of the block index, of the moved posts or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
 }
@@ -663,7 +669,7 @@ func noPassIn(window string, opened time.Time) error {
 func passIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range dispatchlog.EmbeddedServerLines(window) {
-		if !strings.HasPrefix(line.Message, "dispatch: block index") && line.Message != "dispatch: object pass" {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") && !strings.HasPrefix(line.Message, "dispatch: moved posts") && line.Message != "dispatch: object pass" {
 			continue
 		}
 		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {
