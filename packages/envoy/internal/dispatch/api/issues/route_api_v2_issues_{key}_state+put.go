@@ -3,13 +3,13 @@ package issues
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/plans"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"CAP_EXCEEDED; expected_sequence fences the write on " +
 			"the issue's sequence; dry_run plans without writing. A body equal to the present state from " +
 			"the caller who set it with no relatives moving answers 200 and writes nothing. " +
-			ChildStatusRightsText + DependencyConflictText +
+			ChildStatusRightsText + plans.DependencyConflictText +
 			"Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
 			"when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is " +
 			"stale, 404 ISSUE_NOT_FOUND.",

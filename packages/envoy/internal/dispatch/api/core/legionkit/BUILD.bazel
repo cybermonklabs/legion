@@ -30,6 +30,7 @@ go_library(
     ],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchops/plans",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",

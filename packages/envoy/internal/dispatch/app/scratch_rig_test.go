@@ -56,6 +56,7 @@ const (
 	scratchOrigin = "https://dispatch.test"
 	ofACME        = "a-session-of-acme"
 	readOnly      = "a-reader"
+	daemonOfACME  = "the-daemon-of-acme"
 )
 
 type scratchForms struct {
@@ -70,15 +71,22 @@ func newScratchForms(t *testing.T) scratchForms {
 		Active: true, Session: "a-session", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
 		ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 	}
-	writer, reader := live, live
+	writer, reader, daemon := live, live, live
 	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", cipheroauth.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
 	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", cipheroauth.ProjectScopeNone, cipheroauth.ScopeRead
 	broker.Says(ofACME, writer)
+	daemon.Session, daemon.Scope = cipheroauth.LegionDaemonSessionPrefix+"ACME", cipheroauth.ScopeLegionStatus
+	daemon.Person, daemon.ProjectScope, daemon.Projects = writer.Person, writer.ProjectScope, writer.Projects
 	broker.Says(readOnly, reader)
+	broker.Says(daemonOfACME, daemon)
 	serve := func(options ...apptest.Option) http.Handler {
 		database := storetest.Open(t)
 		if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility, owner) values
 			('ACME', 'Acme', 'bob', 'public', null), ('BRONZE', 'Bronze', 'bob', 'public', null), ('HIDDEN', 'Hidden', 'bob', 'private', 'bob')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('ACME-1', 'ACME', 1, 'One', 'todo', '{"kind":"user","id":"bob"}', 'U')`); err != nil {
 			t.Fatal(err)
 		}
 		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(brokerTokens(t, broker, database)))...).Mux

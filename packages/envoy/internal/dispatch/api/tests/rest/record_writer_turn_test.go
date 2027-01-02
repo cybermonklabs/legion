@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -76,20 +77,27 @@ func TestTheRecordsOfABusyIssueAndTheSettingsOfABusyProjectWaitWithNoConnection(
 // If this test fails because it is brittle, delete it.
 func TestAV2WriteOfARecordThatWaitsPastTheLimitNamesItsRefusalInItsDocument(t *testing.T) {
 	t.Parallel()
-	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.ArchitectureAppOptions(t, &apitest.FakeGitHubApp{
+	options := testserver.ArchitectureAppOptions(t, &apitest.FakeGitHubApp{
 		Installations: map[string]string{"acme/app": "read"},
 		Repos:         map[string]*apitest.FakeArchitectureRepo{"acme/app": {Commit: apitest.ShaOne, Files: apitest.ArchFiles()}},
-	}))
+	})
+	options.Register = apptest.RegisterModules
+	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, options)
 	turnProject(t, process.handler, "TEST")
 	issue := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
 	limits := process.store.Pool.TurnLimits()
 	limits.Wait = 100 * time.Millisecond
 	process.store.Pool.SetTurnLimitsForTest(limits)
-	recordHold(t, process.store, store.IssueOwner(issue))
+	freeIssue := recordHold(t, process.store, store.IssueOwner(issue))
 	recordHold(t, process.store, store.ProjectOwner("TEST"))
 	records := "/api/v2/issues/" + issue
 	node := records + "/nodes/" + uuid.NewString()
 	source := "/api/v2/projects/TEST/architecture-sources/acme/app"
+	planTarget := records + "/plans/" + uuid.NewString()
+	plan := func() turnRequest {
+		return turnRequest{name: "a plan", key: "a-plan", request: apitest.NewAgentRequest(t, http.MethodPut, planTarget,
+			apitest.DefaultPlanBody(apitest.DaemonSessionOf("TEST"), 1), "agent-token")}
+	}
 	for _, refused := range process.sendAll(t, []turnRequest{
 		{name: "a constraint", method: http.MethodPost, target: records + "/constraints", body: map[string]any{"standard": "WCAG 2.2", "reference": "1.4.3"}},
 		{name: "a risk", method: http.MethodPost, target: records + "/risks", body: map[string]any{
@@ -103,10 +111,16 @@ func TestAV2WriteOfARecordThatWaitsPastTheLimitNamesItsRefusalInItsDocument(t *t
 		{name: "a settled state", method: http.MethodPut, target: node + "/state", body: map[string]any{"state": "settled"}},
 		{name: "an architecture source", method: http.MethodPut, target: source, body: map[string]any{"branch": "main"}},
 		{name: "the removal of an architecture source", method: http.MethodDelete, target: source},
+		plan(),
 	}) {
 		testwait.Receive(t, refused.name+" to be refused", refused.done)
 		if code := apitest.RefusalCode(refused.response.Body.Bytes()); refused.response.Code != http.StatusTooManyRequests || code != "EDIT_QUEUE_FULL" {
 			t.Errorf("%s answered %s, want 429 EDIT_QUEUE_FULL", refused.name, refused.answer())
 		}
+		if refused.response.Header().Get("Retry-After") == "" {
+			t.Errorf("%s names no time to try again", refused.name)
+		}
 	}
+	freeIssue()
+	requireTurnsSucceed(t, process.send(t, plan()))
 }

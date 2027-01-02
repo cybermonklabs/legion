@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -198,12 +199,19 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
+	apitest.CreateTestProject(t, server, "TEST")
+	issue := apitest.CreateIssue(t, server, map[string]any{"project": "TEST", "title": "The issue of the daemon's probes"}, "alice").Key
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
-		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
+		if route.Caller.Kind != core.CallerNoticeDaemonForTest && route.Caller.Kind != core.CallerIssuePlanForTest {
 			return testserver.AsOfProbe(route, query, reader)
 		}
-		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
+		body := testserver.RouteProbeBodyValue(route)
+		if route.Caller.Kind == core.CallerIssuePlanForTest {
+			body = json.RawMessage(testserver.RouteProbeBodyAs(route, "legion-daemon:TEST"))
+		}
+		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, body)
 		request.URL.RawQuery = query
+		request.SetPathValue("key", issue)
 		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
 		return request
 	}
