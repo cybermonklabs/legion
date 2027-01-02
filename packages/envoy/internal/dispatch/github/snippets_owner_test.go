@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/github/ownerrules"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -20,8 +21,8 @@ var snippetTables = []string{
 }
 
 var snippetRules = []ownerrule.Rule{
-	OwnerReadsSnippetAuthority, OwnerClaimsSnippetRead, OwnerReadsSnippetCache,
-	OwnerPublishesSnippetRead, OwnerReadsSnippetGenerations,
+	ownerrules.OwnerReadsSnippetAuthority, ownerrules.OwnerClaimsSnippetRead, ownerrules.OwnerReadsSnippetCache,
+	ownerrules.OwnerPublishesSnippetRead, ownerrules.OwnerReadsSnippetGenerations,
 }
 
 func snippetsClosedToRequests(t *testing.T) (*store.Store, *store.Pool, context.Context, Reader) {
@@ -121,30 +122,30 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 		rule ownerrule.Rule
 		run  func(context.Context) error
 	}{
-		{"Authority", OwnerReadsSnippetAuthority, func(ctx context.Context) error {
+		{"Authority", ownerrules.OwnerReadsSnippetAuthority, func(ctx context.Context) error {
 			_, err := Authority(ctx, requests, repository, reader)
 			return err
 		}},
-		{"Claim", OwnerClaimsSnippetRead, func(ctx context.Context) error {
+		{"Claim", ownerrules.OwnerClaimsSnippetRead, func(ctx context.Context) error {
 			_, _, err := Claim(ctx, requests, repository, "new")
 			return err
 		}},
-		{"Release", OwnerClaimsSnippetRead, func(ctx context.Context) error {
+		{"Release", ownerrules.OwnerClaimsSnippetRead, func(ctx context.Context) error {
 			return Release(ctx, requests, claims["released"])
 		}},
-		{"File", OwnerReadsSnippetCache, func(ctx context.Context) error {
+		{"File", ownerrules.OwnerReadsSnippetCache, func(ctx context.Context) error {
 			_, _, err := FileForNobody(ctx, requests, repository, file.Commit, file.Path)
 			return err
 		}},
-		{"Ref", OwnerReadsSnippetCache, func(ctx context.Context) error {
+		{"Ref", ownerrules.OwnerReadsSnippetCache, func(ctx context.Context) error {
 			_, _, _, err := BranchForNobody(ctx, requests, repository, "main/main.go", claims["published"].StartedAt)
 			return err
 		}},
-		{"Publish", OwnerPublishesSnippetRead, func(ctx context.Context) error {
+		{"Publish", ownerrules.OwnerPublishesSnippetRead, func(ctx context.Context) error {
 			_, err := Publish(ctx, requests, claims["published"], Publication{Files: []File{file}})
 			return err
 		}},
-		{"Generations", OwnerReadsSnippetGenerations, func(ctx context.Context) error {
+		{"Generations", ownerrules.OwnerReadsSnippetGenerations, func(ctx context.Context) error {
 			_, err := GenerationsForNobody(ctx, requests, []string{repository})
 			return err
 		}},

@@ -31,7 +31,6 @@ import (
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	apidelivery2 "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apigoing2 "github.com/sjawhar/envoy/internal/dispatch/api/going"
@@ -398,26 +397,26 @@ func Register(mux RouteMux, lifetime context.Context, deps core.Deps) Background
 // background is the Background of s, which Register answers.
 func (s *server) background() Background {
 	return Background{
-		Wait:                      s.waitBackground,
-		Stop:                      s.stopAdmission,
-		Running:                   s.running,
-		ListenAgent:               (&apigoing.Server{Server: s.Server}).ListenAgentAtItsDirectory,
-		ArmExit:                   s.NatsExit.Arm,
-		SettleDeliveries:          (&conversations.Server{Server: s.Server}).SettleOwedDeliveries,
-		EventHead:                 (&apiaccess.Server{Server: s.Server}).EventFeedHead,
-		PageLogin:                 (&apiaccess.Server{Server: s.Server}).PageLogin,
-		EventHorizon:              s.Horizon,
-		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
-		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
-		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
-		Undelivered:               undeliveredWriter{server: s},
-		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
-		TimeAuth:                  requestkit.Of(s.Server).TimeAuth,
-		SourceMap:                 s.routeHandler(platform.SourceMapRoute(s.Server)),
-		AskAtCommit:               apiusecases.Of(s.Server).AskAtLinkCommit,
-		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
-		PrepareOpenAPI:            s.prepareOpenAPI,
-		WrapWriteMount:            s.wrapWriteMount,
+		Wait:              s.waitBackground,
+		Stop:              s.stopAdmission,
+		Running:           s.running,
+		CountWork:         s.countWork,
+		ListenAgent:       (&apigoing.Server{Server: s.Server}).ListenAgentAtItsDirectory,
+		ArmExit:           s.NatsExit.Arm,
+		SettleDeliveries:  (&conversations.Server{Server: s.Server}).SettleOwedDeliveries,
+		EventHead:         (&apiaccess.Server{Server: s.Server}).EventFeedHead,
+		PageLogin:         (&apiaccess.Server{Server: s.Server}).PageLogin,
+		EventHorizon:      s.Horizon,
+		RunRankOrders:     (&apiissues.Server{Server: s.Server}).RunRankOrders,
+		RunCheckStates:    (&apidelivery.Server{Server: s.Server}).RunCheckStates,
+		PostSystemMessage: (&conversations.Server{Server: s.Server}).PostSystemMessage,
+		Undelivered:       undeliveredWriter{server: s},
+		RelayIntent:       (&conversations.Server{Server: s.Server}).RelayIntent,
+		TimeAuth:          requestkit.Of(s.Server).TimeAuth,
+		SourceMap:         s.routeHandler(platform.SourceMapRoute(s.Server)),
+		AskAtCommit:       apiusecases.Of(s.Server).AskAtLinkCommit,
+		PrepareOpenAPI:    s.prepareOpenAPI,
+		WrapWriteMount:    s.wrapWriteMount,
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
@@ -442,11 +441,15 @@ func (s *server) background() Background {
 // the server registered with holds. Request is what the handler of an operation reads of r.
 //
 // Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which refuses new work, then Wait,
-// which joins the work in flight, and closes the pools last.
+// which joins the work in flight, and closes the pools last. A module whose work goes on after the
+// request that started it gives it to CountWork before the server serves, so that Running, Stop and
+// Wait take it in under its kind. exit ends at the deadline that ArmExit set: work that does not end
+// with it holds the shutdown up.
 type Background struct {
-	Wait    func()
-	Stop    func()
-	Running func() map[string]int
+	Wait      func()
+	Stop      func()
+	Running   func() map[string]int
+	CountWork func(kind string, work *duty.Work) (exit context.Context)
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*apigoing.AgentListener, error)
 	ArmExit     func(time.Time)
@@ -516,9 +519,8 @@ type Background struct {
 	SourceMap   http.HandlerFunc
 	AskAtCommit func(ctx context.Context, w http.ResponseWriter, aboutToResolve *http.Request) context.Context
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
-	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
-	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
-	// github.AuthorityChannel.
+	// whose durable invalidation generation moved, on each signal of wake, until ctx ends. Module
+	// github sets it. cmd/dispatch gives it the shared listener's wake on github.AuthorityChannel.
 	RunGitHubSnippetEvictions func(ctx context.Context, wake <-chan struct{})
 	// PrepareOpenAPI renders and caches the documents of /api/v2 and /api/internal before serving starts.
 	// A server that does not call it waits to render until the first document request.
@@ -596,12 +598,16 @@ func (s *server) backgroundKinds() []countedWork {
 		{kind: "interrupts", work: &s.AgentInterrupts, passable: true},
 		{kind: "hub", work: &s.DeliveryHub.Running},
 		{kind: "relay", work: &s.RelayJoin},
-		{kind: "fetches", work: &s.GithubSnippets.Running},
 		{kind: "workers", work: &s.ReadWork},
 		{kind: "horizon", work: &s.HorizonObserver},
 		{kind: "socket_access", work: &s.SocketAccessRefresh},
 	}
-	return append(kinds, s.testHookKinds()...)
+	return slices.Concat(kinds, s.moduleWork, s.testHookKinds())
+}
+
+func (s *server) countWork(kind string, work *duty.Work) context.Context {
+	s.moduleWork = append(s.moduleWork, countedWork{kind: kind, work: work})
+	return s.NatsExit.Ctx
 }
 
 func (s *server) running() map[string]int {
@@ -656,7 +662,6 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	apigraph.RegisterQuestionsState(s.Server, deps)
 	apidelivery2.RegisterCheckStatesState(s.Server)
 	s.NatsExit.Ctx, s.NatsExit.Expire = context.WithCancel(context.Background())
-	s.GithubSnippets.Exit = s.NatsExit.Ctx
 	s.SourceMapReads = semaphore.NewWeighted(platform.MaxSourceMapReads)
 	search.RegisterSearchState(s.Server, deps)
 	s.LiveKinds = map[string]core.LiveKind{
@@ -748,7 +753,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
-		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument, join: s.Deps.JoinInternalOpenAPI,
 		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers

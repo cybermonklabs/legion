@@ -12,31 +12,35 @@ import (
 	"testing/synctest"
 	"time"
 
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNoAnswerOfIt(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
-		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
-		noneKept := func() (core.GitHubSnippetFile, bool, error) { return core.GitHubSnippetFile{}, false, nil }
+		var handlers *githubroutes.Handlers
+		served := apptest.RegisterWithGitHub(&handlers)(http.NewServeMux(), t.Context(), core.Deps{})
+		noneKept := func() (githubroutes.SnippetFileForTest, bool, error) {
+			return githubroutes.SnippetFileForTest{}, false, nil
+		}
 		started := make(chan struct{})
 		ended := make(chan error, 1)
 		go func() {
-			_, _ = api.ServerGithubSnippetsForTest(served).Shared(t.Context(), "held", noneKept, func(core.GitHubSnippetFile, error) {}, func(ctx context.Context) (core.GitHubSnippetFile, error) {
+			_, _ = githubroutes.SnippetFilesSharedForTest(githubroutes.HandlersSnippetsForTest(handlers), t.Context(), "held", noneKept, func(githubroutes.SnippetFileForTest, error) {}, func(ctx context.Context) (githubroutes.SnippetFileForTest, error) {
 				close(started)
 				<-ctx.Done()
 				ended <- ctx.Err()
-				return core.GitHubSnippetFile{}, ctx.Err()
+				return githubroutes.SnippetFileForTest{}, ctx.Err()
 			})
 		}()
 		testwait.Receive(t, "the shared snippet fetch to start", started)
@@ -62,9 +66,9 @@ func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNo
 		}
 		synctest.Wait()
 		fetched := false
-		_, err := api.ServerGithubSnippetsForTest(served).Shared(t.Context(), "held", noneKept, func(core.GitHubSnippetFile, error) {}, func(context.Context) (core.GitHubSnippetFile, error) {
+		_, err := githubroutes.SnippetFilesSharedForTest(githubroutes.HandlersSnippetsForTest(handlers), t.Context(), "held", noneKept, func(githubroutes.SnippetFileForTest, error) {}, func(context.Context) (githubroutes.SnippetFileForTest, error) {
 			fetched = true
-			return core.GitHubSnippetFile{Content: "fetched past the exit deadline"}, nil
+			return githubroutes.NewSnippetFileForTest("", "", "fetched past the exit deadline"), nil
 		})
 		if fetched || !errors.Is(err, core.ErrShuttingDown) {
 			t.Fatalf("a read of the key once admission stopped fetched=%t and answered %v, want no fetch and %v, and not the cancelled fetch's error", fetched, err, core.ErrShuttingDown)
@@ -75,15 +79,15 @@ func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNo
 func TestASnippetFetchThatStartsOnceTheExitDeadlinePassedSettlesCancelledWithoutFetching(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
-		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
+		var handlers *githubroutes.Handlers
+		served := apptest.RegisterWithGitHub(&handlers)(http.NewServeMux(), t.Context(), core.Deps{})
 		api.ServerBackgroundForTest(served).ArmExit(time.Now())
 		fetched := false
-		_, err := api.ServerGithubSnippetsForTest(served).Shared(t.Context(), "late", func() (core.GitHubSnippetFile, bool, error) {
-			return core.GitHubSnippetFile{}, false, nil
-		}, func(core.GitHubSnippetFile, error) {}, func(context.Context) (core.GitHubSnippetFile, error) {
+		_, err := githubroutes.SnippetFilesSharedForTest(githubroutes.HandlersSnippetsForTest(handlers), t.Context(), "late", func() (githubroutes.SnippetFileForTest, bool, error) {
+			return githubroutes.SnippetFileForTest{}, false, nil
+		}, func(githubroutes.SnippetFileForTest, error) {}, func(context.Context) (githubroutes.SnippetFileForTest, error) {
 			fetched = true
-			return core.GitHubSnippetFile{Content: "fetched past the exit deadline"}, nil
+			return githubroutes.NewSnippetFileForTest("", "", "fetched past the exit deadline"), nil
 		})
 		if fetched || !errors.Is(err, context.Canceled) {
 			t.Fatalf("a snippet fetch that started once the exit deadline passed fetched=%t and settled with %v, want no fetch and %v", fetched, err, context.Canceled)
@@ -94,8 +98,8 @@ func TestASnippetFetchThatStartsOnceTheExitDeadlinePassedSettlesCancelledWithout
 func TestASnippetFetchRunsOnItsStartingRequestsValuesAndCallerKind(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
-		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
+		var handlers *githubroutes.Handlers
+		apptest.RegisterWithGitHub(&handlers)(http.NewServeMux(), t.Context(), core.Deps{})
 		type requestValue struct{}
 		tagged := githubrate.WithCaller(context.WithValue(t.Context(), requestValue{}, "the starting request's value"), checkkit.ResultsCaller)
 		request, leave := context.WithCancel(tagged)
@@ -108,12 +112,12 @@ func TestASnippetFetchRunsOnItsStartingRequestsValuesAndCallerKind(t *testing.T)
 		release := make(chan struct{})
 		defer close(release)
 		go func() {
-			_, _ = api.ServerGithubSnippetsForTest(served).Shared(request, "values", func() (core.GitHubSnippetFile, bool, error) {
-				return core.GitHubSnippetFile{}, false, nil
-			}, func(core.GitHubSnippetFile, error) {}, func(ctx context.Context) (core.GitHubSnippetFile, error) {
+			_, _ = githubroutes.SnippetFilesSharedForTest(githubroutes.HandlersSnippetsForTest(handlers), request, "values", func() (githubroutes.SnippetFileForTest, bool, error) {
+				return githubroutes.SnippetFileForTest{}, false, nil
+			}, func(githubroutes.SnippetFileForTest, error) {}, func(ctx context.Context) (githubroutes.SnippetFileForTest, error) {
 				seen <- fetchValues{ctx.Value(requestValue{}), githubrate.CallerOf(ctx)}
 				<-release
-				return core.GitHubSnippetFile{}, nil
+				return githubroutes.SnippetFileForTest{}, nil
 			})
 		}()
 		got := testwait.Receive(t, "the shared snippet fetch to start", seen)
@@ -143,7 +147,7 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 	type answer struct {
 		at     time.Time
 		status int
-		body   github.GitHubSnippetAnswerForTest
+		body   githubwire.GitHubSnippetAnswer
 		err    error
 	}
 	answered := make(chan answer, 1)
@@ -154,7 +158,7 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 			return
 		}
 		defer func() { _ = response.Body.Close() }()
-		var body github.GitHubSnippetAnswerForTest
+		var body githubwire.GitHubSnippetAnswer
 		err = json.NewDecoder(response.Body).Decode(&body)
 		answered <- answer{time.Now(), response.StatusCode, body, err}
 	}()

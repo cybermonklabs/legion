@@ -38,6 +38,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"ApproveOnly": true, "ApproveStates": true, "ApproveApprovalAsks": true, "Delegation": true, "DelegationState": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
 		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
+		"Internal": true, "GoingExempt": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",
@@ -47,7 +48,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Reread":                 "a keyed hook that takes the server",
 		"KeyedFor":               "a keyed hook of the row",
 		"Successor":              "where the route moves, which the mount decides",
-		"Internal":               "the row's address under /api/internal, which the mount reads and no layer reads",
 		"OfRow":                  "the address that the row declares, which its mount under /api/internal stamps",
 		"Called":                 "the address of the route with cases, which a refusal of one of its entries names",
 		"StoresNothing":          "computed by routes() across rows",
@@ -55,7 +55,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"TestHook":               "stamped by testHookRoutes",
 		"Ref":                    "the declaration's reference",
 		"HandlerKey":             "the declaration's handler key, which binds its handler",
-		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers":   "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
 		"WritesContent":          "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
 		"AuthorizeBeforeRun":     "a keyed hook bound to the server",

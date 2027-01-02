@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -117,20 +119,20 @@ func TestASocketsHandlerReturnsOnlyOnceItsCheckLoopHasEnded(t *testing.T) {
 func TestBackgroundWaitJoinsSnippetFetchAfterItsCallerLeaves(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
-		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
+		var handlers *githubroutes.Handlers
+		served := apptest.RegisterWithGitHub(&handlers)(http.NewServeMux(), t.Context(), core.Deps{})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		started, release := make(chan struct{}), make(chan struct{})
 		defer close(release)
 		answered := make(chan error, 1)
 		go func() {
-			_, err := api.ServerGithubSnippetsForTest(served).Shared(ctx, "held", func() (core.GitHubSnippetFile, bool, error) {
-				return core.GitHubSnippetFile{}, false, nil
-			}, func(core.GitHubSnippetFile, error) {}, func(context.Context) (core.GitHubSnippetFile, error) {
+			_, err := githubroutes.SnippetFilesSharedForTest(githubroutes.HandlersSnippetsForTest(handlers), ctx, "held", func() (githubroutes.SnippetFileForTest, bool, error) {
+				return githubroutes.SnippetFileForTest{}, false, nil
+			}, func(githubroutes.SnippetFileForTest, error) {}, func(context.Context) (githubroutes.SnippetFileForTest, error) {
 				close(started)
 				<-release
-				return core.GitHubSnippetFile{Content: "released"}, nil
+				return githubroutes.NewSnippetFileForTest("", "", "released"), nil
 			})
 			answered <- err
 		}()

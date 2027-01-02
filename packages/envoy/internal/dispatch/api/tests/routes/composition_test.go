@@ -145,7 +145,13 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 		}), testserver.Paints, routing.Hooks{})), path + ": no sight class"},
 		{"an internal address alone", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.Versions = routing.OnlyInternal
-		}), testserver.Paints, routing.Hooks{})), "scratch: POST /projects/{key}/paints is served under /api/internal alone (OnlyInternal), where no operation has an address"},
+		}), testserver.Paints, routing.Hooks{})), "scratch: POST /projects/{key}/paints is served under /api/internal alone (OnlyInternal), where an operation has only a second address"},
+		{"an internal address that names no program", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Internal = routing.InternalAddress{Method: http.MethodPut, Pattern: "/paints/{key}"}
+		}), testserver.Paints, routing.Hooks{})), "PUT /api/internal/paints/{key} names no program that it is for"},
+		{"an internal address with other path values", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Internal = routing.InternalAddress{Programs: []routing.Program{routing.LegionDaemon}, Pattern: "/paints/{project}"}
+		}), testserver.Paints, routing.Hooks{})), "POST /api/internal/paints/{project} holds the path values [project], and its row [key]"},
 		{"a served address that none of its operations has", app.Module{Name: "scratch", Served: []string{"GET /rusts"}, Build: func(core.Deps) app.Built {
 			return app.Built{Operations: []routing.Binding{bound}}
 		}}, "scratch: its line says that GET /rusts was served before, and it binds no such operation"},

@@ -8,16 +8,16 @@ import (
 	"strings"
 	"testing"
 
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 )
 
 func TestEachMemberOfTheSnippetPairReadsThePrivateRepositoryAsItsOwnGitHubTokenAllows(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
-	var answers []github.GitHubSnippetAnswerForTest
+	var answers []githubwire.GitHubSnippetAnswer
 	for _, step := range testserver.TourSteps() {
 		if !strings.HasPrefix(step.Name, apitest.TourSealedStep) {
 			continue
@@ -27,7 +27,7 @@ func TestEachMemberOfTheSnippetPairReadsThePrivateRepositoryAsItsOwnGitHubTokenA
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: answered %d %s, want 200", step.NameMethod(), response.Code, response.Body)
 		}
-		answers = append(answers, apitest.DecodeBody[github.GitHubSnippetAnswerForTest](t, response))
+		answers = append(answers, apitest.DecodeBody[githubwire.GitHubSnippetAnswer](t, response))
 	}
 	if len(answers) != 2 || answers[0].Snippet == nil || !slices.Equal(answers[0].Snippet.Lines, []string{"package sealed", ""}) || answers[1].Snippet != nil {
 		t.Fatalf("the granted member and then the refused one read %+v, want the private file's two lines and then no snippet", answers)

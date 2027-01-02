@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch declares the routes of linked GitHub accounts, App installations and source snippets in a
+  package of their own, `dispatchops/github`, and serves them on Huma from
+  `internal/dispatch/github/routes`. A route that is declared so can have a second address under
+  `/api/internal`. No answer, OpenAPI document or route index changes.
+time: 2027-01-01T21:00:00Z
+custom:
+    Issue: INFRA-7486

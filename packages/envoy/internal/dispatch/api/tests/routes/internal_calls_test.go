@@ -186,7 +186,7 @@ func readDocument(t *testing.T, mux http.Handler, path string) map[string]map[st
 func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	served := apptest.RegisterModules(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 	const document = core.InternalPrefix + "/openapi"
 	programs := map[string][]string{}
 	for path, operations := range readDocument(t, mux, document) {

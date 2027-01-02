@@ -24,7 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -181,7 +183,8 @@ func TestARouteRosterReadWhoseFetchIsRefusedAnswersAtOnce(t *testing.T) {
 func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+		var handlers *githubroutes.Handlers
+		served := apptest.RegisterWithGitHub(&handlers)(http.NewServeMux(), t.Context(), core.Deps{})
 		api.ServerBackgroundForTest(served).Stop()
 		ran := false
 		if served.GoReadWorker(t.Context(), func() { ran = true }) {
@@ -191,12 +194,11 @@ func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testin
 			running := api.ServerRunSubscriptionForTest(served, t.Context(), counted, func(context.Context) { ran = true })
 			testwait.Receive(t, "the refused subscription's completed lifetime", access.RunningSubscriptionDoneForTest(running))
 		}
-		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
-		_, err := api.ServerGithubSnippetsForTest(served).Shared(t.Context(), "late", func() (core.GitHubSnippetFile, bool, error) {
-			return core.GitHubSnippetFile{}, false, nil
-		}, func(core.GitHubSnippetFile, error) {}, func(context.Context) (core.GitHubSnippetFile, error) {
+		_, err := githubroutes.SnippetFilesSharedForTest(githubroutes.HandlersSnippetsForTest(handlers), t.Context(), "late", func() (githubroutes.SnippetFileForTest, bool, error) {
+			return githubroutes.SnippetFileForTest{}, false, nil
+		}, func(githubroutes.SnippetFileForTest, error) {}, func(context.Context) (githubroutes.SnippetFileForTest, error) {
 			ran = true
-			return core.GitHubSnippetFile{}, nil
+			return githubroutes.SnippetFileForTest{}, nil
 		})
 		if err == nil {
 			t.Fatal("the stop of admission left shared snippet fetch admission open")

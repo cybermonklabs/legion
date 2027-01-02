@@ -107,9 +107,12 @@ func (c Composition) serverDeps() core.Deps {
 		}
 	}
 	deps.Reads = func(name string) routing.Read { return reads[name] }
-	deps.JoinOpenAPI = func(rendered []byte) ([]byte, error) {
-		return docbuild.Join(api.OpenAPIFile{Version: 2, Path: api.OpenAPIV2DocumentPath, Bytes: rendered}, deps.Routes, c.sets)
+	join := func(path string) func([]byte) ([]byte, error) {
+		return func(rendered []byte) ([]byte, error) {
+			return docbuild.Join(api.OpenAPIFile{Version: 2, Path: path, Bytes: rendered}, deps.Routes, c.sets)
+		}
 	}
+	deps.JoinOpenAPI, deps.JoinInternalOpenAPI = join(api.OpenAPIV2DocumentPath), join(api.OpenAPIInternalDocumentPath)
 	return deps
 }
 
@@ -164,7 +167,7 @@ func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Compositio
 		for _, binding := range composition.built[index].Operations {
 			facts := binding.Facts()
 			if facts.Policy.Versions == routing.OnlyInternal {
-				faults = append(faults, fmt.Sprintf("%s: %s %s is served under %s alone (OnlyInternal), where no operation has an address",
+				faults = append(faults, fmt.Sprintf("%s: %s %s is served under %s alone (OnlyInternal), where an operation has only a second address",
 					module.Name, facts.Ref.Method, facts.Ref.Path, core.InternalPrefix))
 				continue
 			}

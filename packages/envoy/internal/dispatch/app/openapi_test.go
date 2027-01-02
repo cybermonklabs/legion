@@ -104,7 +104,10 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 			{"/api/v2/projects/{key}/scratch-paints", "post", "postApiV2ProjectsByKeyScratchPaints", "application/json", false,
 				[]string{"key", "Idempotency-Key", "Dispatch-Invocation-Id", "Dispatch-Invocation-Digest", "session"}, []string{"201", "400"}, "ProblemWithInvocationSteps"},
 		},
-		nil,
+		{
+			{"/api/internal/scratch/labels/{key}", "put", "putApiInternalScratchLabelsByKey", "application/json", false,
+				[]string{"key", "Idempotency-Key", "Dispatch-Invocation-Id", "Dispatch-Invocation-Digest", "session"}, []string{"201", "400"}, "ProblemWithInvocationSteps"},
+		},
 	}
 	tint := wantedOperation{"/api/v2/projects/{key}/scratch-tints", "post", "postApiV2ProjectsByKeyScratchTints", "application/json", false,
 		[]string{"key", "Idempotency-Key", "Dispatch-Invocation-Id", "Dispatch-Invocation-Digest", "session"}, []string{"201", "400"}, "ProblemWithInvocationSteps"}
@@ -180,7 +183,8 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := app.RenderOpenAPI()
+	rowsAlone := slices.DeleteFunc(app.Modules(), func(module app.Module) bool { return len(module.Build(everyRouteDeps).Operations) > 0 })
+	files, err := app.BuildSets(rowsAlone, nil, everyRouteDeps).RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}

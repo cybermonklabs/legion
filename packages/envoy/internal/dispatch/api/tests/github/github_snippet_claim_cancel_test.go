@@ -18,9 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -32,24 +31,23 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 	owner, name, _ := strings.Cut(apitest.SnippetRepository, "/")
 	for _, row := range []struct {
 		name string
-		read func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error
+		read func(t *testing.T, handlers *githubroutes.Handlers, app *githubapp.Client, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error
 	}{
-		{"the file read", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error {
+		{"the file read", func(t *testing.T, handlers *githubroutes.Handlers, app *githubapp.Client, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error {
 			blob := apitest.SnippetCommit + "/main.go"
-			_, err := api.ServerGithubSnippetsForTest(served).Read(t.Context(), served.Deps.GitHub, held, dispatchgithub.Reader{}, githubapp.Credential{},
+			_, err := githubroutes.SnippetFilesReadForTest(githubroutes.HandlersSnippetsForTest(handlers), t.Context(), app, held, dispatchgithub.Reader{}, githubapp.Credential{},
 				authority.Generation, owner, name, blob, strings.Split(blob, "/"))
 			return err
 		}},
-		{"the authority recheck", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error {
+		{"the authority recheck", func(t *testing.T, handlers *githubroutes.Handlers, app *githubapp.Client, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error {
 			verdict, _ := dispatchgithub.Judge(authority.State)
-			return github.ServerRecheckSnippetAuthorityForTest(&github.Server{Server: served.Server}, t.Context(), held, apitest.SnippetRepository, owner, name, dispatchgithub.Reader{}, githubapp.Credential{}, verdict)
+			return githubroutes.HandlersRecheckSnippetAuthorityForTest(handlers, t.Context(), held, apitest.SnippetRepository, owner, name, dispatchgithub.Reader{}, githubapp.Credential{}, verdict)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newSnippetAuthorityRig(t, "PUBLIC")
 			served := rig.servers[0]
-			core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 			claims := func() int {
 				t.Helper()
 				var count int
@@ -66,7 +64,7 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 			held := claimHeldPool(t, rig.database.Pool.Config(), hold)
 
 			answered := make(chan error, 1)
-			go func() { answered <- row.read(t, served, held, authority) }()
+			go func() { answered <- row.read(t, rig.routes[0], served.Deps.GitHub, held, authority) }()
 			testwait.Receive(t, "the claim's statement to reach the database", hold.executed)
 			testwait.Until(t, "the held claim's statement to commit", func() (int, bool) {
 				count := claims()

@@ -42,6 +42,17 @@ func EnsurePublic(t testing.TB, pool *store.Pool, repository string, id, generat
 		values ($1, $2, $3, $4, now()) on conflict (repository) do nothing`, repository, id, string(github.Public), generation)
 }
 
+// SeedSnippetFile keeps the file at path of repository at commit in the shared cache, as a read of it
+// from GitHub does.
+func SeedSnippetFile(t testing.TB, pool *store.Pool, repository, commit, path, content string) {
+	t.Helper()
+	exec(t, pool, `
+		insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
+		values ($1, $2, $3, $4, $5, false, $6)`,
+		github.CacheKey(repository, commit, path), repository, commit, path, content,
+		len(repository)+len(commit)+len(path)+len(content)+github.SnippetEntryBytes)
+}
+
 // ExpireAccessToken ends a second ago the access token of the account that issuer's subject linked.
 func ExpireAccessToken(t testing.TB, pool *store.Pool, issuer, subject string) {
 	t.Helper()

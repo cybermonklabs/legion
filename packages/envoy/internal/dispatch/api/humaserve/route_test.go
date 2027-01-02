@@ -78,6 +78,38 @@ func TestARouteStatesItsOperation(t *testing.T) {
 	}
 }
 
+// TestAnInternalRouteKeepsItsOperationsAddress builds the route of an operation at its internal address:
+// a route of /api/v2 that has no successor and keeps the operation's own address, and an operation that
+// states none has none.
+func TestAnInternalRouteKeepsItsOperationsAddress(t *testing.T) {
+	t.Parallel()
+	facts := scratchops.LabelPaint.Facts()
+	route, served := humaserve.InternalRouteOf(facts)
+	if !served || route.Version != core.ApiV2 || route.Method != http.MethodPut || route.Pattern != "/api/internal/scratch/labels/{key}" || route.Successor != (core.Successor{}) {
+		t.Errorf("the internal route is %s %s of version %d, served %t, with the successor %+v, want PUT /api/internal/scratch/labels/{key} of version 2 with none",
+			route.Method, route.Pattern, route.Version, served, route.Successor)
+	}
+	if own, want := route.RowAddress(), (core.RowAddress{Method: http.MethodPost, Pattern: "/projects/{key}/scratch-labels"}); own != want {
+		t.Errorf("the internal route keeps the address %+v of its operation, want %+v", own, want)
+	}
+	if method, pattern := route.KeyedAddress(); method != http.MethodPost || pattern != "/api/v2/projects/{key}/scratch-labels" {
+		t.Errorf("a keyed write at the internal address covers %s %s, want the public address", method, pattern)
+	}
+	if read := humaserve.Stamped(facts, route).Route(); !reflect.DeepEqual(read, route) {
+		t.Errorf("the stamped operation gives the route\n%+v\nwant\n%+v", read, route)
+	}
+	for why, none := range map[string]routing.OperationFacts{
+		"states no internal address": scratchops.CreatePaint.Facts(),
+		"is served there alone": declared(routing.Policy{
+			Versions: routing.OnlyInternal, Internal: routing.InternalAddress{Programs: []routing.Program{routing.Worker}},
+		}, http.MethodGet, "/things"),
+	} {
+		if route, served := humaserve.InternalRouteOf(none); served {
+			t.Errorf("an operation that %s has the internal route %s %s", why, route.Method, route.Pattern)
+		}
+	}
+}
+
 func TestTheHooksARouteReads(t *testing.T) {
 	t.Parallel()
 	inProject := routing.Policy{Scope: routing.ScopeProject}

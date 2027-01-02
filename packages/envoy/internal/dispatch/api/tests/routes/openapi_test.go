@@ -778,8 +778,7 @@ func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testin
 	if err := json.Unmarshal(files[at].Bytes, &document); err != nil {
 		t.Fatal(err)
 	}
-	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
-	hooks := slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRouteForTest) bool {
+	hooks := slices.DeleteFunc(apptest.Table(true), func(route core.ApiRouteForTest) bool {
 		return testserver.OpenAPIPathOf(route) != api.OpenAPITestHooksDocumentPath
 	})
 	if keyed := requireInvocationHeaders(t, document, hooks); keyed == 0 {

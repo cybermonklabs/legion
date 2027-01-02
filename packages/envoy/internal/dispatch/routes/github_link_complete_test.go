@@ -72,10 +72,6 @@ func (g *linkGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-g.release
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		if form.Get("grant_type") == "refresh_token" {
-			_, _ = io.WriteString(w, `{"error":"bad_refresh_token"}`)
-			return
-		}
 		if g.refusal != "" {
 			_, _ = fmt.Fprintf(w, `{"error":%q}`, g.refusal)
 			return

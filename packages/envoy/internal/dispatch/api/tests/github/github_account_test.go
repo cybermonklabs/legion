@@ -9,14 +9,14 @@ import (
 	"sync"
 	"testing"
 
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/github"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
@@ -76,7 +76,7 @@ func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincip
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s, want 200", what, response.Code, response.Body.String())
 		}
-		if got := apitest.DecodeBody[github.GitHubAccountStatusForTest](t, response); got.State != state || got.ConnectionGeneration != generation {
+		if got := apitest.DecodeBody[githubwire.GitHubAccountStatus](t, response); got.State != state || got.ConnectionGeneration != generation {
 			t.Fatalf("%s: %s, want state %s at connection generation %s", what, response.Body.String(), state, generation)
 		}
 	}
@@ -88,7 +88,7 @@ func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincip
 	}
 
 	first := apitest.KeyedRequest(t, handler, http.MethodDelete, path, nil, "alice", "disconnect-1")
-	account("alice's keyed disconnect", first, github.GithubAccountUnlinkedForTest, "2")
+	account("alice's keyed disconnect", first, dispatchgithub.Unlinked, "2")
 	signedIn("alice's keyed disconnect", recordedSignIn{person: "alice"})
 
 	machine := apitest.NewDispatchRequest(t, http.MethodDelete, path, nil, "bob")
@@ -104,7 +104,7 @@ func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincip
 
 	bobs := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
 	account("bob's read after alice's disconnect and the machine credential", bobs, "connected", "1")
-	if got := apitest.DecodeBody[github.GitHubAccountStatusForTest](t, bobs); got.GitHubUserID == nil || *got.GitHubUserID != "20" {
+	if got := apitest.DecodeBody[githubwire.GitHubAccountStatus](t, bobs); got.GitHubUserID == nil || *got.GitHubUserID != "20" {
 		t.Fatalf("bob's read after alice's disconnect and the machine credential: %s, want his own GitHub account 20", bobs.Body.String())
 	}
 	signedIn("bob's read", recordedSignIn{person: "bob"})
@@ -116,6 +116,6 @@ func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincip
 	}
 	signedIn("alice's repeat under her key", recordedSignIn{person: "alice"})
 
-	account("bob's unkeyed disconnect", apitest.DispatchRequest(t, handler, http.MethodDelete, path, nil, "bob"), github.GithubAccountUnlinkedForTest, "2")
+	account("bob's unkeyed disconnect", apitest.DispatchRequest(t, handler, http.MethodDelete, path, nil, "bob"), dispatchgithub.Unlinked, "2")
 	signedIn("bob's unkeyed disconnect", recordedSignIn{person: "bob"})
 }

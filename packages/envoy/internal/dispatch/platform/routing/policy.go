@@ -92,7 +92,8 @@ const (
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
 // (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
-// /api/v1 path and at a twin under /api/v2/_test.
+// /api/v1 path and at a twin under /api/v2/_test. GoingExempt is why the going catalogue leaves the
+// route's write out, and empty where it may bind it.
 type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
@@ -136,6 +137,7 @@ type Policy struct {
 	AnswerHoldsSecret       bool
 	NoSession               bool
 	Versions                Versions
+	Internal                InternalAddress
 	Undecoded               bool
 	Resource                string
 	Kind                    ResourceKind
@@ -158,6 +160,7 @@ type Policy struct {
 	RefusesCut              bool
 	RefusesClosedOwner      bool
 	AbsentFields            []absent.Field
+	GoingExempt             string
 	TestHook                bool
 }
 

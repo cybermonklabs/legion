@@ -21,11 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// Operation is one operation of a module's set at one version of the API, with the facts of it that
-// package api derives there.
+// Operation is one operation of a module's set at one version of the API, or at its Internal address,
+// with the facts of it that package api derives there.
 type Operation struct {
 	Facts        routing.OperationFacts
 	Version      int
+	Internal     bool
 	Extensions   map[string]any
 	Responses    []routing.ResponseEntry
 	KeptRefusals map[int][]any
@@ -42,10 +43,12 @@ type Inputs struct {
 }
 
 // Part is the Huma part of one document: each operation by its path and its lower-case
-// method, and each component schema by its name.
+// method, and each component schema by its name. RefusalCodes are the codes with their statuses that
+// its operations add to a document that lists the codes of its own operations alone.
 type Part struct {
-	Paths   map[string]map[string]json.RawMessage
-	Schemas map[string]json.RawMessage
+	Paths        map[string]map[string]json.RawMessage
+	Schemas      map[string]json.RawMessage
+	RefusalCodes map[string]any
 }
 
 type silent struct{}
@@ -53,7 +56,7 @@ type silent struct{}
 func (silent) Handle(*huma.Operation, func(huma.Context))   {}
 func (silent) ServeHTTP(http.ResponseWriter, *http.Request) {}
 
-// Build registers each operation that is served at its Version on a Huma API that serves nothing, and
+// Build registers each operation that is served at its address on a Huma API that serves nothing, and
 // states it: Huma's own operation, with the request body and the answers that the route table's
 // emitter states in place of the ones Huma would derive from the Go types, which hold neither the
 // refusals nor a union's arms. The schemas have the form of version's document.
@@ -74,6 +77,9 @@ func Build(version int, inputs Inputs) (Part, error) {
 	served := make([]Operation, 0, len(inputs.Operations))
 	for _, operation := range inputs.Operations {
 		facts, ok := operation.Facts.At(operation.Version)
+		if operation.Internal {
+			facts, ok = operation.Facts.AtInternal()
+		}
 		if !ok {
 			continue
 		}

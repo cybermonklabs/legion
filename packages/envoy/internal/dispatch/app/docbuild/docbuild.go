@@ -32,25 +32,29 @@ func Render(composed []core.Route, sets []*routing.Set) ([]api.OpenAPIFile, erro
 }
 
 // Join is file, a document that states package api's rows, with the operations of composed that sets
-// declare and that file's version serves. The document of /api/internal stays as it is: an operation
-// has no address there.
+// declare and that file states: those of its version, or in the document of /api/internal those with
+// an address there.
 func Join(file api.OpenAPIFile, composed []core.Route, sets []*routing.Set) ([]byte, error) {
-	if file.Path == api.OpenAPIInternalDocumentPath {
-		return file.Bytes, nil
-	}
 	declared := map[core.RouteRef]bool{}
 	for _, set := range sets {
 		for _, facts := range set.Operations() {
 			declared[core.OperationRouteRef(facts)] = true
 		}
 	}
-	stamped := slices.DeleteFunc(api.StampedOperations(file.Version, composed), func(operation humaserve.StampedOperation) bool {
+	stamped := api.StampedOperations(file.Version, composed)
+	partOf := func(operations []humaserve.StampedOperation) (humadoc.Part, error) {
+		return Part(file.Version, operations)
+	}
+	if file.Path == api.OpenAPIInternalDocumentPath {
+		stamped, partOf = api.StampedInternalOperations(composed), internalPart
+	}
+	stamped = slices.DeleteFunc(stamped, func(operation humaserve.StampedOperation) bool {
 		return !declared[core.OperationRouteRef(operation.Facts)]
 	})
 	if len(stamped) == 0 {
 		return file.Bytes, nil
 	}
-	part, err := Part(file.Version, stamped)
+	part, err := partOf(stamped)
 	if err != nil {
 		return nil, fmt.Errorf("state the modules' operations in %s: %w", file.Path, err)
 	}
@@ -68,13 +72,27 @@ func Part(version int, operations []humaserve.StampedOperation) (humadoc.Part, e
 	if err != nil {
 		return humadoc.Part{}, err
 	}
+	return humadoc.Build(cmp.Or(version, 2), inputsOf(sets, operations))
+}
+
+func internalPart(operations []humaserve.StampedOperation) (humadoc.Part, error) {
+	sets, err := api.InternalSchemaSets(operations)
+	if err != nil {
+		return humadoc.Part{}, err
+	}
+	part, err := humadoc.Build(2, inputsOf(sets, operations))
+	part.RefusalCodes = api.InternalRefusalCodes(operations)
+	return part, err
+}
+
+func inputsOf(sets routing.SchemaSets, operations []humaserve.StampedOperation) humadoc.Inputs {
 	inputs := humadoc.Inputs{Names: api.SchemaNames(), Sets: sets}
 	for _, operation := range operations {
 		stated := api.OperationDocument(operation)
 		inputs.Operations = append(inputs.Operations, humadoc.Operation{
-			Facts: operation.Facts, Version: int(operation.Version), Extensions: stated.Extensions,
+			Facts: operation.Facts, Version: int(operation.Version), Internal: operation.Internal, Extensions: stated.Extensions,
 			Responses: stated.Answers, KeptRefusals: stated.KeptRefusals, Form: stated.Form, Keyed: stated.Keyed,
 		})
 	}
-	return humadoc.Build(cmp.Or(version, 2), inputs)
+	return inputs
 }

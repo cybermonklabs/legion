@@ -18,12 +18,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -905,9 +906,11 @@ func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.C
 func TestASnippetWaitOfNoKnownOperationCountsAsOther(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Metrics: registry})
-	for _, each := range []*dispatchapi.ServerForTest{served, testserver.DirectServer(core.Deps{})} {
-		dispatchapi.ServerTimeGitHubSnippetWaitForTest(each, "acme/widgets/alice/ghu_private")()
+	var started, unmeasured *githubroutes.Handlers
+	testserver.NewTestServer(t, testserver.TestServerOptions{Metrics: registry, Register: apptest.RegisterWithGitHub(&started)})
+	apptest.RegisterWithGitHub(&unmeasured)(http.NewServeMux(), t.Context(), core.Deps{})
+	for _, each := range []*githubroutes.Handlers{started, unmeasured} {
+		githubroutes.HandlersTimeSnippetWaitForTest(each, "acme/widgets/alice/ghu_private")()
 	}
 	for operation, want := range map[string]float64{"refresh_token": 0, "recheck_authority": 0, "other": 1} {
 		if count := apitest.GitHubSnippetWaitValue(t, registry, "_count", `operation="`+operation+`"`); count != want {

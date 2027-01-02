@@ -14,19 +14,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func snippetClock() time.Time { return time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC) }
 
-func publicProjectNaming(t *testing.T, rig *testserver.SnippetRig, key, repository string) {
+func publicProjectNaming(t *testing.T, rig *snippetRig, key, repository string) {
 	t.Helper()
 	if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: %d %s", key, created.Code, created.Body.String())
@@ -34,7 +35,7 @@ func publicProjectNaming(t *testing.T, rig *testserver.SnippetRig, key, reposito
 	apitest.SeedExec(t, rig.Database, "the project's default repository", `update projects set default_repo = $2 where key = $1`, key, repository)
 }
 
-func closeSnippetTablesToRequests(t *testing.T, rig *testserver.SnippetRig) {
+func closeSnippetTablesToRequests(t *testing.T, rig *snippetRig) {
 	t.Helper()
 	for _, table := range []string{
 		"github_connections", "duty_holds", "github_reader_proofs", "github_repository_generations",
@@ -44,36 +45,36 @@ func closeSnippetTablesToRequests(t *testing.T, rig *testserver.SnippetRig) {
 	}
 }
 
-func processUnderRowSecurity(t *testing.T, rig *testserver.SnippetRig) (http.Handler, *api.ServerForTest) {
+func processUnderRowSecurity(t *testing.T, rig *snippetRig) (http.Handler, *githubroutes.Handlers) {
 	t.Helper()
 	deps := rig.Deps
 	deps.Store = storetest.Request(t, rig.Database)
-	served := testserver.DirectServer(deps)
-	(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(served))) = snippetClock
-	mux := http.NewServeMux()
-	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Pattern != "/api/v2/snippets" && !strings.HasSuffix(route.Pattern, "/repositories/{owner}/{repo}/snippet") {
-			continue
-		}
-		handler := api.ServerRouteHandlerForTest(served, route)
-		mux.HandleFunc(route.Method+" "+route.Pattern, func(w http.ResponseWriter, r *http.Request) {
+	var handlers *githubroutes.Handlers
+	composed, mux := http.NewServeMux(), http.NewServeMux()
+	served := apptest.RegisterWithGitHub(&handlers)(composed, t.Context(), deps)
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
+	*githubroutes.SnippetFilesNowForTest(githubroutes.HandlersSnippetsForTest(handlers)) = snippetClock
+	for _, pattern := range []string{
+		"GET /api/v1/repositories/{owner}/{repo}/snippet", "GET /api/v2/repositories/{owner}/{repo}/snippet", "GET /api/v2/snippets",
+	} {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			viewer, err := access.Resolve(r.Context(), rig.Database.Pool, model.BrowserActor(r.Header.Get("X-Dispatch-User")))
 			if err != nil {
 				t.Errorf("resolve the reader of %s: %v", r.URL.Path, err)
 			}
-			handler(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Open: viewer.Open})))
+			composed.ServeHTTP(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Open: viewer.Open})))
 		})
 	}
-	return mux, served
+	return mux, handlers
 }
 
 func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecurity(t *testing.T) {
 	t.Parallel()
-	for name, nameRepository := range map[string]func(*testing.T, *testserver.SnippetRig){
-		"named by the project": func(t *testing.T, rig *testserver.SnippetRig) {
+	for name, nameRepository := range map[string]func(*testing.T, *snippetRig){
+		"named by the project": func(t *testing.T, rig *snippetRig) {
 			rig.PrivateProjectNaming(t, "VAULT", apitest.SnippetRepository)
 		},
-		"named by an issue": func(t *testing.T, rig *testserver.SnippetRig) {
+		"named by an issue": func(t *testing.T, rig *snippetRig) {
 			rig.PrivateProjectNaming(t, "VAULT", "acme/unread")
 			if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": "VAULT", "title": "Widgets", "repo": apitest.SnippetRepository, "force": true,
@@ -152,7 +153,7 @@ func TestAFailedAndAHeldSnippetReadLeaveNoClaimUnderRowSecurity(t *testing.T) {
 	first, _ := processUnderRowSecurity(t, rig)
 	second, waits := processUnderRowSecurity(t, rig)
 	waiting := make(chan string, 1)
-	(*core.GitHubSnippetFilesLostForTest(api.ServerGithubSnippetsForTest(waits))) = func(key string) {
+	*githubroutes.SnippetFilesLostForTest(githubroutes.HandlersSnippetsForTest(waits)) = func(key string) {
 		select {
 		case waiting <- key:
 		default:
@@ -227,7 +228,7 @@ func TestSnippetsAnswerTheSameUnderRowSecurityWhereEveryProjectIsPublic(t *testi
 		rig := newSnippetRig(t)
 		publicProjectNaming(t, rig, "OPEN", apitest.SnippetRepository)
 		rig.Github.Oversize[apitest.SnippetRepository+"@"+apitest.SnippetCommit+":huge.go"] = true
-		(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(rig.Served))) = snippetClock
+		*githubroutes.SnippetFilesNowForTest(githubroutes.HandlersSnippetsForTest(rig.handlers)) = snippetClock
 		handler := rig.Handler
 		if underRowSecurity {
 			closeSnippetTablesToRequests(t, rig)

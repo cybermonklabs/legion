@@ -287,8 +287,8 @@ type Layer struct {
 }
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
-// serves its operation. Before it serves anything, it refuses a binding whose form does not match its
-// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, and
+// serves its operation and at its internal address. Before it serves anything, it refuses a binding
+// whose form does not match its operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, and
 // one whose input its reader at a version cannot read.
 //
 // Huma answers a typed operation as one that accepts application/json, since the server answers JSON
@@ -346,6 +346,9 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 			if facts, served := binding.facts.At(version); served {
 				binding.serve(api, layer, facts)
 			}
+		}
+		if facts, served := binding.facts.AtInternal(); served {
+			binding.serve(api, layer, facts)
 		}
 	}
 	listClosedSets(api.OpenAPI().Components.Schemas)

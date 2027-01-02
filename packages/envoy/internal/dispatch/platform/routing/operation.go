@@ -204,6 +204,10 @@ func (facts OperationFacts) At(version int) (OperationFacts, bool) {
 	if !served {
 		return facts, false
 	}
+	return facts.placed(registered), true
+}
+
+func (facts OperationFacts) placed(registered huma.Operation) OperationFacts {
 	facts.Huma = registered
 	switch {
 	case facts.readByModule():
@@ -213,7 +217,7 @@ func (facts OperationFacts) At(version int) (OperationFacts, bool) {
 	default:
 		facts.Reader = ReadByHuma
 	}
-	return facts, true
+	return facts
 }
 
 // Decoded reports whether the server's decoder reads the operation's request at the version that At
@@ -251,8 +255,12 @@ func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {
 	if facts.Policy.Versions == OnlyInternal || version == 1 && facts.Policy.Versions == OnlyV2 {
 		return huma.Operation{}, false
 	}
+	return facts.registeredAt(facts.Huma.Method, servedPath(facts.Policy, facts.Huma.Path, version)), true
+}
+
+func (facts OperationFacts) registeredAt(method, path string) huma.Operation {
 	registered := facts.Huma
-	registered.Path = servedPath(facts.Policy, facts.Huma.Path, version)
+	registered.Method, registered.Path = method, path
 	registered.OperationID = OperationID(registered.Method, registered.Path)
 	registered.Errors = slices.Clone(registered.Errors)
 	registered.Middlewares = slices.Clone(registered.Middlewares)
@@ -281,7 +289,7 @@ func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {
 			registered.Responses[status] = &copied
 		}
 	}
-	return registered, true
+	return registered
 }
 
 // Set is one module's operations. It seals on its first read, so the composition reads every

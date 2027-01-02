@@ -19,6 +19,7 @@ depends_on:
   dispatch-embedqueue: build
   dispatch-events: build
   dispatch-github: build
+  dispatch-github-routes: build
   dispatch-going: build
   dispatch-graph: build
   dispatch-hnsw-freeze: build

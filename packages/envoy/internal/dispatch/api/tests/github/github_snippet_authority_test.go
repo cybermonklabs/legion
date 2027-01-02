@@ -26,9 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -187,6 +189,7 @@ func (g *snippetAuthorityGitHub) Hold(token string) (<-chan struct{}, func()) {
 type snippetAuthorityRig struct {
 	handlers []http.Handler
 	servers  []*api.ServerForTest
+	routes   []*githubroutes.Handlers
 	database *store.Store
 	github   *snippetAuthorityGitHub
 }
@@ -201,9 +204,11 @@ func newSnippetAuthorityRigWithTracers(t *testing.T, visibility string, tracers 
 	fake := &snippetAuthorityGitHub{visibility: visibility, denied: map[string]bool{}}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.Serve(t)})
 	person := &snippetPrincipalIdentity{}
+	var routes [2]*githubroutes.Handlers
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		App: &auth.AppConfig{ClientID: "Iv1.authority", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: base, Identity: person, TestHooks: true,
 		GithubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
+		Register:    apptest.RegisterWithGitHub(&routes[0]),
 		Metrics:     metrics.New(),
 		Tracer:      tracers[0],
 	})
@@ -211,6 +216,7 @@ func newSnippetAuthorityRigWithTracers(t *testing.T, visibility string, tracers 
 	other, _, _, second := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, App: &auth.AppConfig{ClientID: "Iv1.authority", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: base, Identity: person, TestHooks: true,
 		GithubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
+		Register:    apptest.RegisterWithGitHub(&routes[1]),
 		Metrics:     metrics.New(),
 		Tracer:      tracers[1],
 	})
@@ -219,7 +225,7 @@ func newSnippetAuthorityRigWithTracers(t *testing.T, visibility string, tracers 
 		t.Fatalf("create project: %d %s", created.Code, created.Body.String())
 	}
 	apitest.SeedExec(t, database, "repository filter", `update projects set default_repo = $1 where key = 'AUTH'`, apitest.SnippetRepository)
-	return &snippetAuthorityRig{handlers: []http.Handler{handler, other}, servers: []*api.ServerForTest{served, second}, database: database, github: fake}
+	return &snippetAuthorityRig{handlers: []http.Handler{handler, other}, servers: []*api.ServerForTest{served, second}, routes: routes[:], database: database, github: fake}
 }
 
 func (rig *snippetAuthorityRig) Connect(t *testing.T, person string, id int64) {
@@ -450,8 +456,8 @@ func TestGitHubSnippetExpiredAuthoritySharesOneWinner(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	var lost atomic.Bool
-	for _, served := range rig.servers {
-		(*core.GitHubSnippetFilesLostForTest(api.ServerGithubSnippetsForTest(served))) = func(key string) {
+	for _, handlers := range rig.routes {
+		*githubroutes.SnippetFilesLostForTest(githubroutes.HandlersSnippetsForTest(handlers)) = func(key string) {
 			if strings.HasPrefix(key, "visibility ") {
 				lost.Store(true)
 			}
@@ -663,8 +669,8 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 			if refreshJoined != nil {
 				refreshJoined.Armed.Store(true)
 			}
-			for _, served := range rig.servers {
-				(*core.GitHubSnippetFilesLostForTest(api.ServerGithubSnippetsForTest(served))) = func(key string) {
+			for _, handlers := range rig.routes {
+				*githubroutes.SnippetFilesLostForTest(githubroutes.HandlersSnippetsForTest(handlers)) = func(key string) {
 					if strings.HasPrefix(key, "visibility ") {
 						select {
 						case lost <- struct{}{}:
@@ -729,7 +735,7 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 				case row.otherProcess:
 					testwait.Receive(t, "the second process to lose the held recheck's claim", lost)
 				default:
-					apitest.AwaitParked(t, "the second request", reader, "select", "(*GitHubSnippetFiles).Shared", func() string {
+					apitest.AwaitParked(t, "the second request", reader, "select", "(*snippetFiles).shared", func() string {
 						if len(responses) > 0 {
 							return "a request was answered while GitHub held the recheck"
 						}

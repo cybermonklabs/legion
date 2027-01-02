@@ -36,21 +36,29 @@ func registryRoutes(deps core.Deps, registries core.RouteRegistries, module stri
 	return routes
 }
 
-// OperationRoutes is the operation of binding as a route at each version it is served at. Its
-// layers read the binding's hooks.
+// OperationRoutes is the operation of binding as a route at each version it is served at, and at its
+// address under core.InternalPrefix. Its layers read the binding's hooks.
 func OperationRoutes(binding routing.Binding) []core.Route {
 	var routes []core.Route
-	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
-		if route, served := operationRoute(binding, version); served {
+	for _, at := range []operationMount{{version: core.ApiV1}, {version: core.ApiV2}, {version: core.ApiV2, internal: true}} {
+		if route, served := operationRoute(binding, at); served {
 			routes = append(routes, core.Route{Route: route, ModuleForAPI: binding.Facts().Module, Binding: &binding})
 		}
 	}
 	return routes
 }
 
-func operationRoute(binding routing.Binding, version core.ApiVersion) (core.ApiRoute, bool) {
+type operationMount struct {
+	version  core.ApiVersion
+	internal bool
+}
+
+func operationRoute(binding routing.Binding, at operationMount) (core.ApiRoute, bool) {
 	facts := binding.Facts()
-	route, served := humaserve.RouteAt(facts, version)
+	route, served := humaserve.RouteAt(facts, at.version)
+	if at.internal {
+		route, served = humaserve.InternalRouteOf(facts)
+	}
 	route.Ref, route.Hooks = core.OperationRouteRef(facts), binding.Hooks()
 	return route, served
 }
@@ -61,7 +69,7 @@ func composedOperations(composed []core.Route) []core.ApiRoute {
 		if route.Binding == nil {
 			continue
 		}
-		operation, _ := operationRoute(*route.Binding, route.Route.Version)
+		operation, _ := operationRoute(*route.Binding, operationMount{version: route.Route.Version, internal: route.Route.AtInternal()})
 		operation.Handler = route.Route.Handler
 		operations = append(operations, operation)
 	}

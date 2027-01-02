@@ -44,7 +44,7 @@ import (
 
 var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
-		"access.(*Server).agentOpenAskCounts", "github.(*Server).githubAccount", "asks.(*Reads).beside", "graphkit.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "documentkit.(*Server).coverageBy", "issues.(*Server).IssueEventBasis", "inbox.(*Server).marksPage",
+		"access.(*Server).agentOpenAskCounts", "routes.(*Handlers).getAccount", "asks.(*Reads).beside", "graphkit.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "documentkit.(*Server).coverageBy", "issues.(*Server).IssueEventBasis", "inbox.(*Server).marksPage",
 		"inbox.(*Server).LoadUserAgentStates", "graphkit.queryDuplicateCandidates", "going.(*Server).readGoingRunWithPlan", "issues.(*Server).readIssueDetails",
 		"issues.(*Server).ReadIssueParts", "searchkit.(*Server).readIssueKey", "graph.(*Server).ReadPersonNodes", "core.readStoredEvents", "searchkit.(*Server).RelatedSearch", "issues.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
 		"going.(*Server).undoGoingEffects", "platform.WaitingPairs", "graphkit.DocumentAtAddress", "issuekit.LockReasoningOwners", "graphkit.NodeOf", "issuekit.ReadIssueWriteRows", "searchkit.relatedMatchKeywords", "searchkit.queryRelatedTermCounts",
@@ -57,7 +57,7 @@ var whatIsNoGate = map[string][]string{
 	"it asks who may make one change to a record":                      {"issuekit.readIssuePriorityStanding"},
 	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading"},
 	"it reads the grant a run stored, not the request's credential":    {"going.(*Server).goingGrantCallerChecked"},
-	"it is a read that requests share":                                 {"core.(*GitHubSnippetFiles).Read"},
+	"it is a read that requests share":                                 {"routes.(*snippetFiles).read"},
 }
 
 // Each read whose answer depends on a request's own caller or its credential, and that the handler
@@ -112,7 +112,9 @@ func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 		rows func(*testing.T, *testserver.GateReads) []apitest.GateRow
 	}{
 		{"a private project beside a public one", twoProjectGateRows},
-		{"a command run's plan", testserver.PlanGateRows},
+		{"a command run's plan", func(t *testing.T, gates *testserver.GateReads) []apitest.GateRow {
+			return testserver.PlanGateRows(t, gates)
+		}},
 		{"a GitHub snippet", snippetGateRows},
 		{"a limited member in one project", limitedMemberGateRows},
 		{"a CI job's results", resultsTokenGateRows},
@@ -509,11 +511,11 @@ func snippetGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRo
 		}
 	}
 	return []apitest.GateRow{
-		{What: "a person's snippet of a repository no project they see names", Gate: "github.(*Server).getGitHubSnippet", Status: http.StatusOK, Send: read("bob")},
-		{What: "a person's snippet through their linked account", Gate: "github.(*Server).linkedConnection", Status: http.StatusOK, Send: read("alice")},
-		{What: "their linked account's token", Gate: "github.(*Server).snippetReader", Status: http.StatusOK, Send: read("alice")},
-		{What: "their linked account, read again", Gate: "github.(*Server).currentSnippetReader", Status: http.StatusOK, Send: read("alice")},
-		{What: "what they may see of the repository", Gate: "github.snippetAuthority", Status: http.StatusOK, Send: read("alice")},
+		{What: "a person's snippet of a repository no project they see names", Gate: "routes.(*Handlers).snippet", Status: http.StatusOK, Send: read("bob")},
+		{What: "a person's snippet through their linked account", Gate: "routes.(*Handlers).linkedConnection", Status: http.StatusOK, Send: read("alice")},
+		{What: "their linked account's token", Gate: "routes.(*Handlers).snippetReader", Status: http.StatusOK, Send: read("alice")},
+		{What: "their linked account, read again", Gate: "routes.(*Handlers).currentSnippetReader", Status: http.StatusOK, Send: read("alice")},
+		{What: "what they may see of the repository", Gate: "routes.(*Handlers).snippetAuthority", Status: http.StatusOK, Send: read("alice")},
 	}
 }
 
