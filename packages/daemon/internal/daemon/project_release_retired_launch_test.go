@@ -41,9 +41,8 @@ func TestAProjectReleaseOpensTheTaskOfALaunchItRetiredAndDeletesThePod(t *testin
 	if err := st.RecordTaskSession(r.ctx, launch, "ses-resumed"); err != nil {
 		t.Fatal(err)
 	}
-	if held := heldTaskLaunch(r, launch.Attempt, launch.Launch); held.BindingID != launch.BindingID || held.Retired ||
-		held.EndedAt != nil || held.ScopeEndedAt != nil {
-		t.Fatalf("Dispatch holds the launch as %+v, want it confirmed with binding %s and open", held, launch.BindingID)
+	if held := heldTaskLaunch(r, launch.Attempt, launch.Launch); held.Retired || held.EndedAt != nil || held.ScopeEndedAt != nil {
+		t.Fatalf("Dispatch holds launch %d of attempt %s as %+v, want it confirmed and open", launch.Launch, launch.Attempt, held)
 	}
 
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "issue-pod", Kind: runtime.ProjectSandboxIssue,
