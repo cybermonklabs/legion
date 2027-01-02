@@ -257,7 +257,7 @@ writers_found() {
 }
 
 stop_issue() {
-  if [ -z "$case" ]; then
+  if [ -z "$case" ] && ! on_copy; then
     dispatch issue-update --issue "$issue" --status backlog
     return
   fi

@@ -296,7 +296,7 @@ async function start() {
     project,
     backend,
     runtime,
-    shared: [resolve(import.meta.dir, "../.."), directory, ...(values.share?.split(",") ?? [])],
+    shared: [resolve(import.meta.dir, "../.."), built, directory, ...(values.share?.split(",") ?? [])],
     settings: values.settings ? Bun.YAML.parse(readFileSync(values.settings, "utf8")) : {},
     model: {
       url: doors.model,
