@@ -49,6 +49,7 @@ type upgradeFacts struct {
 	PauseID                                     int64
 	PauseState                                  string
 	PauseStops, Startable                       []string
+	EndedBoot                                   string
 }
 
 type upgradeMessage struct {
@@ -83,6 +84,7 @@ const (
 type takeRow struct {
 	name, store   string
 	strip, queued bool
+	late, crash   bool
 	fileModel     string
 	silent        bool
 	watch         time.Duration
@@ -101,7 +103,7 @@ type takePrompt struct {
 	token, session, boot, class, delivery string
 	attempt, binding                      string
 	launch                                uint64
-	live                                  bool
+	live, unconfirmed                     bool
 }
 
 type takeTurn struct {
@@ -161,6 +163,10 @@ type takeRun struct {
 	frozen    bool
 	every     func(*stepClaimant, takePrompt)
 	resumed   time.Duration
+	crashed   bool
+	maxLive   int
+	maxShown  int
+	liveOf    map[string]bool
 }
 
 func TestUpgradeTake(t *testing.T) {
@@ -192,14 +198,21 @@ func TestUpgradeTake(t *testing.T) {
 		{name: "22 INFRA-9239 A with a plan role and its file", store: "handedpr", fileModel: planProberModel, watch: 90 * time.Second, run: takeOnce},
 		{name: "23 INFRA-9239 J: message confirmed, process ended, its relaunch in flight at the pause, reports", store: "takenp", watch: 90 * time.Second, run: takeOnce},
 		{name: "24 INFRA-9239 K: as J with a plan role and its file", store: "takenpr", fileModel: planProberModel, watch: 90 * time.Second, run: takeOnce},
+		{name: "25 INFRA-9239 B: the start of the task still waits at the pause, built-in role, reports", store: "startp", watch: 90 * time.Second, run: takeOnce},
+		{name: "26 INFRA-9239 G: as 25 with a plan role and its file", store: "startpr", fileModel: planProberModel, watch: 90 * time.Second, run: takeOnce},
+		{name: "27 as 21, the ended process of the old daemon says hello again in the pause and begins the old message, a delayed delivery", store: "handedp", late: true, watch: 90 * time.Second, run: takeOnce},
+		{name: "28 as 21, the new process crashes after its start, before it confirms its task", store: "handedp", crash: true, watch: 120 * time.Second, run: takeCrash},
 	} {
 		id, _, _ := strings.Cut(row.name, " ")
 		t.Run(id, func(t *testing.T) {
-			k := &takeRun{t: t, id: id, row: row, processes: map[claim.Token]string{}, gone: map[string]bool{}, turns: map[claim.Token]*takeTurn{}, others: map[claim.Role]int{}}
+			k := &takeRun{t: t, id: id, row: row, processes: map[claim.Token]string{}, gone: map[string]bool{}, turns: map[claim.Token]*takeTurn{}, others: map[claim.Role]int{}, liveOf: map[string]bool{}}
 			defer k.verdict()
 			k.note("SCENARIO %s", row.name)
 			k.boot()
 			k.connectLive()
+			if row.late {
+				k.lateSender()
+			}
 			k.resumeThePause()
 			row.run(k)
 			k.finish()
@@ -754,6 +767,7 @@ func (k *takeRun) connect(c *stepClaimant) error {
 func (k *takeRun) until(limit time.Duration, done func() bool) bool {
 	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		k.readCalls()
+		k.sampleWriters()
 		k.serveLaunches()
 		for _, token := range slices.Sorted(maps.Keys(k.r.claims)) {
 			k.readPrompts(k.r.claims[token])
@@ -920,6 +934,18 @@ func (k *takeRun) take(c *stepClaimant, prompt shimwire.Prompt) {
 			class, difference = k.classify(prompt.Message)
 		}
 		p := takePrompt{at: k.since(), token: string(c.token), session: c.session, boot: c.bootToken, class: class, delivery: prompt.DeliveryID, live: turn != nil && turn.live}
+		if k.row.crash && !k.crashed && class != "other" && turn == nil {
+			k.crashed, p.unconfirmed = true, true
+			k.prompts = append(k.prompts, p)
+			k.note("CRASH the process of %s in %s ends after it received %s as %s and before it confirms it: %.200q", c.token, c.session, prompt.DeliveryID, class, prompt.Message)
+			if stored, found, err := k.r.st.ReadClaim(context.Background(), c.token); err == nil && found && stored.Locator != nil {
+				k.r.rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
+				k.r.rt.Emit(runtime.Observation{Locator: *stored.Locator, Kind: runtime.Gone, Detail: "the process crashed before it confirmed its task"})
+			}
+			c.exited.Store(true)
+			k.drop(c.token, "it crashed after its start, before it confirmed its task")
+			return
+		}
 		if _, tail, named := strings.Cut(prompt.Message, "Task report identity: "); named {
 			var identity struct {
 				Run       string `json:"run"`
@@ -1215,6 +1241,94 @@ func (k *takeRun) checkLiveTurn() takeLive {
 	return live
 }
 
+func (k *takeRun) sampleWriters() {
+	if k.r == nil || k.every != nil {
+		return
+	}
+	live := textRows(k.t, k.r.st.Pool(), `select token || ' generation ' || generation || ' process ' || coalesce(locator->>'incarnation', '-') from claims
+		where issue = $1 and role = $2 and locator is not null and process_ended_generation is distinct from generation order by token`, k.r.key, k.facts.Role)
+	for _, line := range live {
+		k.liveOf[line] = true
+	}
+	shown := 0
+	for _, c := range k.r.claims {
+		if c.role == claim.Role(k.facts.Role) && !c.exited.Load() {
+			shown++
+		}
+	}
+	k.maxLive, k.maxShown = max(k.maxLive, len(live)), max(k.maxShown, shown)
+}
+
+func (k *takeRun) countWriters() {
+	if k.every != nil {
+		return
+	}
+	perClaim := map[claim.Token]int{}
+	for _, l := range k.starts() {
+		perClaim[l.spec.Claim]++
+	}
+	var starts []string
+	for _, token := range slices.Sorted(maps.Keys(perClaim)) {
+		starts = append(starts, fmt.Sprintf("%s %d", token, perClaim[token]))
+	}
+	texts, confirmed := k.texts(), 0
+	for _, p := range texts {
+		if !p.unconfirmed {
+			confirmed++
+		}
+	}
+	accepted := 0
+	for _, a := range k.answers {
+		if a.accepted {
+			accepted++
+		}
+	}
+	k.note("COUNTS processes of the %s: %d starts (%s); at most %d processes of the role at once in the store and %d stand-ins at once; processes seen %q; texts %d, of which %d confirmed; reports %d, of which %d accepted",
+		k.facts.Role, len(k.starts()), strings.Join(starts, ", "), k.maxLive, k.maxShown, slices.Sorted(maps.Keys(k.liveOf)), len(texts), confirmed, len(k.answers), accepted)
+	k.check("one-writer-at-a-time", k.maxLive <= 1 && k.maxShown <= 1 && len(perClaim) <= 1,
+		"at most %d processes of the %s at once in the store, %d stand-ins at once, starts on %d claims; want at most one of each, on one claim", k.maxLive, k.facts.Role, k.maxShown, len(perClaim))
+}
+
+func (k *takeRun) lateSender() {
+	held := func() []string {
+		pool := k.r.st.Pool()
+		rows := textRows(k.t, pool, `select delivery_id || ' pending on ' || claim_token || ' generation ' || generation || ' delivered ' || coalesce(extract(epoch from delivered_at)::text, '-') ||
+			' confirmed ' || coalesce(extract(epoch from confirmed_at)::text, '-') || ' prompted ' || prompted || ' marked ' || (marked_by <> '') || ' text ' || md5(coalesce(task, '')) from pending_task_deliveries where claim_token = $1 order by delivery_id`, k.facts.Token)
+		return append(rows, textRows(k.t, pool, `select 'outbox:' || id || ' start of ' || (payload->>'role') || ' pause ' || coalesce(payload->>'pause', '-') || ' generation ' || coalesce(payload->>'generation', '-') || ' text ' || md5(coalesce(payload->>'task', ''))
+			from outbox where kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $1 order by id`, k.facts.Role)...)
+	}
+	kept := held()
+	k.r.built.mu.Lock()
+	address := k.r.built.address
+	k.r.built.mu.Unlock()
+	sh, err := ackedHello(k.t, address, countingHello(k.facts.EndedBoot))
+	if err != nil {
+		k.note("LATE the ended process of the old daemon was refused at its hello: %.200v", err)
+	} else {
+		k.note("LATE the ended process of the old daemon connected; it says that it began %s: %v", k.facts.Old.ID, sh.writer.WriteFrame(shimwire.AgentStart{DeliveryID: k.facts.Old.ID}))
+		time.Sleep(2 * time.Second)
+		_ = sh.conn.Close()
+	}
+	now := held()
+	k.check("an-ended-sender-cannot-confirm", k.facts.EndedBoot != "" && slices.Equal(kept, now), "the ended process's boot token is known %t; the held rows were %q and are %q", k.facts.EndedBoot != "", kept, now)
+}
+
+func takeCrash(k *takeRun) {
+	confirmed := func() []takePrompt {
+		return slices.DeleteFunc(k.texts(), func(p takePrompt) bool { return p.unconfirmed })
+	}
+	k.until(k.row.watch-k.since(), func() bool { return len(confirmed()) > 0 })
+	k.until(2*takeOnceOnlyWatch, func() bool { return !k.checking() && k.lastEnd > 0 && k.since()-k.lastEnd > takeOnceOnlyWatch })
+	starts, texts := k.starts(), confirmed()
+	k.check("the-process-crashed", k.crashed, "a process of the %s crashed after its start, before it confirmed its task: %t", k.facts.Role, k.crashed)
+	k.check("every-start-resumes-the-original-conversation", len(starts) >= 2 && !slices.ContainsFunc(starts, func(l *takeLaunch) bool {
+		return l.method != "Resume" || l.session != k.facts.Session || l.spec.Claim != claim.Token(k.facts.Token)
+	}), "%s, want the start that crashed and one more, each a Resume of %s in %s", k.startsText(), k.facts.Token, k.facts.Session)
+	k.check("one-confirmed-text-in-the-original-conversation", len(texts) == 1 && k.kept(texts[0]) && k.target(texts[0]),
+		"%s, want the message %s or the brief of attempt %s confirmed once in %s", k.textsText(), k.facts.Old.ID, k.facts.Attempt, k.facts.Session)
+	k.checkReport()
+}
+
 func (k *takeRun) checkReport() {
 	if len(k.texts()) == 0 {
 		k.note("SKIP report-accepted: no text came, so the agent had nothing to report")
@@ -1366,6 +1480,7 @@ func (k *takeRun) settle() {
 
 func (k *takeRun) finish() {
 	k.settle()
+	k.countWriters()
 	for _, role := range slices.Sorted(maps.Keys(k.others)) {
 		k.note("OTHER %d messages to the %s, not counted", k.others[role], role)
 	}
