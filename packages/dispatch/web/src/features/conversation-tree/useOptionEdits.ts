@@ -98,6 +98,7 @@ function optionHands(
   const tries = new Map<string, number>();
   const taken = new Map<string, Taken>();
   const sentWithCreate = new Map<string, readonly OptionWords[]>();
+  const answered = new Map<string, string>();
   let leaving: number | undefined;
   let loaded = false;
 
@@ -116,10 +117,14 @@ function optionHands(
       );
   const baseOf = (list: string): readonly OptionWords[] =>
     isLineKey(list) ? [] : (askOf(list)?.options ?? []).map(wordsOfAsk);
-  const revisionNow = (list: string): string | undefined =>
-    isLineKey(list)
-      ? undefined
-      : (rowOfAsk(list)?.node.words_revision ?? lineOfAsk(list)?.stored?.revision);
+  const revisionNow = (list: string): string | undefined => {
+    if (isLineKey(list)) return undefined;
+    const read = rowOfAsk(list)?.node.words_revision ?? lineOfAsk(list)?.stored?.revision;
+    const given = answered.get(list);
+    return read === undefined || (given !== undefined && Number(given) > Number(read))
+      ? given
+      : read;
+  };
   const draftOf = (list: string): OptionDraft | undefined => store.snapshot().drafts.get(list);
   const optionsOf = (list: string): readonly OptionWords[] =>
     draftOf(list)?.options ?? baseOf(list);
@@ -231,6 +236,7 @@ function optionHands(
   ) => {
     const { client, issueKey } = now.current;
     if (revision !== undefined) {
+      answered.set(list, revision);
       patchRead(
         client,
         issueKey,

@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { act, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { answerRequests } from "../../__tests__/network";
-import { ApiError, type WriteRequest } from "../../api/client";
+import { ApiError, api, type WriteRequest } from "../../api/client";
 import type { IssueAskRow } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -10,6 +10,7 @@ import "../writes/kinds";
 import {
   answered,
   askReadOf,
+  conversationPage,
   KEY,
   READER,
   sampleAsks,
@@ -409,6 +410,31 @@ test("Backspace at the start of an option makes its words a post right after the
       ).toBe(true)
     );
     expect(served.options.map((option) => option.label)).toEqual([NARROW, QUARTER]);
+  }));
+
+test("a read of the tree that leaves before a reword and lands after it keeps the reword's revision: Undo after Backspace saves the list", () =>
+  withServer(async (server) => {
+    const served = serveOptions(server);
+    const tree = await openTree(READER.id, undefined, QUESTION);
+    spyOn(api, "get").mockImplementation((async () => {
+      const read = conversationPage(server.nodes);
+      await Bun.sleep(150);
+      return read;
+    }) as never);
+    const field = await pressOption(tree, 1);
+    act(() => field.setSelectionRange(0, 0));
+    await tree.user.keyboard("{Backspace}");
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(rewords(server)).toHaveLength(1), { timeout: 3_000 });
+    await waitFor(() => expect(tree.row("comment/c-made-1")).toBeTruthy());
+    await rest(400);
+
+    await tree.user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(rewords(server)).toHaveLength(2), { timeout: 3_000 });
+    expect(rewords(server).map(revisionOf)).toEqual(["3", "4"]);
+    await waitFor(() =>
+      expect(served.options.map((option) => option.label)).toEqual([NARROW, QUARTER])
+    );
   }));
 
 test("an option with a description stays an option on Backspace at its start, so the description is not lost", () =>
