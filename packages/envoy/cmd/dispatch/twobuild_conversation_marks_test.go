@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	conversationPerson      = "ada"
-	longestConversationMark = 3 * time.Second
-	lastMigrationOfComments = 20270102002800
+	conversationPerson         = "ada"
+	longestConversationMark    = 3 * time.Second
+	lastConversationsMigration = 20270102112005
 )
 
 type conversationsOfAda struct {
@@ -41,11 +41,8 @@ func startOlderConversations(t *testing.T) *conversationsOfAda {
 	dispatchSlots.reserve(t, 2)
 	c := &conversationsOfAda{builds: builds, listener: startIntentListener(t), requireNoDeadlocks: watchDeadlocks(t, builds.database)}
 	c.older = builds.startPrevious(t, c.listener.env())
-	if migrateRead[bool](t, builds.database, `select exists (select from information_schema.columns where table_name = 'user_threads' and column_name = 'agent_session_id')`) {
-		t.Skipf("the %s holds conversations in user_threads itself, so it cannot cross the migration that moves them there", builds.previousName())
-	}
-	if !migrateRead[bool](t, builds.database, `select exists (select from schema_migrations where version = $1)`, lastMigrationOfComments) {
-		t.Skipf("the %s lacks the migration %d, so its conversations with agents are no comments yet", builds.previousName(), lastMigrationOfComments)
+	if !migrateRead[bool](t, builds.database, `select exists (select from schema_migrations where version = $1)`, lastConversationsMigration) {
+		t.Skipf("the %s lacks the migration %d, so it keeps the marks on conversations in tables that the other build deletes", builds.previousName(), lastConversationsMigration)
 	}
 	return c
 }
@@ -342,8 +339,9 @@ func (c *conversationsOfAda) shownBy(t *testing.T, p *dispatchProcess) conversat
 }
 
 // TestConversationMarksOfTheReleaseBeforeCrossTheMigration: the marks that the release before left on conversations with agents
-// stand after the migration, and each mark of either build is at once in the answers of both. The marks of the same person on
-// threads, questions, issues and agents stay as they were.
+// stand after the migration, and so does a read reply that only the list user_agent_reply_read holds. Each mark of either
+// build is at once in the answers of both. The marks of the same person on threads, questions, issues and agents stay as they
+// were.
 func TestConversationMarksOfTheReleaseBeforeCrossTheMigration(t *testing.T) {
 	t.Parallel()
 	c := startOlderConversations(t)
@@ -420,6 +418,12 @@ func TestConversationMarksOfTheReleaseBeforeCrossTheMigration(t *testing.T) {
 	readFirst(c.older, read, 1)
 	dismiss(c.older, restored)
 	step(c.older, restored, "a restore", c.tryRestore(c.older, restored), conversationMarks{})
+	if migrateRead[int](t, c.builds.database, `select count(*) from release_pass_receipts where pass = 'read-replies-fold'`) == 0 {
+		listed := begin(c.older, "session-of-the-older")
+		migrateSQL(t, c.builds.database, `insert into user_agent_reply_read (login, session_id, reply_id) values ($1, $2, $3)`,
+			conversationPerson, agents[listed], seen(c.older, listed).Unread[0])
+		step(c.older, listed, "a read that only the list holds", nil, conversationMarks{unread: 1})
+	}
 	c.startNewer(t)
 	require("after the migration")
 

@@ -1022,9 +1022,6 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Each write of a conversation's marks takes the lock of the person alone, and then locks the first posts.
   A reply locks its first post too, so a write reads either none of it or the whole of it.
-  A build that does not know these rows takes the lock of the person shared and then a row of `user_agent_comment_thread_dismissed`, so the two builds never wait for each other in a circle.
-  For such a build, triggers keep that table equal to `user_threads` in both directions, and put each reply up to `read_through` into `user_agent_reply_read`.
-  No program of this release reads or writes that table, so it can go once production cannot return to such a build.
   Only the release pass `read-replies-fold` reads `user_agent_reply_read`, and no program writes it, so it can go with that pass once production cannot return to such a build.
 
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
