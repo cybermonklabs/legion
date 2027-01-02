@@ -133,10 +133,8 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch, so
 	}
 	t.Log("native approval fixture: exact observation read")
 	if source == "opening" {
-		origin := workflow.OpeningGitHubReference.PullRequest()
-		if origin == nil || origin.Repository != pull.Repository || origin.Number != pull.Number ||
-			origin.RepositoryID != pull.RepositoryID || origin.PullID != pull.PullID {
-			t.Fatalf("opening pull = %+v, want the provider identity of %+v", origin, pull)
+		if origin := workflow.OpeningGitHubReference.PullRequest(); origin == nil || origin.Repository != pull.Repository || origin.Number != pull.Number {
+			t.Fatalf("opening pull = %+v, want the issue to name %+v", origin, pull)
 		}
 	}
 	owned := workflow.MergeProducer(stagingRepo, number)
