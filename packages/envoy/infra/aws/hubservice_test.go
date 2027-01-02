@@ -2,6 +2,8 @@ package aws_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,16 +24,21 @@ import (
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/fanout/service"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/roleservice/server"
 )
 
-const hubServiceNATS = "nats://example-nats.internal.example:4222"
+const (
+	hubServiceNATS     = "nats://example-nats.internal.example:4222"
+	hubServiceBoundary = "arn:aws:iam::000000000000:policy/example-boundary"
+)
 
 type hubServiceRow struct {
 	typ, name, program, tokenSetting string
 	args                             any
 	settle                           time.Duration
 	natsURLs                         func(environ []string) ([]string, error)
+	port                             func(environ []string) (string, error)
 }
 
 func hubServices() map[string]hubServiceRow {
@@ -42,10 +49,23 @@ func hubServices() map[string]hubServiceRow {
 				Image: exampleDispatchImage, NatsUrls: pulumi.ToStringArray([]string{hubServiceNATS}), NatsAudience: "fixture-nats-login",
 				ClusterArn: pulumi.String("arn:aws:ecs:us-west-2:000000000000:cluster/example"), SubnetIds: pulumi.ToStringArray([]string{"subnet-a", "subnet-b"}),
 				SecurityGroupId: pulumi.String("sg-example"), NamePrefix: "trial-", IamPath: "/envoy/",
+				PermissionsBoundaryArn:  pulumi.String(hubServiceBoundary),
+				SenderMessagesPerMinute: pulumi.IntRef(30), SenderMessageBurst: pulumi.IntRef(5),
 			},
 			natsURLs: func(environ []string) ([]string, error) {
 				values, err := server.ReadSettings(environ)
+				if err == nil && values.Limit != (ratelimit.Limit{Every: 2 * time.Second, Burst: 5}) {
+					err = fmt.Errorf("the limit of a sender is %v", values.Limit)
+				}
 				return values.NATSURLs, err
+			},
+			port: func(environ []string) (string, error) {
+				values, err := server.ReadSettings(environ)
+				if err != nil {
+					return "", err
+				}
+				_, port, err := net.SplitHostPort(values.Listen)
+				return port, err
 			},
 		},
 		"fan-out": {
@@ -54,7 +74,8 @@ func hubServices() map[string]hubServiceRow {
 				Image: exampleDispatchImage, NatsUrls: pulumi.ToStringArray([]string{hubServiceNATS}), NatsAudience: "fixture-nats-login",
 				ClusterArn: pulumi.String("arn:aws:ecs:us-west-2:000000000000:cluster/example"), SubnetIds: pulumi.ToStringArray([]string{"subnet-a", "subnet-b"}),
 				SecurityGroupId: pulumi.String("sg-example"), NamePrefix: "trial-", IamPath: "/envoy/",
-				InstructionsFrom: pulumi.StringRef("2030-01-31T09:00:00Z"), QuietCopies: pulumi.IntRef(2),
+				PermissionsBoundaryArn: pulumi.String(hubServiceBoundary),
+				InstructionsFrom:       pulumi.StringRef("2030-01-31T09:00:00Z"), QuietCopies: pulumi.IntRef(2),
 			},
 			natsURLs: func(environ []string) ([]string, error) {
 				values, err := service.ReadSettings(environ)
@@ -99,17 +120,26 @@ func TestAServiceOfTheHubSignsInAsItsOwnTaskRole(t *testing.T) {
 			urls, err := row.natsURLs(environ)
 			require.NoError(t, err, "the program takes the environment it gets")
 			require.Equal(t, []string{hubServiceNATS}, urls)
+			if row.port != nil {
+				port, err := row.port(environ)
+				require.NoError(t, err)
+				require.Contains(t, containerDefinitions(t, children, row.name+"-task")[0]["healthCheck"].(map[string]any)["command"].([]any)[1], "127.0.0.1:"+port+";")
+			}
 
 			require.Equal(t, []string{"--audience", "fixture-nats-login", "--file", file}, writer.Command[:4])
 			require.True(t, writer.Essential)
 			require.Equal(t, path.Dir(file), program.MountPoints[0].ContainerPath)
 			require.Equal(t, path.Dir(file), writer.MountPoints[0].ContainerPath)
 			require.Equal(t, writer.MountPoints[0].SourceVolume, program.MountPoints[0].SourceVolume)
+			require.True(t, program.MountPoints[0].ReadOnly, "the program does not write its own token")
 			require.Empty(t, program.Secrets)
 
 			role := children[row.name+"-task-role"]
 			require.Equal(t, "trial-"+row.name+"-task-role", role.Inputs["name"].StringValue(), "an operator writes the role into the auth service's settings before it exists")
 			require.Equal(t, "/envoy/", role.Inputs["path"].StringValue())
+			for _, made := range []string{"-task-role", "-execution-role"} {
+				require.Equal(t, hubServiceBoundary, children[row.name+made].Inputs["permissionsBoundary"].StringValue())
+			}
 			require.Equal(t, "arn:example:role/"+row.name+"-task-role", resp.State.Get("taskRoleArn").AsString())
 			var trust struct{ Statement []map[string]any }
 			require.NoError(t, json.Unmarshal([]byte(role.Inputs["assumeRolePolicy"].StringValue()), &trust))
@@ -172,19 +202,30 @@ func TestANewTaskOfTheHubCountsOnceItHasStayedReady(t *testing.T) {
 
 func TestAServiceOfTheHubRefusesInputsItCannotRunWith(t *testing.T) {
 	for what, row := range hubServices() {
-		for field, value := range map[string]property.Value{
-			"image": property.New("example.registry/envoy:latest"), "natsAudience": property.New("fixture login"), "namePrefix": property.New(strings.Repeat("a", 38)),
-			"natsUrls": property.New([]property.Value{property.New("nats://login:planted-password@example-nats.internal.example:4222")}),
+		for _, refused := range []struct {
+			field string
+			value property.Value
+		}{
+			{"image", property.New("example.registry/envoy:latest")},
+			{"natsAudience", property.New("fixture login")},
+			{"namePrefix", property.New(strings.Repeat("a", 38))},
+			{"namePrefix", property.New("trial.")},
+			{"natsUrls", property.New([]property.Value{})},
+			{"natsUrls", property.New([]property.Value{property.New("nats://login:planted-password@example-nats.internal.example:4222")})},
 		} {
-			t.Run(what+"/"+field, func(t *testing.T) {
+			t.Run(what+"/"+refused.field, func(t *testing.T) {
 				in := inputs(t, row.args, fromUpstream)
-				in[field] = value
+				in[refused.field] = refused.value
 				_, _, err := construct(t, row.typ, "a-component-name-of-thirty", in, false)
-				require.ErrorContains(t, err, field)
+				require.ErrorContains(t, err, refused.field)
 				require.NotContains(t, err.Error(), "planted-password")
 			})
 		}
 	}
+	in := inputs(t, hubServices()["role service"].args, fromUpstream)
+	in["senderMessageBurst"] = property.New(0.0)
+	_, _, err := construct(t, "envoy-infra:aws:RoleService", "roles", in, false)
+	require.ErrorContains(t, err, "senderMessageBurst")
 }
 
 func TestTheReadServiceHasRoomForTheOldMailItHolds(t *testing.T) {

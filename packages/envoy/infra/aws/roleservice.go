@@ -1,14 +1,19 @@
 package aws
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
-const roleServiceType = "envoy-infra:aws:RoleService"
+const (
+	roleServiceType = "envoy-infra:aws:RoleService"
+	roleServicePort = 9040
+)
 
 // RoleServiceArgs names the hub that the role service signs in to, and the cluster and the network it runs in.
 type RoleServiceArgs struct {
@@ -20,6 +25,9 @@ type RoleServiceArgs struct {
 	SecurityGroupId pulumi.StringInput      `pulumi:"securityGroupId"`
 	Region          string                  `pulumi:"region,optional"`
 	AlarmTopicArn   pulumi.StringInput      `pulumi:"alarmTopicArn,optional"`
+
+	SenderMessagesPerMinute *int `pulumi:"senderMessagesPerMinute,optional"`
+	SenderMessageBurst      *int `pulumi:"senderMessageBurst,optional"`
 
 	PermissionsBoundaryArn pulumi.StringInput `pulumi:"permissionsBoundaryArn,optional"`
 	IamPath                string             `pulumi:"iamPath,optional"`
@@ -40,16 +48,27 @@ type RoleService struct {
 }
 
 func (args RoleServiceArgs) service() (hubService, error) {
+	if _, _, err := core.CheckSenderLimit("", args.SenderMessagesPerMinute, args.SenderMessageBurst); err != nil {
+		return hubService{}, err
+	}
 	return hubService{
 		what: "The role service", container: "role-service", program: "envoy-role-service",
-		image: args.Image, audience: args.NatsAudience, cpu: "256", memory: "512", tasks: 1, healthPort: 9040,
+		image: args.Image, audience: args.NatsAudience, cpu: "256", memory: "512", tasks: 1, healthPort: roleServicePort,
 		natsUrls: args.NatsUrls,
 		environment: func(natsURLs []string, tokenFile string) ([]core.Object, error) {
-			return []core.Object{
+			env := []core.Object{
 				environment(core.EnvNATSURLs, strings.Join(natsURLs, ",")),
 				environment("ENVOY_ALLOW_REMOTE_NATS", "1"),
 				environment(core.EnvNATSServiceTokenFile, tokenFile),
-			}, nil
+				environment("ENVOY_ROLE_LISTEN_ADDR", ":"+strconv.Itoa(roleServicePort)),
+			}
+			if args.SenderMessagesPerMinute != nil {
+				env = append(env, environment(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(*args.SenderMessagesPerMinute)))
+			}
+			if args.SenderMessageBurst != nil {
+				env = append(env, environment(bus.SenderMessageBurstEnvVar, strconv.Itoa(*args.SenderMessageBurst)))
+			}
+			return env, nil
 		},
 		clusterArn: args.ClusterArn, securityGroupId: args.SecurityGroupId, subnetIds: args.SubnetIds,
 		alarmTopicArn: args.AlarmTopicArn, boundary: args.PermissionsBoundaryArn,

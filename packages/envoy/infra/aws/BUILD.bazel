@@ -198,6 +198,7 @@ go_test(
         "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
