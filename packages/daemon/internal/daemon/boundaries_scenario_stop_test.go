@@ -117,10 +117,10 @@ func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 			worker.token, boundariesStopWait, s.root, kept.State, kept.Session, kept.Locator, err)
 	}
 	var ended supervise.Claim
-	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "the ended worker's claim to settle queued", func() bool {
+	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "the ended worker's claim to settle queued with no process", func() bool {
 		var err error
 		ended, _, err = r.st.ReadClaim(t.Context(), worker.token)
-		return err == nil && ended.State == supervise.StateQueued
+		return err == nil && ended.State == supervise.StateQueued && ended.Locator == nil
 	})
 	stops, releases := endsSince()
 	t.Logf("the child's worker %s ended after the root's backlog: %d stops, %d releases, ended work %+v", worker.token, stops, releases, ended.EndedWork)
