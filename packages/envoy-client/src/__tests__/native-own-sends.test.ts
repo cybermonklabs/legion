@@ -142,23 +142,24 @@ test("a message said while the session's rights change is formed under the new o
     expect(Object.keys(JSON.parse(body).sender)).toEqual(["session_id"]);
 });
 
-test.each(["the log is full", "the connection is gone"])(
+test.each(["the log is full", "the connection is gone", "there was no connection yet"])(
   "a message said under two projects while %s carries the session's id alone once one is lost",
   async (why) => {
     const b = new SendsBench();
     b.rights = rightsTo("ACME", "OPS");
+    b.isHubAway = why === "there was no connection yet";
     b.start();
     await b.run(100);
-    if (why === "the log is full") b.turns.push("is full");
-    else {
+    if (why === "the connection is gone") {
       b.isHubAway = true;
       b.connection?.break();
       await b.run(10);
-    }
+    } else b.turns.push("is full");
     const { said } = toPeer();
     const to = { kind: "agent", session: PEER, project: "ACME" } as const;
     const word = lastWord(await b.sent({ to, said, roles: ["reviewer"] }));
     b.isHubAway = false;
+    while (why !== "the connection is gone" && b.tries.length === 0) await b.run(50);
     b.change(rightsTo("ACME"));
     await b.run(60_000);
     expect(word.end?.outcome).toBe("stored");
