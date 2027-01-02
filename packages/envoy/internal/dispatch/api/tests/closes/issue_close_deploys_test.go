@@ -841,6 +841,7 @@ func newPersonalDoneDeployRig(t *testing.T) (testserver.CloseRig, *apitest.After
 func newPersonalDoneDeployRigForProgram(t *testing.T, program string) (testserver.CloseRig, *apitest.AfterMergeGitHub) {
 	t.Helper()
 	rig, github := testserver.NewAfterMergeCloseRig(t, "DONE")
+	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
 	rig.ApproveVerification(t, strings.ReplaceAll(personalDoneDeployChecks, `program="dispatch"`, `program="`+program+`"`))
 	rig.ProtectedMergeAt(t, 31, apitest.HeadCommit, apitest.AfterMergeM)
 	github.Carry("main", apitest.AfterMergeM, apitest.AfterMergeC1, apitest.AfterMergeC2)
@@ -1380,22 +1381,25 @@ func TestPersonalDoneDuringADeployKeepsTheEarlierFailureAndItsRepair(t *testing.
 func TestPersonalDoneDuringADeployRechecksBeforeCommitting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		change func(*testing.T, testserver.CloseRig, *apitest.AfterMergeGitHub)
-		reason string
+		name    string
+		request func(*testing.T, testserver.CloseRig) *http.Request
+		commit  string
+		answer  string
+		reason  string
 	}{
-		{"a newer deploy loses merge coverage", func(t *testing.T, rig testserver.CloseRig, _ *apitest.AfterMergeGitHub) {
-			recordPersonalDoneDeploy(t, rig, apitest.StrayCommit, apitest.DatabaseClock(t, rig.Database))
-			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.StrayCommit, "unknown", "deploy_not_merged")
-		}, "c-real-live (unknown, deploy_not_merged)"},
-		{"a failure is recorded on the current deploy", func(t *testing.T, rig testserver.CloseRig, _ *apitest.AfterMergeGitHub) {
-			testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "fail", apitest.AfterMergeC2)
-			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC2, "no", "fail")
-		}, "c-real-live (no, fail)"},
+		{"a newer deploy loses merge coverage", func(t *testing.T, _ testserver.CloseRig) *http.Request {
+			return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/deploys",
+				apitest.DeployBody("dispatch", apitest.StrayCommit), "alice")
+		}, apitest.StrayCommit, "unknown", "deploy_not_merged"},
+		{"a failure is recorded on the current deploy", func(t *testing.T, rig testserver.CloseRig) *http.Request {
+			body := apitest.ResultBody("c-real-live", "fail", apitest.AfterMergeC2, map[string]any{"failed": 1})
+			body["actor"] = map[string]any{"kind": "session", "id": "ses-tester"}
+			return apitest.NewAgentRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/results", body, "agent-token")
+		}, apitest.AfterMergeC2, "no", "fail"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig, github := newPendingPersonalDoneRig(t)
+			rig, _ := newPendingPersonalDoneRig(t)
 			read, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			t.Cleanup(release)
@@ -1414,11 +1418,66 @@ func TestPersonalDoneDuringADeployRechecksBeforeCommitting(t *testing.T) {
 			case <-testwait.Context(t).Done():
 				t.Fatal("personal Done did not settle after sampling its checks")
 			}
-			row.change(t, rig, github)
+			written := rig.Serve(row.request(t, rig))
+			apitest.WantStatus(t, row.name, written, http.StatusCreated)
+			requirePersonalDoneStanding(t, rig, "c-real-live", row.commit, row.answer, row.reason)
 			release()
 			apitest.RequireRefused(t, testwait.Receive(t, "the Done attempt after competing write", response),
-				http.StatusConflict, apitest.CloseCheckNotPassing, row.reason)
+				http.StatusConflict, apitest.CloseCheckNotPassing, fmt.Sprintf("c-real-live (%s, %s)", row.answer, row.reason))
 			requirePersonalDoneOpen(t, rig)
+		})
+		t.Run("Done commits before "+row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newPendingPersonalDoneRig(t)
+			atCommit, resume := make(chan uint32, 1), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			ctx := store.WithBeforeCommit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+				var pid uint32
+				var closed bool
+				err := tx.QueryRow(ctx, `select pg_backend_pid(), exists (
+					select from issues where key = $1 and status = 'done')`, rig.Issue).Scan(&pid, &closed)
+				if err != nil || !closed {
+					return err
+				}
+				atCommit <- pid
+				<-resume
+				return nil
+			})
+			request := personalDoneRequest(t, rig, testserver.TourPerson("alice")).WithContext(ctx)
+			closed := apitest.StartResultRequest(rig.Handler, request)
+			var pid uint32
+			select {
+			case pid = <-atCommit:
+			case early := <-closed:
+				t.Fatalf("personal Done answered before its transaction held the issue: %d %s", early.Code, early.Body)
+			case <-testwait.Context(t).Done():
+				t.Fatal("personal Done did not reach its commit")
+			}
+			written := apitest.StartResultRequest(rig.Handler, row.request(t, rig))
+			testwait.Eventually(t, "the competing write waits for Done", func() bool {
+				select {
+				case early := <-written:
+					t.Fatalf("the competing write answered before Done committed: %d %s", early.Code, early.Body)
+				default:
+				}
+				if storetest.WritersInMemory(t, rig.Database.Pool) > 0 {
+					return true
+				}
+				var waiting bool
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (
+					select from pg_locks where not granted and $1 = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				return waiting
+			})
+			release()
+			requireOrdinaryPersonalDone(t, rig, testwait.Receive(t, "the committed Done", closed))
+			apitest.WantStatus(t, row.name, testwait.Receive(t, "the competing write after Done", written), http.StatusCreated)
+			requirePersonalDoneStanding(t, rig, "c-real-live", row.commit, row.answer, row.reason)
+			if rig.Status(t) != "done" || rig.Events(t, "issue.closed") != 1 || rig.CloseRecords(t) != 0 {
+				t.Fatal("the competing write changed the recorded ordinary Done")
+			}
 		})
 	}
 }

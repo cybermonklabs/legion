@@ -26,6 +26,7 @@ import {
   recordDeploy,
   requestApproval,
   reviewArtifact,
+  setGatedSteps,
   withOpenedAsk,
 } from "./api";
 import {
@@ -376,6 +377,7 @@ test("a person's Close records ordinary Done between production results", async 
         `The deployed build answers ${id}.\n:::\n`
     )
     .join("\n");
+  await setGatedSteps("LIVEDONE", ["criteria"]);
   const { artifact } = await createIssueArtifact(key, { content, name: "verification.md" });
   await reviewArtifact(artifact.id, { state: "approved" }, { login: "alice" });
 
