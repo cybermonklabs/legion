@@ -612,7 +612,7 @@ func (c *core) outdate() {
 // message gives now. Mail of the old log is asked of its pass again.
 func (c *core) judgeAgain(s *session, o *openCopy) error {
 	if o.owed != nil {
-		c.fallBehind(s, connectionsChanged)
+		c.startAgain(s)
 		return nil
 	}
 	verdict, err := c.verdictAgain(s, o)

@@ -384,6 +384,7 @@ func (c *core) lost(name string, turn uint64) {
 			case err == nil && found.Verdict == look.EndedByAge:
 				c.markAged(s, found.Unread)
 			case err == nil && found.Verdict == look.NoLoss:
+				s.behind.compared = false
 				c.startAgain(s)
 			default:
 				slog.WarnContext(c.ctx, "fanout: a session's owed mail is not judged yet", "slice", c.cfg.Slice, "session", name, "verdict", found.Verdict.String(), "error", err)

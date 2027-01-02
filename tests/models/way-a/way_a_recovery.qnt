@@ -22,7 +22,7 @@
 // position is at or below p. An entry under identity 1 applies only through the ancestry bound, its number at or below
 // THROUGH. A renewal counts from its first writing, and a written-back list from its new number, since the library
 // sends it again with first_write; the stay's first list counts from the move's start, a new session's first list from
-// its first direct mail, any other entry from its own number. A message's ghost `to` names the sessions whose list at
+// its first direct mail, for direct mail alone, any other entry from its own number. A message's ghost `to` names the sessions whose list at
 // its place follows its topic, by the rule on the entries that stand in the log when it is written. A second start
 // (`initAged`) has the log begin at 2, after U's list first written at 1 has ended by age, with U's renewal of it at 3
 // and a T message at 2 between them; no recovery follows it. Not modelled: other topics and sessions, the mark's

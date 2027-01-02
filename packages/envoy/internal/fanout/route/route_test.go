@@ -1005,6 +1005,20 @@ func TestAnEntryThatDropsAProjectGivesAProjectRemovedWord(t *testing.T) {
 			t.Errorf("copies %+v, want none", v.Copies)
 		}
 	})
+	t.Run("only by a list that came while the one before still counted", func(t *testing.T) {
+		t.Parallel()
+		for age, want := range map[time.Duration]int{72*time.Hour - 2*time.Second: 1, 72 * time.Hour: 0} {
+			w := newWorld(t)
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Projects: []string{"ACME", "BETA"}})
+			w.at += int64(age)
+			w.write["ses_a"] = ""
+			v, _ := removing(t, w, "ses_a", "ACME")
+			words := slices.DeleteFunc(v.Copies, func(c Copy) bool { return c.Kind != KindProjectRemoved })
+			if len(words) != want {
+				t.Errorf("%v after the list before it, a first list gives %d words of a removed project, want %d", age, len(words), want)
+			}
+		}
+	})
 	t.Run("into the mailbox at the end of the chain", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t)

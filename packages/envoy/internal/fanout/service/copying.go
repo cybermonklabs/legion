@@ -163,7 +163,9 @@ type passSlice interface {
 }
 
 func (p passMail) Judge(asked route.Judgement) visible.Verdict {
+	p.of.mu.Lock()
 	p.judged[asked.Session] = p.of.of.on.Load()
+	p.of.mu.Unlock()
 	return p.Visibility.Judge(asked)
 }
 
@@ -283,7 +285,8 @@ func (s *copier) copy(claim func(context.Context) (state.Owner, error)) error {
 	ctx, end := context.WithCancelCause(s.ctx)
 	p := &passes{ctx: ctx, slice: s.taken.Slice, owner: start.Owner, state: &s.kept, lost: end}
 	runner := slice.New(cfg, slice.Dependencies{
-		Log: c.log, Mailboxes: c.mailboxes, State: &s.kept, Writer: s.writer(start.Stores.Mailboxes.ID()),
+		Stands: func() time.Duration { return c.on.Load().Left() },
+		Log:    c.log, Mailboxes: c.mailboxes, State: &s.kept, Writer: s.writer(start.Stores.Mailboxes.ID()),
 		OwnCopies: look.NewMailboxes(mail, mail, look.Config{Loss: start.Stores.Mailboxes.Now.Loss}),
 		Look:      lookAt(log, start.Stores.Log.Now.Loss), Lists: records.Decoder{}, Visible: c.visible, Routing: c.routing,
 		Renew:  func(ctx context.Context, _ int) (state.Owner, error) { return s.taken.Renew(ctx) },
@@ -297,7 +300,7 @@ func (s *copier) copy(claim func(context.Context) (state.Owner, error)) error {
 		StoredAt: func(ctx context.Context, seq uint64) (time.Time, error) {
 			return logread.StoredAt(ctx, c.log, bus.Stream, seq)
 		},
-		Lists: records.Decoder{}, Visible: owed, Routing: c.routing, History: history, Slice: owed,
+		Lists: records.Decoder{}, Visible: owed, Routing: c.routing, History: history, Own: runner.OwnMail(), Slice: owed,
 		RightsReadable: func() bool { return c.private().State == visible.ListWhole }, Lost: runner.Lost,
 	})
 	s.begin(runner, p)

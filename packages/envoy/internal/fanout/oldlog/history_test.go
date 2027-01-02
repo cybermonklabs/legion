@@ -2,6 +2,7 @@ package oldlog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -180,6 +181,18 @@ func TestTheListAtAnOldNumberIsTheOneThatCountedThere(t *testing.T) {
 			stores.rows[s] = native.FanoutRow{FromChange: 2}
 			return stores
 		}, 55, []string{"session-a: [T] from 51, first 57"}, 0},
+		{"a moved session's second renewal counts from the same start, which its first one took", func() *listStores {
+			from := func(e *Listed) { e.Entry.Change, e.Entry.FirstSeq, e.From = 2, 57, look.Known{LogID: present, Seq: 50} }
+			stores := newListStores(listed(s, 80, 0, "T", "U").with(from))
+			stores.rows[s] = native.FanoutRow{FromChange: 2, FromListLogSeq: 70}
+			return stores
+		}, 55, []string{"session-a: [T U] from 51, first 57"}, 0},
+		{"a moved session that comes back with the same start counts from its new list alone", func() *listStores {
+			from := func(e *Listed) { e.Entry.Change, e.From = 2, look.Known{LogID: present, Seq: 50} }
+			stores := newListStores(listed(s, 80, 0, "T", "U").with(from))
+			stores.rows[s] = native.FanoutRow{FromChange: 2, FromListLogSeq: 57}
+			return stores
+		}, 75, nil, 0},
 		{"a session that never had a list", func() *listStores { return newListStores() }, 25, nil, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -213,8 +226,7 @@ func TestAMarksListAndTheChainsOfOtherNames(t *testing.T) {
 		t.Fatalf("at message 15 the chain is %+v, want the list of %s and the handover of %s", entries, b, a)
 	}
 
-	const storedAt = 600
-	stores = newListStores(listed(a, 60, 0, "T").with(func(e *Listed) { e.Entry.StoredAt = storedAt }), listed(a, 61, 60, "T", "U"))
+	stores = newListStores(listed(a, 60, 0, "T"), listed(a, 61, 60, "T", "U"))
 	mark := native.FanoutBehind{
 		LogID: present, LogSeq: 52, List: listBody(t, a, ""), ListLogSeq: 60, ListLogID: present, ListWriteID: "write-60", ListCountFrom: 50, Change: 1,
 	}
@@ -234,8 +246,44 @@ func TestAMarksListAndTheChainsOfOtherNames(t *testing.T) {
 			if got := told(entries); err != nil || !slices.Equal(got, row.want) {
 				t.Fatalf("the lists at message 52 are %q (%v), want %q", got, err, row.want)
 			}
-			if row.want != nil && entries[0].StoredAt != storedAt {
-				t.Errorf("the mark's list was stored at %d, want %d as its record says, since a list ends by its age", entries[0].StoredAt, storedAt)
+		})
+	}
+}
+
+func TestAMarksListDoesNotEndByItsAge(t *testing.T) {
+	const s, storedAt = "session-a", 600
+	old, next := listed(s, 60, 0, "T").with(func(e *Listed) { e.Entry.StoredAt = storedAt }), listed(s, 90, 0, "T")
+	renewed, last := listed(s, 90, 60, "T"), listed(s, 120, 90, "T")
+	for _, row := range []struct {
+		name     string
+		log      []Listed
+		recorded Listed
+		row      native.FanoutRow
+		kind     string
+		stored   int64
+	}{
+		{"the log holds it", []Listed{old}, next, native.FanoutRow{List: named(next)}, route.EntryList, 0},
+		{"the row names it", nil, next, native.FanoutRow{List: named(next), PreviousList: named(old)}, route.EntryList, 0},
+		{"the next entry names it", nil, renewed, native.FanoutRow{List: named(renewed)}, route.EntryList, 0},
+		{"an entry before the newest names it", []Listed{renewed}, last, native.FanoutRow{List: named(last)}, route.EntryList, 0},
+		{"no entry does", nil, next, native.FanoutRow{List: named(next)}, route.EntryList, 0},
+		{"an end keeps its time", nil, old.with(func(e *Listed) { e.Entry.Kind = route.EntryOwnEnd }), native.FanoutRow{}, route.EntryOwnEnd, storedAt},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			list, err := json.Marshal(fanouttest.FixtureListEntry{Session: s, Kind: row.kind, Context: fanouttest.FixtureContext(s), Change: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stores := newListStores(row.recorded)
+			for _, e := range row.log {
+				stores.log[e.Entry.Seq] = e
+			}
+			stores.rows[s] = row.row
+			entries, err := NewWalker(stores).At(t.Context(), s, native.FanoutBehind{
+				LogID: present, LogSeq: 72, List: list, ListLogSeq: 60, ListLogID: present, ListWriteID: "write-60", ListCountFrom: 60, Change: 1,
+			})
+			if err != nil || len(entries) != 1 || entries[0].OwnSeq != 60 || entries[0].StoredAt != row.stored {
+				t.Fatalf("the mark's entry is %+v (%v), want the one at 60 with the stored time %d", entries, err, row.stored)
 			}
 		})
 	}

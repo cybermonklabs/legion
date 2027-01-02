@@ -17,13 +17,14 @@ Every series has the label `partition`, the decimal number of the slice.
 | `envoy_fanout_partition_faults_total` | `partition`, `fault` | Things that the slice met and that never happen in good order |
 | `envoy_fanout_forged_messages_total` | `partition`, `reason` | Log messages that no session gets because they count as forged, by the reason of `internal/fanout/route`. Every slice reads each message and one of them counts it, so the sum over the slices is the number of messages. No rule fires for it |
 
-| `cause` of a session set aside | What its oldest open copy waited for |
+| `cause` of a session set aside | What made the slice set it aside |
 | --- | --- |
-| `window_full` | Its answer, when the slice had read as far ahead of it as it may |
-| `mailbox_refuses` | A mailbox store that refuses it |
-| `copy_unclear` | A clear word whether it stands: the mailbox contradicts its newest copy, or the writer ended without one |
-| `rights_unreadable` | The rights or lists that decide whether the session may have it |
-| `connections_changed` | To be judged again, since the slice has other connections than those on which it was judged |
+| `window_full` | The slice had read as far ahead of the session's oldest open copy as it may |
+| `mailbox_refuses` | The mailbox store refused a copy |
+| `copy_unclear` | Nothing said whether a copy stands: the mailbox contradicts the newest one, or the writer ended without an answer |
+| `rights_unreadable` | The rights or lists that decide whether the session may have a message could not be read |
+
+The cause is not always what the session's oldest open copy waits for: that one can still wait for its answer while the rights for a later message are not readable.
 
 | `fault` | What is counted |
 | --- | --- |
@@ -34,6 +35,7 @@ Every series has the label `partition`, the decimal number of the slice.
 | `copy_not_found` | A message of which a mailbox holds no copy although a later one stands there |
 | `copy_impossible` | A message of which no copy can be made, once for each of its sessions |
 | `no_border` | A daemon's instruction that no session got because no border of instructions is set |
+| `search_unanswered` | A search of the log for the direct mail that waited for a new session, which ended without an answer |
 
 ## Boundaries
 

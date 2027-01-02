@@ -28,6 +28,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude missing_copy_live_test.go
 # gazelle:exclude move_live_test.go
 # gazelle:exclude new_session_live_test.go
+# gazelle:exclude new_session_return_live_test.go
+# gazelle:exclude new_session_search_live_test.go
 # gazelle:exclude past_damage_live_test.go
 # gazelle:exclude place_rules_live_test.go
 # gazelle:exclude proof_test.go
@@ -67,6 +69,7 @@ go_library(
         "loss.go",
         "owing.go",
         "own.go",
+        "own_mail.go",
         "place.go",
         "proof.go",
         "queue.go",
@@ -973,7 +976,80 @@ go_test(
     timeout = "short",
     srcs = [
         "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
         "new_session_live_test.go",
+        "rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "new_session_return_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
+        "new_session_return_live_test.go",
+        "rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "new_session_search_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
+        "new_session_search_live_test.go",
         "rig_live_test.go",
     ],
     deadline = 60,
@@ -1342,7 +1418,7 @@ _CONTROLS = [
     ("chain-order-by-own-number", ":list_chain_live_test", "TestAReplacementOlderByItsFirstWritingLeadsOn", "mail of a session whose replacement was written back reached the end of its chain as", "//packages/envoy/internal/fanout/route"),
     ("compare-as-place-moves", ":takeover_loss_live_test", "TestANewOwnerComparesEachNumberThatItsStoresName/a_row_beside_a_newer_one", "a_row_beside_a_newer_one names message", ":slice"),
     ("compare-whole-text", ":move_live_test", "TestAMoveStartsAtItsRecordedNumberUnderEachIdentity", "holds [before_first_copy", ":slice"),
-    ("copies-before-compare", ":new_session_live_test", "TestWaitingMailThatEndsBeforeItsTurnIsToldBeforeTheFirstCopy/takeover_false", "holds [1", ":slice"),
+    ("copies-before-compare", ":new_session_live_test", "TestWaitingMailThatEndsBeforeItsTurnIsToldBeforeTheFirstCopy/takeover_false", "holds [7]", ":slice"),
     ("copy-number-hides-age", ":takeover_live_test", "TestTheStartOfAnOwnerTellsMissingListsAndMailThatEnded", "was told [] at the owner's start", ":slice"),
     ("copy-value-over-newer-key", ":takeover_loss_live_test", "TestALostLogKeyGoesByTheMessageThatThePlacesName/another_message", "and the log's key is rebuilt as", ":slice"),
     ("count-only-in-memory", ":new_session_live_test", "TestWaitingMailThatEndsBeforeItsTurnIsToldBeforeTheFirstCopy/takeover_true", "the pass lost log hole: 1 through 1", ":slice"),
@@ -1408,7 +1484,7 @@ _CONTROLS = [
     ("move-start-by-own-number", ":move_live_test", "TestAMoveStartsAtItsRecordedNumberUnderEachIdentity", "holds [33", ":slice"),
     ("named-entry-not-loaded", ":list_chain_live_test", "TestARowsListThatNobodyHoldsStopsTheTakeover", "a start went on without the list", ":slice"),
     ("new-mail-spares-look", ":place_rules_live_test", "TestAPlaceWaitsForALookWithinHalfAnHour/by_the_wall_clock", "a place was written after new mail", ":slice"),
-    ("new-session-by-own-number", ":new_session_live_test", "TestAFirstListCountsFromTheFirstDirectMailThatWaited", "holds [before_first_copy", ":slice"),
+    ("new-session-by-own-number", ":new_session_live_test", "TestAFirstListCountsFromTheFirstDirectMailThatWaited", "holds [10]", ":slice"),
     ("newest-copy-decides", ":move_live_test", "TestATakenMoveDoesNotStartAgain", "a start that was taken was taken again", ":slice"),
     ("next-look-from-own-reads", ":log_loss_live_test", "TestTheNextLookFindsEachNumberThatAnotherMessageTook/found_right_at_the_takeover", "whose number another message took", ":slice"),
     ("no-chain-compare", ":list_chain_live_test", "TestOneOwnerTellsABrokenChainBeforeTheNewListsCopies", "a list that names a lost one before it gave the mailbox", "//packages/envoy/internal/fanout/route"),

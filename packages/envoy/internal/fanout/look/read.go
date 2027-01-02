@@ -1,6 +1,7 @@
 package look
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -61,7 +62,7 @@ func (s *StreamLeader) one(ctx context.Context, what string, get func(context.Co
 
 func asked[T any](ctx context.Context, s *StreamLeader, what string, get func(context.Context) (T, error), fits func(T) bool, holds func(context.Context) (bool, error)) (T, error) {
 	var none T
-	limit := s.js.Options().DefaultTimeout
+	limit := cmp.Or(s.limit, s.js.Options().DefaultTimeout)
 	for again := false; ; again = true {
 		found, err := unanswered.Ask(ctx, limit, get)
 		switch {

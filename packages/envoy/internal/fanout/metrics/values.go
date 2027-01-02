@@ -32,16 +32,17 @@ const (
 var causes = []string{native.FanoutStopSignNote, native.FanoutStopLossLook, native.FanoutStopHubRefused, native.FanoutStopSettings}
 
 const (
-	formRefused    = "form_refused"
-	olderRow       = "older_row"
-	placeLost      = "place_lost"
-	damagedCopy    = "damaged_copy"
-	copyNotFound   = "copy_not_found"
-	copyImpossible = "copy_impossible"
-	noBorder       = "no_border"
+	formRefused      = "form_refused"
+	olderRow         = "older_row"
+	placeLost        = "place_lost"
+	damagedCopy      = "damaged_copy"
+	copyNotFound     = "copy_not_found"
+	copyImpossible   = "copy_impossible"
+	noBorder         = "no_border"
+	searchUnanswered = "search_unanswered"
 )
 
-var faults = []string{formRefused, olderRow, placeLost, damagedCopy, copyNotFound, copyImpossible, noBorder}
+var faults = []string{formRefused, olderRow, placeLost, damagedCopy, copyNotFound, copyImpossible, noBorder, searchUnanswered}
 
 var forgedReasons = []string{
 	copyrules.LaneRefusedHeaderBlock, copyrules.LaneRefusedDirectGet, copyrules.LaneRefusedMessageID,
@@ -95,7 +96,7 @@ func New(registry *metrics.Registry, c clock.Clock) *Values {
 		forged: registry.NewFixedCounter("envoy_fanout_forged_messages_total",
 			"Log messages that no session gets because they count as forged, each at one slice, by reason.", partition, metrics.Label{Name: "reason", Values: forgedReasons}),
 		setAside: registry.NewFixedCounter("envoy_fanout_partition_sessions_set_aside_total",
-			"Sessions that the slice set aside to go on for all others, each time again, by what the session's oldest open copy waited for.",
+			"Sessions that the slice set aside to go on for all others, each time again, by what made it do so.",
 			partition, metrics.Label{Name: "cause", Values: slice.SetAsideCauses}),
 	}
 	registry.NewGaugeSetFunc("envoy_fanout_partition_late_seconds",
@@ -203,6 +204,7 @@ func (s *Slice) count() {
 	s.v.faults.Add(now.CopiesMissing-before.CopiesMissing, s.partition, copyNotFound)
 	s.v.faults.Add(now.CopiesImpossible-before.CopiesImpossible, s.partition, copyImpossible)
 	s.v.faults.Add(now.NoBorder-before.NoBorder, s.partition, noBorder)
+	s.v.faults.Add(now.SearchesUnanswered-before.SearchesUnanswered, s.partition, searchUnanswered)
 	for reason, forged := range now.Forged {
 		s.v.forged.Add(forged-before.Forged[reason], s.partition, reason)
 	}

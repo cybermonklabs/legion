@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -47,6 +48,7 @@ func TestARowOfTheLogBeforeHidesNoneOfTheNewMessagesAtItsNumbers(t *testing.T) {
 	rig.begun()
 	reached, moved := rig.name(0), rig.name(1)
 	list := rig.list(reached)
+	rig.entry(fanouttest.FixtureListEntry{Session: moved, Kind: route.EntryMoveBackEnd, Change: 1}, nil)
 	through := rig.mail(rig.foreign(), "the last message that both logs have")
 	now := rig.identities(through, through)
 	rig.standsAt(through)

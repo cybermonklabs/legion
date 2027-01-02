@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -302,12 +303,14 @@ func (s *Start) dropEarlierStays() {
 
 // oweUnderUnknownLog sends each mark that counts under a log that the present one does not name, as after two
 // recoveries, to the log's first message, by the lists that stand there. Its session is owed the gap, unless the log
-// still holds everything from the marked message on.
+// still holds everything from the marked message on. A mark that counts past what the present log has in common with
+// the one before it owes the gap too: other messages can stand where counted ones were lost.
 func (s *Start) oweUnderUnknownLog(ctx context.Context, d Takeover) error {
 	var first *route.Message
 	for session, mark := range s.Behind {
 		of, complete := look.ParseIdentity(mark.LogID)
-		if _, known := s.Stores.Log.Bound(of); complete && known {
+		through, known := s.Stores.Log.Bound(of)
+		if known = known && complete; known && !countsPast(mark, through) {
 			continue
 		}
 		if first == nil {
@@ -317,14 +320,22 @@ func (s *Start) oweUnderUnknownLog(ctx context.Context, d Takeover) error {
 			}
 			first = &m
 		}
-		if first.StoredAt == 0 || mark.LogAt < first.StoredAt {
+		if known || first.StoredAt == 0 || mark.LogAt < first.StoredAt {
 			since := (&behind{mark: mark, written: s.markWritten[session]}).owedSince().Since
 			mark.OwesSince = min(cmp.Or(mark.OwesSince, since), since)
 		}
-		mark.LogID, mark.LogSeq, mark.LogAt = s.Stores.Log.ID(), first.Seq, first.StoredAt
+		if !known {
+			mark.LogID, mark.LogSeq, mark.LogAt = s.Stores.Log.ID(), first.Seq, first.StoredAt
+		}
 		s.Behind[session] = mark
 	}
 	return nil
+}
+
+func countsPast(mark native.FanoutBehind, through uint64) bool {
+	return mark.NewSession != nil && slices.ContainsFunc(mark.NewSession.Counts[:], func(name native.FanoutNameCount) bool {
+		return name.Count > 0 && name.LastSeq > through
+	})
 }
 
 // firstMessage is the log's first message by one read, since it can end between two. Of an empty log it gives the

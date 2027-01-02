@@ -87,7 +87,8 @@ func NewWalker(stores Stores) *Walker { return &Walker{stores: stores} }
 
 // At implements History for a mark whose LogID is the log's present identity. A mark without a list asks
 // for the session's entry too. An entry whose own number is mark.LogSeq is left to the reading that starts
-// there, which compares it with the one before it. A name without any entry is left out, and the names whose
+// there, which compares it with the one before it. A mark's own list comes without a stored time, so that it
+// does not end while its session is owed older mail. A name without any entry is left out, and the names whose
 // entry cannot be found come as an *UnreadError beside the others' entries.
 func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
 	leads, unreadLeads := w.stores.Leads(ctx, session)
@@ -122,11 +123,13 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 			if err != nil {
 				return nil, err
 			}
-			if err := v.readKnown(ctx); err != nil && !errors.Is(err, ErrListUnreadable) {
-				return nil, err
-			}
-			if i := slices.IndexFunc(v.known, func(e Listed) bool { return e.Entry.WriteID == entry.WriteID }); i >= 0 {
-				entry.StoredAt = v.known[i].Entry.StoredAt
+			if entry.Kind != route.EntryList {
+				if err := v.readKnown(ctx); err != nil && !errors.Is(err, ErrListUnreadable) {
+					return nil, err
+				}
+				if i := slices.IndexFunc(v.known, func(e Listed) bool { return e.Entry.WriteID == entry.WriteID }); i >= 0 {
+					entry.StoredAt = v.known[i].Entry.StoredAt
+				}
 			}
 			entry.FirstSeq, entry.Seq, entry.OwnSeq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom, mark.ListLogSeq
 			entries = append(entries, entry)
@@ -242,6 +245,9 @@ func (w *walk) readKnown(ctx context.Context) error {
 func (w *walk) counts(e Listed) bool { return first(e) <= w.at && e.Entry.Seq != w.at }
 
 func (w *walk) start(e Listed, before *Listed) (uint64, bool) {
+	if taken := w.row.FromListLogSeq; taken != 0 && (taken < first(e) || taken > e.Entry.Seq) {
+		return 0, false
+	}
 	if e.From.LogID == "" || e.Entry.Seq == w.at || w.row.FromChange != e.Entry.Change || before != nil && before.Entry.Change == e.Entry.Change {
 		return 0, false
 	}

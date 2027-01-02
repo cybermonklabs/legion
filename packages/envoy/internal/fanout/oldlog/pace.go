@@ -2,6 +2,7 @@ package oldlog
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -19,24 +20,34 @@ const (
 type pace struct {
 	clock clock.Clock
 	every time.Duration
-	next  time.Time
+
+	mu   sync.Mutex
+	next time.Time
 }
 
-func newPace(cfg Config) pace {
-	return pace{clock: cfg.Clock, every: time.Duration(float64(time.Second) * native.FanoutSlices / cfg.HubBlocks)}
+func newPace(cfg Config) *pace {
+	return &pace{clock: cfg.Clock, every: time.Duration(float64(time.Second) * native.FanoutSlices / cfg.HubBlocks)}
 }
 
-func (p *pace) begin() { p.next = p.clock.Now().Add(p.every) }
+func (p *pace) begin() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.next = p.clock.Now().Add(p.every)
+}
 
 func (p *pace) block(ctx context.Context) error {
-	at := p.clock.Now()
-	if wait := p.next.Sub(at); wait > 0 {
+	p.mu.Lock()
+	now, at := p.clock.Now(), p.next
+	if at.Before(now) {
+		at = now
+	}
+	p.next = at.Add(p.every)
+	p.mu.Unlock()
+	if wait := at.Sub(now); wait > 0 {
 		if err := p.clock.Sleep(ctx, wait); err != nil {
 			return context.Cause(ctx)
 		}
-		at = p.next
 	}
-	p.next = at.Add(p.every)
 	return nil
 }
 
