@@ -29,6 +29,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Authorities:  []routing.AuthorityRule{IssuePinnedAuthority, IssueUnreadAuthority},
 		AbsentFields: IssueListAbsentFields(),
 		Refusals:     IssueListRefusals(apiissues.IssueRefInvalidRefusal, core.FormNotServedAtACutRefusal),
-		RefusalForm:  routing.RefusalProblem,
 	}
 })

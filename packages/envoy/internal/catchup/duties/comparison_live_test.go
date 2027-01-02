@@ -27,6 +27,7 @@ import (
 type seenLists struct {
 	mu       sync.Mutex
 	compared []string
+	named    []string
 	during   func(session string) error
 }
 
@@ -37,6 +38,13 @@ func (k *seenLists) Compare(_ context.Context, _ *stores.Store, session string) 
 	if k.during != nil {
 		return k.during(session)
 	}
+	return nil
+}
+
+func (k *seenLists) NameAgain(_ context.Context, _ *stores.Store, session string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.named = append(k.named, session)
 	return nil
 }
 
@@ -550,6 +558,7 @@ func anOpenSessionHoldsUpNoRequest(t *testing.T, marked bool) {
 	keeper.each(nil)
 	only.compareLooks(t)
 	require.Equal(t, []string{"ses_b"}, keeper.take())
+	require.Equal(t, []string{"ses_b"}, keeper.named, "a request between two tries of a list leaves its session's name with nobody")
 	_, duty := hub.duty(t, "lists")
 	require.Empty(t, duty.Open)
 	require.True(t, hub.asked(t), "what the log has lost since the last run over all lists is not compared")
@@ -557,6 +566,36 @@ func anOpenSessionHoldsUpNoRequest(t *testing.T, marked bool) {
 	only.compareLooks(t)
 	require.ElementsMatch(t, []string{"ses_a", "ses_b"}, keeper.take())
 	require.False(t, hub.asked(t))
+}
+
+func TestANameStaysOpenWhileTheListsAreComparedForANewLog(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	hub.createLists(t)
+	hub.places(t, "1")
+	for _, session := range []string{"ses_a", "ses_b"} {
+		hub.follow(t, session, nil)
+	}
+	only := hub.replica(t, "a")
+	done, err := stores.EncodeCompared(stores.Compared{LogID: logName("2"), RecordsID: "records-a"})
+	require.NoError(t, err)
+	last := only.clock.Now().UnixMilli()
+	word := stores.Duty{Holder: only.settings.Holder, DoneFor: done, LastRun: &last, Open: []string{"ses_b"}}
+	body, err := stores.EncodeDuty(word)
+	require.NoError(t, err)
+	hub.put(t, recordsPrefix+"duty.lists", body)
+	var during []string
+	keeper := &seenLists{during: func(string) error {
+		_, duty, err := hub.store.ReadDuty(testnats.Context(t), "lists")
+		during = duty.Open
+		return err
+	}}
+	only.compares(t, hub.open, only.take(t, "lists"), comparison(only.clock, keeper, serves))
+	require.ElementsMatch(t, []string{"ses_a", "ses_b"}, keeper.take())
+	require.Equal(t, []string{"ses_b"}, during, "the name that is still to be given back is open no more, and it is not given back yet")
+	require.Equal(t, []string{"ses_b"}, keeper.named)
+	_, duty := hub.duty(t, "lists")
+	require.Empty(t, duty.Open)
 }
 
 func TestAComparisonGoesOnWithTheNextLoginAndRestsOnARefusedBuild(t *testing.T) {

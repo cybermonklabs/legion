@@ -127,7 +127,7 @@ func (p sightPlanter) plantWork() {
 	tour.PublishRoleHolders(t, issue, testserver.TourHolders)
 	tour.PublishRoleHolderSessionSet(t, issue, testserver.TourSessionHolders(issue))
 	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": apitest.SightHidden, "title": "A finished HIDDEN issue", "spec": "# Spec\n\nHIDDEN's finished passage.",
+		"project": apitest.SightHidden, "title": "A finished HIDDEN issue" + f.Plant("planted128finishedtitle", "the title of a finished issue", "HIDDEN"), "spec": "# Spec\n\nHIDDEN's finished passage.",
 		"labels": []string{"HIDDEN-area"},
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -191,6 +191,7 @@ func (p sightPlanter) plantSettings() {
 	repo, daemon := tour.ArchitectureRepo(t), sightHiddenDaemon(t)
 	f.Plant(repo, "the repository of HIDDEN's architecture and specs", "architecture_sources and spec_sources")
 	f.Plant(daemon, "the address of HIDDEN's Legion daemon", "the project's settings")
+	f.Plant("planted127repository", "the default repository that HIDDEN had for a time", "events, project.updated")
 	apitest.SeedExec(t, tour.Database, "sign "+apitest.SightControl+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, apitest.SightControl)
 	const hidden = "/api/v1/projects/" + apitest.SightHidden
 	for _, setting := range []struct {
@@ -201,6 +202,7 @@ func (p sightPlanter) plantSettings() {
 		{"/api/v2/projects/" + apitest.SightHidden + "/spec-sources/" + repo, map[string]any{"branch": "main"}},
 		{hidden + "/legion/daemon", map[string]any{"state_url": daemon}},
 		{hidden + "/default-assignee", map[string]any{"assignee": "planted55guest@example.com"}},
+		{hidden + "/default-repository", map[string]any{"repo": "acme/planted127repository"}},
 		{"/api/v2/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}},
 	} {
 		apitest.RequireTaken(t, "write "+setting.path, apitest.DispatchRequest(t, tour.Handler, http.MethodPut, setting.path, setting.body, "alice"), http.StatusOK)

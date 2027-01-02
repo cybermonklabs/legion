@@ -161,6 +161,7 @@ test("projects P8: a second answer with the same list tells of its loss no secon
   const first = rig.last("list");
   rig.advance(10_000);
   const second = rig.last("list");
+  expect(second.call).toBeGreaterThan(first.call);
   for (const { call } of [first, second])
     rig.event({ kind: "answer", call, answer: { request_id: "late", result: ours } }).run();
   saveAll(rig);
