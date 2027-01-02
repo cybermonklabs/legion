@@ -82,9 +82,14 @@ func TestADaemonReadsAndStopsASessionWhereTheLogStands(t *testing.T) {
 			require.Equal(t, native.DaemonStopRegisteredAfter, acme.stops(session, entry, entry.StoredAt.Add(-time.Second)).Reason)
 			require.Equal(t, []string{"instance-" + session}, h.log.instances(t, session))
 
-			h.comesInSteps(10*time.Second, "the absence of a session to be known", r, func() bool { return acme.reads(session).Result.AbsenceKnown })
+			require.False(t, acme.reads(session).Result.AbsenceKnown, "the service knows of an absence before its own record stands")
+			now := r.clock.Now()
+			h.log.putRecord(t, native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now.Add(-time.Second)})
+			require.True(t, acme.reads(session).Result.AbsenceKnown)
+			r.clock.Advance(time.Hour)
 			entry.Gone = true
-			h.comesInSteps(10*time.Second, "the silent process to count as gone", r, func() bool { return acme.finds(session)[entry.ClientInstanceID].Gone })
+			h.comesInSteps(time.Minute, "the silent process to count as gone", r, func() bool { return acme.finds(session)[entry.ClientInstanceID].Gone })
+			require.False(t, acme.reads(session).Result.AbsenceKnown, "the service knows of an absence by a record that is an hour old")
 			require.Equal(t, entry, acme.finds(session)[entry.ClientInstanceID])
 
 			require.Equal(t, native.DaemonSessionStop{Status: native.DaemonStopStopped}, acme.stops(session, entry, entry.StoredAt.Add(time.Millisecond)))
@@ -105,7 +110,7 @@ func TestADaemonHearsOfNoSessionThatItMayNotSee(t *testing.T) {
 	const private, shared, open, moved = "ses_private", "ses_shared", "ses_open", "ses_moved"
 	const ended, replaced, broken = "ses_ended", "ses_replaced", "ses_broken"
 	h.signsInFor(l, private, "PEER")
-	h.signsInFor(l, shared, "PEER", "ALPHA")
+	h.signsInFor(l, shared, "ALPHA", "PEER")
 	h.signsInFor(l, open)
 	h.signsInFor(l, moved, "ACME")
 	left := h.lastEntry(moved).List
