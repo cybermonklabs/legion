@@ -29,6 +29,7 @@ import {
   savedFollows,
   withoutEmptyTopics,
 } from "@legion/envoy-client/host/saved-follows"
+import { recordLost } from "@legion/envoy-client/host/session-mail-news"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
 import type { ClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperCapability, ClaudeKeeperFailure } from "./claude-keeper"
@@ -105,7 +106,10 @@ interface EarlierRow {
   readonly row: RowReference
   readonly identity: HandledIdentity
   readonly legacy?: true
+  readonly markedAt?: number
 }
+
+const COMES_AGAIN_MS = (72 * 60 + 5) * 60_000
 
 export type TakeoverRecords = Pick<
   HostFileRecords,
@@ -405,6 +409,11 @@ export async function takeOverClaudeRecords(options: {
     const completions = await completionsOf(historical.kind === "found" ? historical.value : [])
     if (completions.kind !== "found") return completions
     const imports: HostRecord[] = [...completions.value]
+    const isLost =
+      (missing || view.initialization === undefined) &&
+      historical.kind === "found" &&
+      historical.value.some(({ markedAt = -Infinity }) => markedAt > now - COMES_AGAIN_MS)
+    if (isLost) imports.push(hostRecord(binding, "native-session", recordLost(now), now))
     imports.push(
       ...computed.value.map((record) => {
         if (record.kind === "follow-change" && record.payload.operation === "replace") {

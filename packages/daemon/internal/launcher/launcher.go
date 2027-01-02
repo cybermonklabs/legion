@@ -1114,7 +1114,7 @@ func (m *manager) state() error {
 	writer := m.writer
 	m.mu.Unlock()
 	if login != nil {
-		state.Child.AgentSecrets = login.Identity()
+		state.Child.AgentSecrets, state.Child.ProcessKey = login.Identity(), login.ProcessKey()
 	}
 	if state.Child != nil {
 		state.Child.LauncherWork = m.commandWork()

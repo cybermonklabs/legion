@@ -595,10 +595,11 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 }
 
 func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	if s.prompts == nil {
-		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")
-	}
 	resolved, err := s.resolveRole(ctx, c)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -606,7 +607,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	paths, err := ControllerPromptPaths(s.prompts, true, repositoryRole.Mode)
+	paths, err := ControllerPromptPaths(composer, true, repositoryRole.Mode)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}

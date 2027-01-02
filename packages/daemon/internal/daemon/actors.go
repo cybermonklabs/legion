@@ -106,6 +106,15 @@ func actorDaemonURL(block *config.Actors) string {
 	return "https://" + block.WorkerStreamHost
 }
 
+// actorRolesDaemonURL is the daemon's API as roles in actors call it, or empty when the daemon runs
+// no actors: the API takes an agent's proof signed for it as for the daemon's own address.
+func actorRolesDaemonURL(cfg config.Config) string {
+	if cfg.Runtime.Name != config.RuntimeActors || cfg.Runtime.Actors == nil {
+		return ""
+	}
+	return actorDaemonURL(cfg.Runtime.Actors)
+}
+
 // actorWorkerStream is the worker stream's address as an actor dials it: WSS to the stream's DNS
 // name, at the TLS port the egress gateway passes through.
 func actorWorkerStream(block *config.Actors) string {

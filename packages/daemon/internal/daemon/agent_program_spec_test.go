@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -83,61 +82,45 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 	}
 }
 
-// The controller takes no agent program on Claude Code, which does not run it (runtime.Backends), even where the
-// setting names every role.
-//
-// Control (run first): agentPrograms that gives the controller the program of any backend fails the case.
-func TestTheControllerTakesNoProgramOnClaudeCode(t *testing.T) {
+func TestTheControllerTakesTheProgramAndTheTextOfItsSetting(t *testing.T) {
 	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
+	today, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-		agentRole:  func(claim.Role) bool { return true },
-		backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude }}
-	spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Role: claim.RoleController})
-	if err != nil {
-		t.Fatalf("the controller's spawn spec: %v", err)
-	}
-	if spec.AgentProgram != "" {
-		t.Errorf("the controller's spec names the agent program %q, want none: Claude Code does not run it", spec.AgentProgram)
-	}
-}
-
-// Where acp_roles names the controller, which runs on Oh My Pi, its spec names Oh My Pi's program, and its prompt is
-// the controller's own, since its program reads no task: its keeper gives it its start message over Envoy. Where the
-// setting does not name it, it keeps its start.
-//
-// Controls (run first): agentPrograms that gives the controller no program, and a start that takes no way for the
-// controller, each fail the case.
-func TestTheControllerTakesOhMyPisProgramWhereTheSettingNamesIt(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
+	commanded, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, named := range []bool{true, false} {
-		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-			agentRole:  func(role claim.Role) bool { return named && role == claim.RoleController },
-			backendFor: func(claim.Role) runtime.Backend { return runtime.BackendOmp }}
+	for _, tc := range []struct {
+		name    string
+		set     bool
+		backend runtime.Backend
+		want    string
+	}{
+		{"in acp_roles on Claude Code", true, runtime.BackendClaude, shimwire.AgentProgramClaudeCode},
+		{"in acp_roles on Oh My Pi", true, runtime.BackendOmp, shimwire.AgentProgramOhMyPi},
+		{"not in acp_roles", false, runtime.BackendOmp, ""},
+	} {
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: today, commandPrompts: commanded, appOwners: noAppOwners,
+			agentRole:  func(claim.Role) bool { return tc.set },
+			backendFor: func(claim.Role) runtime.Backend { return tc.backend }}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Role: claim.RoleController})
 		if err != nil {
-			t.Fatalf("the controller's spawn spec (named %t): %v", named, err)
+			t.Fatalf("the spawn spec of a controller %s: %v", tc.name, err)
 		}
-		want := ""
-		if named {
-			want = shimwire.AgentProgramOhMyPi
+		if spec.AgentProgram != tc.want {
+			t.Errorf("the spec of a controller %s names the program %q, want %q", tc.name, spec.AgentProgram, tc.want)
 		}
-		if spec.AgentProgram != want || runtime.Of(spec.Backend) != runtime.BackendOmp {
-			t.Errorf("named %t: the controller's spec names the program %q on %s, want %q on Oh My Pi", named, spec.AgentProgram, spec.Backend, want)
-		}
-		controllerPaths, err := ControllerPromptPaths(composer, true, prompts.Overlay)
+		text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: spec.Prompt.RolePromptPaths})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(spec.Prompt.RolePromptPaths, controllerPaths) {
-			t.Errorf("named %t: the controller's role prompts are %q, want its own %q", named, spec.Prompt.RolePromptPaths, controllerPaths)
+		if names := strings.Contains(text, "`legion controller state`"); names != tc.set {
+			t.Errorf("the text of a controller %s names `legion controller state`: %t, want %t", tc.name, names, tc.set)
+		}
+		if strings.Contains(text, "`read_state`") == tc.set {
+			t.Errorf("the text of a controller %s names the plugin's read_state: %t, want %t", tc.name, tc.set, !tc.set)
 		}
 	}
 }

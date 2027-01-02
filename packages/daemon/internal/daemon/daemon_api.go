@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -106,12 +107,14 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		takeTask = s.taskTaker(workflow)
 	}
 	var keeper *controllerKeeper
+	controllerLock := new(sync.Mutex)
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, s.log)
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 		keeper.ticks = p.keeperTicks
 		keeper.reads = p.launchReads
+		keeper.opensByCommand(s, workflow, st, controllerLock)
 		if workflow != nil {
 			keeper.sendStart = controllerStartSender(workflow, cfg.Project)
 			workflow.controllerReady.set(keeper.ready)
@@ -149,6 +152,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		WorkerStream:         workerStream,
 		OperatorRequests:     operatorRequests,
+		DaemonURL:            cfg.DaemonURL,
+		ActorDaemonURL:       actorRolesDaemonURL(cfg),
 		State:                state,
 		ConsumerLag:          consumerLag,
 		Intake:               giveUps,
@@ -170,6 +175,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ControllerRepository: p.controllerRepository,
 		ControllerSkills:     p.controllerSkills,
 		ControllerLaunched:   keeper != nil,
+		ControllerLock:       controllerLock,
 		ControllerRegistered: s.recorder.Registered,
 		PluginRelaunchable:   p.pluginRelaunchable,
 		NoPluginInstall:      noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
