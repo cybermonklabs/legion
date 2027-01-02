@@ -2,44 +2,19 @@ package conversationkit
 
 import (
 	"context"
-	"errors"
+
 	"fmt"
 	"maps"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type NamedBlock struct {
-	kind       refs.ItemKind
-	node       string
-	item       string
-	id         string
-	Excerpt    string `json:"-" dispatch:"private"`
-	quote      *string
-	occurrence *int
-}
-
-func (block *NamedBlock) ReplyBlock(issueKey *string, project, slug string) *model.ReplyBlock {
-	if block == nil {
-		return nil
-	}
-	return &model.ReplyBlock{
-		Node:       block.node,
-		Ref:        refs.ItemBlockRef(block.kind, issueKey, project, slug, block.item, block.id),
-		BlockID:    block.id,
-		Text:       block.Excerpt,
-		Quote:      block.quote,
-		Occurrence: block.occurrence,
-	}
-}
 
 // DeleteEventReplyBlock returns a copy of block without its text and quote, as a deleted comment's or message's event carries it.
 func DeleteEventReplyBlock(block *model.ReplyBlock) *model.ReplyBlock {
@@ -70,7 +45,7 @@ func (s *Server) OwnerAddress(ctx context.Context, q core.Queryer, owner core.Ow
 	return owner.IssueKey, project, slug, nil
 }
 
-// AnsweredPost is the comment, ask or message whose block a reply names.
+// AnsweredPost is the comment or ask whose block a reply names.
 type AnsweredPost struct {
 	kind   refs.ItemKind
 	id     string
@@ -87,14 +62,10 @@ func AnsweredAsk(id string) AnsweredPost {
 	return AnsweredPost{kind: refs.ItemAsk, id: id}
 }
 
-func AnsweredMessage(id string) AnsweredPost {
-	return AnsweredPost{kind: refs.ItemMessage, id: id}
-}
-
 func (s *Server) PlanReplyBlock(
 	ctx context.Context, q core.Queryer, who model.Actor, post AnsweredPost, blockID, field string, code apicode.Code,
 	quote *string, occurrence *int,
-) (refs.ItemRepair, *NamedBlock, error) {
+) (refs.ItemRepair, *core.NamedBlock, error) {
 	kind, itemID := post.kind, post.id
 	repair, err := refs.PlanItemIfOwed(ctx, q, s.Deps.Texts, kind, itemID, s.Deps.Origins)
 	if err != nil {
@@ -107,9 +78,13 @@ func (s *Server) PlanReplyBlock(
 		return refs.ItemRepair{}, nil, err
 	}
 	if !found {
-		return refs.ItemRepair{}, nil, core.Errorf(code, "%s %s is not a block of %s %s", field, blockID, kind, itemID)
+		noun := string(kind)
+		if kind == refs.ItemComment && OnMessageRoute(ctx) {
+			field, noun = "in_reply_to_block", "message"
+		}
+		return refs.ItemRepair{}, nil, core.Errorf(code, "%s %s is not a block of %s %s", field, blockID, noun, itemID)
 	}
-	block := &NamedBlock{kind: kind, node: node, item: itemID, id: blockID, Excerpt: excerpt}
+	block := &core.NamedBlock{Kind: kind, Node: node, Item: itemID, Id: blockID, Excerpt: excerpt}
 	if quote == nil {
 		return repair, block, nil
 	}
@@ -124,7 +99,7 @@ func (s *Server) PlanReplyBlock(
 			"block %s of %s %s names an issue you may not see, so its words cannot be quoted; leave quote out to answer the whole block",
 			blockID, kind, itemID)
 	}
-	if err := block.setQuote(text, quote, occurrence); err != nil {
+	if err := block.SetQuote(text, quote, occurrence); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	return repair, block, nil
@@ -144,58 +119,29 @@ func ReplyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 	return nil
 }
 
-func (block *NamedBlock) setQuote(text string, quote *string, occurrence *int) error {
-	if refs.ItemBodyBlock(block.kind) {
-		text = pmdoc.PieceMarkdown(text)
-	}
-	doc, err := pmdoc.Parse(text)
-	if err != nil {
-		return fmt.Errorf("read the text of block %s of %s %s: %w", block.id, block.kind, block.item, err)
-	}
-	_, err = pmdoc.NewQuoteFinder(doc).FindPlain(*quote, occurrence)
-	var ambiguous *pmdoc.ErrTargetAmbiguous
-	var missing *pmdoc.ErrQuoteNotFound
-	switch {
-	case err == nil:
-		if occurrence == nil {
-			occurrence = new(0)
-		}
-		block.quote, block.occurrence = core.LineFeedsOf(quote), occurrence
-		return nil
-	case errors.As(err, &ambiguous):
-		return core.Errorf(apicode.TargetAmbiguous,
-			"quote %q matches %d places in block %s of %s %s; send occurrence, counted from 0, to name one",
-			*quote, len(ambiguous.Candidates), block.id, block.kind, block.item)
-	case errors.As(err, &missing) && missing.Matches > 0:
-		return core.Errorf(apicode.TargetNotFound,
-			"occurrence %d is past the last of the %d matches of quote %q in block %s of %s %s, counted from 0",
-			*occurrence, missing.Matches, *quote, block.id, block.kind, block.item)
-	case errors.As(err, &missing):
-		return core.Errorf(apicode.TargetNotFound, "quote %q is not in the text of block %s of %s %s", *quote, block.id, block.kind, block.item)
-	}
-	return fmt.Errorf("find the quote in block %s of %s %s: %w", block.id, block.kind, block.item, err)
-}
-
-func (block *NamedBlock) NodeID() *string {
-	if block == nil {
-		return nil
-	}
-	return &block.node
-}
-
-func QueueReplyParentMessageLock(b *store.WriteBatch, id string) {
-	b.QueueLockWait("", `select 1 from messages where id = $1 for no key update`, id)
-}
-
 func HydrateCommentReplyBlocks(ctx context.Context, q core.Queryer, who model.Actor, comments ...*model.Comment) error {
 	ids := map[refs.ItemKind][]string{}
+	var direct []string
+	viewer, held := core.ViewerFrom(ctx)
+	hides := held && !access.SeesEveryRow(viewer)
 	for _, comment := range comments {
-		if comment.RepliesToBlock != nil && comment.ReplyBlock == nil {
+		switch {
+		case comment.RepliesToBlock == nil || comment.ReplyBlock != nil:
+		case hides && comment.DirectSessionID != nil:
+			direct = append(direct, comment.ID)
+		default:
 			owner := refs.ReplyBlockOwner(*comment.RepliesToBlock)
 			ids[owner] = append(ids[owner], comment.ID)
 		}
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
+	if len(direct) != 0 {
+		found, err := refs.DirectReplyBlocks(ctx, q, who, access.VisibilityArgument(viewer), direct)
+		if err != nil {
+			return err
+		}
+		maps.Copy(blocks, found)
+	}
 	seesStatusProject := statusProjectSight(ctx)
 	for owner, owned := range ids {
 		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject)
@@ -222,9 +168,16 @@ func statusProjectSight(ctx context.Context) func(string) bool {
 func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
 	kinds := [...]refs.ItemKind{refs.ItemAsk, refs.ItemComment}
 	var ids [len(kinds)][]string
+	var direct []string
+	viewer, held := core.ViewerFrom(ctx)
+	hides := held && !access.SeesEveryRow(viewer)
 	for index := range comments {
 		comment := &comments[index]
 		if comment.RepliesToBlock == nil || comment.ReplyBlock != nil {
+			continue
+		}
+		if hides && comment.DirectSessionID != nil {
+			direct = append(direct, comment.ID)
 			continue
 		}
 		switch refs.ReplyBlockOwner(*comment.RepliesToBlock) {
@@ -234,7 +187,12 @@ func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor,
 			ids[1] = append(ids[1], comment.ID)
 		}
 	}
-	var blocks [len(kinds)]map[string]*model.ReplyBlock
+	var blocks [len(kinds) + 1]map[string]*model.ReplyBlock
+	if len(direct) != 0 {
+		if err := refs.QueueDirectReplyBlocks(b, who, access.VisibilityArgument(viewer), direct, &blocks[len(kinds)]); err != nil {
+			return nil, err
+		}
+	}
 	seesStatusProject := statusProjectSight(ctx)
 	for index, kind := range kinds {
 		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], seesStatusProject, &blocks[index]); err != nil {

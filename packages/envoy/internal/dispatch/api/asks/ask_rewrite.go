@@ -39,8 +39,8 @@ type AskRewriteRun struct {
 }
 
 type waitingSideQuestion struct {
-	message, question string
-	deadline          time.Time
+	post, question string
+	deadline       time.Time
 }
 
 var (
@@ -171,7 +171,7 @@ func (s *Server) refineAskRewrite(ctx context.Context, run AskRewriteRun, applie
 	if reason == "" {
 		edit := model.AskRewriteEdit{
 			By: model.RewriteByPerson, AskedBy: run.By, Reason: run.Instructions, Kept: keepNames(refine.Kept),
-			AgentAnswer: true, QuestionMessage: side.message, Original: &applied.original,
+			AgentAnswer: true, QuestionMessage: side.post, Original: &applied.original,
 		}
 		written, reason, err = s.applyAskRewriteRefine(ctx, run, applied, refine.Text, edit)
 	}
@@ -228,8 +228,8 @@ func (s *Server) recordAskRewriteCalls(ctx context.Context, run AskRewriteRun, c
 }
 
 type SideAnswer struct {
-	answer  reviewer.Answer
-	message string
+	answer reviewer.Answer
+	post   string
 }
 
 // awaitSideQuestionSettled waits, before the run writes its outcome, until its side question has
@@ -269,7 +269,7 @@ func (s *Server) awaitSideQuestionSettled(ctx context.Context, run AskRewriteRun
 // run's row naming it, or none going out. Where that is known without a call, for a question the
 // run joins and for a writer no side question can reach (SideQuestionReachable), it closes that
 // channel before it returns, so whether the run waits for it never turns on when a goroutine runs;
-// else the goroutine closes it at the message's commit, or once it knows no question is stored.
+// else the goroutine closes it at the post's commit, or once it knows no question is stored.
 func (s *Server) AskRewriteSideQuestion(ctx, waiting context.Context, run AskRewriteRun, subject reviewer.Subject, deadline time.Time) (<-chan SideAnswer, <-chan struct{}) {
 	answers, settled := make(chan SideAnswer, 1), make(chan struct{})
 	settle := sync.OnceFunc(func() { close(settled) })
@@ -295,26 +295,18 @@ func (s *Server) AskRewriteSideQuestion(ctx, waiting context.Context, run AskRew
 }
 
 // sendRewriteSideQuestion sends the run's side question and waits for its answer. It calls stored
-// once the transaction that stores the message has committed, before the message's first delivery
-// attempt (CreateMessageInput.Committed). The run's row names the question in that transaction
-// (asks.Rewriting.QueueQuestion), so a press that can find the question stored finds it waiting
-// too and asks no second one; where the run no longer holds its row rewriting, the message rolls
-// back and no session is asked for this run.
+// once the transaction that stores the post has committed, before the post's event goes out. The
+// run's row names the question in that transaction (asks.Rewriting.QueueQuestion), so a press that
+// can find the question stored finds it waiting too and asks no second one; where the run no longer
+// holds its row rewriting, the post rolls back and no session is asked for this run.
 func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRewriteRun, subject reviewer.Subject, deadline time.Time, stored func()) SideAnswer {
 	question, err := reviewer.RewriteQuestion(conversationkit.Of(s.Server).AskAddress(ctx, run.AskID), subject.Text)
 	if err != nil {
 		s.Log().Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return SideAnswer{}
 	}
-	message, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.Message, error) {
-		target, delivery := "session:"+subject.Writer, "btw"
-		input := core.CreateMessageInput{Body: question, Target: &target, Delivery: &delivery}
-		if _, err := conversationkit.Of(s.Server).ValidateCreateMessage(ctx, &input); err != nil {
-			return model.Message{}, err
-		}
-		input.RecordWith, input.Committed = run.Rewriting.QueueQuestion, stored
-		message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, input, delivery, false, conversationkit.ReviewerActor.After(run.By), nil)
-		return message, err
+	post, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (string, error) {
+		return s.postRewriteSideQuestion(ctx, run, subject.Writer, question, stored)
 	})
 	switch {
 	case errors.Is(err, asks.ErrRunEnded):
@@ -324,12 +316,51 @@ func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRe
 		s.Log().Warn("dispatch: send a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return SideAnswer{}
 	}
-	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{message: message.ID, question: question, deadline: deadline})
+	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{post: post, question: question, deadline: deadline})
+}
+
+func (s *Server) postRewriteSideQuestion(ctx context.Context, run AskRewriteRun, writer, question string, stored func()) (string, error) {
+	question = lineending.ToLF(question)
+	if err := s.CheckBody(ctx, "body", question); err != nil {
+		return "", err
+	}
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, ledger := s.Deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	var (
+		attempt model.CommentDelivery
+		intents []string
+	)
+	post, created, err := conversationkit.Of(s.Server).QueueDirectPost(ctx, tx, ledger, core.OwnDirectPost{
+		Session: writer, Body: question, Delivery: "btw", Author: conversationkit.ReviewerActor.After(run.By),
+	}, &attempt, &intents)
+	if err != nil {
+		return "", err
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		run.Rewriting.QueueQuestion(b, post.ID)
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	if err := s.Hooks.RunBeforeCommentCommit(ctx, ledger, tx, post.ID, &intents); err != nil {
+		return "", err
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		return "", err
+	}
+	stored()
+	s.Publish(ctx, core.AppendedEvents(created)...)
+	return post.ID, nil
 }
 
 func (s *Server) awaitRewriteAnswer(waiting context.Context, writer string, asked waitingSideQuestion) SideAnswer {
-	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.message, writer, asked.deadline)}
-	return SideAnswer{answer: answer, message: asked.message}
+	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.post, writer, asked.deadline)}
+	return SideAnswer{answer: answer, post: asked.post}
 }
 
 func (s *Server) awaitSideAnswer(ctx context.Context, id, session string, deadline time.Time) string {
@@ -340,16 +371,16 @@ func (s *Server) awaitSideAnswer(ctx context.Context, id, session string, deadli
 		)
 		err := s.Deps.Store.Pool.QueryRow(ctx, `
 			select
-				coalesce((select body from messages
-					where in_reply_to = $1::uuid and author->>'kind' = 'session' and author->>'id' = $2
+				coalesce((select body from comments
+					where reply_to = $1::uuid and author->>'kind' = 'session' and author->>'id' = $2
 					order by created_at, id limit 1), ''),
-				coalesce((select bool_and(state = 'failed') from message_deliveries where message_id = $1::uuid), false)`,
+				coalesce((select bool_and(state = 'failed') from comment_deliveries where comment_id = $1::uuid), false)`,
 			id, session).Scan(&body, &failed)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return ""
 		case err != nil:
-			slog.Warn("dispatch: read the answer to a side question", append([]any{"message_id", id}, apirefusal.LogFields(err)...)...)
+			slog.Warn("dispatch: read the answer to a side question", append([]any{"post", id}, apirefusal.LogFields(err)...)...)
 			return ""
 		case body != "":
 			return body

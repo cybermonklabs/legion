@@ -70,7 +70,7 @@ func TestPlaceRefusesBlocksThatAreNotTheBodys(t *testing.T) {
 	}
 }
 
-func FuzzPlaceFindsWhatSplitReads(f *testing.F) {
+func FuzzPlaceFindsWhatSplitReadsAtItsFirstTry(f *testing.F) {
 	for _, body := range []string{
 		"", "\f", "a\n\nb", "[1]: /u\n\n[a][1]", "a\r\n\r\n- b\r\n- c", "a\rb\r\rc", "\ufeff# H\n\nx", "P\n| a |\n|---|\n| 1 |", "<div>\n  x  \n</div>\n\n  y", "```\n\n```\n\nz",
 	} {
@@ -82,8 +82,8 @@ func FuzzPlaceFindsWhatSplitReads(f *testing.F) {
 		for _, block := range splitOf(t, body) {
 			hashes, want = append(hashes, block.Hash), append(want, Span{From: block.From, To: block.To})
 		}
-		if spans, ok := Place(body, hashes); !ok || !slices.Equal(spans, want) {
-			t.Errorf("Place(%q) = %v, %v, want %v", body, spans, ok, want)
+		if spans, ok := placeFrom(body, 0, hashes); !ok || !slices.Equal(spans, want) {
+			t.Errorf("placeFrom(%q) = %v, %v, want %v", body, spans, ok, want)
 		}
 	})
 }

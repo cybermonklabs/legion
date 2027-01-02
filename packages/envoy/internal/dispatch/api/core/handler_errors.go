@@ -549,7 +549,6 @@ func init() {
 		writeSignInUnavailable,
 		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
-		(*Server).WriteMissingMessage,
 		(*Server).RefuseKeyed,
 		RecoverableWrite[StatusChangeRecovery].refuseKeyed,
 		RefusalConversionFields,
