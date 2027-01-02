@@ -131,7 +131,7 @@ func (r *stoppedWaiters) rowsTried(worker supervise.Claim) bool {
 	kinds := []record.OutboxKind{record.OutboxKindWaitDue, record.OutboxKindSupervise}
 	untried := 0
 	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		due, err := r.records.DueRows(ctx, tx, r.cfg.Project, worker.Issue, kinds, r.clock.Now().UTC())
+		due, err := r.records.DueRows(ctx, tx, r.cfg.Project, worker.Issue, kinds, r.later())
 		if err != nil {
 			return err
 		}
@@ -244,7 +244,8 @@ func (r *stoppedWaiters) hears(agent *shim, worker supervise.Claim) []string {
 		}
 		part, err := agent.lines.ReadBytes('\n')
 		if line = append(line, part...); err != nil {
-			if held := r.claim(worker.Token); held.State != supervise.StateIdle || held.Pending != nil || !r.rowsTried(worker) {
+			tried := r.rowsTried(worker)
+			if held := r.claim(worker.Token); !tried || held.State != supervise.StateIdle || held.Pending != nil {
 				return false
 			}
 			if quiet++; quiet == waiterOutboxTries {
