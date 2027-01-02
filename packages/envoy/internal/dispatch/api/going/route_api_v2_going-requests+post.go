@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/going-requests", Caller: routing.Caller{Kind: routing.CallerAuthor}, Versions: routing.OnlyV2,
 		Sight:      routing.SightFiltered,
-		OwnerRules: []ownerrule.Rule{store.OwnerPicksSearchCandidates},
+		OwnerRules: []ownerrule.Rule{store.OwnerPicksSearchCandidates, store.OwnerWalksMeaningVectors},
 		Description: fmt.Sprintf("Ask a question of what Dispatch holds: records the question and "+
 			"answers 201 with its run - whose ends_at is the %s "+
 			"the run has to answer in - and answers it behind that, each frame of the answer stored for GET "+

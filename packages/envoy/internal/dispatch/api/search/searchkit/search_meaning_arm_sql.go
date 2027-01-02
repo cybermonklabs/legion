@@ -59,7 +59,7 @@ func meaningArmsBoundSQL(p meaningVectorParams, gate int, arms []*meaningVectorA
 	columns := append([]string{searchParam(gate) + "::boolean as current"}, meaningVectorReachColumns(p)...)
 	bound := "meaning_vector_graphs as materialized (\n  select " + strings.Join(columns, ",\n         ") + "\n),\n"
 	for index, arm := range arms {
-		bound += arm.name + " as (\n  select * from jsonb_to_recordset(" + searchParam(gate+1+index) + "::jsonb) as a(" + meaningArmColumns + ")\n),\n"
+		bound += arm.name + " as (\n  select * from jsonb_to_recordset(" + searchParam(gate+1+index) + "::jsonb) as a(" + meaningArmColumns + ")" + searchSeenReadSQL(arm) + "\n),\n"
 	}
 	return bound
 }

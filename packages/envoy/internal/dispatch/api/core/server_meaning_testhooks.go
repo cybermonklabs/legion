@@ -26,6 +26,7 @@ type meaningTestHooks struct {
 	MeaningWalkSettings         []MeaningSetting                                                       `json:"-" dispatch:"private"`
 	MeaningFilteredTuning       func(graph string, budget MeaningFilteredBudget) MeaningFilteredBudget `json:"-" dispatch:"private"`
 	MeaningFilteredSeen         func(event MeaningFilteredEvent)                                       `json:"-" dispatch:"private"`
+	SearchSeenUnlimited         bool                                                                   `json:"-" dispatch:"private"`
 }
 
 func (role MeaningRole) String() string {

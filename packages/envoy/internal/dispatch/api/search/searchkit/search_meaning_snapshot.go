@@ -59,9 +59,14 @@ func (q *meaningQueue) markMoved(ctx context.Context, tx pgx.Tx) {
 	var moved bool
 	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft())+"; "+meaningArmsLockTimeout)
 	if err == nil {
-		batch := meaningQueueLocks(q.readProjects, nil)
-		batch.Queue(store.MeaningVectorsMovedSQL, q.readProjects).QueryRow(func(row pgx.Row) error { return row.Scan(&moved) })
-		err = tx.SendBatch(ctx, batch).Close()
+		batch := &pgx.Batch{}
+		err = store.QueueReadAsOwner(ctx, tx, batch, store.OwnerWalksMeaningVectors, func(batch *pgx.Batch) {
+			queueMeaningLocks(batch, q.readProjects, nil)
+			batch.Queue(store.MeaningVectorsMovedSQL, q.readProjects).QueryRow(func(row pgx.Row) error { return row.Scan(&moved) })
+		})
+		if err == nil {
+			err = tx.SendBatch(ctx, batch).Close()
+		}
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
