@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The secrets broker no longer reads `BROKER_PRIVATE_PROJECTS`. It checked that list at its start and acted on none of it: whether a project is private comes from Dispatch alone. A broker that still has the variable starts and ignores it.
+time: 2027-01-02T05:20:00Z
+custom:
+  Issue: INFRA-3862

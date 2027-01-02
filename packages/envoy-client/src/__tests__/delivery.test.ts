@@ -2529,7 +2529,6 @@ describe("renderInbound dispatch events", () => {
 
     for (const [name, frame, direct] of [
       ["a direct post", commentPost({ direct_session_id: reader }), true],
-      ["a post to a role that names no owner", commentPost({}, "role:controller"), true],
       ["an issue comment", commentPost({ issue_key: "CORE-1" }), false],
       [
         "an issue comment whose header names no issue",

@@ -11,6 +11,7 @@ import { heldPress, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MoreMenu } from "../../components/MoreMenu";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -30,7 +31,6 @@ import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
   CLOSED_ISSUE_DELETE_REFUSAL,
   CLOSED_ISSUE_NAME_VERSION_REFUSAL,

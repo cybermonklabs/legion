@@ -52,6 +52,7 @@ var readerPendingCIWithheld = []string{
 var dispatchReaderNeverRead = slices.Concat([]string{
 	"agent_read_tokens.token_hash",
 	"agent_tokens.token_hash",
+	"comment_send_request_keys.send_request_key",
 	"github_connections.access_token",
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",

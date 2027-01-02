@@ -412,9 +412,9 @@ func (s *UnreadableRowSeeds) DirectMessage(t *testing.T, _ apitest.UnreadableRow
 	}](t, sent).ID, ""
 }
 
-func (s *UnreadableRowSeeds) partylessMessage(t *testing.T, _ apitest.UnreadableRowPlace) (string, string) {
+func (s *UnreadableRowSeeds) olderDirectMessage(t *testing.T, _ apitest.UnreadableRowPlace) (string, string) {
 	id := uuid.NewString()
-	apitest.SeedExec(t, s.Rig.Database, "a direct message with no node", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
+	apitest.SeedExec(t, s.Rig.Database, "a direct message an older build wrote", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
 		id, nil, apitest.UnreadableRowOwnerAuthor, "A direct message an older build wrote.", "session:"+apitest.UnreadableRowRecipient)
 	return id, ""
 }
@@ -471,10 +471,10 @@ func (s *UnreadableRowSeeds) askOn(file string) apitest.UnreadableRowSeed {
 }
 
 func (s *UnreadableRowSeeds) NoProject(private apitest.UnreadableRowPlace, file string) ([]UnreadableRowWrite, []apitest.UnreadableRowSeeded) {
-	const noParties = "of a direct message with no parties"
+	const ofOlderBuild = "of a direct message an older build wrote"
 	var writes []UnreadableRowWrite
 	for _, route := range apitest.UnreadableRowMessageRoutes {
-		writes = append(writes, s.As(route, apitest.UnreadableRowBetweenParties, s.DirectMessage), s.As(route, noParties, s.partylessMessage))
+		writes = append(writes, s.As(route, apitest.UnreadableRowBetweenParties, s.DirectMessage), s.As(route, ofOlderBuild, s.olderDirectMessage))
 	}
 	fileComment := s.commentOn(file)
 	for _, route := range apitest.UnreadableRowCommentRoutes {
@@ -508,25 +508,22 @@ func (s *UnreadableRowSeeds) Sessions() {
 	SeedMember(s.T, s.Rig.Database, s.Rig.Deps, apitest.ListedPerson, "full", "")
 }
 
-func (s *UnreadableRowSeeds) writePartiedMessage(t *testing.T, id, author string, parties ...string) {
-	actor := `{"kind":"user","id":"` + author + `"}`
-	apitest.SeedExec(t, s.Rig.Database, "a direct message", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
-		id, nil, actor, "A direct message between a person and a session.", parties[len(parties)-1])
-	apitest.SeedExec(t, s.Rig.Database, "the direct message's node", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-		values ('message', $1, 'message', 'project', 'live', now(), $2::jsonb, 0, $3::text[])`, id, actor, parties)
+func (s *UnreadableRowSeeds) writeDirectPost(t *testing.T, id, author, session string) {
+	apitest.SeedExec(t, s.Rig.Database, "a direct post", `insert into comments (id, direct_session_id, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+		id, session, `{"kind":"user","id":"`+author+`"}`, "A direct message between a person and a session.")
 }
 
-func (s *UnreadableRowSeeds) partiedMessage(author string, parties ...string) apitest.UnreadableRowSeed {
+func (s *UnreadableRowSeeds) DirectPost(author, session string) apitest.UnreadableRowSeed {
 	return func(t *testing.T, _ apitest.UnreadableRowPlace) (string, string) {
 		id := uuid.NewString()
-		s.writePartiedMessage(t, id, author, parties...)
+		s.writeDirectPost(t, id, author, session)
 		return id, ""
 	}
 }
 
 func (s *UnreadableRowSeeds) Admitted(private apitest.UnreadableRowPlace) ([]UnreadableRowWrite, []apitest.UnreadableRowSeeded) {
 	const ofAdmitted = "whose conversation every open viewer reads"
-	admittedMessage := s.partiedMessage(apitest.UnreadableRowRestricted, "person:"+apitest.UnreadableRowRestricted, "session:"+apitest.UnreadableRowSesPub)
+	admittedMessage := s.DirectPost(apitest.UnreadableRowRestricted, apitest.UnreadableRowSesPub)
 	admittedFile := s.FileOf(apitest.UnreadableRowSesPub)
 	var writes []UnreadableRowWrite
 	for _, route := range apitest.UnreadableRowMessageRoutes {
@@ -544,7 +541,7 @@ func (s *UnreadableRowSeeds) Admitted(private apitest.UnreadableRowPlace) ([]Unr
 
 func (s *UnreadableRowSeeds) RefusedParty(private apitest.UnreadableRowPlace) ([]UnreadableRowWrite, []apitest.UnreadableRowSeeded, UnreadableRowWrite, apitest.UnreadableRowSeeded) {
 	const ofRefusedParty = "of a direct message whose person party may not read its session"
-	refusedPartyMessage := s.partiedMessage(apitest.UnlistedPerson, "person:"+apitest.UnlistedPerson, "session:"+apitest.UnreadableRowSesPubOwner)
+	refusedPartyMessage := s.DirectPost(apitest.UnlistedPerson, apitest.UnreadableRowSesPubOwner)
 	var writes []UnreadableRowWrite
 	for _, route := range apitest.UnreadableRowMessageRoutes {
 		writes = append(writes, s.As(route, ofRefusedParty, refusedPartyMessage))
@@ -564,7 +561,7 @@ func (s *UnreadableRowSeeds) Short(public apitest.UnreadableRowPlace, file strin
 		return rows
 	}
 	shortMessage := shortRows(s.Message("A note a short id names."), func(t *testing.T, id string) {
-		s.writePartiedMessage(t, id, apitest.BrokerTestPerson, "person:"+apitest.BrokerTestPerson, "session:"+apitest.UnreadableRowConversation)
+		s.writeDirectPost(t, id, apitest.BrokerTestPerson, apitest.UnreadableRowConversation)
 	})
 	shortComment := shortRows(s.Comment("A remark a short id names."), func(t *testing.T, id string) { s.writeFileComment(t, file, id) })
 	shortAsk := shortRows(s.resolvedAsk("Which way, named by a short id?"), func(t *testing.T, id string) { s.writeFileAsk(t, file, id) })

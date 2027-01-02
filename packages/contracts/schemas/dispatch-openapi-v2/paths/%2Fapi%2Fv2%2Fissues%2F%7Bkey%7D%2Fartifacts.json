@@ -392,9 +392,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
-                },
-                {
-                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -496,7 +493,6 @@
       "INVALID_BODY": 400,
       "INVALID_CHECK_BRANCHES": 400,
       "INVALID_CI_CHECK": 400,
-      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_MARKDOWN": 400,
       "INVALID_PRECONDITION": 400,

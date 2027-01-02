@@ -4,7 +4,9 @@
 -- server or a migration writes. To load it again replaces it.
 --
 -- A statement that names node_kind says itself which node its row has, and each insert of the server
--- does. Its rows stay as they are, so a server that forgets a node is not hidden.
+-- does. Its rows stay as they are, so a server that forgets a node is not hidden. So do a comment that
+-- a message was moved to and a direct post: the server's pass gives the first its node, and the node of
+-- a direct post names its two parties, which a hand-written row does not say.
 --
 -- The facts name no event (source_event 0), and the links in a row's words are not among them.
 
@@ -199,6 +201,7 @@ begin
     new.node_address := new.ask_id::text;
     return new;
   end if;
+  if item = 'comment' and (to_jsonb(new) ->> 'moved' = 'true' or to_jsonb(new) ->> 'direct_session_id' is not null) then return new; end if;
   if exists (select from public.graph_nodes node where node.kind = item and node.id = new.id::text) then return new; end if;
   if item = 'ask' then block := new.block_artifact_id; end if;
   documents := by_hand.documents_of(new.anchor, new.artifact_id, block);

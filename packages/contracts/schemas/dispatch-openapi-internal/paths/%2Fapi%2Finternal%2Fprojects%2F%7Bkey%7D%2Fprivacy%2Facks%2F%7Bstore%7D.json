@@ -100,9 +100,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/InputRefusedBodyProblem"
-                },
-                {
-                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblem"
                 }
               ]
             }

@@ -135,9 +135,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/InputRefusedBodyProblemWithInvocationSteps"
-                },
-                {
-                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]
             }

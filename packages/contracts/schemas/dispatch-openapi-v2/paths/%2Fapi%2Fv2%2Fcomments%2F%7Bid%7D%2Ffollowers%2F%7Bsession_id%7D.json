@@ -131,9 +131,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
-                },
-                {
-                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -192,7 +189,6 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
-      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
@@ -202,6 +198,7 @@
       "KEY_IN_FLIGHT": 409,
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
+      "NOT_AN_ISSUE_MESSAGE": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -217,7 +214,6 @@
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,
-      "THREAD_FORBIDDEN": 403,
       "THREAD_ROOTLESS": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
@@ -371,9 +367,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
-                },
-                {
-                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -432,7 +425,6 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
-      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
@@ -442,6 +434,7 @@
       "KEY_IN_FLIGHT": 409,
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
+      "NOT_AN_ISSUE_MESSAGE": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -457,7 +450,6 @@
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,
-      "THREAD_FORBIDDEN": 403,
       "THREAD_ROOTLESS": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
