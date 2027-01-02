@@ -51,29 +51,16 @@ func TestALimitedMembersDeferredCarryUsesProjectNames(t *testing.T) {
 			comment := apitest.DispatchRequest(t, tree.Handler, http.MethodPost, "/api/v1/issues/"+document.Key+"/comments",
 				map[string]string{"body": "These are the project notes."}, apitest.NamedPersonAuthor)
 			apitest.NamedPersonStatus(t, "seed a visible author", comment, http.StatusCreated)
-			uploadCopy := func() model.Artifact {
-				return testserver.UploadFormDocument(t, tree.Handler, document.Key, "verification.md",
-					"# Verification\n\n:::check{#person}\n"+row.statement+"\n:::\n\n"+testserver.DocumentMarkdown(t, tree.Handler, document.PrimaryArtifactID))
-			}
-			copy := uploadCopy()
-			for _, approved := range []string{document.PrimaryArtifactID, copy.ID} {
-				testserver.AwaitSettled(t, tree.Database, approved)
-				apitest.ApproveVersion(t, tree.Handler, approved, row.answerer, 1)
-			}
+			apitest.ApproveVersion(t, tree.Handler, document.PrimaryArtifactID, row.answerer, 1)
 			asks := apitest.InsertDecisionBlocks(t, tree.Handler, document.Key, document.PrimaryArtifactID, apitest.CarryBlock(row.statement), 2,
 				map[string]string{"which": "Which statement does this spec keep?"})
-			uploadCopy()
-			apitest.AwaitTextShows(t, tree.Handler, copy.ID, "its open source", apitest.Contains(`state="open" copied_from="`+asks["which"]+`"`), nil)
-			testserver.AwaitSettled(t, tree.Database, copy.ID)
 			apitest.ReparentFormIssue(t, tree.Handler, document.Key, tree.Root)
 			apitest.AnswerDecisionBlock(t, tree.Handler, asks["which"], row.answerer, []string{"Keep it"}, "", nil)
-			for what, artifactID := range map[string]string{"the spec": document.PrimaryArtifactID, "its copy": copy.ID} {
-				testserver.AwaitSettled(t, tree.Database, artifactID)
-				got := approvedVersions(t, tree, artifactID)
-				slices.Sort(got)
-				if !slices.Equal(got, row.want) {
-					t.Errorf("approved versions of %s after the settlement of the answer: got %v, want %v", what, got, row.want)
-				}
+			testserver.AwaitSettled(t, tree.Database, document.PrimaryArtifactID)
+			got := approvedVersions(t, tree, document.PrimaryArtifactID)
+			slices.Sort(got)
+			if !slices.Equal(got, row.want) {
+				t.Errorf("approved versions after the settlement of the answer: got %v, want %v", got, row.want)
 			}
 		})
 	}

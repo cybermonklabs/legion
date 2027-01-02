@@ -220,6 +220,9 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 	}
 	if values := otherHeader.Values("Vary"); builds == acrossBuilds && len(values) != 0 {
 		otherHeader["Vary"] = withoutGainedVary(read.route, baseHeader.Values("Vary"), values)
+		if previous := baseHeader.Values("Vary"); len(previous) != 0 {
+			baseHeader["Vary"] = withoutLostVary(read.route, previous, otherHeader.Values("Vary"))
+		}
 	}
 	_, baseNames := baseHeader[addedCallerHeader]
 	_, otherNames := otherHeader[addedCallerHeader]
@@ -1103,6 +1106,62 @@ func withoutGainedVary(route string, previous, current []string) []string {
 		return current
 	}
 	return slices.Delete(slices.Clone(current), at, at+1)
+}
+
+// Each route's answers vary on one request header of the previous release that this release does not read.
+var lostVary = []string{
+	"GET /api/v1/artifacts/{id}/text",
+	"GET /api/v1/issues/{key}/artifacts/{slug}/text",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/text",
+	"GET /api/v2/artifacts/{id}",
+	"GET /api/v2/issues/{key}/artifacts",
+	"GET /api/v2/projects/{key}/artifacts",
+	"GET /api/v2/reference-reads",
+}
+
+var keptVary = []string{"Accept-Encoding", "Dispatch-Trees", "Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}
+
+func withoutLostVary(route string, previous, current []string) []string {
+	if !slices.Contains(lostVary, route) {
+		return previous
+	}
+	for at, member := range previous {
+		if slices.Contains(keptVary, member) {
+			continue
+		}
+		if without := slices.Delete(slices.Clone(previous), at, at+1); slices.Equal(without, current) {
+			return without
+		}
+	}
+	return previous
+}
+
+func TestPreviousComparisonAllowsOnlyTheVaryMemberThatARouteLost(t *testing.T) {
+	const text = "GET /api/v1/artifacts/{id}/text"
+	base := versionAnswer{status: http.StatusOK, body: []byte(`{}`), header: http.Header{
+		"Content-Type": {"application/json"},
+		"Vary":         {"Accept-Encoding", "Dispatch-Trees", "Dispatch-Former"},
+	}}
+	for _, row := range []struct {
+		name, route string
+		builds      readingBuilds
+		vary        []string
+		equal       bool
+	}{
+		{"the text route loses its one former member", text, acrossBuilds, []string{"Accept-Encoding", "Dispatch-Trees"}, true},
+		{"the same build loses it", text, oneBuild, []string{"Accept-Encoding", "Dispatch-Trees"}, false},
+		{"a route of no such member loses it", "GET /api/v2/issues/{key}", acrossBuilds, []string{"Accept-Encoding", "Dispatch-Trees"}, false},
+		{"the text route loses a member this release reads", text, acrossBuilds, []string{"Accept-Encoding", "Dispatch-Former"}, false},
+		{"the text route loses two members", text, acrossBuilds, []string{"Accept-Encoding"}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			current := versionAnswer{status: base.status, header: base.header.Clone(), body: base.body}
+			current.header["Vary"] = row.vary
+			if difference, _ := answerDifference(versionRead{route: row.route}, base, current, row.builds); (difference == "") != row.equal {
+				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
+			}
+		})
+	}
 }
 
 func TestPreviousComparisonAllowsOnlyTheVaryMemberThatARouteGained(t *testing.T) {

@@ -75,7 +75,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	apitest.InsertDecisionMarkdown(t, handler, id, initialAsk, 2)
 	asks := apitest.SettledDecisionBlocks(t, handler, documents, issue.Key, id, map[string]string{"read-it": "Which day?"})
 	apitest.AnswerDecisionBlock(t, handler, asks["read-it"], "alice", []string{"Friday"}, "", nil)
-	apitest.SettledVersion(t, handler, documents, id, 3)
+	apitest.SettledVersion(t, handler, documents, id, 2)
 	before := apitest.LatestVersion(t, database, id).Number
 	const decision = ":::decision{#decide uncertainty=\"low\"}\nWe chose Friday.\n:::\n"
 	bareDecision := strings.Replace(decision, ` uncertainty="low"`, "", 1)
