@@ -10,7 +10,7 @@ import sys
 
 
 DRIVER_PINS = {
-    'action-digests.pyz': '651604c36c39dbbd350e3314f108a11bb57c7d7d55ca89916078c0b6d135021d',
+    'action-digests.pyz': 'a645fa2617e214076100a51ba6a9063880e42118da406c3043b60c1271648fe3',
     'packed-reader.py': '29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4',
 }
 
