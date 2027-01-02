@@ -84,8 +84,8 @@ func newReachStand(t *testing.T, onNewServers bool) *reachStand {
 		settings = append(settings, "BROKER_NATIVE_NATS_URLS="+strings.Join(s.sessions, ","), todayLetsInLegacy)
 	}
 	s.env = slices.DeleteFunc(s.env, func(line string) bool { return strings.HasPrefix(line, "BROKER_TEST_GIVE_UP=") })
-	s.env = append(s.env, fmt.Sprintf("BROKER_NATS_SERVICES=fanout/-/*=%[1]s fanout-answer/-/*=%[1]s catchup-store/-/*=%[1]s catchup-answer/-/*=%[1]s role-service/-/*=%[2]s listener/example-hub/*=%[3]s",
-		programAccount(config.NATSFanout), programAccount(config.NATSRoleService), programAccount(config.NATSListener)))
+	s.env = append(s.env, fmt.Sprintf("BROKER_NATS_SERVICES=fanout/-/*=%[1]s fanout-answer/-/*=%[1]s catchup-store/-/*=%[1]s catchup-answer/-/*=%[1]s role-service/-/*=%[2]s",
+		programAccount(config.NATSFanout), programAccount(config.NATSRoleService)))
 	s.token = filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(s.token, []byte(s.platformToken(t, programAccount(config.NATSFanout))), 0o600); err != nil {
 		t.Fatal(err)
