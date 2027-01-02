@@ -2593,6 +2593,47 @@ test("a person's card that waits behind another agent's is not written once its 
   expect(await machine.shown()).toBe(0)
 })
 
+
+const scenario = async (label: string, options: { first: string; later: string; move: boolean; hold: boolean; second: "native" | "relay" }) => {
+  const machine = await new Machine().create()
+  const wordsAhead = "the message that the native path has"
+  const ahead = personMail({ id: KEPT, body: wordsAhead })
+  const behind = personMail()
+  for (const raw of [ahead, behind]) machine.dispatch.stores(raw)
+  const run = await startNative({ machine })
+  const { envoy, process } = run
+  const line = options.hold ? process.holdLine(wordsAhead) : undefined
+  process.harness(options.first as Harness)
+  const word = envoy.library.give("m-1", ahead)
+  void word.then((w) => console.log(`DBG ${label} word A ${String(w)}`), (e) => console.log(`DBG ${label} word A failed ${String(e)}`))
+  if (line !== undefined) await line.reached
+  else await until("Claude Code to hold the message", process.holds)
+  if (options.move) {
+    await envoy.moveToRelay()
+    await relayOpens(envoy)
+    await settled()
+  }
+  if (options.second === "relay") CARD_PATHS[0]?.give(run, behind)
+  else void envoy.library.give("m-2", behind)
+  await settled()
+  const stopping = process.stop().then((x) => JSON.stringify(x), (e) => `REJECTED ${String(e)}`)
+  await settled()
+  process.harness(options.later as Harness)
+  line?.letIn()
+  console.log(`DBG ${label} stop ${await stopping}`)
+  await settled()
+  console.log(`DBG ${label} ends ${JSON.stringify(await endsOf(machine))} told ${JSON.stringify(machine.dispatch.replies.map(({ path, body }) => [path.slice(-50), body.error]))}`)
+}
+const ALL = ["has not written it", "took it and lost its row", "wrote it behind a busy reply", "left its row out", "answers its write late"]
+for (const later of ["refuses its row", "fails its write"]) {
+  test(`dbg hold native ${later}`, () => scenario(`hold-native/${later}`, { first: "writes its row", later, move: false, hold: true, second: "native" }))
+  test(`dbg hold moved ${later}`, () => scenario(`hold-moved/${later}`, { first: "writes its row", later, move: true, hold: true, second: "relay" }))
+  for (const first of ALL) {
+    test(`dbg ${first} moved ${later}`, () => scenario(`${first}/moved/${later}`, { first, later, move: true, hold: false, second: "relay" }))
+    test(`dbg ${first} native ${later}`, () => scenario(`${first}/native/${later}`, { first, later, move: false, hold: false, second: "native" }))
+  }
+}
+
 const SENDINGS = [
   ["steer", "aside"],
   ["aside", "steer"],

@@ -2267,8 +2267,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       person,
       end: stopping(entry, withdraw(entry, person)),
     }));
-    let before: Promise<unknown> = Promise.all(ends.map(({ end }) => end));
-    before.catch(() => undefined);
+    let before: Promise<unknown> = Promise.allSettled(ends.map(({ end }) => end));
     for (const { entry, person } of waiting) {
       const end =
         entry.stopping ??
@@ -2278,14 +2277,21 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         );
       entry.asking.abort(new Error(STOPPED));
       ends.push({ entry, person, end });
-      before = end;
+      before = end.catch(() => undefined);
     }
     return Promise.all(
       ends.map(async ({ entry, person, end }) => {
+        const notKnown = [{ delivery: person, end: "not-known" as const }];
         const stopped = await Promise.race([
-          end,
-          saves.passed.then(() => [{ delivery: person, end: "not-known" as const }]),
+          end.catch((error: unknown) => {
+            console.log(`DBG FAILED ${person.id} ${String(error)}`);
+            closing.signal.throwIfAborted();
+            failed(`a Stop could not take back ${person.resource} ${person.id}`, error);
+            return notKnown;
+          }),
+          saves.passed.then(() => notKnown),
         ]);
+        console.log(`DBG end ${person.id} ${JSON.stringify(stopped.map(({ end }) => end))}`);
         return isOfReplaced(entry) ? [] : stopped;
       })
     )
