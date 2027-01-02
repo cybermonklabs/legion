@@ -64,6 +64,9 @@
 ["TestEveryRowHoldsAHiddenViewerByItsClass"]	300
 ["TestOnlyAnExpiredCredentialRotatesASocket"]	300
 ["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]	300
+["TestScratchWitnessEveryWriteIsReadOnlyRefused"]	300
+["TestScratchWitnessMeIsAReadOnlyAgentWithNoProject"]	300
+["TestScratchWitnessReadsPublicAndNotPrivate"]	300
 ["TestTheConversationFileIsReadByWhoSeesItsSession"]	300
 ["TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject"]	300
 ["TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead"]	300
