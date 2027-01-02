@@ -285,6 +285,7 @@ func (b *dispatchBuild) newBackup() error {
 				{Key: "image", Value: awsCliImage},
 				{Key: "essential", Value: true},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
+				// arch: sends id=dispatch-storage-postgres-backup in="Other outside services" to="Cloud Storage" via="Amazon S3 API over HTTPS" crosses="Scheduled PostgreSQL dumps of the Dispatch database"
 				{Key: "command", Value: []string{backupUploadScript}},
 				{Key: "dependsOn", Value: []core.Object{{{Key: "containerName", Value: dump}, {Key: "condition", Value: "SUCCESS"}}}},
 				{Key: "environment", Value: []core.Object{

@@ -424,6 +424,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.Approval == nil && (strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes)) {
 			continue
 		}
+		// arch: receives id=listener-broker-repositories at="Secrets broker"
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.handle(route))
 	}
 }

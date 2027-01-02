@@ -423,6 +423,7 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 		var headers http.Header
 		var err error
 		if attempt == 1 {
+			// arch: sends id=broker-slack-login in="Secrets broker" to="Slack" via="HTTPS OAuth and Web API" crosses="Slack authorization and refresh credentials and login identity checks" direction="two-way" when="a slack-login secret"
 			body, headers, err = m.refreshAttempt(client, request, attempt)
 		} else {
 			var sent bool
