@@ -62,6 +62,21 @@ func TestTheMemoryDrawIsCopiedIntoTheAssignmentsBy20261111045636(t *testing.T) {
 		t.Fatal("an insert into experiment_assignments passed before the migration, want the table to be this migration's")
 	}
 
+	if applied := migrateThrough(t, store, experimentAssignmentsVersion); applied != 1 {
+		t.Fatalf("apply the experiment assignment migration: applied %d migrations, want 1", applied)
+	}
+
+	var group, mode string
+	var at *time.Time
+	var carried bool
+	if err := store.Pool().QueryRow(ctx, `select memory_group, memory_draw_mode, memory_drawn_at, memory_carried
+		from issues where key = 'LEGION-403'`).Scan(&group, &mode, &at, &carried); err != nil {
+		t.Fatalf("read the memory columns of LEGION-403 back: %v", err)
+	}
+	if group != "memory" || mode != "random" || at == nil || !at.UTC().Equal(drawnAt) || !carried {
+		t.Errorf("LEGION-403 carries group %q drawn as %q at %v, carried %t, want its row untouched", group, mode, at, carried)
+	}
+
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the experiment assignments: %v", err)
 	}
@@ -114,17 +129,6 @@ func TestTheMemoryDrawIsCopiedIntoTheAssignmentsBy20261111045636(t *testing.T) {
 	}
 	if count < len(trees) {
 		t.Fatalf("the test read %d trees back, want all %d: every shape the back-fill meets is read by name", count, len(trees))
-	}
-
-	var group, mode string
-	var at *time.Time
-	var carried bool
-	if err := store.Pool().QueryRow(ctx, `select memory_group, memory_draw_mode, memory_drawn_at, memory_carried
-		from issues where key = 'LEGION-403'`).Scan(&group, &mode, &at, &carried); err != nil {
-		t.Fatalf("read the memory columns of LEGION-403 back: %v", err)
-	}
-	if group != "memory" || mode != "random" || at == nil || !at.UTC().Equal(drawnAt) || !carried {
-		t.Errorf("LEGION-403 carries group %q drawn as %q at %v, carried %t, want its row untouched", group, mode, at, carried)
 	}
 }
 

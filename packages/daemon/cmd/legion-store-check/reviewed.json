@@ -539,6 +539,11 @@
       "name": "outbox_first_attempt",
       "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
       "effect": "adds"
+    },
+    {
+      "name": "legacy_tree_columns",
+      "sha256": "41f02a3c35493443c38e0b289d9b1549ae0f490cb32ce833731de76a35822eea",
+      "effect": ["dispatch_issue_refills.marked_at", "issues.memory_carried"]
     }
   ],
   "maps": {
@@ -1933,6 +1938,29 @@
       "reason": "The project is marked so that its next boot fills its copy of Dispatch's issues again.",
       "verdict": "kept elsewhere",
       "basis": "rows"
+    },
+    {
+      "id": "dispatch_issue_refills.marked_at",
+      "table": "dispatch_issue_refills",
+      "difference": "column_dropped",
+      "columns": ["marked_at"],
+      "migration": "legacy_tree_columns",
+      "reason": "The refill row names the project. Its refilled_at stamp tells the daemon whether the refill is due. No reader uses the creation time.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "packages/daemon/internal/record/dispatch_issues.go: TakeDispatchRefill identifies pending rows by project and the absence of refilled_at."
+    },
+    {
+      "id": "issues.memory_carried",
+      "table": "issues",
+      "difference": "column_dropped",
+      "columns": ["memory_carried"],
+      "after": "not (old->>'memory_carried')::boolean or exists (select from experiment_assignments a where a.issue_key = old->>'key' and a.experiment = 'memory' and a.unit = 'tree' and a.carried)",
+      "migration": "legacy_tree_columns",
+      "reason": "The memory assignment keeps the positive carry mark under the original issue. The old default of false records no carry.",
+      "verdict": "kept elsewhere",
+      "basis": "rows",
+      "evidence": "the original issue's memory assignment with carried true."
     },
     {
       "id": "boot.outbox.workspace-notices",

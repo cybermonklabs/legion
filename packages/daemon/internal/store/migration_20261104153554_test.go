@@ -56,13 +56,13 @@ func TestThePreviousReleasesHandOversAreCarriedBy20261104153554(t *testing.T) {
 
 	var opened, unopened, noTree, otherProject, drawn bool
 	if err := store.Pool().QueryRow(ctx, `select
-		(select memory_carried from issues where key = 'LEGION-301'),
-		(select memory_carried from issues where key = 'LEGION-302'),
-		(select memory_carried from issues where key = 'LEGION-303'),
-		(select memory_carried from issues where key = 'LEGION-304'),
-		(select memory_carried from issues where key = 'LEGION-305')`).
+		coalesce((select carried from experiment_assignments where experiment = 'memory' and issue_key = 'LEGION-301'), false),
+		coalesce((select carried from experiment_assignments where experiment = 'memory' and issue_key = 'LEGION-302'), false),
+		coalesce((select carried from experiment_assignments where experiment = 'memory' and issue_key = 'LEGION-303'), false),
+		coalesce((select carried from experiment_assignments where experiment = 'memory' and issue_key = 'LEGION-304'), false),
+		coalesce((select carried from experiment_assignments where experiment = 'memory' and issue_key = 'LEGION-305'), false)`).
 		Scan(&opened, &unopened, &noTree, &otherProject, &drawn); err != nil {
-		t.Fatalf("read memory_carried after 20261104153554: %v", err)
+		t.Fatalf("read the carried memory marks after upgrade: %v", err)
 	}
 	if !opened {
 		t.Errorf("a child the previous release handed over out of the opened tree LEGION-200 carries false, "+

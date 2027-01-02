@@ -33,8 +33,8 @@ func TestTheCopysRefillMarksComeFromTheMigrationAndTheWayBack(t *testing.T) {
 		('ACME-2', 'ACME', 'todo', '{}', 7, null),
 		('OTHER-1', 'OTHER', 'in_progress', '{}', 9, null),
 		('LOST-1', '', 'todo', '{}', 3, null)`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the value sequences: %v", err)
+	if applied := migrateThrough(t, store, valueSequencesVersion); applied != 1 {
+		t.Fatalf("apply the value-sequence migration: applied %d migrations, want 1", applied)
 	}
 
 	const marks = `select row(project, refilled_at is null)::text from dispatch_issue_refills order by project`
@@ -95,5 +95,14 @@ func TestTheCopysRefillMarksComeFromTheMigrationAndTheWayBack(t *testing.T) {
 	}
 	if after := rowsAsText(t, store, otherMark); !reflect.DeepEqual(after, before) {
 		t.Fatalf("OTHER's mark after the way back = %v, want it as it was: %v", after, before)
+	}
+
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("upgrade after the way back: %v", err)
+	}
+	exec(`update dispatch_issue_refills set refilled_at = now() where project = 'ACME'`)
+	exec(wayBackOf(t, valueSequencesVersion, valueSequencesRelease))
+	if got, want := rowsAsText(t, store, marks), []string{"(ACME,t)", "(OTHER,t)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the upgraded schema's refill marks after the way back = %v, want %v", got, want)
 	}
 }
