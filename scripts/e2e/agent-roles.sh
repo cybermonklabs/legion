@@ -23,7 +23,8 @@ NAME is claude, codex, omp or the name of another ACP program. CASE is one of th
   model-and-cost      the daemon's record has the model and the cost of each turn, as the gateway's has
   missing-capability  a program whose file lacks an entry does not start, and the error names the entry
   role-mail           the role of an agent stays with its newest session while another session claims it each
-                      second, and the messages of a role keep their order
+                      second, the messages of a role keep their order, and a new conversation after a pod that
+                      ended from outside gets the messages of its role in its first turn
   fourth-program      a program without code of ours does a task with one new file, and a person watches it,
                       writes to it and stops its turn
 
@@ -31,9 +32,11 @@ Without --case, claude, codex and omp run each case but fourth-program, and anot
 Each case keeps what it read in DIR/CASE/evidence.json, and only that file is judged. DIR must not exist.
 
 Without --run, role-mail does each RUN. moved gives the implementer a new conversation by an order of Legion, because
-no agent program opens a new session at a typed /clear. replaced, deferred, refused, window and later are the runs of
-TestRoleMail in packages/envoy/internal/beside: envoy-agent, Envoy's listener and the NATS server are real there, and
-the launcher is a stand-in. They need Go, and no program and none of the settings below.
+no agent program opens a new session at a typed /clear. dead ends the implementer's pod from outside, so that nobody
+stops its session at Envoy, has Legion give it a new conversation, and writes to its role before the first turn of
+that conversation ends. moved and dead share one issue when both run. replaced, deferred, refused, window and later
+are the runs of TestRoleMail in packages/envoy/internal/beside: envoy-agent, Envoy's listener and the NATS server are
+real there, and the launcher is a stand-in. They need Go, and no program and none of the settings below.
 
 It needs the STAGING_RUN_* settings of staging-run.ts, and these:
   AGENT_ROLES_NAMESPACE  the namespace of the staging daemon and its pods
@@ -240,14 +243,10 @@ judge_missing_capability() {
 judge_role_mail() {
   judged "$1" '
     need(.runs | some; "nobody asked for a run"),
+    (select(any(.runs[]?; IN("moved", "dead"))) | one_agent),
     (.runs[]? as $run |
-      if $run != "moved" then
-        rule(.tests[$run] | IN("pass", "fail"); .tests[$run] == "pass"; "the test TestRoleMail/\($run) did not run to its end"; "the test TestRoleMail/\($run) failed"),
-        if .tests[$run] == "pass" then
-          rule(.go | type == "number"; .go == 0; "nobody read how go test ended"; "go test ended with \(.go), and TestRoleMail/\($run) passed")
-        else empty end
-      else
-        one_agent, (.moved.sessions // []) as $sessions | (.moved.claims // []) as $claims |
+      if $run == "moved" then
+        (.moved.sessions // []) as $sessions | (.moved.claims // []) as $claims |
         need($sessions | two and .[0] != .[1]; "nobody saw a new conversation of the agent"),
         need($claims | some and all(.[]; .status == 200 or .status == 409); "a claim of the other session had no answer"),
         need($claims[0].holder == $sessions[0]; "the agent did not have the role before its new conversation"),
@@ -257,6 +256,24 @@ judge_role_mail() {
         need([range(1; $claims | length) as $n | $claims[$n].at - $claims[$n - 1].at] | max // 0 | . < 5000; "the other session did not claim the role each second"),
         rule($claims[-1].holder | type == "string"; $claims[-1].holder == $sessions[1]; "nobody read who has the role at the end";
           "at the end the role is with \($claims[-1].holder | if . == "" then "nobody" else . end), not with the newest session of the agent")
+      elif $run == "dead" then
+        (.dead // {}) as $dead | ($dead.sessions // []) as $sessions |
+        first(
+          need($dead.outside == true; "the daemon did not see the pod of the agent end from outside"),
+          need($sessions | two and .[0] != .[1]; "nobody saw a new conversation of the agent after its pod ended"),
+          need($dead.pods | two and .[0] != .[1]; "the agent did not start in a new pod"),
+          need($dead.sent | type == "number"; "nobody sent a message to the role"),
+          need($dead.registered | type == "string"; "nobody read the registration of the old session"),
+          need($dead.registered | IN("live", "unresponsive"); "the old session was not registered when the message was sent, so its role did not stay with a dead session"),
+          need($dead.late == false; "the first turn of the new conversation ended before the message was sent"),
+          rule($dead.got == true or $dead.turn == true; $dead.got == true; "the first turn of the new conversation did not end";
+            "the new conversation did not get the message of its role in its first turn; the role was with \($dead.holder |
+              if . == $sessions[0] then "the old session" elif . == $sessions[1] then "the new session" elif . == "" or . == null then "nobody" else . end) when it was sent"))
+      else
+        rule(.tests[$run] | IN("pass", "fail"); .tests[$run] == "pass"; "the test TestRoleMail/\($run) did not run to its end"; "the test TestRoleMail/\($run) failed"),
+        if .tests[$run] == "pass" then
+          rule(.go | type == "number"; .go == 0; "nobody read how go test ended"; "go test ended with \(.go), and TestRoleMail/\($run) passed")
+        else empty end
       end)'
 }
 
@@ -536,8 +553,9 @@ records_missing_capability() {
 }
 
 records_role_mail() {
-  good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "runs": ["moved", "deferred"], "tests": {"deferred": "pass"}, "go": 0,
-    "moved": {"sessions": ["a", "b"], "ended": 1500, "claims": [{"at": 1000, "status": 409, "holder": "a"}, {"at": 2100, "status": 409, "holder": "a"}, {"at": 3200, "status": 409, "holder": "b"}]}}'
+  good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "runs": ["moved", "dead", "deferred"], "tests": {"deferred": "pass"}, "go": 0,
+    "moved": {"sessions": ["a", "b"], "ended": 1500, "claims": [{"at": 1000, "status": 409, "holder": "a"}, {"at": 2100, "status": 409, "holder": "a"}, {"at": 3200, "status": 409, "holder": "b"}]},
+    "dead": {"sessions": ["c", "d"], "pods": ["p1", "p2"], "outside": true, "sent": 5000, "registered": "live", "holder": "d", "late": false, "turn": true, "got": true}}'
   expect 0 '' .
   expect 1 $'the other session got the role while the agent moved\nat the end the role is with other, not with the newest session of the agent' '.moved.claims[1:][] |= (.status = 200 | .holder = "other")'
   expect 1 'the other session got the role while the agent moved' '.moved.claims[1] |= (.status = 200 | .holder = "other")'
@@ -557,6 +575,20 @@ records_role_mail() {
   expect 2 'UNKNOWN the agent did not have the role before its new conversation' '.moved.claims[0].holder = "other"'
   expect 2 'UNKNOWN the other session did not claim the role each second' '.moved.claims[2].at = 9000'
   expect 2 'UNKNOWN nobody read who has the role at the end' '.moved.claims[2].holder = null'
+  expect 0 '' '.runs = ["deferred"] | del(.runs_on)'
+  expect 0 '' '.dead.turn = false'
+  expect 1 'the new conversation did not get the message of its role in its first turn; the role was with the old session when it was sent' '.dead.got = false | .dead.holder = "c"'
+  expect 1 'the new conversation did not get the message of its role in its first turn; the role was with the new session when it was sent' '.dead.got = false'
+  expect 1 'the new conversation did not get the message of its role in its first turn; the role was with nobody when it was sent' '.dead.got = false | .dead.holder = ""'
+  expect 2 'UNKNOWN the first turn of the new conversation did not end' '.dead.got = false | .dead.turn = false'
+  expect 2 'UNKNOWN the first turn of the new conversation ended before the message was sent' '.dead.late = true | .dead.got = false'
+  expect 2 'UNKNOWN the old session was not registered when the message was sent, so its role did not stay with a dead session' '.dead.registered = "gone" | .dead.got = false'
+  expect 2 'UNKNOWN the old session was not registered when the message was sent, so its role did not stay with a dead session' '.dead.registered = ""'
+  expect 2 'UNKNOWN nobody sent a message to the role' '.dead.sent = null'
+  expect 2 'UNKNOWN nobody read the registration of the old session' '.dead.registered = null'
+  expect 2 'UNKNOWN the agent did not start in a new pod' '.dead.pods = ["p1", "p1"]'
+  expect 2 'UNKNOWN nobody saw a new conversation of the agent after its pod ended' '.dead.sessions = ["c", "c"]'
+  expect 2 'UNKNOWN the daemon did not see the pod of the agent end from outside' 'del(.dead)'
 }
 
 records_fourth_program() {
@@ -1616,13 +1648,15 @@ envoy_agent() {
 outlived() { cluster exec -i "$1" -c roles -- timeout 240 sh -c 'while [ -d "/proc/$1" ]; do sleep 0.2; done' sh "$2" </dev/null; }
 has_new_conversation() { read_of implementer && [ "$(of implementer .session)" != "$1" ]; }
 last_claim() { tail -n 1 "$at/claims.jsonl" | jq -e --arg session "$1" '.holder | . != null and . != $session' >/dev/null; }
+agent_ready() {
+  if [ -z "${issue:-}" ]; then begin talk && join_agent || return 1; fi
+  say implementer "Answer with OK, and do nothing else." 1800
+}
 move_role() {
   local role session where old ended other=role-mail-$RANDOM$RANDOM
   [ -n "${AGENT_ROLES_ENVOY_URL:-}" ] || lack "AGENT_ROLES_ENVOY_URL is not set" || return 0
   [ -r "${AGENT_ROLES_ENVOY_TOKEN_FILE:-}" ] || lack "AGENT_ROLES_ENVOY_TOKEN_FILE names no file that this script can read" || return 0
-  begin talk || return 0
-  join_agent || return 0
-  say implementer "Answer with OK, and do nothing else." 1800 || return 0
+  agent_ready || return 0
   role=$(token_of implementer) && session=$(of implementer .session) || lack "nobody can read the role and the session of the implementer" || return 0
   where=$(pod_of implementer) && old=$(envoy_agent "$where") || lack "no envoy-agent runs beside the implementer" || return 0
   within 600 "the implementer has its role in Envoy" role_is_with "$session" || lack "Envoy does not have the role $role with the implementer" || return 0
@@ -1640,6 +1674,62 @@ move_role() {
   wait "$claimer" || true
   keep .moved "$(jq -sc --arg old "$session" --arg new "$(of implementer .session)" --argjson ended "$ended" '{sessions: [$old, $new], $ended, claims: .}' "$at/claims.jsonl")"
 }
+soon() {
+  local until=$((SECONDS + $1)) what=$2
+  shift 2
+  until "$@" 2>>"$at/errors"; do
+    [ "$SECONDS" -lt "$until" ] || return 1
+    sleep 1
+  done
+  printf '   %s %s\n' "$(date -u +%FT%TZ)" "$what"
+}
+ended_outside() {
+  cluster logs "deployment/$AGENT_ROLES_DAEMON" --all-containers </dev/null |
+    command grep -F 'pod ended from outside it; continued in its own session' | command grep -F "$1" >/dev/null
+}
+registration() {
+  case $(listener GET "/v1/registry/$1?include=unresponsive&view=registration") in
+    200) jq -c '.state // ""' "$at/listener.json" ;;
+    404) echo '""' ;;
+    *) echo null ;;
+  esac
+}
+first_turn='def first_turn($word): (map(.kind == "turn") | index(true)) as $end |
+  {turn: ($end != null), got: any(.[:($end // length)][]; .kind == "user" and (.text | contains($word)))};'
+first_turn_over() { read_of implementer && of implementer -e --arg word "$1" "$first_turn"'.lines | first_turn($word) | .turn or .got' >/dev/null; }
+end_from_outside() {
+  local role session where new holder registered late sent status other=role-mail-$RANDOM$RANDOM word=dead-role-$RANDOM$RANDOM
+  [ -n "${AGENT_ROLES_ENVOY_URL:-}" ] || lack "AGENT_ROLES_ENVOY_URL is not set" || return 0
+  [ -r "${AGENT_ROLES_ENVOY_TOKEN_FILE:-}" ] || lack "AGENT_ROLES_ENVOY_TOKEN_FILE names no file that this script can read" || return 0
+  agent_ready || return 0
+  role=$(token_of implementer) && session=$(of implementer .session) || lack "nobody can read the role and the session of the implementer" || return 0
+  where=$(pod_of implementer) && envoy_agent "$where" >/dev/null || lack "no envoy-agent runs beside the implementer" || return 0
+  within 600 "the implementer has its role in Envoy" role_is_with "$session" || lack "Envoy does not have the role $role with the implementer" || return 0
+  keep .dead "$(jq -nc --arg session "$session" --arg pod "$where" '{sessions: [$session], pods: [$pod], outside: false}')"
+  cluster delete pod "$where" --grace-period=0 --force --wait=false </dev/null >>"$at/runner" 2>&1 || lack "nobody can end the pod of the implementer" || return 0
+  soon 300 "the daemon saw the pod end from outside" ended_outside "$role" || return 0
+  keep .dead.outside true
+  operator claims retry --claim "$role" --fresh-session >>"$at/runner" || lack "the operator cannot give the implementer a new conversation" || return 0
+  listener POST /v1/interests/subscribe "$(jq -nc --arg id "$other" '{session_id: $id, dir: "/", topics: [], capabilities: ["aside", "steer"], self_subscribed: true, delivery: {consumer: true, epoch: "1"}}')" >/dev/null || true
+  soon 1800 "the implementer has a new conversation" has_new_conversation "$session" || lack "the implementer got no new conversation" || return 0
+  new=$(of implementer .session)
+  keep .dead.sessions "$(jq -nc --arg old "$session" --arg new "$new" '[$old, $new]')"
+  keep_text '.dead.pods[1]' "$(pod_of implementer)"
+  soon 20 "the new conversation has the role" role_is_with "$new" || true
+  holder=$(role_holder) registered=$(registration "$session")
+  read_of implementer && [ "$(of implementer .session)" = "$new" ] || lack "the implementer left its new conversation" || return 0
+  late=$(of implementer 'any(.lines[]; .kind == "turn")')
+  sent=$(now)
+  status=$(listener POST /v1/messages/publish "$(jq -nc --arg topic "notifications.role.$role" --arg from "$other" \
+    --arg text "This message to the role of this agent checks that it comes. It asks for nothing. Its word is $word." \
+    '{topic: $topic, source: "agent", source_session: $from, message: $text}')") || status=0
+  [[ $status == 2?? ]] || lack "the listener did not take the message to the role: $status $(head -c 300 "$at/listener.json")" || return 0
+  keep .dead "$(jq -c --argjson holder "$holder" --argjson registered "$registered" --argjson late "$late" --argjson sent "$sent" \
+    '.dead + {$holder, $registered, $late, $sent}' "$at/evidence.json")"
+  within 1800 "the first turn of the new conversation ended or has the message" first_turn_over "$word" || true
+  [ "$(of implementer .session)" = "$new" ] || lack "the implementer left its new conversation" || return 0
+  keep .dead "$(jq -c --argjson first "$(of implementer -c --arg word "$word" "$first_turn"'.lines | first_turn($word)')" '.dead + $first' "$at/evidence.json")"
+}
 run_tests() {
   local names code=0
   command -v go >>"$at/runner" || lack "this run needs Go, and there is none" || return 0
@@ -1652,9 +1742,10 @@ run_tests() {
 drive_role_mail() {
   local each tests=()
   keep .runs "$(jq -nc '$ARGS.positional' --args "${role_runs[@]}")"
-  for each in "${role_runs[@]}"; do [ "$each" = moved ] || tests+=("$each"); done
+  for each in "${role_runs[@]}"; do [[ $each = moved || $each = dead ]] || tests+=("$each"); done
   [ "${#tests[@]}" = 0 ] || run_tests "${tests[@]}"
-  [ "${#tests[@]}" = "${#role_runs[@]}" ] || move_role
+  [[ " ${role_runs[*]} " != *" moved "* ]] || move_role
+  [[ " ${role_runs[*]} " != *" dead "* ]] || end_from_outside
 }
 
 program_file() {
@@ -1773,7 +1864,7 @@ new_dir() {
   dir=$(cd "$dir" && pwd)
 }
 
-program='' only='' dir='' one='' role_runs=(moved replaced deferred refused window later)
+program='' only='' dir='' one='' role_runs=(moved dead replaced deferred refused window later)
 while [ $# -gt 0 ]; do
   case $1 in
     --self-test)
@@ -1797,7 +1888,7 @@ if [ -n "$one" ]; then
   [ "$only" = role-mail ] && [[ " ${role_runs[*]} " == *" $one "* ]] || unknown "run '$one' of case '$only'"
   role_runs=("$one")
 fi
-if [ -n "$one" ] && [ "$one" != moved ]; then
+if [ -n "$one" ] && [ "$one" != moved ] && [ "$one" != dead ]; then
   cases=(role-mail) program=${program:-any}
   new_dir
   printf 'the launcher is a stand-in here, so no agent program takes part\n'
