@@ -705,13 +705,17 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	kept := []string{prefix + "pr.13.checks", prefix + "pr.>", place.topic}
 	rig.Follow(session, append(slices.Clone(kept), removed[:3]...)...)
 	personToken := testserver.PersonalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
-	path := place.removePath + "/" + session
+	path := place.removePath + "/" + session + "/github-unsubscribe"
 	body := map[string]any{"topics": append(slices.Clone(removed), removed[0])}
 	const requestKey = "github-pr-follows"
 	remove := func(token string, payload map[string]any) *httptest.ResponseRecorder {
-		return apitest.TokenRequest(t, rig.handler, http.MethodDelete, path, payload, token, requestKey)
+		return apitest.TokenRequest(t, rig.handler, http.MethodPost, path, payload, token, requestKey)
 	}
 	taken := remove(personToken, body)
+	if taken.Code != http.StatusAccepted {
+		t.Fatalf("request to remove named PR follows: %d %s, want 202", taken.Code, taken.Body.String())
+	}
+	place.removal = testserver.TableRoute(t, "POST /api/v2/issues/{key}/subscribers/{session_id}/github-unsubscribe")
 	rig.requireUnsubscribeTaken(t, "remove named PR follows", place, session, taken)
 	request := rig.requireRequests(t, place, session, removed)[0]
 	if got := rig.follows(session); !slices.Equal(got, kept) {
@@ -730,7 +734,7 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 		{prefix + "pr.12..checks"}, {prefix + "pr.12.chec ks"}, {prefix + "pr_workflow.12"}, {prefix + "stream.12"},
 		{"notifications.github.*.widgets.pr.12"}, {prefix + "pr.12", place.topic},
 	} {
-		refused := apitest.TokenRequest(t, rig.handler, http.MethodDelete, path, map[string]any{"topics": invalid}, personToken, "")
+		refused := apitest.TokenRequest(t, rig.handler, http.MethodPost, path, map[string]any{"topics": invalid}, personToken, "")
 		if refused.Code != http.StatusBadRequest {
 			t.Errorf("topics %v: status = %d %s, want 400", invalid, refused.Code, refused.Body.String())
 		}
@@ -743,7 +747,7 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 		rig.handler.ServeHTTP(response, caller.Presenting(t, method, target, sessionToken, payload))
 		return response
 	}
-	if denied := sendAsSession(http.MethodDelete, path, body); denied.Code != http.StatusForbidden {
+	if denied := sendAsSession(http.MethodPost, path, body); denied.Code != http.StatusForbidden {
 		t.Fatalf("a session-only credential requested GitHub removals: %d %s, want 403", denied.Code, denied.Body.String())
 	}
 	if got := rig.Stored(t, place, session); len(got) != 1 || rig.attempts() != 1 {
