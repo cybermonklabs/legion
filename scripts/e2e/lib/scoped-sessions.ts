@@ -51,7 +51,13 @@ export function serveScopedSessions(address: string) {
   return { issue, stop: () => server.stop(true) };
 }
 
-function proof(key: KeyObject, jwk: JsonWebKeyInput["key"], token: string, method: string, url: URL): string {
+function proof(
+  key: KeyObject,
+  jwk: JsonWebKeyInput["key"],
+  token: string,
+  method: string,
+  url: URL
+): string {
   const head = encode({ alg: "ES256", jwk, typ: "dpop+jwt" });
   const claims = encode({
     ath: digest(token),

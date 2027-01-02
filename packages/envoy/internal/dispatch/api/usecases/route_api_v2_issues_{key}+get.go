@@ -50,9 +50,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"while Dispatch cannot tell that a session stopped (absence_unknown at GET /api/v2/agents), a route that " +
 			"reaches no live session reads unknown with the reason absence_unknown, and a session holder that is not " +
 			"live has holder_state unknown and takeable_at null; " +
-			"a route whose holder the caller may not see reads as one that nobody holds, and where they may not see the " +
-			"session that holds the claim, last_seen is null, holder_state is gone and takeable_at is now if the claim " +
-			"can be taken now, and else holder_state is unknown; " +
+			"a route reads as one that nobody holds where the caller may not see its holder or the project of its role, " +
+			"and where they may not see the session that holds the claim, last_seen is null, holder_state is gone and " +
+			"takeable_at is now if the claim can be taken now, and else holder_state is unknown; " +
 			"referenced_by_count, how many references to it stand; pull_request, one pull request that Dispatch " +
 			"attributes to it, as {repo, number, state, url}: the open one with the highest number, else the one that " +
 			"merged last, else the closed one with the highest number, left out when it has none (GET " +
@@ -87,7 +87,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The read gives " + apiissues.CheckInMemberText + " (check_in is also the member of the issue lists' include=check_in " +
 			"and of the answer of a PATCH of check_in); and " + apiissues.CheckInRemindersText + ". " +
 			"milestones gives the current milestones by order then id, [] when none. Each milestone keeps its ordered " +
-			"task keys and lists the ones that have left the selected plan in missing_tasks. Dispatch reads these " +
+			"task keys and lists the ones that have left the selected plan in missing_tasks. issues lists readable " +
+			"member keys and issue_details gives their summaries. omitted_issues counts unreadable members. " +
+			"waits_for gives milestone IDs, readable issue keys and readable ask IDs, with omitted_issues and " +
+			"omitted_asks for unreadable waits. ask_details gives the current title, state, recipient and issue for " +
+			"each readable ask wait. expected_at, expected_first_at, expected_set_at and expected_set_by give " +
+			"the current delivery estimate, first estimate, recording time and writer. Dispatch reads these " +
 			"members only when include= names them. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +

@@ -31,9 +31,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { askRefusals } from "../../api/ask-refusals";
 import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
 import { AGENT_RUNNING_UNKNOWN, api } from "../../api/client";
+import { keepItemRefusals } from "../../api/item-refusals";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { afterComponents } from "../../components/after-components";
@@ -1151,7 +1151,7 @@ function AskThreadBody({
   head: AskCardHead | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const refused = askRefusals(useQueryClient()).has(thread.thread_id);
+  const refused = keepItemRefusals(useQueryClient()).askRefused(thread.thread_id);
   const { open, thread: read } = useInboxAskRead(thread.thread_id, !refused);
   const listed = useContext(ListedReadContext) ?? {
     data: read.data,

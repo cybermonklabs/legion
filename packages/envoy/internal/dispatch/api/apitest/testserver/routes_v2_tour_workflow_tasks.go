@@ -104,6 +104,18 @@ func taskWorkflowTourSteps() []TourStep {
 			return TourRequest{Path: map[string]string{"key": issue.Key, "task": slot}, As: person,
 				Body: map[string]any{"release_id": closed.ID, "ended": []any{}}}
 		}})
+	steps = append(steps, TourStep{Method: http.MethodPost, Pattern: task + "/release/open", Name: "with the hand-back act", Status: http.StatusOK,
+		Missing: []TourMissing{{Param: "task", Value: "unwritten", Code: apicode.RunReportMissing}},
+		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+			issue := tour.Issue(t)
+			rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			team := uuid.NewString()
+			// The team never confirmed its launch, so Dispatch holds no binding for it.
+			return TourRequest{Path: map[string]string{"key": issue.Key, "task": "work"}, As: rig.Daemon,
+				Body: map[string]any{"team_run": team, "release_id": uuid.NewString(), "ended": []any{},
+					"hand_back": map[string]any{"attempt": rig.Take(t, "work", team), "launch": 1, "binding_id": uuid.NewString()}}}
+		}})
 	return steps
 }
 

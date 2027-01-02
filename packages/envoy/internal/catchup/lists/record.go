@@ -203,7 +203,7 @@ func (k *Keeper) record(ctx context.Context, c *call, r *reading, next stores.Se
 }
 
 func (k *Keeper) copyStands(ctx context.Context, store *stores.Store, session string, read stores.Record) error {
-	now, _, err := store.ReadListCopy(ctx, session)
+	now, _, err := store.ReadListCopyAgain(ctx, session)
 	if err != nil {
 		return k.failed(session, "the copy of the list was not read again", err)
 	}
