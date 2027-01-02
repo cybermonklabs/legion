@@ -1317,7 +1317,7 @@ if [ -n "$proof_base" ]; then
     fail "cannot verify the selected fixture base in $repo"
 fi
 read_github_route
-if [ "$scenario" = v-forward-judge ] && [[ -z $proof_case || $proof_case == review-wait ]]; then
+if [ "$scenario" = v-forward-judge ]; then
   forward_judge_prerequisites
 fi
 if [[ $scenario = v-forward-judge || $scenario = v-own-work ]] && [ "$model_route" = key-file ]; then

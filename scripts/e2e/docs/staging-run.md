@@ -75,6 +75,28 @@ In staging, `capture` fails if the controller receipt or any explicitly requeste
 An incomplete staging capture does not permit `cleanup` without `--abort`.
 Keep these records private; attach only reviewed excerpts to shared work records.
 
+## Capture a required review hold and release
+
+For the existing review fixture, set `STAGING_RUN_TARGET=staging`, `STAGING_RUN_CASE=review-wait`, `STAGING_RUN_BASE_BRANCH`, `STAGING_RUN_REPOSITORY_ID`, and `STAGING_RUN_RULESET_ID` with the ordinary staging settings.
+`create --case review-wait` takes the Plan and Verification files and checks the exact stored version 1 of each.
+`start` reads both versions and the effective rules again before admission.
+Use `track-pr --number N` for the one fixture pull request that belongs to the issue.
+
+Set `STAGING_RUN_REVIEW_IDENTITY_READER` to an authorized absolute executable.
+It receives `--issue`, `--repository`, `--repository-id`, `--base` and `--ruleset-id`.
+For a tracked pull it also receives `--number`, `--pull-id` and `--head`.
+It returns one JSON object containing `implementer` and `reviewer`, each with `viewer: {login, id}` and its effective `grant` on that repository ID.
+The grant supplies `pull_requests: "write"` for each actor, `contents: "write"` for the implementer and the reviewer's `repository_permission`.
+For each App actor, also supply `app: {id, slug}` and `installation: {id, app_id, repository_id, suspended_at}`.
+Read the identities under their actual credentials and the installation and grants from the authorized staging source.
+
+Use `capture --label before-review --session ID` to pin the pull request, head, merger launch and open wait.
+Use `qualify-review` to read the current principals and exact pull head again before the existing authorized reviewer approves it.
+Use `capture --label end --session ID` with that same merger session.
+Both captures keep the effective branch rules, ruleset, GitHub review decision, checks and reviews, issue comments and workflow.
+The controller and transcript readers provide the delivery and resumed-turn observations described in [Forward defect and return proof](forward-judge.md).
+An unavailable credential, grant, rule or receipt leaves the capture incomplete.
+
 ## Check a stop and resume capture
 
 Run the offline verifier on evidence from the authorized disposable project.
