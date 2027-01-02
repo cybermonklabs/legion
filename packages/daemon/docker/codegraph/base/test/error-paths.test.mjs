@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
+import { createFileBackend } from "../lib/file-backend.mjs";
 import { objectNames } from "../lib/model.mjs";
 import { bucketsOf, ENGINE, HISTORY, ID, publish, REPO } from "./flow-helpers.mjs";
 import { env, FAKE_ENGINE, repo, run, TOOL, tmpdir } from "./helpers.mjs";
@@ -114,6 +115,44 @@ describe("errors print a stable code, never an absolute path", { concurrency: 4 
       "CONTROL: the failure is west's read"
     );
     assertNoPath(result.stdout + result.stderr, bucketsOf(e), "build");
+  });
+
+  test("a build storage error: an index entry names an object whose name is an absolute path (review 3, pass 4)", async () => {
+    const e = env();
+    const { dir, commits } = repo(HISTORY);
+    // west's index lists an entry whose object names are an absolute path: the file backend refuses such a name, and
+    // its error names it.
+    const marker = path.join(tmpdir("cgb-absent."), "PRIVATE-PATH-MARKER", "manifest.json");
+    const index = objectNames(REPO, ID, ENGINE, "00000000-0000-4000-8000-000000000000").index;
+    const entry = {
+      repositoryId: ID,
+      generation: "00000000-0000-4000-8000-00000000000b",
+      commit: "f".repeat(40),
+      runSequence: 1,
+      manifest: { object: marker, objectGeneration: 1 },
+      database: { object: marker, objectGeneration: 1 },
+      withdrawn: false,
+    };
+    await createFileBackend(bucketsOf(e)).upload(
+      "west",
+      index,
+      { data: Buffer.from(JSON.stringify({ entries: [entry], withdrawn: [], retired: [] })) },
+      { ifGenerationMatch: 0 }
+    );
+    const result = publish(e, dir, commits[0]);
+    assert.equal(result.code, 1, `CONTROL: the build fails in one bucket: ${result.stderr}`);
+    assert.equal(result.json?.buckets?.["us-west1"]?.result, "failed", result.stdout);
+    assert.equal(result.json?.buckets?.["us-central1"]?.result, "published", result.stdout);
+    assert.match(
+      result.stderr,
+      /cannot read the index in west: /,
+      "CONTROL: the failure is west's read"
+    );
+    assert.ok(
+      !`${result.stdout}${result.stderr}`.includes("PRIVATE-PATH-MARKER"),
+      `build printed the marker:\n${result.stderr}`
+    );
+    assertNoPath(result.stdout + result.stderr, marker, "build");
   });
 
   test("intercept: CodeGraph's CLI does not exist", () => {

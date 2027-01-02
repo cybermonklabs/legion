@@ -9,7 +9,7 @@ import https from "node:https";
 import { setTimeout as sleep } from "node:timers/promises";
 import { crc32c, crc32cBase64 } from "./crc32c.mjs";
 import { digestBytes, digestFile } from "./digest.mjs";
-import { PreconditionFailed } from "./errors.mjs";
+import { Diagnostic, PreconditionFailed } from "./errors.mjs";
 
 const DEFAULT_ENDPOINT = "https://storage.googleapis.com";
 const METADATA_TIMEOUT_MS = 1500;
@@ -102,7 +102,7 @@ export function defaultTokenSource(env = process.env) {
     }
     const token = await gcloudToken();
     if (!token)
-      throw new Error(
+      throw new Diagnostic(
         "no GCS credentials: the metadata server gave no token and gcloud auth print-access-token failed"
       );
     cached = { token, until: Date.now() + 5 * 60 * 1000 };
@@ -110,9 +110,11 @@ export function defaultTokenSource(env = process.env) {
   };
 }
 
-class HttpError extends Error {
+// A refused request: its message names the object, and what the build prints of it is the method and the status
+// alone, since an object name can come from a record (an index entry) rather than from the tool.
+class HttpError extends Diagnostic {
   constructor(status, method, what) {
-    super(`GCS ${method} ${what}: HTTP ${status}`);
+    super(`GCS ${method} ${what}: HTTP ${status}`, `GCS ${method}: HTTP ${status}`);
     this.status = status;
   }
 }
@@ -164,7 +166,7 @@ function request(url, { method = "GET", headers = {}, body, sink, signal }) {
       );
     });
     req.on("error", reject);
-    req.setTimeout(10 * 60 * 1000, () => req.destroy(new Error(`GCS ${method} timed out`)));
+    req.setTimeout(10 * 60 * 1000, () => req.destroy(new Diagnostic(`GCS ${method} timed out`)));
     if (body?.file) {
       const input = fs.createReadStream(body.file);
       input.on("error", (error) => req.destroy(error));
