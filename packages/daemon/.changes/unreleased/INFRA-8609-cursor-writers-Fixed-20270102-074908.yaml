@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After the launcher's Oh My Pi starts again, a message that began a turn says who wrote it also with an Oh My Pi that only names a cursor behind it. A client can then take such a message back, and hears which one went. A message that went into a turn that ran still has no writer there.
+time: 2027-01-02T07:49:08Z
+custom:
+  Issue: INFRA-8609

@@ -322,6 +322,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
 		state.EndsUnsent = child.Agent.EndsUnsent
 		state.Compacting, state.Unasked, state.LastUnasked = child.Agent.Compacting, child.Agent.Unasked, child.Agent.LastUnasked
+		state.Stopped = child.Agent.Stopped
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -516,6 +517,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		if asks && !ended.End.Unasked && !ended.End.Compaction {
 			t.works(token)
 		}
+	}
+	if _, _, post := t.held(); post != nil && ended.End.Settles() {
+		post(token, supervise.StreamTurnEnd{Claim: token, Generation: ended.Generation, Saved: ended.End.Turn})
 	}
 	if !ordered {
 		t.toldEndAfterExit(token, podUID)
