@@ -1,16 +1,16 @@
+import type { MyReplyRow } from "@legion/contracts";
 import type { ComponentProps, ReactNode } from "react";
-
-import type { MyReplyRow } from "../../api/types";
 import { ShortRowFrame, type ShortRowPart } from "../../components/list/InboxRowFrame";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
+import { keptNote } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
-import { replyRefusal } from "./AskThread";
+import { REPLY_WORDS, replyRefusal, replySubject } from "./AskThread";
 import type { AskOrdinal } from "./ask-name";
-import { useHeldRefusalOf, useInboxWrites } from "./ask-writes";
+import { type HeldRefusal, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
+import { CheckInMark } from "./check-ins/CheckInMark";
 import { DismissControl } from "./DismissControl";
 import {
   type InboxListRow,
@@ -18,6 +18,7 @@ import {
   rowId,
   rowLastActivityAt,
   rowPriority,
+  rowStatus,
   rowType,
   rowUrgency,
   threadReferenceRoute,
@@ -63,24 +64,24 @@ export interface ShortRowProps {
 
 /** What a short row says of a write the column made for its row - an answer, a decline, a
  *  question back, a reply: why it was refused, or that the reader stopped it (`refusal`), as an
- *  `alert`; else Dispatch's refusal of the column's own Retry of a kept write of the row, which
- *  the Inbox holds with the ask (`held`), in Dispatch's words (`refusedRetryNote`), as the row's
- *  one `alert` where the hold announces it there (`HeldRetryRefusal.alert`) and as plain text
- *  otherwise; else that it is out (`out`); else nothing. */
+ *  `alert`; else the ending of a kept write of the row, read from its row in the store (`held`),
+ *  in the words of the card's own kept write (`keptNote`), as the row's one `alert` where the
+ *  Inbox announces a refused Retry there (`HeldRefusal.alert`) and as plain text otherwise; else
+ *  that it is out (`out`); else nothing. */
 export function RowWriteNote({
   held,
   out,
   refusal,
 }: {
-  held?: HeldRetryRefusal;
+  held?: { readonly alert: HeldRefusal["alert"]; readonly note: string } | undefined;
   out: string | undefined;
   refusal: string | undefined;
 }): ReactNode {
-  const message = refusal ?? (held === undefined ? undefined : refusedRetryNote(held.refused));
+  const message = refusal ?? held?.note;
   if (message !== undefined) {
     return (
       <div className="pl-6">
-        <QueryError alert={refusal !== undefined || held?.alert === "row"} message={message} />
+        <QueryError alert={refusal !== undefined || held?.alert === true} message={message} />
       </div>
     );
   }
@@ -89,17 +90,29 @@ export function RowWriteNote({
 
 export function shortRowMarks(
   row: InboxListRow
-): Pick<ComponentProps<typeof ShortRowFrame>, "at" | "id" | "priority" | "urgency"> {
+): Pick<ComponentProps<typeof ShortRowFrame>, "at" | "id" | "priority" | "status" | "urgency"> {
   return {
     at: rowLastActivityAt(row),
     id: rowId(row),
     priority: rowPriority(row),
+    status: rowStatus(row),
     urgency: rowUrgency(row),
   };
 }
 
-export function shortRowMark(row: InboxListRow, part: ShortRowPart): ReactNode {
-  if (part === "approval") return <RowApprovalMark gate={rowApprovalGate(row)} />;
+export function shortRowMark(
+  row: InboxListRow,
+  part: ShortRowPart,
+  withinIssue?: string
+): ReactNode {
+  if (part === "approval") {
+    return (
+      <>
+        <CheckInMark checkIn={row.kind === "thread" ? row.thread.check_in : undefined} />
+        <RowApprovalMark gate={rowApprovalGate(row)} tooltip={withinIssue === undefined} />
+      </>
+    );
+  }
   return part === "kind" ? <RowKindIcon type={rowType(row)} /> : null;
 }
 
@@ -133,22 +146,28 @@ export function ThreadShortRow({
   }): ReactNode {
   const reference = threadReferenceRoute(thread);
   const inIssue = withinIssue !== undefined && thread.issue?.key === withinIssue;
-  const copy = reference === undefined ? null : <CopyRefButton route={reference} />;
+  const copy = (className?: string) =>
+    reference === undefined ? null : <CopyRefButton className={className} route={reference} />;
   // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
   // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
   // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
-  // thread again. It says too Dispatch's refusal of the composer's own Retry of a kept reply,
-  // which the Inbox holds with the ask (`AskRetryRefusals`). The row is the one alert only when
-  // the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
+  // thread again. It says too how a kept reply ended, read from its row in the store. The row is
+  // the one alert only when a Retry of the composer was refused and no composer is drawn for the
+  // subject (`HeldRefusal.alert`).
   // A remounted composer may announce instead. Later row and composer displays are plain text.
   const replies = useInboxWrites(AskReplyWritesContext);
   const reply = replies.of(thread.thread_id);
-  const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
+  const replyRefused = useHeldRefusalOf(replies, replySubject(thread.thread_id));
   const after = (
     <>
       {selected || thread.kind !== "ask" ? null : (
         <RowWriteNote
-          held={replyRefused}
+          held={
+            replyRefused && {
+              alert: replyRefused.alert,
+              note: keptNote(replyRefused, REPLY_WORDS.what, REPLY_WORDS.made),
+            }
+          }
           out={reply.isPending ? "Replying…" : undefined}
           refusal={reply.error === null ? undefined : replyRefusal(reply)}
         />
@@ -168,6 +187,13 @@ export function ThreadShortRow({
     >
       {(part) => {
         switch (part) {
+          case "actions":
+            return (
+              <>
+                {copy("max-md:-mr-2 max-md:-ml-2")}
+                <DismissControl shown={selected} thread={thread} />
+              </>
+            );
           case "after":
             return after;
           case "check":
@@ -175,26 +201,20 @@ export function ThreadShortRow({
               <ThreadMarkCheckbox
                 marked={marked}
                 onMark={onMark}
-                pressSquare
+                pressLabel
                 row={row}
                 thread={thread}
               />
             );
           case "end":
-            return inIssue ? copy : null;
+            return inIssue ? copy() : null;
           case "owner":
             return (
-              <>
-                <ThreadOwnerLine
-                  className={`truncate text-sm ${textMutedOnCanvas}`}
-                  sizedByKey
-                  thread={thread}
-                />
-                <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-                  {copy}
-                  <DismissControl mute={false} shown={selected} thread={thread} />
-                </div>
-              </>
+              <ThreadOwnerLine
+                className={`truncate text-sm ${textMutedOnCanvas}`}
+                sizedByKey
+                thread={thread}
+              />
             );
           case "text":
             return phone && thread.kind !== "agent" ? (
@@ -213,7 +233,7 @@ export function ThreadShortRow({
               />
             );
           default:
-            return shortRowMark(row, part);
+            return shortRowMark(row, part, withinIssue);
         }
       }}
     </ShortRowFrame>

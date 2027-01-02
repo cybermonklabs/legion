@@ -41,7 +41,8 @@
         "waits_for_cap",
         "not_judged",
         "fact_not_read",
-        "left_staging"
+        "left_staging",
+        "cooling_down"
       ],
       "type": "string"
     }

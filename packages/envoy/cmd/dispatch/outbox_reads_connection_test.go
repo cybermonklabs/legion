@@ -1,14 +1,16 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,16 +32,16 @@ type outboxReadsPair struct {
 	broker        *events.Broker
 	outbox        *testnats.Proxy
 	shared        *testnats.Proxy
-	sharedClient  *bus.Client
+	sharedClient  *envoybustest.Client
 	first, second *startupState
 }
 
 func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 	t.Helper()
 	seed, public := testnats.User(t)
-	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener))})
-	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
-	admin := bustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch))})
+	envoybustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
+	admin := envoybustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
 	seedRoleHolder(t, admin, "ses_another_holder", readsHost, "another-role")
 	pair := &outboxReadsPair{
@@ -51,7 +53,7 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 		`insert into issues (key, project_key, number, title, route, created_by, rank) values ('T-1', 'TT', 1, 'Routed issue', 'role:`+readsRole+`', '{"kind":"user","id":"alice"}', 'U')`,
 	)
 
-	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, bus.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
+	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, envoybustest.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
 	awaitReplyPath(t, path, "the first process's reply path confirmed", confirmedAndOpen)
 	pair.sharedClient = sharedClientAs(t, pair.shared.URL(), seed)
 	pair.first = runOutboxOn(t, path, pair.sharedClient, pair.database, pair.broker, 200)
@@ -81,7 +83,7 @@ func (p *outboxReadsPair) write(t *testing.T, label string) model.Event {
 
 func (p *outboxReadsPair) claimUnderAHeldKeep(t *testing.T) (model.Event, *testnats.Withheld) {
 	t.Helper()
-	keep := p.outbox.Withhold(bus.KeptRoleSubject(readsRole), "")
+	keep := p.outbox.Withhold(envoybustest.KeptRoleSubject(readsRole), "")
 	t.Cleanup(keep.Drop)
 	kept := p.write(t, "first")
 	testwait.Receive(t, "the event's keep for the unclaimed role held on its way to the stream", keep.Held())
@@ -91,7 +93,7 @@ func (p *outboxReadsPair) claimUnderAHeldKeep(t *testing.T) (model.Event, *testn
 
 func (p *outboxReadsPair) withholdRead(t *testing.T, named string) *testnats.Withheld {
 	t.Helper()
-	read := p.outbox.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, named)
+	read := p.outbox.Withhold("$JS.API.STREAM.MSG.GET."+testnatsstream.NotificationsStream, named)
 	t.Cleanup(read.Drop)
 	return read
 }
@@ -115,9 +117,65 @@ func (p *outboxReadsPair) requireHolderSent(t *testing.T, when string, written .
 	}
 }
 
+func (p *outboxReadsPair) noticeExpiries(t *testing.T, kept model.Event) (held, removed uint64) {
+	t.Helper()
+	js, err := p.admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lane, otherLane := envoybustest.KeptRoleSubject(readsRole), envoybustest.KeptRoleSubject("another-role")
+	copied, err := js.GetLastMsg(testnatsstream.NotificationsStream, lane)
+	if err != nil {
+		t.Fatalf("read the copy the outbox kept on %s: %v", lane, err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(copied.Data, &item); err != nil || item.SourceEventID != fmt.Sprint(kept.ID) {
+		t.Fatalf("%s ends with %s (%v), want the outbox's copy of event %d", lane, copied.Data, err, kept.ID)
+	}
+	put := func(subject string, data []byte) uint64 {
+		t.Helper()
+		ack, err := js.Publish(subject, data)
+		if err != nil {
+			t.Fatalf("store a message on %s: %v", subject, err)
+		}
+		return ack.Sequence
+	}
+	put(otherLane, copied.Data)
+	removed = put(lane, copied.Data)
+	put(otherLane, copied.Data)
+	if err := js.DeleteMsg(testnatsstream.NotificationsStream, removed); err != nil {
+		t.Fatalf("remove the copy at %d: %v", removed, err)
+	}
+	for _, seq := range []uint64{removed, copied.Sequence} {
+		notice, err := json.Marshal(envoybustest.KeptCopyExpiry{
+			EventID: item.EventID, SourceEventID: item.SourceEventID, Role: readsRole, Attempt: 1, DedupeKey: item.DedupeKey,
+			Sequence: seq, KeptAt: copied.Time.UnixMilli(), DroppedAt: copied.Time.Add(time.Hour).UnixMilli(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(envoybustest.KeptExpiredSubject(readsRole), notice)
+	}
+	return copied.Sequence, removed
+}
+
+func (p *outboxReadsPair) awaitExpiredCopies(t *testing.T, event model.Event) []int64 {
+	t.Helper()
+	return testwait.Until(t, "the expiry of the copy the stream still holds recorded", func() ([]int64, bool) {
+		var sequences []int64
+		if err := p.database.Pool.QueryRow(t.Context(),
+			`select coalesce(array_agg(copy_sequence order by keep_attempt), '{}') from outbox_role_copy_expiries where event_id = $1 and role = $2`,
+			event.ID, readsRole).Scan(&sequences); err != nil {
+			t.Fatalf("read the expiries of event %d: %v", event.ID, err)
+		}
+		return sequences, len(sequences) > 0
+	})
+}
+
 func TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut(t *testing.T) {
 	t.Parallel()
-	pair := startOutboxReadsPair(t, "outbox-reads-shared-cut")
+	const machine = "outbox-reads-shared-cut"
+	pair := startOutboxReadsPair(t, machine)
 	kept, keep := pair.claimUnderAHeldKeep(t)
 	pair.shared.Cut()
 	testwait.Until(t, "Dispatch's shared client reporting itself disconnected", func() (bool, bool) {
@@ -131,8 +189,43 @@ func TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut(t *
 	next := pair.write(t, "next")
 	pair.awaitPublished(t, next)
 	pair.requireHolderSent(t, "once the next event is published", kept, next)
+
+	inbox := natsgrant.DispatchOutboxInbox(machine)
+	answers, err := pair.admin.SubscribeSync(inbox + ".>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pair.admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	before := len(pair.outbox.Traffic().APIRequests)
+	held, removed := pair.noticeExpiries(t, kept)
+	pair.write(t, "after the notices")
+	if expired := pair.awaitExpiredCopies(t, kept); !slices.Equal(expired, []int64{int64(held)}) {
+		t.Fatalf("event %d's expiries are recorded for the copies at %v, want the one the stream holds at %d and none for the one removed at %d", kept.ID, expired, held, removed)
+	}
+	asked := pair.outbox.Traffic().APIRequests[before:]
+	for _, seq := range []uint64{held, removed} {
+		if !slices.ContainsFunc(asked, func(request testnats.APIRequest) bool {
+			return request.Get != nil && *request.Get == testnats.StoredMessageGet{Seq: seq} && strings.HasPrefix(request.Reply, inbox+".")
+		}) {
+			t.Fatalf("the outbox's connection sent no read of sequence %d alone that is answered under %s", seq, inbox)
+		}
+	}
+	for listed := false; !listed; {
+		msg, err := answers.NextMsgWithContext(testnats.Context(t))
+		if err != nil {
+			t.Fatalf("no stream state that lists the copy removed at %d arrived under %s: %v", removed, inbox, err)
+		}
+		var info struct {
+			State struct {
+				Deleted []uint64 `json:"deleted"`
+			} `json:"state"`
+		}
+		listed = json.Unmarshal(msg.Data, &info) == nil && slices.Contains(info.State.Deleted, removed)
+	}
 	if pair.sharedClient.Connected() {
-		t.Fatal("control: Dispatch's shared client is connected again, want it cut until both events are sent")
+		t.Fatal("control: Dispatch's shared client is connected again, want it cut until the events are sent and the expiry is recorded")
 	}
 	if first, second := pair.first.outboxPublisher.Publishing(), pair.second.outboxPublisher.Publishing(); !first || second {
 		t.Fatalf("publishing: the process whose shared connection is cut %t, the standby %t; want the first alone", first, second)
@@ -150,7 +243,7 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 			enter: func(t *testing.T, pair *outboxReadsPair) (model.Event, *testnats.Withheld) {
 				t.Helper()
 				kept, keep := pair.claimUnderAHeldKeep(t)
-				read := pair.withholdRead(t, bus.KeptRoleSubject(readsRole))
+				read := pair.withholdRead(t, envoybustest.KeptRoleSubject(readsRole))
 				keep.Release()
 				return kept, read
 			},
@@ -160,7 +253,7 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 			enter: func(t *testing.T, pair *outboxReadsPair) (model.Event, *testnats.Withheld) {
 				t.Helper()
 				seedRoleHolder(t, pair.admin, readsHolder, readsHost, readsRole)
-				read := pair.withholdRead(t, bus.KeptExpiredSubjectPrefix)
+				read := pair.withholdRead(t, envoybustest.KeptExpiredSubjectPrefix)
 				return pair.write(t, "first"), read
 			},
 		},
@@ -201,13 +294,13 @@ func (p *outboxReadsPair) feedAnHourFromItsRetry(t *testing.T) []model.Event {
 	testwait.Until(t, "the feed of an unclaimed controller role waiting for a retry", func() (bool, bool) {
 		var waiting bool
 		if err := p.database.Pool.QueryRow(t.Context(),
-			`select published_at is null and next_attempt_at is not null from events where id = $1`, written[0].ID).Scan(&waiting); err != nil {
+			`select published_at is null and next_attempt_at is not null from event_delivery where id = $1`, written[0].ID).Scan(&waiting); err != nil {
 			t.Fatalf("read the pending feed: %v", err)
 		}
 		return waiting, waiting
 	})
 	if _, err := p.database.Pool.Exec(t.Context(),
-		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, written[0].ID); err != nil {
+		`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, written[0].ID); err != nil {
 		t.Fatalf("move the feed's retry an hour away: %v", err)
 	}
 	return written

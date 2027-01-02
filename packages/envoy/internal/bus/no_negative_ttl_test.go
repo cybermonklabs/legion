@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
@@ -24,26 +23,6 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
 	js := client.JS()
-	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: native.ContextRecordsBucket})
-	info, err := js.StreamInfo(Stream, nats.Context(ctx))
-	if err != nil {
-		t.Fatalf("read the notification stream: %v", err)
-	}
-	config := info.Config
-	config.Sources = []*nats.StreamSource{{
-		Name: "KV_" + native.ContextRecordsBucket,
-		SubjectTransforms: []nats.SubjectTransformConfig{
-			{Source: "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*", Destination: native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}"},
-			{Source: native.ContextSyncKeySubject, Destination: native.ContextSyncSubject},
-		},
-	}}
-	if _, err := js.UpdateStream(&config, nats.Context(ctx)); err != nil {
-		t.Fatalf("source context records into the notification stream: %v", err)
-	}
-	if config.AllowMsgTTL {
-		t.Fatal("the notification stream permits message TTLs; the writer proof requires the declared disabled capability")
-	}
-
 	want := map[uint64]struct {
 		subject string
 		body    []byte
@@ -120,12 +99,12 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		stored("A3 kept-role cursor update", subject, body, updated)
 	}
 
-	info, err = js.StreamInfo(Stream, nats.Context(ctx))
+	info, err := js.StreamInfo(Stream, nats.Context(ctx))
 	if err != nil {
 		t.Fatalf("read the written stream: %v", err)
 	}
-	if info.Config.AllowMsgTTL || len(info.Config.Sources) != 1 || info.Config.Sources[0].Name != "KV_"+native.ContextRecordsBucket {
-		t.Fatalf("the writer fixture changed its TTL capability or context source: %+v", info.Config)
+	if info.Config.AllowMsgTTL {
+		t.Fatalf("the notification stream permits message TTLs: %+v", info.Config)
 	}
 	checked := 0
 	for sequence := info.State.FirstSeq; info.State.Msgs > 0 && sequence <= info.State.LastSeq; sequence++ {

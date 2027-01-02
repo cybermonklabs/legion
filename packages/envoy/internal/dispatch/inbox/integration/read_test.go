@@ -2,13 +2,16 @@ package integration_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -27,13 +29,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -94,7 +101,7 @@ func request(t *testing.T, reader, waitingOn, state string) inbox.Request {
 	t.Helper()
 	return inbox.Request{
 		Reader: reader, Who: model.Actor{Kind: "user", ID: reader}, State: state, WaitingOn: waitingOn,
-		Credential: credentialFor(t, model.BrowserActor(reader)), RewriteBound: time.Minute,
+		Credential: credentialFor(t, modeltest.BrowserActor(reader)), RewriteBound: time.Minute,
 	}
 }
 
@@ -151,7 +158,7 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	holdsAsk := func(page inbox.Page, id string) bool {
 		return slices.ContainsFunc(page.Asks, func(row inbox.AskRow) bool { return row.ID == id })
 	}
-	coreOnly, browser := aliceCredential(t, "CORE"), credentialFor(t, model.BrowserActor(alice))
+	coreOnly, browser := aliceCredential(t, "CORE"), credentialFor(t, modeltest.BrowserActor(alice))
 	for _, waitingOn := range []string{inbox.WaitingOnAnyone, bob} {
 		for _, test := range []struct {
 			name       string
@@ -189,6 +196,71 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	}
 }
 
+// TestReadLabelsOfThePagesIssues: the labels the read answers are those of the issues its asks and
+// threads name, under state inbox and unread, one record an issue that carries any; an issue of a
+// project the viewer does not read answers none, and an issue with no label has no record.
+func TestReadLabelsOfThePagesIssues(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	var threads string
+	if err := s.db.Pool.QueryRow(t.Context(), `select issue_key from user_threads where login = $1 and thread_id = $2::uuid`, alice, s.unread).Scan(&threads); err != nil {
+		t.Fatal(err)
+	}
+	unlabeled := issueKey(t, s.handler, "Unlabeled")
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+unlabeled+"/asks", map[string]any{
+		"question": "No label here?", "asked_of": alice, "actor": sessionActor,
+	}, ""))
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, alice))
+	secret, _ := created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "SECRET", "title": "Hidden"}, alice))["key"].(string)
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+secret+"/asks", map[string]any{
+		"question": "Hidden for you?", "asked_of": alice, "actor": sessionActor,
+	}, ""))
+	carried := map[string][]string{s.issue: {"Frontend", "ops"}, threads: {"Backend"}, secret: {"Secret"}}
+	for key, labels := range carried {
+		if response := send(t, s.handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"labels": labels}, alice); response.Code != http.StatusOK {
+			t.Fatalf("label %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+	}
+	makeSecretPrivate(t, s.db)
+	coreOnly, browser := aliceCredential(t, "CORE"), credentialFor(t, modeltest.BrowserActor(alice))
+	for _, state := range []string{inbox.StateInbox, inbox.StateUnread} {
+		for _, test := range []struct {
+			name       string
+			credential []byte
+			sees       bool
+		}{{"a token that lists only CORE", coreOnly, false}, {"Alice's browser", browser, true}} {
+			r := request(t, alice, inbox.WaitingOnMe, state)
+			r.Credential = test.credential
+			want := map[string][]string{s.issue: carried[s.issue], threads: carried[threads]}
+			if test.sees {
+				want[secret] = carried[secret]
+			}
+			if got := pageLabels(t, read(t, s.db.Pool, r)); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s, state %s: labels %v, want %v", test.name, state, got, want)
+			}
+		}
+	}
+}
+
+// pageLabels is each issue's labels as the page's records give them; an issue whose records of the
+// two halves disagree fails the test.
+func pageLabels(t *testing.T, page inbox.Page) map[string][]string {
+	t.Helper()
+	got := map[string][]string{}
+	for _, record := range page.Labels {
+		var key string
+		var labels []string
+		if err := record.Scan(&key, &labels); err != nil {
+			t.Fatal(err)
+		}
+		if _, twice := got[key]; twice && !slices.Equal(got[key], labels) {
+			t.Fatalf("issue %s answers two sets of labels: %v and %v", key, got[key], labels)
+		}
+		got[key] = labels
+	}
+	return got
+}
+
 // TestTheCountsAreTheListsCounts: for each viewer, state and waiting_on the fixtures cover, a
 // private project's ask and thread included, the counts alone (CountsOnly) answer the counts the
 // list answers beside its entries: the two shapes read the counts by different statements, and
@@ -207,16 +279,20 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 	exec(t, s.db, `
 		insert into user_threads (login, thread_id, kind, project_key, issue_key, replied_at, read_through)
 		values ($1, gen_random_uuid(), 'comment', 'SECRET', $2, now(), now() - interval '1 day')`, alice, secretKey)
+	exec(t, s.db, `insert into session_owners (session_id, login) values ('s1', $1)`, alice)
+	exec(t, s.db, `insert into session_projects (session_id, project_key) values ('s1', 'CORE'), ('s1', 'SECRET')`)
+	exec(t, s.db, `insert into session_projects_filled default values`)
 	for _, viewer := range []struct {
 		name       string
 		credential []byte
 		want       inbox.Counts
 	}{
-		// Two asks of CORE wait on alice; her unread CORE thread and her agent conversation are
-		// unread. SECRET adds one ask and one thread for a viewer that sees it.
+		// Two asks of CORE wait on alice, and her CORE thread is unread. A viewer that sees SECRET has
+		// one ask and one thread more, and alice's conversation with her own session, which worked in
+		// SECRET too.
 		{"a token that lists only CORE", aliceCredential(t, "CORE"),
-			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 2, NeedsYou: 4, ByType: map[string]int{"question": 2, "thread": 2}}},
-		{"Alice's browser", credentialFor(t, model.BrowserActor(alice)),
+			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 1, NeedsYou: 3, ByType: map[string]int{"question": 2, "thread": 1}}},
+		{"Alice's browser", credentialFor(t, modeltest.BrowserActor(alice)),
 			inbox.Counts{AsksWaiting: 3, ThreadsUnread: 3, NeedsYou: 6, ByType: map[string]int{"question": 3, "thread": 3}}},
 	} {
 		for _, state := range []string{inbox.StateInbox, inbox.StateUnread} {
@@ -234,6 +310,246 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestReadAsksOfAnAgentOnce: while a project is private, the Inbox and its counts hold each of the
+// reader's conversations with an agent whose sessions they read and none with one of the private
+// project, and each statement asks the rule once for each agent, however many conversations the
+// reader has with it. A conversation that the reader has read stays in the Inbox and is not unread.
+// While no project is private, no statement asks it.
+func TestReadAsksOfAnAgentOnce(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, bob))
+	exec(t, s.db, `insert into session_projects_filled default values`)
+	exec(t, s.db, `insert into session_owners (session_id, login) values ('s1', $1), ('core', $1), ('secret-1', $2), ('secret-2', $2)`, alice, bob)
+	exec(t, s.db, `insert into session_projects (session_id, project_key)
+		values ('s1', 'CORE'), ('core', 'CORE'), ('secret-1', 'SECRET'), ('secret-2', 'SECRET')`)
+	const each, seen, agents = 5, 6, 4
+	exec(t, s.db, `with asked as (
+			insert into messages (target, author, body)
+			select 'session:' || agent, $1::jsonb, 'Deploy is tonight.'
+			from unnest(array['core', 'secret-1', 'secret-2']) agent, generate_series(1, $2)
+			returning id, target
+		)
+		insert into messages (target, author, body, in_reply_to)
+		select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'Noted.', id from asked`,
+		map[string]string{"kind": "user", "id": alice}, each)
+	exec(t, s.db, `with asked as (
+			insert into messages (target, author, body)
+			select 'session:' || agent, $1::jsonb, 'Was the deploy fine?' from unnest(array['core', 'secret-1']) agent
+			returning id, target
+		), replied as (
+			insert into messages (target, author, body, in_reply_to)
+			select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'It was.', id from asked
+			returning id, target
+		)
+		insert into user_agent_reply_read (login, session_id, reply_id) select $2, substr(target, 9), id from replied`,
+		map[string]string{"kind": "user", "id": alice}, alice)
+	sessions := map[string]string{}
+	rows, err := s.db.Pool.Query(t.Context(), `select id::text, substr(target, 9) from messages where in_reply_to is null and target like 'session:%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root, session string
+	if _, err := pgx.ForEachRow(rows, []any{&root, &session}, func() error { sessions[root] = session; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	asked := func(statement string, args []any) (times float64) {
+		t.Helper()
+		var explained []struct{ Plan map[string]any }
+		if err := s.db.Pool.QueryRow(t.Context(), "explain (analyze, format json) "+statement, args...).Scan(&explained); err != nil {
+			t.Fatal(err)
+		}
+		var walk func(node map[string]any)
+		walk = func(node map[string]any) {
+			if alias, _ := node["Alias"].(string); node["Node Type"] == "Function Scan" && strings.HasPrefix(alias, "party") {
+				loops, _ := node["Actual Loops"].(float64)
+				times += loops
+			}
+			under, _ := node["Plans"].([]any)
+			for _, child := range under {
+				walk(child.(map[string]any))
+			}
+		}
+		walk(explained[0].Plan)
+		return times
+	}
+	for _, private := range []bool{false, true} {
+		conversations, times := seen+2*each, 0.0
+		if private {
+			exec(t, s.db, `update projects set visibility = 'private', owner = $1 where key = 'SECRET'`, bob)
+			conversations, times = seen, agents
+		}
+		for _, state := range []string{inbox.StateInbox, inbox.StateUnread} {
+			for _, countsOnly := range []bool{false, true} {
+				r := request(t, alice, inbox.WaitingOnMe, state)
+				r.CountsOnly = countsOnly
+				sent := &statements{}
+				page := read(t, storetest.Traced(t, s.db.Pool, sent, nil), r)
+				if page.Counts.ThreadsUnread != conversations+1 {
+					t.Errorf("SECRET private %t, state %s, counts only %t: %d unread threads, want %d conversations and one thread",
+						private, state, countsOnly, page.Counts.ThreadsUnread, conversations)
+				}
+				listed := map[string]int{}
+				for _, row := range page.Agents {
+					listed[sessions[row.RootID]]++
+				}
+				wanted, hidden := seen, conversations-seen
+				if state == inbox.StateInbox {
+					wanted++
+					if !private {
+						hidden++
+					}
+				}
+				if !countsOnly && (listed["core"]+listed["s1"] != wanted || listed["secret-1"]+listed["secret-2"] != hidden) {
+					t.Errorf("SECRET private %t, state %s: the conversations listed are %v, want %d with CORE's agents and %d with SECRET's",
+						private, state, listed, wanted, hidden)
+				}
+				judged := 0
+				for at, statement := range sent.since(0) {
+					if !strings.Contains(statement, "unread_agents") {
+						continue
+					}
+					judged++
+					if got := asked(statement, sent.argsOf(at)); got != times {
+						t.Errorf("SECRET private %t, state %s, counts only %t: the rule is asked %v times, want %v", private, state, countsOnly, got, times)
+					}
+				}
+				if judged == 0 {
+					t.Errorf("SECRET private %t, state %s, counts only %t: no statement reads the conversations", private, state, countsOnly)
+				}
+			}
+		}
+	}
+}
+
+// TestSeenConversationsAreTheRulesOfAnAnswer: of each of a person's direct posts to agents,
+// SeenConversations and access.ConversationClause answer what access.PostClause answers of an
+// answer from the agent it is addressed to, for each kind of agent that a conversation can be with
+// or begun by and each kind of reader, whether the older build stored the first post as a message
+// or this one stored it as a comment. The first groups the conversations by their parties, the
+// second judges one conversation and the third one post.
+func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, bob))
+	const carol, dan = "carol@example.com", "dan@example.com"
+	exec(t, s.db, `insert into people (email, member_kind) values ($1, 'full'), ($2, 'restricted') on conflict (email) do update set member_kind = excluded.member_kind`, carol, dan)
+	exec(t, s.db, `insert into session_projects_filled default values`)
+	exec(t, s.db, `insert into session_owners (session_id, login) values ('core', $1), ('core-2', $1), ('secret', $2), ('both', $2), ('of-bob', $2), ('of-dan', $3)`, alice, bob, dan)
+	exec(t, s.db, `insert into session_projects (session_id, project_key) values
+		('core', 'CORE'), ('core-2', 'CORE'), ('secret', 'SECRET'), ('both', 'CORE'), ('both', 'SECRET'), ('of-bob', 'CORE'), ('of-dan', 'CORE')`)
+	exec(t, s.db, `update projects set visibility = 'private', owner = $1 where key = 'SECRET'`, bob)
+	exec(t, s.db, `insert into project_access (project_key, principal_kind, principal, added_by) values
+		('SECRET', 'person', $1, '{"kind":"user","id":"bob@example.com"}'), ('CORE', 'person', $2, '{"kind":"user","id":"alice@example.com"}')`, carol, dan)
+	names := map[string]string{s.agentRoot: "s1, that nothing is known of"}
+	for name, root := range map[string]struct{ session, writer string }{
+		"core":                              {"core", ""},
+		"secret":                            {"secret", ""},
+		"an agent of both projects":         {"both", ""},
+		"an agent of who reads SECRET":      {"of-bob", ""},
+		"an agent of a restricted member":   {"of-dan", ""},
+		"an agent that nothing is known of": {"unknown", ""},
+		"core, by an agent of SECRET":       {"core", "secret"},
+		"core, by an agent of CORE":         {"core", "core-2"},
+		"secret, by an agent of CORE":       {"secret", "core"},
+	} {
+		author := map[string]any{"kind": "user", "id": alice}
+		if root.writer != "" {
+			author["act"] = map[string]any{"session": root.writer}
+		}
+		for kept, statement := range map[string]string{
+			"a message": `insert into messages (target, author, body) values ('session:' || $1::text, $2, 'Deploy is tonight.') returning id::text`,
+			"a comment": `insert into comments (direct_session_id, author, body) values ($1, $2, 'Deploy is tonight.') returning id::text`,
+		} {
+			var id string
+			if err := s.db.Pool.QueryRow(t.Context(), statement, root.session, author).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			names[id] = name + ", stored as " + kept
+		}
+	}
+	const answered = "It is at nine."
+	exec(t, s.db, `insert into comments (direct_session_id, reply_to, answers, author, body)
+		select direct_session_id, id, id, jsonb_build_object('kind', 'session', 'id', direct_session_id), $2
+		from comments where id = any($1::uuid[])`, slices.Collect(maps.Keys(names)), answered)
+	agent := func(session, owner string, projects ...string) model.Actor {
+		return model.Actor{Kind: "session", ID: session, Owner: &owner,
+			Credential: &model.Credential{Session: session, Scopes: []string{model.ScopePerson}, Projects: projects}}
+	}
+	seenOf := func(query, viewer string) []string {
+		t.Helper()
+		rows, err := s.db.Pool.Query(t.Context(), query, alice, alice, nil, viewer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[pgtype.UUID])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen []string
+		for _, id := range ids {
+			seen = append(seen, id.String())
+		}
+		slices.Sort(seen)
+		return seen
+	}
+	named := func(ids []string) []string {
+		var held []string
+		for _, id := range ids {
+			held = append(held, names[id]+" "+id[:8])
+		}
+		slices.Sort(held)
+		return held
+	}
+	partly, beganAlone := 0, 0
+	for _, reader := range []struct {
+		name  string
+		actor model.Actor
+	}{
+		{"alice", modeltest.BrowserActor(alice)},
+		{"carol, who is listed on SECRET", modeltest.BrowserActor(carol)},
+		{"dan, a restricted member", modeltest.BrowserActor(dan)},
+		{"alice's agent on CORE", agent("elsewhere", alice, "CORE")},
+		{"the agent core itself, which began one with secret", agent("core", alice, "CORE")},
+		{"the agent core-2, which began one with core", agent("core-2", alice, "CORE")},
+		{"the agent secret itself", agent("secret", bob, "SECRET")},
+		{"carol's agent that names CORE", agent("of-carol", carol, "CORE")},
+		{"the server", model.ServerReader},
+	} {
+		resolved := *cmp.Or(reader.actor.Viewer, &model.Viewer{})
+		if reader.actor.Viewer == nil {
+			var err error
+			if resolved, err = access.Resolve(t.Context(), s.db.Pool, reader.actor); err != nil {
+				t.Fatal(err)
+			}
+		}
+		viewer := string(access.VisibilityArgument(resolved))
+		grouped := seenOf(`with `+inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots, "$4")+`
+			select root_id from seen_conversations`, viewer)
+		judged := seenOf(inboxsql.MyAgentInboxRoots+`
+			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`' where `+access.PostClause("answer", "$4"), viewer)
+		of := func(clause func(alias, viewer string) string) []string {
+			t.Helper()
+			return seenOf(inboxsql.MyAgentInboxRoots+` select root.id from roots r join comments root on root.id = r.root_id where `+clause("root", "$4"), viewer)
+		}
+		for by, seen := range map[string][]string{"SeenConversations": grouped, "ConversationClause": of(access.ConversationClause)} {
+			if !slices.Equal(seen, judged) {
+				t.Errorf("%s reads %q by %s and %q by the rule of an answer", reader.name, named(seen), by, named(judged))
+			}
+		}
+		beganAlone += len(of(access.PostClause)) - len(judged)
+		if held := len(judged); held > 0 && held < len(names) {
+			partly++
+		}
+	}
+	if partly < 3 {
+		t.Errorf("%d readers read some of the conversations and not others, want three or more", partly)
+	}
+	if beganAlone != 2 {
+		t.Errorf("%d first posts are read by a reader who does not read an answer, want the two that core wrote to secret", beganAlone)
 	}
 }
 
@@ -279,100 +595,10 @@ func (s *statements) since(from int) []string {
 	return slices.Clone(s.sent[from:])
 }
 
-func (s *statements) count() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.sent)
-}
-
 func (s *statements) argsOf(at int) []any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.args[at]
-}
-
-// TestReadIsTwoStatementsOverOneSnapshot: with 499 asks and 2,002 threads, the list sends two
-// statements of the Inbox over one snapshot, with and without trees, in each of its two shapes,
-// each forced: where the importer holds its connection first (inbox.WithImportFirst), two
-// repeatable-read transactions, the second importing the snapshot the first exports, eight
-// statements in all; on a pool of one connection, which the exporter holds, the exporter's own
-// transaction reads both, five statements in all. The counts alone send the two counting
-// statements side by side and no transaction at all.
-func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
-	t.Parallel()
-	s := seedInbox(t)
-	for range 497 {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/asks", map[string]any{
-			"question": "Another?", "asked_of": alice, "actor": sessionActor,
-		}, ""))
-	}
-	exec(t, s.db, `
-		insert into user_threads (login, thread_id, kind, project_key, issue_key, replied_at, read_through)
-		select $1, gen_random_uuid(), 'comment', 'CORE', $2, now() - (n || ' seconds')::interval,
-		       case when n % 4 = 0 then now() - interval '1 day' else now() end
-		from generate_series(1, 2000) n`, alice, s.issue)
-	if err := testdb.ExecSetupMaintenance(t.Context(), s.db.Pool, `analyze asks, user_threads`); err != nil {
-		t.Fatalf("analyze the seeded asks and threads: %v", err)
-	}
-	recorded := &statements{}
-	shared := storetest.Traced(t, s.db.Pool, recorded, nil)
-	single := storetest.Reopened(t, s.db, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = recorded
-		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-	}).Pool
-	// Each pool opens its connections on a read before the counted ones, so no connection's setup
-	// is counted as the read's.
-	for _, warm := range []struct {
-		ctx  context.Context
-		pool *store.Pool
-	}{{inbox.WithImportFirst(t.Context()), shared}, {t.Context(), single}} {
-		if _, err := inbox.Read(warm.ctx, warm.pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	type shape struct {
-		name                                 string
-		pool                                 *store.Pool
-		ctx                                  context.Context
-		countsOnly                           bool
-		exports, imports, begins, statements int
-	}
-	for _, want := range []shape{
-		{"import", shared, inbox.WithImportFirst(t.Context()), false, 1, 1, 2, 8},
-		{"one connection", single, t.Context(), false, 1, 0, 1, 5},
-		{"counts", shared, t.Context(), true, 0, 0, 0, 2},
-	} {
-		for _, trees := range []bool{false, true} {
-			r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
-			r.CountsOnly, r.Trees = want.countsOnly, trees
-			before := recorded.count()
-			page, err := inbox.Read(want.ctx, want.pool, r)
-			if err != nil {
-				t.Fatalf("%s, trees %t: %v", want.name, trees, err)
-			}
-			sent := recorded.since(before)
-			var reads, exports, imports, begins int
-			for _, statement := range sent {
-				switch {
-				case strings.HasPrefix(statement, "with recursive"):
-					reads++
-				case statement == "select pg_export_snapshot()":
-					exports++
-				case strings.HasPrefix(statement, "set transaction snapshot '"):
-					imports++
-				case strings.HasPrefix(statement, "begin isolation level repeatable read read only"):
-					begins++
-				}
-			}
-			if reads != 2 || exports != want.exports || imports != want.imports || begins != want.begins || len(sent) != want.statements {
-				t.Fatalf("%s, trees %t: %d reads, %d exports, %d imports, %d repeatable-read begins, %d statements; want 2, %d, %d, %d, %d:\n%v",
-					want.name, trees, reads, exports, imports, begins, len(sent), want.exports, want.imports, want.begins, want.statements, sent)
-			}
-			if !want.countsOnly && (len(page.Asks) != 499 || len(page.Threads) < 2002) {
-				t.Fatalf("%s: Read answered %d asks and %d threads, want 499 and at least 2,002", want.name, len(page.Asks), len(page.Threads))
-			}
-		}
-	}
 }
 
 // TestReadOnOneConnectionAnswersTheSharedPoolsPage reads the list on a pool of one connection,
@@ -476,8 +702,36 @@ func TestReadCounts(t *testing.T) {
 	}
 }
 
+func TestAPageAnswersTheTreeOfARepeatedTextOnce(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	question := "Which way, " + alice + "?"
+	if err := texttrees.For(s.db).Store(t.Context(), pmdoc.DisplayLatest, question); err != nil {
+		t.Fatal(err)
+	}
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	r.Trees, r.Schema = true, pmdoc.ServedSchema()
+	trees := 0
+	for _, record := range read(t, s.db.Pool, r).Trees {
+		var held []byte
+		if err := record.Scan(&held, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if sum := pmdoc.TextSum(question); bytes.Equal(held, sum[:]) {
+			trees++
+		}
+	}
+	if trees != 1 {
+		t.Fatalf("a page with two asks of one question answers %d trees of it, want one", trees)
+	}
+}
+
 // TestCountReadJoinsNoEntryColumns: the counts alone are plain counts: neither half's statement
 // plans an entry, a table only an entry draws, or the thread and agent rows the entries rest on.
+// comment_deliveries is read only under the alias delivered of inboxsql.MyAgentRootFilter, whose
+// second scan in one plan is delivered_1, since
+// an Agent count, as an Agent row, leaves out a command the session took as a turn; an entry reads
+// its delivery attempts unaliased (inboxsql.CommentSideTables).
 func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -509,10 +763,16 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers", "comment_deliveries",
+		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers",
 			"ask_blocks", "CTE entries", "CTE thread_rows", "CTE agent_rows", "CTE paged"} {
 			if strings.Contains(plan.String(), read) {
 				t.Fatalf("a half's count statement reads %s, which only an entry draws:\n%s\n%s", read, plan.String(), statement)
+			}
+		}
+		for _, scan := range deliveriesScan.FindAllStringSubmatch(plan.String(), -1) {
+			if scan[1] != "delivered" && scan[1] != "delivered_1" {
+				t.Fatalf("a half's count statement reads comment_deliveries as %q, where only the Agent root test's delivered may read it:\n%s\n%s",
+					scan[1], plan.String(), statement)
 			}
 		}
 	}
@@ -520,6 +780,8 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 		t.Fatalf("the count read sent %d count statements, want one for each half", len(halves))
 	}
 }
+
+var deliveriesScan = regexp.MustCompile(`\bcomment_deliveries\b(?: (\w+))?`)
 
 // TestReadClosedIssueAsk: an open ask on a closed issue is no ask row and in no ask count, and
 // its thread is a thread row for the reader, who wrote in it.
@@ -589,7 +851,7 @@ func TestReadPriorityRank(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	for _, priority := range []string{"first", "second"} {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
+		created(t, send(t, s.handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
 	}
 	issue := func(title string, fields map[string]any) string {
 		fields["project"], fields["title"] = "CORE", title
@@ -627,6 +889,73 @@ func TestReadPriorityRank(t *testing.T) {
 	}
 }
 
+// TestReadPriorityRankOfAViewer: a priority that an issue inherits from a parent the viewer does not
+// see, or through one, ranks no row for that viewer, and one that the issue advances itself or inherits
+// through parents the viewer sees does.
+func TestReadPriorityRankOfAViewer(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, alice))
+	for _, priority := range []string{"first", "second"} {
+		created(t, send(t, s.handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
+	}
+	issue := func(project, parent string, advances ...string) string {
+		fields := map[string]any{"project": project, "title": "Ranked", "force": true}
+		if parent != "" {
+			fields["parent"] = parent
+		}
+		if advances != nil {
+			fields["advances"] = advances
+		}
+		key, _ := created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues", fields, alice))["key"].(string)
+		return key
+	}
+	seen, hidden := issue("CORE", "", "first"), issue("SECRET", "", "first")
+	between := issue("SECRET", seen)
+	type ranks struct{ outside, inside string }
+	want := map[string]ranks{}
+	for key, rank := range map[string]ranks{
+		issue("CORE", hidden, "second"):              {"second", "first"},
+		issue("CORE", issue("CORE", seen)):           {"first", "first"},
+		issue("CORE", hidden):                        {"", "first"},
+		issue("CORE", between):                       {"", "first"},
+		issue("CORE", issue("CORE", hidden)):         {"", "first"},
+		issue("CORE", issue("SECRET", ""), "second"): {"second", "second"},
+	} {
+		want[idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
+			"question": "Ranked?", "asked_of": alice, "actor": sessionActor,
+		}, "")))] = rank
+	}
+	want[s.mine[0]], want[s.mine[1]] = ranks{}, ranks{}
+	makeSecretPrivate(t, s.db)
+	for _, inside := range []bool{false, true} {
+		r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+		if !inside {
+			r.Credential = aliceCredential(t, "CORE")
+		}
+		page := read(t, s.db.Pool, r)
+		if len(page.Asks) != len(want) {
+			t.Fatalf("a viewer who sees SECRET %t reads %d asks, want %d", inside, len(page.Asks), len(want))
+		}
+		for _, row := range page.Asks {
+			id, err := textAt(row.Row, -4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, rank := "", want[row.ID].outside
+			if id != nil {
+				got = *id
+			}
+			if inside {
+				rank = want[row.ID].inside
+			}
+			if got != rank {
+				t.Errorf("a viewer who sees SECRET %t: ask %s carries the priority %q, want %q", inside, row.ID, got, rank)
+			}
+		}
+	}
+}
+
 // TestReadApprovalGate: an approval request on a gated issue is an ask row of type approval, and
 // the statement reads its issue's gate: the issue's documents and the open request on them.
 func TestReadApprovalGate(t *testing.T) {
@@ -659,11 +988,66 @@ func TestReadApprovalGate(t *testing.T) {
 	}
 }
 
+func citeAsk(t *testing.T, s seeded, ask string) {
+	t.Helper()
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/comments", map[string]any{
+		"body": "Waiting on dispatch://" + s.issue + "/ask/" + ask + ".",
+	}, alice))
+}
+
+func TestReadTakesAnExactStoredCountWithoutReadingTheAsksLinks(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	for _, ask := range s.mine {
+		citeAsk(t, s, ask)
+	}
+	worker := &refs.KeptCounts{Pool: s.db.Pool}
+	for worked := true; worked; {
+		var err error
+		if worked, err = worker.Pass(t.Context()); err != nil {
+			t.Fatalf("a worker's unit: %v", err)
+		}
+	}
+	recorded := &statements{}
+	read(t, storetest.Traced(t, s.db.Pool, recorded, nil), request(t, alice, inbox.WaitingOnMe, inbox.StateInbox))
+	at := slices.IndexFunc(recorded.since(0), func(statement string) bool { return strings.Contains(statement, "page_asks") })
+	if at < 0 {
+		t.Fatal("the read sent no statement over its page's asks")
+	}
+	asks := explaintest.Statement{SQL: recorded.since(0)[at], Args: recorded.argsOf(at)}
+	linksRead := func(mode string) (rows float64, scans []explaintest.ScanRead) {
+		for _, scan := range explaintest.ScanReads(t, explaintest.ExplainBuffered(t, t.Context(), s.db.Pool, asks, mode, "json")) {
+			switch scan.Relation {
+			case "refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs":
+				rows, scans = rows+scan.RowsRead, append(scans, scan)
+			}
+		}
+		return rows, scans
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		if rows, scans := linksRead(mode); rows > 0 {
+			t.Fatalf("under %s, with every count of the page stored, the read reads %.0f rows of links: %v", mode, rows, scans)
+		}
+	}
+	if err := storetest.RunScript(t.Context(), s.db.Pool, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_counts; commit`); err != nil {
+		t.Fatalf("take the stored counts away: %v", err)
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		if rows, _ := linksRead(mode); rows == 0 {
+			t.Fatalf("under %s, with no count stored, the read reads no row of links: the check above shows nothing", mode)
+		}
+	}
+}
+
 // TestReadAtACut: a read at a cut answers the asks open at the cut and their count, no thread and
 // no agent conversation, and names what it leaves out.
 func TestReadAtACut(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
+	citeAsk(t, s, s.mine[1])
+	if response := send(t, s.handler, http.MethodPatch, "/api/v1/issues/"+s.issue, map[string]any{"labels": []string{"Before"}}, alice); response.Code != http.StatusOK {
+		t.Fatalf("label the issue before the cut: status=%d body=%s", response.Code, response.Body.String())
+	}
 	var at time.Time
 	if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
 		t.Fatal(err)
@@ -683,6 +1067,9 @@ func TestReadAtACut(t *testing.T) {
 	later := idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/asks", map[string]any{
 		"question": "After the cut?", "asked_of": alice, "actor": sessionActor,
 	}, "")))
+	if response := send(t, s.handler, http.MethodPatch, "/api/v1/issues/"+s.issue, map[string]any{"labels": []string{"After"}}, alice); response.Code != http.StatusOK {
+		t.Fatalf("label the issue after the cut: status=%d body=%s", response.Code, response.Body.String())
+	}
 	ctx := asof.WithCut(t.Context(), asof.CutAt(at))
 	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
 	r.Credential = aliceCredential(t)
@@ -693,6 +1080,9 @@ func TestReadAtACut(t *testing.T) {
 	ids := map[string]bool{}
 	for _, row := range page.Asks {
 		ids[row.ID] = true
+		if row.Backlinks.Held() {
+			t.Fatalf("at the cut: the read answers a reference count of ask %s; want none", row.ID)
+		}
 	}
 	if len(page.Asks) != 2 || !ids[s.mine[0]] || !ids[s.mine[1]] || ids[later] || page.Counts.AsksWaiting != 2 {
 		t.Fatalf("at the cut: asks %v, %d waiting; want %s and %s", ids, page.Counts.AsksWaiting, s.mine[0], s.mine[1])
@@ -703,9 +1093,18 @@ func TestReadAtACut(t *testing.T) {
 	if strings.Join(page.Absent, ",") != strings.Join(inbox.AbsentAtACut, ",") || !page.AsOf.Equal(asof.CutAt(at).Time()) {
 		t.Fatalf("at the cut: absent %v as of %s; want %v as of the cut", page.Absent, page.AsOf, inbox.AbsentAtACut)
 	}
+	if got := pageLabels(t, page); !reflect.DeepEqual(got, map[string][]string{s.issue: {"Before"}}) {
+		t.Fatalf("at the cut: labels %v; want the issue's labels then, Before", got)
+	}
 	present := read(t, s.db.Pool, r)
 	if len(present.Asks) != 2 || present.Absent != nil {
 		t.Fatalf("at the present: %d asks, absent %v; want 2 and none", len(present.Asks), present.Absent)
+	}
+	if !slices.ContainsFunc(present.Asks, func(row inbox.AskRow) bool { return row.ID == s.mine[1] && row.Backlinks.Held() }) {
+		t.Fatalf("at the present: the read answers no reference count of ask %s, which a comment cites", s.mine[1])
+	}
+	if got := pageLabels(t, present); !reflect.DeepEqual(got, map[string][]string{s.issue: {"After"}}) {
+		t.Fatalf("at the present: labels %v; want the issue's labels now, After", got)
 	}
 	countRequest := r
 	countRequest.CountsOnly = true

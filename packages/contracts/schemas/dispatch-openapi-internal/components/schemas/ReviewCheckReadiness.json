@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "number",
+    "head",
+    "reason"
+  ],
+  "type": "object"
+}

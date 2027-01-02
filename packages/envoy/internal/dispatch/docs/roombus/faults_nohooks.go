@@ -2,28 +2,42 @@
 
 package roombus
 
-import "context"
-
-// FaultSettings is empty: the production build breaks nothing on purpose.
-type FaultSettings struct{}
+import (
+	"context"
+	"time"
+)
 
 // Faults is empty: the production build has no faults to hold (Options.Faults).
 type Faults struct{}
 
-// DropsLegacy is false: the production build takes what every Postgres channel brings.
-func (*Faults) DropsLegacy(string) bool { return false }
+// AroundLegacy gives back heard, which takes what a Postgres channel brings.
+func (*Faults) AroundLegacy(_ string, heard func(payload string)) func(payload string) {
+	return heard
+}
 
-// RereadOff is false: the periodic reread of the production build always runs.
-func (*Faults) RereadOff() bool { return false }
+// AroundReread gives back reread, which reads the stored state of the rooms again.
+func (*Faults) AroundReread(reread func(context.Context) error) func(context.Context) error {
+	return reread
+}
+
+// AroundRereadTick gives back reread, which runs at each interval.
+func (*Faults) AroundRereadTick(reread func()) func() { return reread }
+
+// OutageRenewal gives back every, the time between two outage marks of a process that is cut off.
+func (*Faults) OutageRenewal(every time.Duration) time.Duration { return every }
 
 func (*Faults) holds(Kind) bool { return false }
 
-func (*Faults) dropsSent(Kind) bool { return false }
+func (*Faults) aroundRequest(_ context.Context, _ Kind, request func() error) func() error {
+	return request
+}
 
-func (*Faults) dropsReceived(Kind) bool { return false }
+func (*Faults) aroundSend(send func(outgoing)) func(outgoing) { return send }
+
+func (*Faults) afterReceive(_ Kind, err error) error { return err }
 
 func (*Faults) attach(*Bus) {}
 
 func (*Faults) changes() <-chan struct{} { return nil }
 
-func (*reception) applyOwnerFault(context.Context) error { return nil }
+func (*reception) applyOwnerFault(context.Context) {}

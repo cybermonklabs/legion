@@ -38,12 +38,9 @@ import (
 )
 
 const (
-	subArchitectCap       = 6
-	subArchitectClockLag  = time.Hour
-	subArchitectGate      = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
-	subArchitectOwnership = "Its own architect is queued and owns its decomposition, children and acceptance while holding the role. " +
-		"You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, " +
-		"and its other notices while its architect does not hold the role"
+	subArchitectCap      = 6
+	subArchitectClockLag = time.Hour
+	subArchitectGate     = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
 	subArchitectPlanTask = "plan"
 	subArchitectPlanKey  = "b239b31c-0026-4fd6-8816-c58b7eda3574"
 	subArchitectPlanRun  = "93f067a9-c001-43cd-ac0d-7afc390e661f"
@@ -56,6 +53,7 @@ type subArchitectLive struct {
 	clock                                                           *hourClock
 	built                                                           *built
 	logged                                                          *recordingLog
+	passes                                                          *owedPassTimer
 	dispatch                                                        *subArchitectDispatch
 	tree, child, sibling, grandchild, todoChild, heldChild, blocker string
 	root, childArchitect, todoArchitect                             *subArchitectSession
@@ -93,6 +91,7 @@ func newSubArchitectLive(t *testing.T) *subArchitectLive {
 	r.seed()
 	o := fakeRuntime(r.rt, r.built)
 	o.clock = r.clock
+	o.owedPasses = func(timer *owedPassTimer) { r.passes = timer }
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
 	r.logged = newRecordingLog(r.log())
@@ -164,13 +163,7 @@ func (r *subArchitectLive) releaseStep() {
 	if got := fmt.Sprintf("generation=%v launch=%v issues=%v", line.Attrs["generation"], line.Attrs["launch"], line.Attrs["issues"]); got != want {
 		t.Fatalf("the daemon's line for %s's catch-up names %s, want %s", c, got, want)
 	}
-	started := r.waitTold(r.tree, "the child-status notice that "+c+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, c+" was admitted under "+r.tree)
-	})
-	if !strings.HasSuffix(started.Reason, ". "+subArchitectOwnership) {
-		t.Fatalf("%s's architect was told that %s started as %q, want it to end %q", r.tree, c, started.Reason, subArchitectOwnership)
-	}
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, started.Reason)
+	r.wantStartUntold(c, r.tree)
 }
 
 func (r *subArchitectLive) grandchildStep() {
@@ -185,16 +178,7 @@ func (r *subArchitectLive) grandchildStep() {
 		t.Fatalf("the daemon records %s as %+v, want it under %s in the tree of %s", g, recorded, c, r.tree)
 	}
 	r.note("read back: the daemon records %s under %s in the tree of %s", g, c, r.tree)
-	startsG := func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, g+" was admitted under "+r.tree)
-	}
-	told := r.waitTold(c, "the child-status notice that "+g+" started", startsG)
-	r.note("read back: a child-status notice on %s's architect topic — %s", c, told.Reason)
-	if root := slices.IndexFunc(r.told(r.tree), startsG); root >= 0 {
-		t.Fatalf("%s's architect topic was also told that %s started; want it told to %s's architect alone", r.tree, g, c)
-	}
-	r.loggedPublish("child-status", g, r.token(c, claim.RoleArchitect))
-	r.note("read back: %s's architect topic holds no child-status of %s", r.tree, g)
+	r.wantStartUntold(g, c, r.tree)
 }
 
 func (r *subArchitectLive) ownershipStep() {
@@ -278,10 +262,7 @@ func (r *subArchitectLive) blockerStep() {
 	if slices.ContainsFunc(admission.Blocked, func(row api.BlockedIssue) bool { return row.Issue == e }) {
 		t.Fatalf("after %s closed, the daemon lists %s as holding a slot and still shows it blocked: %+v", b, e, admission.Blocked)
 	}
-	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" was admitted under "+r.tree)
-	})
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
+	r.wantStartUntold(e, r.tree)
 }
 
 func (r *subArchitectLive) failureStep() {
@@ -300,22 +281,28 @@ func (r *subArchitectLive) failureStep() {
 	r.childArchitect.end()
 	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
 	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with every relaunch of it refused", architect)
-	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return claimHeldIn(held, supervise.StateFailed, nil) })
-	failed := r.d.claim(architect)
-	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != r.cfg.LaunchFailureLimit {
-		t.Fatalf("%s failed as %+v, want its session %s kept with %d launch failures", architect, failed, booted.Session, r.cfg.LaunchFailureLimit)
+	limit := r.cfg.LaunchFailureLimit
+	r.waitClaim(architect, fmt.Sprintf("launching after %d launch failures", limit), func(held api.OperatorClaim) bool {
+		return claimHeldIn(held, supervise.StateLaunching, nil) && held.Budgets.LaunchFailures == limit
+	})
+	hold := r.launchHeld(c)
+	failing := r.d.claim(architect)
+	if failing.Session != booted.Session || failing.SessionFile != booted.SessionFile || failing.Budgets.LaunchFailures != limit {
+		t.Fatalf("%s keeps launching as %+v, want its session %s kept with %d launch failures", architect, failing, booted.Session, limit)
 	}
 	r.rt.allowResumes(architect)
-	r.note("read back: %s is failed after %d refused relaunches, %d launch failures of %d, session %s kept",
-		architect, r.rt.refused(architect), failed.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit, failed.Session)
-	diedReason := c + "'s own architect failed"
-	died := r.waitTold(r.tree, "the worker-died of "+c+"'s architect", func(n record.Notice) bool {
-		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.HasPrefix(n.Reason, diedReason)
-	})
+	r.note("read back: %s is launching after %d refused relaunches, %d launch failures of %d, its launch held until %s, session %s kept",
+		architect, r.rt.refused(architect), failing.Budgets.LaunchFailures, limit, hold.DueAt.Format(time.RFC3339Nano), failing.Session)
+	failingReason := fmt.Sprintf("The last %d launches of the architect of %s failed", limit, c)
+	launchesFailing := func(n record.Notice) bool {
+		return record.LaunchesFailing(n) && strings.HasPrefix(n.Reason, failingReason) &&
+			n.Failure.LaunchFailures == record.FailureBudget{Count: limit, Limit: limit}
+	}
+	died := r.waitTold(r.tree, "the notice that the launches of "+c+"'s architect keep failing", launchesFailing)
 	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "worker-died" && n.Role == claim.RoleArchitect }) {
 		t.Fatalf("%s's own topic was told its architect's worker-died, want it told to the architect above", c)
 	}
-	r.note("read back: a worker-died notice about the architect on %s's architect topic, none on %s's — %s", r.tree, c, died.Reason)
+	r.note("read back: a worker-died notice about the architect's failing launches on %s's architect topic, none on %s's — %s", r.tree, c, died.Reason)
 
 	mark := len(r.rt.Calls())
 	plannerToken := r.token(c, claim.RolePlanner)
@@ -333,26 +320,36 @@ func (r *subArchitectLive) failureStep() {
 			plannerToken, fresh.ResumeSessionID, fresh.ResumeSessionFile)
 	}
 	r.rt.allowResumes(plannerToken)
-	lostReason := fmt.Sprintf("The %s of %s lost the session it recorded", claim.RolePlanner, c)
-	lost := r.waitTold(r.tree, "the session-lost notice of "+c+"'s planner", func(n record.Notice) bool {
-		return n.Kind == "session-lost" && n.Role == claim.RolePlanner && strings.HasPrefix(n.Reason, lostReason)
-	})
-	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "session-lost" }) {
-		t.Fatalf("%s's own failed architect was told its planner's session-lost, want it told to the architect above", c)
-	}
-	r.note("read back: the planner relaunched fresh (launch %d, empty resume file %q); its session-lost notice on %s's architect topic, none on %s's — %s",
-		fresh.Generation, fresh.ResumeSessionFile, r.tree, c, firstLine(lost.Reason))
+	r.note("read back: the planner relaunched fresh (launch %d, empty resume file %q)", fresh.Generation, fresh.ResumeSessionFile)
 
 	planner = r.register(c, claim.RolePlanner, "ses_c_planner_fresh", mark)
 	task = planner.awaitPlanningTask()
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
 	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 0 {
-		t.Fatalf("%s's architect was launched %v before the operator asked it to retry, want nothing", c, launches)
+		t.Fatalf("%s's architect was launched %v while its launch was held, want nothing", c, launches)
 	}
-	if again := r.d.claim(architect); !claimHeldIn(again, supervise.StateFailed, nil) {
-		t.Fatalf("%s is %s before the operator asked it to retry, want still failed", architect, again.State)
+	again := r.d.claim(architect)
+	if !claimHeldIn(again, supervise.StateLaunching, nil) || again.Budgets.LaunchFailures != limit {
+		t.Fatalf("%s is %s with %d launch failures while its launch is held, want still launching with %d", architect, again.State, again.Budgets.LaunchFailures, limit)
 	}
-	r.note("read back: no launch of %s since its failure, and it is still failed", architect)
+	if still := r.launchHeld(c); !still.DueAt.Equal(hold.DueAt) {
+		t.Fatalf("%s's launch is held until %s, want still until %s", architect, still.DueAt, hold.DueAt)
+	}
+	sessionLost := func(n record.Notice) bool { return n.Kind == "session-lost" }
+	testwait.Eventually(t, "the session-lost of "+c+"'s planner to be tried and kept queued, or told", func() bool {
+		var kept bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from outbox
+			where kind = $1 and issue = $2 and payload->>'kind' = 'session-lost' and attempts > 0)`,
+			string(record.OutboxKindNotice), c).Scan(&kept); err != nil {
+			t.Fatalf("read the queued session-lost of %s's planner: %v", c, err)
+		}
+		return kept || slices.ContainsFunc(r.told(r.tree), sessionLost) || slices.ContainsFunc(r.told(c), sessionLost)
+	})
+	if slices.ContainsFunc(r.told(r.tree), sessionLost) || slices.ContainsFunc(r.told(c), sessionLost) {
+		t.Fatalf("the session-lost of %s's planner was told while %s's own architect, which holds the role, waits for its held launch, want it held for that architect", c, c)
+	}
+	r.note("read back: no launch of %s since its launches failed; it is still launching, its launch held until %s, and the planner's session-lost waits for it",
+		architect, hold.DueAt.Format(time.RFC3339Nano))
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	r.built.mu.Lock()
@@ -362,37 +359,45 @@ func (r *subArchitectLive) failureStep() {
 	if err != nil {
 		t.Fatalf("take the daemon's fact gate before advancing its clock: %v", err)
 	}
-	r.clock.pass(subArchitectClockLag)
+	r.clock.passBeyond(hold.DueAt)
 	release()
-	r.note("advanced the daemon's clock by one hour to wall time, taking the failed launches outside the hourly window")
 	mark = len(r.rt.Calls())
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(architect)+"/retry", nil, true)
-	if status != http.StatusAccepted && status != http.StatusOK {
-		t.Fatalf("retry %s = %d %s, want 202 or 200", architect, status, body)
-	}
-	var answer api.AgentActionResponse
-	if err := json.Unmarshal(body, &answer); err != nil {
-		t.Fatalf("decode the retry response for %s: %v", architect, err)
-	}
-	if answer.PhaseNotRestarted != "" {
-		t.Fatalf("retry %s left its start waiting: %s", architect, answer.PhaseNotRestarted)
-	}
-	r.note("drove the operator's retry of %s", architect)
+	r.clock.passTheHold(hold.DueAt)
+	countOnlyPassesFrom(r.passes, r.clock.Now())
+	r.note("advanced the daemon's clock past %s, the end of the hour of the failed launches, and fired the held launch's timer", hold.DueAt.Format(time.RFC3339Nano))
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
-	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile {
-		t.Fatalf("the operator retry launched %s %+v, want one resume of its session file %s", architect, launches, booted.SessionFile)
+	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile || relaunch.ResumeSessionID != booted.Session {
+		t.Fatalf("the end of the hold launched %s %+v, want one resume of its session %s from its file %s", architect, launches, booted.Session, booted.SessionFile)
 	}
-	r.waitClaim(architect, "relaunched on its session with fresh budgets", func(held api.OperatorClaim) bool {
-		return !claimHeldIn(held, supervise.StateFailed, nil) && held.Session == booted.Session && held.Budgets == (api.BudgetsView{})
-	})
-	retried := r.d.claim(architect)
-	r.note("read back: the fake runtime was asked to resume %s from %s (launch %d), the claim %s on session %s with budgets %+v",
-		architect, relaunch.ResumeSessionFile, relaunch.Generation, retried.State, retried.Session, retried.Budgets)
+	r.note("read back: the fake runtime was asked to resume %s from %s (launch %d)", architect, relaunch.ResumeSessionFile, relaunch.Generation)
 	r.childArchitect = r.register(c, claim.RoleArchitect, booted.Session, mark)
-	r.note("registered and readied the relaunched %s's architect as its session %s", c, booted.Session)
+	r.waitClaim(architect, "running again on its session with its launch failures cleared", func(held api.OperatorClaim) bool {
+		return held.Locator != nil && held.Session == booted.Session && held.SessionFile == booted.SessionFile && held.Budgets.LaunchFailures == 0
+	})
+	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 1 {
+		t.Fatalf("the end of the hold launched %s %d times, want once: %+v", architect, len(launches), launches)
+	}
+	if view := r.issue(c).Architect; view == nil || view.Wake != nil {
+		t.Fatalf("the state shows %s's architect as %+v after it runs again on its session, want it with no wake waiting", c, view)
+	}
+	ran := r.d.claim(architect)
+	r.note("registered and readied the relaunched %s's architect as its session %s: the claim %s with budgets %+v and no wake waiting",
+		c, booted.Session, ran.State, ran.Budgets)
 	r.catchUpNames(c, r.waitCatchUp(c, r.childArchitect.launch), c, r.grandchild)
 	r.catchUpOnItsOwnTopicAlone(c)
+	lostReason := fmt.Sprintf("The %s of %s lost the session it recorded", claim.RolePlanner, c)
+	lost := r.waitTold(c, "the session-lost notice of "+c+"'s planner", func(n record.Notice) bool {
+		return sessionLost(n) && n.Role == claim.RolePlanner && strings.HasPrefix(n.Reason, lostReason)
+	})
+	if slices.ContainsFunc(r.told(r.tree), sessionLost) {
+		t.Fatalf("%s's architect was told the session-lost of %s's planner, want it told to %s's own architect alone", r.tree, c, c)
+	}
+	r.note("read back: the planner's session-lost notice on %s's architect topic once its architect runs again, none on %s's — %s", c, r.tree, firstLine(lost.Reason))
+	if told := slices.DeleteFunc(r.told(r.tree), func(n record.Notice) bool { return !launchesFailing(n) }); len(told) != 1 {
+		t.Fatalf("%s's architect topic was told the failing launches of %s's architect %d times, want once: %+v", r.tree, c, len(told), told)
+	}
+	r.note("read back: %s's architect topic was told once that the launches of %s's architect kept failing", r.tree, c)
 }
 
 func (r *subArchitectLive) rerunStep() {
@@ -486,6 +491,20 @@ func (r *subArchitectLive) launchSince(token claim.Token, since int) runtime.Spa
 func (r *subArchitectLive) waitClaim(token claim.Token, what string, want func(api.OperatorClaim) bool) {
 	r.t.Helper()
 	testwait.Eventually(r.t, string(token)+" "+what, func() bool { return want(r.d.claim(token)) })
+}
+
+func (r *subArchitectLive) launchHeld(key string) api.WakeView {
+	r.t.Helper()
+	var held api.WakeView
+	testwait.Eventually(r.t, key+"'s architect's launch held for its failed launches", func() bool {
+		architect := r.issue(key).Architect
+		if architect == nil || architect.Wake == nil || architect.Wake.Kind != supervise.WakeLaunchHeld {
+			return false
+		}
+		held = *architect.Wake
+		return true
+	})
+	return held
 }
 
 func (r *subArchitectLive) recorded(key string) *record.Issue {
@@ -590,6 +609,19 @@ func (r *subArchitectLive) told(key string) []record.Notice {
 		notices = append(notices, notice)
 	}
 	return notices
+}
+
+// wantStartUntold wants no child-status about the start of child on the topic of any architect above it.
+func (r *subArchitectLive) wantStartUntold(child string, above ...string) {
+	r.t.Helper()
+	for _, key := range above {
+		for _, n := range r.told(key) {
+			if n.Kind == "child-status" && strings.HasPrefix(n.Reason, child+" ") {
+				r.t.Fatalf("%s's architect topic was told %q; want nothing of the start of %s, which asks nothing of it", key, n.Reason, child)
+			}
+		}
+		r.note("read back: %s's architect topic holds no child-status about the start of %s", key, child)
+	}
 }
 
 func (r *subArchitectLive) waitTold(key, what string, want func(record.Notice) bool) record.Notice {
@@ -1022,10 +1054,14 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 		var binding report.Binding
 		if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || unnumbered != nil || number == 0 || binding.TeamRun == "" ||
 			binding.TeamRun != d.plannerTake.TeamRun || binding.BindingID == "" || binding.Repository != liveRepo ||
-			binding.ReadinessRevision != b.lastSeq(issue) || binding.Revision != "" && binding.Revision != subArchitectHead ||
+			binding.Revision != "" && binding.Revision != subArchitectHead ||
 			req.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
 			b.t.Errorf("confirm the planning launch %s of %s: %+v, decode error %v", requestPath, issue, binding, errors.Join(err, unnumbered))
 			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if binding.ReadinessRevision != b.lastSeq(issue) {
+			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the planning task changed")
 			return true
 		}
 		latest := uint64(len(d.plannerLaunches))

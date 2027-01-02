@@ -17,6 +17,7 @@ const report: MergeBotStagingsV2 = {
       tree: "tree",
       started_at: "2026-12-07T00:00:00Z",
       ended_at: null,
+      tested_at: null,
       verdict: "",
       members: [
         {
@@ -41,10 +42,17 @@ const report: MergeBotStagingsV2 = {
           reason: "first",
           intended_at: "2026-12-07T00:01:00Z",
           sent_at: "2026-12-07T00:01:01Z",
+          completed_at: null,
           run: 41,
           run_url: "https://github.com/acme/widgets/actions/runs/41",
           retry: [],
           base_runs: [],
+          timed_out: [],
+          cancel: {
+            reason: "outside_cancel",
+            named: [],
+            works: [{ work: "shard (1)", run: 41, observed_at: "2026-12-07T00:01:50Z" }],
+          },
         },
         {
           n: 2,
@@ -52,10 +60,13 @@ const report: MergeBotStagingsV2 = {
           reason: "outside_cancel",
           intended_at: "2026-12-07T00:02:00Z",
           sent_at: null,
+          completed_at: null,
           run: 0,
           run_url: "",
           retry: [],
           base_runs: [],
+          timed_out: [],
+          cancel: null,
         },
       ],
       cancels: [{ work: "shard (1)", count: 1 }],
@@ -71,6 +82,7 @@ const report: MergeBotStagingsV2 = {
           comment: "dispatch://ACME-7/comment/comment-seven",
         },
       ],
+      tester: "github",
     },
   ],
 };

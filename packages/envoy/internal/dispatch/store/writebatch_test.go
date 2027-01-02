@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -9,10 +11,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -71,7 +75,7 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 		{
 			name: "an unqualified derived lock lifts before its prepare",
 			sql: []string{SaveStatementTimeout, LiftDefaultStatementTimeout,
-				PullRequestHeadsLock,
+				pullRequestHeadsLock,
 				RestoreStatementTimeout},
 			bound: 16, ends: []int{2, 4},
 		},
@@ -293,6 +297,204 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	}
 }
 
+func TestOnlyTheStatementOfALongListIsPlannedForItsValues(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	admin := adminDatabaseURL(t)
+	conn, err := pgx.Connect(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"))
+	if err != nil {
+		t.Fatalf("connect to the test database: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	const mode = `select pg_catalog.current_setting('plan_cache_mode')`
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin a transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"a long list", "after it", "a short list", "a second long list", "after both"}
+	modes := make([]string, len(names))
+	if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
+		for index, queued := range []Queued{
+			b.QueueList(longList, names[0], mode),
+			b.Queue(names[1], mode),
+			b.QueueList(longList-1, names[2], mode),
+			b.QueueList(longList, names[3], mode),
+			b.Queue(names[4], mode),
+		} {
+			queued.QueryRow(func(row pgx.Row) error { return row.Scan(&modes[index]) })
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"force_custom_plan", "force_generic_plan", "force_generic_plan", "force_custom_plan", "force_generic_plan"}; !slices.Equal(modes, want) {
+		t.Errorf("%v ran under %v, want %v", names, modes, want)
+	}
+
+	failing, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RunWrite(ctx, failing, func(b *WriteBatch) error {
+		b.QueueList(longList, "fail", "select 1/0")
+		return nil
+	}); err == nil {
+		t.Fatal("the statement of a long list that divides by zero succeeded")
+	}
+	if err := failing.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var after string
+	if err := tx.QueryRow(ctx, mode).Scan(&after); err != nil || after != "force_generic_plan" {
+		t.Errorf("after the savepoint of a failed long list the transaction runs under %q, want force_generic_plan: %v", after, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, mode).Scan(&after); err != nil || after != "auto" {
+		t.Errorf("after the transaction its connection runs under %q, want auto: %v", after, err)
+	}
+}
+
+func TestDeferredOwnerStatementsKeepTheirScopeAndRunLast(t *testing.T) {
+	t.Parallel()
+	background := context.Background()
+	system, request := openRequestProbe(t)
+	ctx := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "PATCH /probe", []ownerrule.Rule{probeRule})
+	for _, statement := range []string{
+		`create table deferred_owner_probe (wanted int[] not null, seen int[] not null)`,
+		`create function record_deferred_owner_probe(wanted int[]) returns void
+			language sql security definer set search_path = pg_catalog, public, pg_temp as $$
+			insert into deferred_owner_probe
+			select wanted, array_agg(id order by id) from rls_probe
+		$$`,
+		`revoke all on function record_deferred_owner_probe(int[]) from public, dispatch_app`,
+	} {
+		if _, err := system.Pool.Exec(background, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(values []any) (string, string, []any) {
+		ids := make([]int, len(values))
+		for index, value := range values {
+			ids[index] = value.(int)
+		}
+		return "record the deferred owner write", `select record_deferred_owner_probe($1::int[])`, []any{ids}
+	}
+	insertPublic := func(values []any) (string, string, []any) {
+		ids := make([]int, len(values))
+		for index, value := range values {
+			ids[index] = value.(int)
+		}
+		return "write deferred request rows", `insert into rls_probe
+			select id, 'PUB' from unnest($1::int[]) id where current_user = 'dispatch_app'`, []any{ids}
+	}
+	begin := func(t *testing.T) pgx.Tx {
+		tx, err := request.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(background) })
+		return tx
+	}
+	t.Run("request cannot call private maintenance", func(t *testing.T) {
+		if _, err := request.Exec(ctx, `select record_deferred_owner_probe(array[40])`); !refusedByPolicy(err) {
+			t.Fatalf("private maintenance returned %v, want insufficient privilege", err)
+		}
+	})
+	t.Run("grouped owner work follows ordinary writes and restores each scope", func(t *testing.T) {
+		tx := begin(t)
+		var batch WriteBatch
+		batch.QueueLast("shared key", 12, insertPublic)
+		QueueAsOwner(&batch, probeRule, func(b *WriteBatch) {
+			b.QueueLast("shared key", 40, record)
+		})
+		batch.Queue("", `insert into rls_probe values (10, 'PUB')`)
+		QueueAsOwner(&batch, probeRule, func(b *WriteBatch) {
+			QueueAsOwner(b, probeRule, func(b *WriteBatch) {
+				b.QueueLast("shared key", 41, record)
+			})
+			b.Queue("", `insert into rls_probe values (11, 'PRIV')`)
+		})
+		batch.QueueLast("after the owner", 13, insertPublic)
+		if err := batch.Send(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+		if got := readProbe(t, ctx, tx); !slices.Equal(got, []int{1, 10, 12, 13}) {
+			t.Fatalf("request rows after deferred work = %v, want [1 10 12 13]", got)
+		}
+		if err := AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `select wanted, seen from deferred_owner_probe`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			if !rows.Next() {
+				t.Fatalf("deferred owner work recorded no call: %v", rows.Err())
+			}
+			var wanted, seen []int
+			if err := rows.Scan(&wanted, &seen); err != nil {
+				return err
+			}
+			if !slices.Equal(wanted, []int{40, 41}) || !slices.Equal(seen, []int{1, 2, 3, 10, 11, 12}) {
+				t.Errorf("deferred owner call wanted=%v seen=%v, want [40 41] and [1 2 3 10 11 12]", wanted, seen)
+			}
+			if rows.Next() {
+				t.Error("the grouped deferred owner statement ran more than once")
+			}
+			return rows.Err()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
+			b.Queue("", `insert into rls_probe values (14, 'PRIV')`)
+			return nil
+		}); !refusedByPolicy(err) {
+			t.Fatalf("later request write returned %v, want row-security refusal", err)
+		}
+	})
+	t.Run("undeclared deferred rule sends no statements", func(t *testing.T) {
+		tx := begin(t)
+		undeclared := WithOwnerRules(ctx, "PATCH /undeclared", nil)
+		var batch WriteBatch
+		batch.Queue("", `insert into rls_probe values (30, 'PUB')`)
+		QueueAsOwner(&batch, probeRule, func(b *WriteBatch) {
+			b.QueueLast("private maintenance", 40, record)
+		})
+		if err := batch.Send(undeclared, tx); !errors.Is(err, ErrOwnerRuleNotDeclared) || !strings.Contains(err.Error(), "PATCH /undeclared") {
+			t.Fatalf("undeclared deferred work returned %v, want route owner-rule refusal", err)
+		}
+		if got := readProbe(t, ctx, tx); !slices.Equal(got, []int{1}) {
+			t.Fatalf("refused batch wrote rows: %v", got)
+		}
+	})
+	t.Run("system transaction remains the owner", func(t *testing.T) {
+		tx, err := system.Pool.Begin(background)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(background) }()
+		var batch WriteBatch
+		QueueAsOwner(&batch, probeRule, func(b *WriteBatch) {
+			b.QueueLast("private maintenance", 40, record)
+		})
+		if err := batch.Send(background, tx); err != nil {
+			t.Fatal(err)
+		}
+		if got := readProbe(t, background, tx); !slices.Equal(got, []int{1, 2, 3}) {
+			t.Fatalf("system rows after deferred work = %v, want [1 2 3]", got)
+		}
+		var role string
+		if err := tx.QueryRow(background, `select current_user::text`).Scan(&role); err != nil || IsRequestRole(role) {
+			t.Fatalf("system role after deferred work = %q, error %v", role, err)
+		}
+	})
+}
+
 func TestAWritePhaseRefusesLazyBuildsInOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -411,8 +613,7 @@ func TestAnOwnerLockBatchPreservesItsLockAndReadFailures(t *testing.T) {
 		var title string
 		err = LockOwnerAndRead(ctx, failAfterGuardedRead{Tx: tx}, owners.issueA,
 			`select title from issues where key = $1`, []any{"absent"}, &title)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+		if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 			t.Fatalf("the failed batch answered %v, want its SQLSTATE 22012 rather than the read's absence", err)
 		}
 	})
@@ -428,6 +629,27 @@ func TestAnOwnerLockBatchPreservesItsLockAndReadFailures(t *testing.T) {
 		err = LockOwner(canceled, tx, owners.issueB)
 		if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "lock issue FLT-2: ") {
 			t.Fatalf("the lock answered %v, want its owner-named context cancellation", err)
+		}
+	})
+	t.Run("a guarded read whose lock fails before any result", func(t *testing.T) {
+		t.Parallel()
+		config := database.Pool.Config().ConnConfig.Copy()
+		config.DefaultQueryExecMode = pgx.QueryExecModeExec
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			t.Fatalf("connect in the exec mode: %v", err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the guarded read's transaction: %v", err)
+		}
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		var title string
+		err = LockOwnerAndRead(canceled, tx, owners.issueB, `select title from issues where key = $1`, []any{owners.issueB.Key}, &title)
+		if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "lock issue FLT-2: ") {
+			t.Fatalf("the guarded read answered %v, want its lock's owner-named context cancellation", err)
 		}
 	})
 }

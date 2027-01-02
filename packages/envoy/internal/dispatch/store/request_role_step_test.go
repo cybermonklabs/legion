@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -31,11 +33,6 @@ func asLimitedLogin(t *testing.T, system *Store, request *Pool) *Pool {
 	execFixture(t, ctx, system, "make a login", `create role `+login+` nologin nosuperuser`)
 	t.Cleanup(func() { execFixture(t, ctx, system, "drop the login", `drop role `+login) })
 	execFixture(t, ctx, system, "let the login take the request role", `grant dispatch_app to `+login+` with set true, inherit false`)
-	return poolAsLogin(t, request, login)
-}
-
-func poolAsLogin(t *testing.T, request *Pool, login string) *Pool {
-	t.Helper()
 	config := request.pool.Config()
 	connected := config.AfterConnect
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
@@ -45,7 +42,7 @@ func poolAsLogin(t *testing.T, request *Pool, login string) *Pool {
 		_, err := conn.Exec(ctx, `set session authorization `+login+`; set role `+RequestRole)
 		return err
 	}
-	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +59,7 @@ func TestARequestIsRefusedWhereItsRoleCannotBeTaken(t *testing.T) {
 	execFixture(t, ctx, system, "make a role that the login may not take", `create role `+closed+` nologin`)
 	t.Cleanup(func() { execFixture(t, ctx, system, "drop the role", `drop role `+closed) })
 	limited := asLimitedLogin(t, system, request)
+	execFixture(t, ctx, system, "let that login read the probe, since its owner step works as the login", `grant select on rls_probe to public`)
 	for _, row := range []struct {
 		name, answer string
 		pool         *Pool
@@ -96,21 +94,21 @@ func TestARequestIsRefusedWhereItsRoleCannotBeTaken(t *testing.T) {
 				_ = tx.Rollback(ctx)
 				t.Error("a transaction began")
 			}
-			const lockAndSeeTheChange = `select count(*) from rls_probe`
+			const countAsOwner = `select count(*) from rls_probe`
 			if err := AsOwner(viewer, ownerStep, probeRule, func(tx pgx.Tx) error {
-				return tx.QueryRow(viewer, lockAndSeeTheChange).Scan(new(int))
-			}); err == nil {
-				t.Error("an operation as the owner gave the transaction back")
+				return tx.QueryRow(viewer, countAsOwner).Scan(new(int))
+			}); err != nil {
+				t.Errorf("an operation as the owner in a transaction that has its role: %v", err)
 			}
 			if err := RunWrite(viewer, ownerBatch, func(b *WriteBatch) error {
-				QueueAsOwner(b, probeRule, func(b *WriteBatch) { b.Queue("read the probe", lockAndSeeTheChange) })
+				QueueAsOwner(b, probeRule, func(b *WriteBatch) { b.Queue("read the probe", countAsOwner) })
 				return nil
-			}); err == nil {
-				t.Error("queued writes as the owner gave the transaction back")
+			}); err != nil {
+				t.Errorf("queued writes as the owner in a transaction that has its role: %v", err)
 			}
 			for name, tx := range map[string]pgx.Tx{"the operation": ownerStep, "the queued writes": ownerBatch} {
-				if err := tx.QueryRow(viewer, probeRows).Scan(&ids); err == nil {
-					t.Errorf("the transaction of %s read %v", name, ids)
+				if err := tx.QueryRow(viewer, probeRows).Scan(&ids); err != nil || !slices.Equal(ids, []int{1}) {
+					t.Errorf("after %s the transaction reads %v (%v), want [1] under the role that it got", name, ids, err)
 				}
 			}
 		})
@@ -138,8 +136,10 @@ func TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone(t *testing.T) {
 		name, statement string
 		request         bool
 	}{
-		{"the statement of a request", switchBackSQL, true},
+		{"the statement of a request", `select ` + requestRoleSQL, true},
 		{"the same with the null name taken as it is", `select set_config('role', public.dispatch_role_for_build(1), true)`, false},
+		{"the end of an owner step where no role was kept", switchBackSQL, true},
+		{"the same with the missing name taken as it is", `select set_config('role', nullif(current_setting('dispatch.request_role', true), ''), true)`, false},
 	} {
 		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, row.statement); err != nil {

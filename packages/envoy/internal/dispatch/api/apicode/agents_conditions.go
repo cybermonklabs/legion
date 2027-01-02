@@ -1,14 +1,10 @@
 package apicode
 
 var (
-	// AgentRosterNotStored is a page of GET /api/v2/agents whose request accepted a listener
-	// answer the database has not stored: the page is read from the rows the roster's store
-	// keeps, which are older, and is refused rather than answered from an older roster.
-	AgentRosterNotStored = Condition{"agent roster not stored"}
 	// UnsubscribeRequestMissing is an {event_id} of PUT
 	// /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report that is malformed,
 	// unknown, of another session, or not an unsubscribe request.
-	UnsubscribeRequestMissing = Condition{"unsubscribe request missing"}
+	UnsubscribeRequestMissing = shared("unsubscribe request missing", UnsubscribeRequestNotFound)
 )
 
 var (
@@ -54,4 +50,7 @@ var (
 	// UnsubscribeRequestNotTheSession is a read or report of a session's unsubscribe requests
 	// from a person's cookie or from another session.
 	UnsubscribeRequestNotTheSession = Condition{"unsubscribe request read or report from a cookie or another session"}
+	// MarkSessionUnread is a mark on an agent session that the request's credential does not read,
+	// where that credential is not the person's own sign-in.
+	MarkSessionUnread = Condition{"mark on an agent session the credential does not read"}
 )

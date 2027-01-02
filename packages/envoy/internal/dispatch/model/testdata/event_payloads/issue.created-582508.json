@@ -28,36 +28,19 @@
     "route": null,
     "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolo",
     "forced": {
-      "past": [
-        "ACME-2",
-        "ACME-3",
-        "ACME-4",
-        "ACME-5"
-      ]
+      "past": ["ACME-2", "ACME-3", "ACME-4", "ACME-5"]
     },
-    "labels": [
-      "lorem ip"
-    ],
+    "labels": ["lorem ip"],
     "number": 2129,
     "parent": "ACME-6",
     "status": "triage",
-    "changed": [
-      "title",
-      "status",
-      "rank",
-      "assignee",
-      "parent",
-      "labels"
-    ],
+    "changed": ["title", "status", "rank", "assignee", "parent", "labels"],
     "project": "ACME",
     "advances": [],
     "assignee": "alice@example.com",
     "last_seq": 1,
     "priority": null,
-    "ancestors": [
-      "ACME-6",
-      "ACME-7"
-    ],
+    "ancestors": ["ACME-6", "ACME-7"],
     "closed_at": null,
     "blocked_by": [],
     "components": {

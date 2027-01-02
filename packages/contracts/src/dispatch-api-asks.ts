@@ -59,6 +59,18 @@ export const TEXT_REWRITE_STATES = ["rewriting", "rewritten", "failed"] as const
 
 export const TEXT_REWRITE_BY = ["person"] as const;
 
+const blockRewriteReceiptSchema = /* @__PURE__ */ lazySchema("blockRewriteReceiptSchema", () =>
+  z
+    .strictObject({
+      block_id: z.string(),
+      run_at: z.string(),
+      saved: z.string(),
+      snapshot: z.string(),
+      unchanged: z.boolean().optional(),
+    })
+    .readonly()
+);
+
 export const textRewriteFields = /* @__PURE__ */ lazySchema("textRewriteFields", () => ({
   state: z.enum(TEXT_REWRITE_STATES),
   by: z.enum(TEXT_REWRITE_BY),
@@ -66,6 +78,7 @@ export const textRewriteFields = /* @__PURE__ */ lazySchema("textRewriteFields",
   original: TextWordingSchema,
   reason: z.string().optional(),
   instructions: z.string().optional(),
+  block_receipt: blockRewriteReceiptSchema.optional(),
 }));
 
 export const TextRewriteSchema = /* @__PURE__ */ lazySchema("TextRewriteSchema", () =>
@@ -200,6 +213,7 @@ export const askFields = /* @__PURE__ */ lazySchema("askFields", () => ({
     .strictObject({
       key: issueFields.key,
       title: issueFields.title,
+      status: issueFields.status.optional(),
       assignee: issueFields.assignee,
     })
     .readonly()
@@ -235,6 +249,62 @@ export type Ask = Omit<
   readonly rewrite?: TextRewrite;
 };
 
+export type AskComparisonReason =
+  | "time"
+  | "unread"
+  | "search"
+  | "model"
+  | "private"
+  | "off"
+  | "unrecorded";
+
+export const AskComparisonMatchSchema = /* @__PURE__ */ lazySchema("AskComparisonMatchSchema", () =>
+  z.object({
+    ask: z.string(),
+    issue_key: z.string().nullable(),
+    href: z.string(),
+    question: z.string(),
+    chosen: z.array(z.string()),
+    written: z.string().nullable(),
+    answered_at: z.string(),
+    answered_by: z.object({
+      user: z.string(),
+      act: z
+        .object({
+          session: z.string().optional(),
+          token_name: z.string().optional(),
+          agent: z.string().optional(),
+        })
+        .optional(),
+    }),
+    other_person: z.boolean(),
+  })
+);
+
+export type AskComparisonMatch = z.output<typeof AskComparisonMatchSchema>;
+
+export const AskVerdictSchema = /* @__PURE__ */ lazySchema("AskVerdictSchema", () =>
+  z.union([
+    z.object({ id: z.string(), outcome: z.literal("passed") }),
+    z.object({ id: z.string(), outcome: z.literal("not_made"), reason: z.string() }),
+    z.object({
+      id: z.string(),
+      outcome: z.literal("refused"),
+      would_go_to: z.string().optional(),
+      matches: z.array(AskComparisonMatchSchema).min(1),
+    }),
+  ])
+);
+
+export type AskVerdict = z.output<typeof AskVerdictSchema>;
+
+export interface ComparedAsk {
+  readonly comparison?:
+    | { readonly id: string; readonly outcome: "passed" }
+    | { readonly id: string; readonly outcome: "not_made"; readonly reason: string }
+    | { readonly id: string; readonly outcome: "forced"; readonly refusal_unknown?: true };
+}
+
 export interface AskReach extends IssueRouteReach {
   readonly claimant: string | null;
   readonly route: string | null;
@@ -255,6 +325,8 @@ export const askEventPayloadFields = /* @__PURE__ */ lazySchema("askEventPayload
   restored: z.boolean().optional(),
   quiet: z.boolean().optional(),
   ...askScopeFields,
+  cleared_block_id: z.string().optional(),
+  orphaned_before: z.boolean().optional(),
   under: z.string().optional(),
 }));
 
@@ -297,6 +369,7 @@ export const WrittenAskEditEventPayloadSchema = /* @__PURE__ */ lazySchema(
             agent_answer: z.boolean().optional(),
             question_message: z.string().optional(),
             original: TextWordingSchema.optional(),
+            block_receipt: blockRewriteReceiptSchema.optional(),
           })
           .optional(),
       })

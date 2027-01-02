@@ -15,7 +15,7 @@ Otherwise the script uses the image of the checkout's own commit, which must be 
 In both cases the committed trees of the image's commit and `HEAD`, compared with renames split into deletion and addition, may differ only in those paths.
 The script also refuses every change Git reports in a tracked file, every tracked file whose edits Git would not report because its index entry is marked assume-unchanged or skip-worktree, every unmerged entry, and every untracked or ignored file of the checkout outside a `node_modules/` directory, so its receipt names the checked-out commit.
 Git compares the tracked files with `core.fsmonitor` off, so a filesystem monitor that missed an edit does not hide it.
-It allows untracked and ignored paths under `node_modules/`, where the broker step's `bun install` writes from the tracked lockfiles; it matches the path only and does not inspect what those directories hold, which the fake broker can bundle.
+It allows untracked and ignored paths under `node_modules/`, from which the run builds nothing; it matches the path only and does not inspect what those directories hold.
 It also refuses an image commit that is not an ancestor of `HEAD`, and a driver package that embeds files by a pattern that could take in a test file.
 Go builds leave test files out and no stage of the worker image copies `scripts/e2e`, so that image holds the checkout's code; the driver, and the daemon it boots, are built from the checkout itself.
 Run it from a full, clean checkout with no assume-unchanged entries, and keep `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR` outside it.
@@ -188,7 +188,10 @@ A partial file is retained, never treated as an empty successful observation.
 On failure the driver saves metadata/status for all project pods, including cache-only pods, and full bounded roles logs only for pods whose container list includes `runtime.IssuePodContainer`.
 A failed read of a roles container remains a capture failure.
 The script's failure dump saves metadata/status and events only, not PodSpec, Sandbox spec or `describe` output.
+Each read of that dump is best effort:
+one that fails or passes its deadline writes its standard error to the sibling `pods-at-failure.error.txt`, `sandboxes-at-failure.error.txt` or `events-at-failure.error.txt`, is named on standard error, and keeps the run's exit status.
 It calls shared kind teardown without that helper's credential-bearing failure dump.
+The exit then removes the driver and PostgreSQL containers, the cluster and the work directory as [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh) says for every caller.
 
 ## Shared reader
 
@@ -250,8 +253,8 @@ Both runs keep every reached observation and every launch verdict on failure.
 
 ## Host and time bounds
 
-The host needs amd64 Linux, `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `sha256sum`, `sha512sum` and `timeout`.
-`bun` bundles [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, the daemon's `runtime.kubernetes.agent_secrets` under `dispatch_token_broker`, which the cluster serves over https under a CA `openssl` makes; the `broker-registrations` check fails a run in which the daemon registered no role's session there.
+The host needs amd64 Linux, `docker`, `go`, `git`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `sha256sum`, `sha512sum` and `timeout`.
+[`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker is the daemon's `runtime.kubernetes.agent_secrets` under `dispatch_token_broker`, which the cluster serves over https under a CA `openssl` makes; the `broker-registrations` check fails a run in which the daemon registered no role's session there.
 No host Oh My Pi, host jj or extra apt package is required.
 The driver deadline is 90 minutes.
 The outer guard sends TERM at 135 minutes and allows five more minutes for termination, so the whole script, including teardown, has a 140-minute bound.

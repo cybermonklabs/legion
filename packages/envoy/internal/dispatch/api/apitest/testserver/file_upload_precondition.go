@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -40,7 +40,7 @@ var UploadOwners = []apitest.UploadOwner{
 		Name: "agent conversation",
 		Path: func(model.Issue) string { return "/api/v1/agents/" + apitest.AgentSession + "/artifacts" },
 		Hold: func(ctx context.Context, tx pgx.Tx, _ model.Issue) error {
-			return core.LockAgentArtifactsForTest(ctx, tx, apitest.AgentSession)
+			return documentkit.LockAgentArtifactsForTest(ctx, tx, apitest.AgentSession)
 		},
 	},
 }
@@ -72,7 +72,7 @@ func (c FileUpload) Create(t *testing.T) (string, string) {
 	artifactID := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact.ID
-	versions := apitest.ReadVersions(t, c.Handler, artifactID)
+	versions := apitest.DocumentVersions(t, c.Handler, artifactID)
 	if len(versions) != 1 || versions[0].Token == nil || *versions[0].Token != apitest.FileVersionTokenOf(c.File.First) {
 		t.Fatalf("the read states versions %+v, want version 1 carrying token %s", versions, apitest.FileVersionTokenOf(c.File.First))
 	}

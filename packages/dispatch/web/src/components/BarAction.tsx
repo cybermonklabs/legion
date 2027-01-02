@@ -1,6 +1,7 @@
 import { ToolbarButton, type ToolbarGlyphValue } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
+import type { CopyStatus } from "../hooks/useCopyFeedback";
 import { CONTROL, type ControlSize } from "./control-names";
 import { heldPress } from "./held-press";
 import type { PanelTriggerAppearance } from "./PanelTrigger";
@@ -18,29 +19,46 @@ export interface BarActionProps {
   readonly more?: boolean;
   readonly onPress: (opener?: HTMLElement) => void;
   readonly panel?: ViewPanelProps["children"];
+  readonly pending?: boolean;
   readonly refusal?: BarActionRefusal;
+}
+
+export interface MoreRowProps extends BarActionProps {
+  readonly children?: ReactNode;
+  readonly copied?: CopyStatus;
+  readonly held?: boolean;
+  readonly href?: string;
+  readonly id?: string;
+  readonly name?: string;
+  readonly opens?: "dialog";
+  readonly stays?: boolean;
 }
 
 export function PanelAction({
   action: { label, onPress, refusal },
   appearance,
+  children,
   panel,
-  role,
-  shown,
   size,
 }: {
   readonly action: BarActionProps;
-  readonly appearance: PanelTriggerAppearance;
   readonly panel: ViewPanelProps["children"];
-  readonly role?: ViewPanelProps["role"];
-  readonly shown: ReactNode;
   readonly size?: ControlSize;
-}): ReactNode {
+} & (
+  | {
+      readonly appearance: Extract<PanelTriggerAppearance, { readonly kind: "bar" }>;
+      readonly children?: never;
+    }
+  | {
+      readonly appearance: Exclude<PanelTriggerAppearance, { readonly kind: "bar" }>;
+      readonly children: ReactNode;
+    }
+)): ReactNode {
   const [open, setOpen] = useState(false);
   return (
     <ViewPanel
       align="right"
-      {...(appearance.kind === "bar" ? { appearance, label } : { appearance, label: shown })}
+      {...(appearance.kind === "bar" ? { appearance, label } : { appearance, label: children })}
       ariaDisabled={refusal !== undefined}
       describedBy={refusal?.id}
       onOpenChange={(next) => {
@@ -48,7 +66,6 @@ export function PanelAction({
         setOpen(next);
       }}
       open={open}
-      role={role}
       size={size}
       title={label}
       tooltip={refusal?.words}
@@ -68,7 +85,7 @@ export function BarAction({
   readonly iconOnly?: boolean;
   readonly size?: ControlSize;
 }): ReactNode {
-  const { icon, label, onPress, panel, refusal } = action;
+  const { icon, label, onPress, panel, pending = false, refusal } = action;
   if (panel !== undefined) {
     return (
       <PanelAction
@@ -78,13 +95,13 @@ export function BarAction({
           look: { filled, icon: iconOnly ? icon : undefined, lead: icon },
         }}
         panel={panel}
-        shown={label}
         size={size}
       />
     );
   }
   return (
     <ToolbarButton
+      aria-busy={pending || undefined}
       aria-describedby={refusal?.id}
       aria-pressed={action.checked}
       data-control={CONTROL.barAction}
@@ -94,7 +111,7 @@ export function BarAction({
       size={size}
       title={refusal?.words}
       tone={filled ? "filled" : "quiet"}
-      {...heldPress(refusal !== undefined, onPress)}
+      {...heldPress(pending || refusal !== undefined, onPress)}
     />
   );
 }

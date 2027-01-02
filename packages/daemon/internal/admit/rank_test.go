@@ -572,6 +572,9 @@ func TestRankExpiredHiddenInputsAskAgainAndStillOrderTheLine(t *testing.T) {
 
 func rankRuleHiddenExpiry(t *testing.T, revisions bool) {
 	pool, a := migratedPool(t), quiet(t, 1)
+	// The daemon always publishes state events, and with them every pass that admits takes the
+	// judgement its next rank ask is made from.
+	a.store = publishingStore()
 	seedSlotted(t, pool, "LEGION-9", "A")
 	seedWaiting(t, pool, rankFirst, "B")
 	rankBoot(t, pool, a)

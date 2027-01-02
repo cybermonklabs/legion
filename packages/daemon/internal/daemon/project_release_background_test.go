@@ -1,20 +1,17 @@
 package daemon
 
 import (
-	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
+func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 	t.Parallel()
 	const check = "E19"
-	answers := idleRigPlan{TakeTurn: true, AnswerRelease: true}
+	answers := idleRigPlan{TakeTurn: true}
 	rig := newIdleWakeRig(t, map[string]idleRigPlan{"background": answers, "ended": answers}, "background", "ended")
 	legion := buildLegion(t)
 	background, ended := rig.issue("background"), rig.issue("ended")
@@ -24,6 +21,8 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 		idleRigEventually(t, "the end of the start task's turn of "+issue.key+"'s role", func() bool {
 			return rig.api.claim(token).LastTurnEnd != nil
 		})
+		// A task with no report holds its pod with no bound; this test is about the reports of background work.
+		rig.reportTask(issue)
 	}
 	subagent := answers
 	subagent.Background = []string{"subagent"}
@@ -42,16 +41,19 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 	if ran.code != 0 || !dry.DryRun {
 		t.Fatalf("the dry run exited %d with %+v (stderr %q), want 0 and a dry run", ran.code, dry, ran.stderr)
 	}
-	dryAsked := map[string][]claim.Role{}
 	for _, issue := range []idleRigIssue{background, ended} {
-		line := releaseLine(t, dry, issue.pod)
-		for _, asked := range line.Asked {
-			dryAsked[issue.pod] = append(dryAsked[issue.pod], asked.Role)
+		if line := releaseLine(t, dry, issue.pod); line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+			t.Errorf("the dry run's line of %s is %s, want deleted with nobody asked", issue.pod, lineJSON(line))
 		}
-		t.Logf("%s: the dry run gives %s the outcome %s and names the roles a release would ask: %v",
-			check, issue.pod, line.Outcome, dryAsked[issue.pod])
 	}
 
+	// The release's finish starts the stopped claims again, which can make a new Sandbox with the
+	// same name, so each pod's delete is read by its uid.
+	backgroundUID, endedUID := sandboxUID(rig.kube.sandbox(background.pod)), sandboxUID(rig.kube.sandbox(ended.pod))
+	if backgroundUID == "" || endedUID == "" {
+		t.Fatalf("the Sandboxes %s and %s stand with the uids %q and %q before the release, want both", background.pod, ended.pod,
+			backgroundUID, endedUID)
+	}
 	rig.awaitReportsSinceLastTurn()
 	args := rig.releaseArgs("--bound", "90s")
 	done := make(chan idleRigCommand, 1)
@@ -78,20 +80,15 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 	}
 	var endedGone time.Time
 	noteEndedGone := func() {
-		if endedGone.IsZero() && rig.kube.sandbox(ended.pod) == nil {
+		if endedGone.IsZero() && sandboxUID(rig.kube.sandbox(ended.pod)) != endedUID {
 			endedGone = time.Now()
 		}
 	}
 	var reportEnded time.Time
 
-	t.Run("a role reporting background work is asked and held", func(t *testing.T) {
-		if want := []claim.Role{background.role}; !slices.Equal(dryAsked[background.pod], want) {
-			t.Errorf("the dry run names %v as the roles a release would ask of %s, want %v: its role reports a running subagent",
-				dryAsked[background.pod], background.pod, want)
-		}
-
-		var answered time.Time
-		idleRigEventually(t, "the answer of "+background.pod+"'s role to the release's ask", func() bool {
+	t.Run("a role reporting background work holds its pod", func(t *testing.T) {
+		var held time.Time
+		idleRigEventually(t, "the release holding "+background.pod, func() bool {
 			noteEndedGone()
 			release, ok := rig.releaseNow()
 			if !ok {
@@ -102,31 +99,18 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 				return false
 			}
 			if line.Outcome != api.ReleaseWaiting {
-				t.Fatalf("the release ended %s as %s with its asked roles %+v while its role reports a running subagent, want it asked and held",
-					background.pod, lineJSON(line), line.Asked)
+				t.Fatalf("the release ended %s as %s while its role reports a running subagent, want it held", background.pod, lineJSON(line))
 			}
-			if len(line.Asked) == 1 && line.Asked[0].AnsweredAt != nil {
-				answered = *line.Asked[0].AnsweredAt
-				return true
-			}
-			return false
+			held = time.Now()
+			return true
 		})
-		asks := rig.releaseAsks(background.key, background.role)
-		if len(asks) != 1 {
-			t.Fatalf("%s's %s was given %d release asks, want one", background.pod, background.role, len(asks))
-		}
-		t.Logf("%s: the release asked %s's %s at %s and it answered at %s; the ask says: %q", check, background.pod, background.role,
-			asks[0].At.UTC().Format(time.RFC3339Nano), answered.UTC().Format(time.RFC3339Nano), asks[0].Text)
-		if rule := "each role's last report names no subagent and no background job that runs"; !strings.Contains(asks[0].Text, rule) {
-			t.Errorf("the ask to %s's %s does not say %q, the rule the pod is held to", background.pod, background.role, rule)
-		}
 
-		holdUntil := time.Now().Add(projectReleaseReread + 2*time.Second)
-		idleRigEventually(t, background.pod+" held past a reread after its role answered", func() bool {
+		holdUntil := held.Add(projectReleaseReread + 2*time.Second)
+		idleRigEventually(t, background.pod+" held past a reread", func() bool {
 			noteEndedGone()
 			if rig.kube.sandbox(background.pod) == nil {
-				t.Fatalf("%s's Sandbox is gone %s after its role answered, while its role reports a running subagent", background.pod,
-					time.Since(answered))
+				t.Fatalf("%s's Sandbox is gone %s after the release held it, while its role reports a running subagent", background.pod,
+					time.Since(held))
 			}
 			if release, ok := rig.releaseNow(); ok {
 				if line, ok := releaseLineNow(release, background.pod); ok && line.Outcome != api.ReleaseWaiting {
@@ -135,8 +119,8 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 			}
 			return time.Now().After(holdUntil) && !endedGone.IsZero()
 		})
-		t.Logf("%s: %s stood %s after its role answered, its role still reporting a running subagent", check, background.pod,
-			time.Since(answered).Round(time.Millisecond))
+		t.Logf("%s: %s stood %s after the release held it, its role still reporting a running subagent", check, background.pod,
+			time.Since(held).Round(time.Millisecond))
 
 		rig.agents.setPlan(background.key, string(background.role), answers)
 		reportEnded = time.Now()
@@ -144,7 +128,7 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 		reported := time.Now()
 		var deleted time.Time
 		idleRigEventually(t, background.pod+"'s Sandbox deleted once its role reports nothing running", func() bool {
-			if rig.kube.sandbox(background.pod) != nil {
+			if sandboxUID(rig.kube.sandbox(background.pod)) == backgroundUID {
 				return false
 			}
 			deleted = time.Now()
@@ -160,29 +144,24 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 				deleted.UTC().Format(time.RFC3339Nano), release.BoundAt.UTC().Format(time.RFC3339Nano))
 		}
 		line := releaseLine(t, release, background.pod)
-		if line.Outcome != api.ReleaseDeletedClean || len(line.Asked) != 1 || line.Asked[0].Role != background.role ||
-			line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
-			t.Errorf("%s's line is %s, want deleted_clean with its %s answered before the bound", background.pod, lineJSON(line), background.role)
+		if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+			t.Errorf("%s's line is %s, want deleted with nobody asked", background.pod, lineJSON(line))
 		}
-		if asks := rig.releaseAsks(background.key, background.role); len(asks) != 1 {
-			t.Errorf("%s's %s was given %d release asks by the release's end, want one", background.pod, background.role, len(asks))
+		if asks := rig.releaseAsks(background.key, background.role); len(asks) != 0 {
+			t.Errorf("%s's %s was given %d release asks, want none", background.pod, background.role, len(asks))
 		}
 	})
 
 	t.Run("a report that has ended holds nothing", func(t *testing.T) {
-		if len(dryAsked[ended.pod]) != 0 {
-			t.Errorf("the dry run names %v as the roles a release would ask of %s, want none: its role reported that nothing runs",
-				dryAsked[ended.pod], ended.pod)
-		}
 		release := finish(t)
 		line := releaseLine(t, release, ended.pod)
-		if line.Outcome != api.ReleaseDeletedClean || len(line.Asked) != 0 {
-			t.Errorf("%s's line is %s, want deleted_clean with no role asked", ended.pod, lineJSON(line))
+		if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+			t.Errorf("%s's line is %s, want deleted with no role asked", ended.pod, lineJSON(line))
 		}
 		if asks := rig.releaseAsks(ended.key, ended.role); len(asks) != 0 {
 			t.Errorf("%s's %s was given %d release asks, want none", ended.pod, ended.role, len(asks))
 		}
-		if rig.kube.sandbox(ended.pod) != nil {
+		if sandboxUID(rig.kube.sandbox(ended.pod)) == endedUID {
 			t.Fatalf("%s's Sandbox is still there after the release finished", ended.pod)
 		}
 		switch {
@@ -195,7 +174,7 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 			t.Fatalf("%s's Sandbox was seen gone at %s, want it gone at once after its last read, while %s was still held by its report (until %s)",
 				ended.pod, endedGone.UTC().Format(time.RFC3339Nano), background.pod, reportEnded.UTC().Format(time.RFC3339Nano))
 		}
-		t.Logf("%s: the release asked nothing of %s and deleted it %s after the release started, %s before %s's subagent ended",
+		t.Logf("%s: the release deleted %s %s after the release started, %s before %s's subagent ended",
 			check, ended.pod, endedGone.Sub(release.StartedAt).Round(time.Millisecond), reportEnded.Sub(endedGone).Round(time.Millisecond),
 			background.pod)
 	})

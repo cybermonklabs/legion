@@ -6,20 +6,19 @@
 -- present tables beside events (decision 2 of INFRA-4620's plan), and an event refers to its
 -- issue, its document and its project. So the file writes, in this order: projects, issues,
 -- artifacts, artifact_versions, artifact_version_counts and document_search, events and
--- issue_sessions, asks, comments, messages, agent_activity and user_agent_unread. Each row takes
--- the columns that the shadows and the routes read from the events of its item: its first event for
--- the columns that no write changes, its newest event for the others. No event holds the text of a document, so the markdown of each document version
--- is empty. No event holds an embedding, a delivery's row, a priority tuple, a route_roster row or
--- a link's row, so those tables stay empty.
+-- issue_sessions, asks, comments and messages. Each row takes the columns that the shadows and the
+-- routes read from the events of its item: its first event for the columns that no write changes,
+-- its newest event for the others. No event holds the text of a document, so the markdown of each
+-- document version is empty. No event holds an embedding, a delivery's row, a priority tuple or a
+-- link's row, so those tables stay empty.
 --
 -- The test runs the file once, in one transaction, on a migrated database whose events table is
 -- empty. The triggers of these tables are off while the file writes: some of them queue work for
 -- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
--- the file writes the columns and kept tables that the others compute (search vectors, ref_key,
--- artifact_version_counts, issue_sessions, agent_activity, user_agent_unread) itself, with the
--- functions those triggers call (artifact_version_counts is what the triggers of artifact_versions
--- write, 20261203071001; issue_sessions is what the insert trigger of events writes,
--- 20261204124951), and clears the two boot-fill cursor tables whose values it filled.
+-- the file writes the columns that the others compute (search vectors, ref_key) itself, with the
+-- functions those triggers call, and the tables two of them keep (artifact_version_counts, which
+-- the triggers of artifact_versions write, 20261203071001, and issue_sessions, which the insert
+-- trigger of events writes, 20261204124951).
 begin;
 set local statement_timeout = 0;
 set local lock_timeout = 0;
@@ -30,6 +29,7 @@ alter table public.artifacts disable trigger user;
 alter table public.artifact_versions disable trigger user;
 alter table public.document_search disable trigger user;
 alter table public.events disable trigger user;
+alter table public.event_delivery_state disable trigger user;
 alter table public.asks disable trigger user;
 alter table public.comments disable trigger user;
 alter table public.messages disable trigger user;
@@ -127,7 +127,7 @@ update public.projects p
 
 -- The documents: each document that an artifact.created names, each issue's primary document,
 -- and each one an event refers to that none names, with what its events give. An issue's primary
--- document, its spec, is written with the issue (api/issue_create.go: slug spec, name spec.md), and
+-- document, its spec, is written with the issue (api/issues/issuekit/issue_create.go: slug spec, name spec.md), and
 -- the issue's events name it (primary_artifact_id); no artifact.created does, and no
 -- artifact.version holds its version 1, which the issue's create writes at its own time. A slug
 -- that two documents of one owner hold (a document removed and made again) takes the document's
@@ -268,11 +268,14 @@ select distinct on (v.artifact_id) v.artifact_id, v.number, v.created_at, v.sear
 
 -- The event log itself. A project's own event names its project; every other event names its
 -- issue, its document or nothing, as the log answered it. Each is published, so no outbox picks it.
-insert into public.events (id, issue_key, seq, type, actor, payload, notify, published_at, created_at, artifact_id, project_key)
-select e.id, e.issue_key, coalesce(e.seq, 0), e.type, e.actor, e.payload, false, e.created_at, e.created_at, e.artifact_id,
+insert into public.events (id, issue_key, seq, type, actor, payload, notify, created_at, artifact_id, project_key)
+select e.id, e.issue_key, coalesce(e.seq, 0), e.type, e.actor, e.payload, false, e.created_at, e.artifact_id,
        case when e.issue_key is null and e.artifact_id is null and coalesce(e.project, '') <> '' then e.project end
   from corpus.events e
  order by e.id;
+
+insert into public.event_delivery_state (id, published_at)
+select e.id, e.created_at from corpus.events e order by e.id;
 
 select setval(pg_get_serial_sequence('public.events', 'id'), (select max(e.id) from public.events e));
 
@@ -394,7 +397,7 @@ select c.id,
        c.issue_key,
        coalesce(nullif(c.payload->'author', 'null'::jsonb), c.actor),
        b.body,
-       an.anchor,
+       nullif(s.payload->'anchor', 'null'::jsonb),
        coalesce((s.payload->>'resolved')::boolean, false),
        case when s.type <> 'comment.deleted' then nullif(s.payload->'suggestion', 'null'::jsonb) end,
        coalesce((c.payload->>'created_at')::timestamptz, c.created_at),
@@ -411,7 +414,6 @@ select c.id,
   join corpus_comment_state s on s.id = c.id
  cross join lateral (select case when s.type = 'comment.deleted' then ''
                                 else coalesce(s.payload->>'body', c.payload->>'body', '') end as body) b
- cross join lateral (select nullif(s.payload->'anchor', 'null'::jsonb) as anchor) an
  cross join lateral (select (select a.id from public.asks a
                               where pg_input_is_valid(c.payload->>'ask_id', 'uuid') and a.id = (c.payload->>'ask_id')::uuid) as ask_id) k
  where (c.issue_key is null) <> (c.artifact_id is null);
@@ -468,51 +470,13 @@ update public.messages m
  where c.id = m.id and pg_input_is_valid(c.payload->>'in_reply_to', 'uuid')
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
 
--- The agents projection's activity counts: every session that wrote an event or an ask, through
--- the count functions the triggers call (20261223201201), keeping a row only where the session
--- holds an open ask or an event.
-with counted as materialized (
-  select s.session_id,
-         public.agent_open_asks(s.session_id) as open_asks,
-         public.agent_last_activity(s.session_id) as last_activity
-    from (select e.actor->>'id' as session_id
-            from public.events e
-           where e.actor->>'kind' = 'session' and e.actor->>'id' is not null
-          union
-          select a.author->>'id' as session_id
-            from public.asks a
-           where a.author->>'kind' = 'session' and a.author->>'id' is not null) s
-)
-insert into public.agent_activity (session_id, open_asks, last_activity)
-select c.session_id, c.open_asks, c.last_activity
-  from counted c
- where c.open_asks > 0 or c.last_activity is not null;
-
--- The unread reply counter: every (canonical login, session_id) pair of a direct root written
--- above, through the walk function the triggers call (20261223201206), keeping a row only where
--- the count is above zero.
-with counted as materialized (
-  select p.login, p.session_id, public.user_agent_unread_count(p.login, p.session_id) as unread
-    from (select distinct lower(m.author->>'id') as login,
-                 substr(m.target, length('session:') + 1) as session_id
-            from public.messages m
-           where m.issue_key is null
-             and m.in_reply_to is null
-             and m.target like 'session:%'
-             and m.author->>'kind' = 'user'
-             and m.author->>'id' is not null) p
-)
-insert into public.user_agent_unread (login, session_id, unread)
-select c.login, c.session_id, c.unread
-  from counted c
- where c.unread > 0;
-
--- The derivation has written every session's agent_activity and every direct conversation's
--- user_agent_unread above, and re-enables the triggers below, so neither boot fill is owed. Deleting
--- their cursor rows leaves the database as a boot after its fill leaves it, so any boot run against
--- it later reads two empty tables and stops.
-delete from public.agent_activity_fill;
-delete from public.user_agent_unread_fill;
+-- Every corpus message stands for a post of the base, which has a comment of its id. The copy makes
+-- it here, once each message names the one it answers, with comments' triggers off, so its search
+-- vector is written as the corpus comments' is above.
+select public.message_comments_make(array(select id from public.messages));
+update public.comments c
+   set search = public.search_vector('', public.search_text(c.body))
+ where c.moved and c.search is null;
 
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;
@@ -520,10 +484,11 @@ alter table public.artifacts enable trigger user;
 alter table public.artifact_versions enable trigger user;
 alter table public.document_search enable trigger user;
 alter table public.events enable trigger user;
+alter table public.event_delivery_state enable trigger user;
 alter table public.asks enable trigger user;
 alter table public.comments enable trigger user;
 alter table public.messages enable trigger user;
 
 analyze public.projects, public.issues, public.artifacts, public.artifact_versions, public.document_search, public.events,
-        public.issue_sessions, public.asks, public.comments, public.messages, public.agent_activity, public.user_agent_unread;
+        public.issue_sessions, public.asks, public.comments, public.messages;
 commit;

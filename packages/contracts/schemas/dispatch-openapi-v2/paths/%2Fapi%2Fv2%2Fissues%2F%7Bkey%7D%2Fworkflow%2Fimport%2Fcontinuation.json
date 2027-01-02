@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Continue one worker the earlier daemon started during rollback. The selected import, team, inputs, positional run and session must still match. An exact retry returns the stored run identity.",
+    "description": "Continue one worker the earlier daemon started during rollback. The selected import, team, inputs, positional run and session must still match. An exact retry returns the stored run identity. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "putApiV2IssuesByKeyWorkflowImportContinuation",
     "parameters": [
       {
@@ -62,7 +62,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -73,9 +73,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -96,6 +96,11 @@
             "schema": {
               "$ref": "#/components/schemas/TaskContinuationReceipt"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -111,14 +116,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -131,6 +136,7 @@
       "no_command": "program-only:workflow-import-continuation"
     },
     "x-refusal-codes": {
+      "ACTOR_KIND": 400,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -151,6 +157,7 @@
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_JSON": 400,
+      "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "ISSUE_NOT_FOUND": 404,
@@ -160,6 +167,7 @@
       "KEY_IN_FLIGHT": 409,
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
+      "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -168,8 +176,10 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,
@@ -180,7 +190,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

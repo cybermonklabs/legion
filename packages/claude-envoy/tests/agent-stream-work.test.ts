@@ -16,14 +16,17 @@ import {
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled, until } from "@legion/test-fixtures/wait"
+import { settled, span, until } from "@legion/test-fixtures/wait"
+import { ClaudeWork } from "../src/claude-work"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followCodexChild } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
 import { processStartedAt } from "../src/codex/codex-process-reads"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import { waitForTranscript } from "../src/legion-claim"
 import {
   CLEARED,
+  conversationFrames,
   historyRequest,
   replayRequest,
   running,
@@ -173,6 +176,7 @@ test("a restarted Claude Code host sends the newest list and shows an unended su
       startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
       state: "incomplete",
       title: "Check the summary",
+      toolCallId: "toolu_msg_007_1",
     })
   } finally {
     live.runner.stop()
@@ -275,6 +279,7 @@ test("a Claude Code host that moves back to an earlier session shows a subagent 
       startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
       state: "incomplete",
       title: "Check the summary",
+      toolCallId: "toolu_msg_007_1",
     })
   } finally {
     live.runner.stop()
@@ -342,11 +347,11 @@ async function wokenConfig(mainBefore: string, ownBefore: string) {
   return { configDir, own, second, woke }
 }
 
-function kidStates(nats: FakeNats): string[] {
+function kidStates(nats: FakeNats, kid = "Kid"): string[] {
   const seen: string[] = []
   for (const frame of workFrames(nats, SESSION)) {
     if (frame.kind !== "subagents") continue
-    const state = frame.subagents.find(({ title }) => title === "Kid")?.state ?? ""
+    const state = frame.subagents.find(({ title }) => title === kid)?.state ?? ""
     if (state !== seen.at(-1)) seen.push(state)
   }
   return seen
@@ -432,6 +437,274 @@ test("a Claude Code host stops each subagent follower when it follows another se
   }
   expect(stopped).toEqual([path, path])
 })
+
+const NESTED = "claude/work-2.1.310-nested"
+const NESTED_AGENTS = ["a1086db7cc924ddaf", "a9fc88c7afdbdae4f"] as const
+
+async function nestedConfig(parentUntil: number, grandchildUntil: number) {
+  const configDir = await claudeConfig(
+    claudeRows((_line, index) => index < parentUntil, `${NESTED}.jsonl`),
+  )
+  const children = join(configDir, "projects", "-workspace", SESSION, "subagents")
+  await mkdir(children, { recursive: true })
+  const own = (agent: string): string => `${NESTED}/subagents/agent-${agent}`
+  for (const agent of NESTED_AGENTS) {
+    const until = agent === NESTED_AGENTS[1] ? grandchildUntil : Number.POSITIVE_INFINITY
+    await writeFile(
+      join(children, `agent-${agent}.jsonl`),
+      claudeRows((_line, index) => index < until, `${own(agent)}.jsonl`),
+    )
+    await writeFile(
+      join(children, `agent-${agent}.meta.json`),
+      readFileSync(join(FIXTURES, `${own(agent)}.meta.json`)),
+    )
+  }
+  return { children, configDir }
+}
+
+function nestedStates(nats: FakeNats): string[] {
+  const listed = shown(workFrames(nats, SESSION)).subagents ?? []
+  return listed.map(({ state, title }) => `${title} ${state}`)
+}
+
+test("a Claude Code host lists a subagent's own subagent while it runs, and its end, until its parent leaves", async () => {
+  const { children, configDir } = await nestedConfig(8, 1)
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-19T18:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the subagent's own subagent", () =>
+      nestedStates(live.nats).includes("grandchild-g running"),
+    )
+    expect(nestedStates(live.nats)).toEqual(["child-g running", "grandchild-g running"])
+    await appendFile(
+      join(children, `agent-${NESTED_AGENTS[1]}.jsonl`),
+      claudeRows(
+        (_line, index) => index >= 1,
+        `${NESTED}/subagents/agent-${NESTED_AGENTS[1]}.jsonl`,
+      ),
+    )
+    await appendFile(
+      join(configDir, "projects", "-workspace", `${SESSION}.jsonl`),
+      claudeRows((_line, index) => index >= 8, `${NESTED}.jsonl`),
+    )
+    await until(
+      "the child's row leaving at the prompt after its notice",
+      () => kidStates(live.nats, "child-g").length === 4,
+    )
+    expect(kidStates(live.nats, "child-g")).toEqual(["", "running", "completed", ""])
+    expect(kidStates(live.nats, "grandchild-g")).toEqual(["", "running", "completed", ""])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code host that reads the notice of a subagent's own subagent before the subagent's record lists it as ended", async () => {
+  const { configDir } = await nestedConfig(10, Number.POSITIVE_INFINITY)
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-19T18:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the subagent's own subagent, with its own record read",
+      () =>
+        shown(workFrames(live.nats, SESSION)).subagents?.find(
+          ({ title }) => title === "grandchild-g",
+        )?.transcriptCursor,
+    )
+    expect(nestedStates(live.nats)).toEqual(["child-g completed", "grandchild-g completed"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+type Row = Record<string, unknown>
+const NESTED_NOW = () => Date.parse("2026-12-19T18:00:00.000Z")
+const nestedRoot = (configDir: string) =>
+  join(configDir, "projects", "-workspace", `${SESSION}.jsonl`)
+const rowsOf = (name: string): Row[] => fixture(name).map((line) => JSON.parse(line) as Row)
+const iso = (at: number): string => new Date(at).toISOString()
+
+function lines(rows: readonly (Row | undefined)[]): string {
+  const kept = rows.map((row) => (row && "sessionId" in row ? { ...row, sessionId: SESSION } : row))
+  return `${kept.map((row) => JSON.stringify(row)).join("\n")}\n`
+}
+
+function markRow(at: number): Row {
+  const row = JSON.parse(fixture(`${NESTED}.jsonl`)[4] ?? "{}")
+  row.uuid = "mark"
+  row.timestamp = iso(at)
+  row.message.id = "msg_mark"
+  row.message.content[0].id = "toolu_mark"
+  row.message.content[0].input.description = "mark"
+  return row
+}
+
+test("a Claude Code host shows a subagent's own subagent that its own record wakes as running, also when a copy of its older notice comes later", async () => {
+  const { children, configDir } = await nestedConfig(10, 1)
+  const root = rowsOf(`${NESTED}.jsonl`)
+  const delivered = Date.parse(String(root[13]?.["timestamp"]))
+  const wake = rowsOf(WOKEN_OWN).find(({ timestamp }) => timestamp === "2026-12-29T05:29:14.090Z")
+  const live = running(undefined, SESSION, {
+    now: NESTED_NOW,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const grandchild = () =>
+    shown(workFrames(live.nats, SESSION)).subagents?.find(({ title }) => title === "grandchild-g")
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the ended subagent with its record",
+      () => grandchild()?.state === "completed" && grandchild()?.transcriptCursor,
+    )
+    const woken = { ...wake, agentId: NESTED_AGENTS[1], timestamp: iso(delivered - 1) }
+    await appendFile(join(children, `agent-${NESTED_AGENTS[1]}.jsonl`), lines([woken]))
+    await until("the wake from its own record", () => grandchild()?.state === "running")
+    const copy = { ...root[9], operation: "remove", timestamp: iso(delivered) }
+    await appendFile(nestedRoot(configDir), lines([copy, markRow(delivered + 1)]))
+    await until("the mark after the copy", () => nestedStates(live.nats).includes("mark running"))
+    expect(grandchild()?.state).toBe("running")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+async function afterParentLeft(cold: boolean): Promise<string[]> {
+  const { configDir } = await nestedConfig(8, 1)
+  const root = rowsOf(`${NESTED}.jsonl`)
+  const left = Date.parse(String(root[11]?.["timestamp"]))
+  const prompt = { ...root[2], message: { content: "Go on.", role: "user" }, uuid: "next-turn" }
+  const next = { ...prompt, timestamp: iso(left + 1) }
+  const suffix = lines([root[8], root[10], root[11], next, markRow(left + 2)])
+  if (cold) await appendFile(nestedRoot(configDir), suffix)
+  const live = running(undefined, SESSION, {
+    now: NESTED_NOW,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    if (!cold) {
+      await until("the subagent's own subagent", () =>
+        nestedStates(live.nats).includes("grandchild-g running"),
+      )
+      await appendFile(nestedRoot(configDir), suffix)
+    }
+    await until("the mark", () => nestedStates(live.nats).includes("mark running"))
+    return nestedStates(live.nats)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+}
+
+test("a Claude Code host read live or cold shows the same list after the parent of a subagent's own subagent left it", async () => {
+  const warm = await afterParentLeft(false)
+  expect(warm).toEqual(["mark running"])
+  expect(await afterParentLeft(true)).toEqual(warm)
+})
+
+test.each([
+  ["only its task id", false],
+  ["its tool use id", true],
+])(
+  "a Claude Code host ends a subagent's own subagent whose notice, with %s, it read before the launch",
+  async (_words, useId) => {
+    const { children, configDir } = await nestedConfig(10, 1)
+    const root = rowsOf(`${NESTED}.jsonl`)
+    const notice = String(root[9]?.["content"])
+    const kept = notice.split("\n").filter((line) => useId || !line.startsWith("<tool-use-id>"))
+    await writeFile(
+      nestedRoot(configDir),
+      lines([...root.slice(0, 9), { ...root[9], content: kept.join("\n") }]),
+    )
+    const caughtUp = spyOn(ClaudeWork.prototype, "historyRead")
+    let feed: ((row: Row) => void) | undefined
+    const live = running(undefined, SESSION, {
+      followChild: ({ path, row }) => {
+        if (path === join(children, `agent-${NESTED_AGENTS[0]}.jsonl`)) feed = row
+        return { stop: () => undefined }
+      },
+      now: NESTED_NOW,
+      transcript: { configDir, sessionId: SESSION },
+    })
+    try {
+      await live.control(SESSION, watchRequest)
+      await until("the read of the history", () => caughtUp.mock.calls.length === 1)
+      const read = await until("the follower of the subagent's record", () => feed)
+      for (const row of rowsOf(`${NESTED}/subagents/agent-${NESTED_AGENTS[0]}.jsonl`)) read(row)
+      await until("the ended subagent's own subagent", () =>
+        nestedStates(live.nats).includes("grandchild-g completed"),
+      )
+    } finally {
+      caughtUp.mockRestore()
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
+
+const CHILD_TASKS = "claude/work-2.1.311-child-tasks.jsonl"
+const CHILD_TASKS_AGENT = "a4f1b70b257f4214a"
+const CHILD_TASKS_OWN = `claude/work-2.1.311-child-tasks/subagents/agent-${CHILD_TASKS_AGENT}`
+
+test.each([1, 600])(
+  "a Claude Code host that starts %i turns after a subagent changed the to-do list sends the list with that change, and no list without it",
+  async (turns) => {
+    const [, , first] = fixture(CHILD_TASKS)
+    const laterTurns = Array.from({ length: turns }, (_, index) =>
+      JSON.stringify({
+        ...JSON.parse(first ?? "{}"),
+        message: { content: "Go on.", role: "user" },
+        sessionId: SESSION,
+        timestamp: `2026-12-28T23:40:00.${String(index).padStart(3, "0")}Z`,
+        uuid: `next-turn-${index}`,
+      }),
+    ).join("\n")
+    const sessionRows = claudeRows((line) => !line.includes("toolu_msg_010_0"), CHILD_TASKS)
+    const configDir = await claudeConfig(`${sessionRows}${laterTurns}\n`)
+    const children = join(configDir, "projects", "-workspace", SESSION, "subagents")
+    await mkdir(children, { recursive: true })
+    await writeFile(
+      join(children, `agent-${CHILD_TASKS_AGENT}.jsonl`),
+      claudeRows(() => true, `${CHILD_TASKS_OWN}.jsonl`),
+    )
+    await writeFile(
+      join(children, `agent-${CHILD_TASKS_AGENT}.meta.json`),
+      readFileSync(join(FIXTURES, `${CHILD_TASKS_OWN}.meta.json`)),
+    )
+    const changed: AgentStreamPlanEntry[] = [
+      { content: "Read the notes", status: "completed" },
+      { content: "Count the lines", status: "pending" },
+      { content: "Write the summary", status: "pending" },
+    ]
+    const live = running(undefined, SESSION, {
+      now: () => Date.parse("2026-12-28T23:50:00.000Z"),
+      transcript: { configDir, sessionId: SESSION },
+    })
+    try {
+      await live.control(SESSION, watchRequest)
+      await until(
+        "the list with the subagent's changes",
+        () =>
+          JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) === JSON.stringify(changed),
+      )
+      const lists = workFrames(live.nats, SESSION).flatMap((frame) =>
+        frame.kind === "plan" && frame.entries.length > 0 ? [frame.entries] : [],
+      )
+      expect(lists).toEqual([changed])
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
 
 test("a Claude Code host that moves to another session while a subagent's first read is pending sends only the empty list", async () => {
   const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:16.139Z")
@@ -562,18 +835,32 @@ test("a watched Claude Code fork states its sources before publishing the to-do 
   }
 })
 
-test("each Claude Code TaskCreate and TaskUpdate result of a recorded session carries its change to the list", async () => {
+function heldDiscovery() {
+  const rowsMayBeRead = Promise.withResolvers<void>()
+  const discover: typeof waitForTranscript = async (...args) => {
+    await rowsMayBeRead.promise
+    return waitForTranscript(...args)
+  }
+  return { discover, release: () => rowsMayBeRead.resolve() }
+}
+
+async function expectTaskChanges(early: boolean): Promise<void> {
   const configDir = await claudeConfig(claudeRows())
+  const { discover, release } = heldDiscovery()
+  if (!early) release()
   const live = running(undefined, SESSION, {
     now: () => BEFORE_ROWS,
-    transcript: { configDir, sessionId: SESSION },
+    transcript: { configDir, discover, sessionId: SESSION },
   })
   try {
     await live.control(SESSION, watchRequest)
     await live.control(SESSION, replayRequest, "_INBOX.tasks")
-    const answer = (await until("the replay", () =>
-      live.answered("_INBOX.tasks"),
-    )) as AgentStreamReplay
+    const answered = until("the replay", () => live.answered("_INBOX.tasks"))
+    if (early) {
+      await Promise.race([answered, span(250, "an answer that waits for no row of the transcript")])
+      release()
+    }
+    const answer = (await answered) as AgentStreamReplay
     const changes = answer.frames.flatMap((frame) =>
       frame.kind === "tool-result" &&
       (frame.result.toolName === "TaskCreate" || frame.result.toolName === "TaskUpdate")
@@ -604,6 +891,188 @@ test("each Claude Code TaskCreate and TaskUpdate result of a recorded session ca
     )
     expect(listed?.kind === "tool-result" && listed.result.view).toMatchObject({ kind: "plan" })
     expect(listed?.kind === "tool-result" && listed.result.view).not.toHaveProperty("changes")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+}
+
+test("each Claude Code TaskCreate and TaskUpdate result of a recorded session carries its change to the list", () =>
+  expectTaskChanges(false))
+
+test("a viewer who attaches before the plugin has read the transcript's rows gets each task result with its change to the list", () =>
+  expectTaskChanges(true))
+
+test("a step that arrives while a viewer waits for the first read, at the time of an older prompt, keeps that prompt in the answer", async () => {
+  const at = BEFORE_ROWS
+  const row = (uuid: string, parentUuid: string | null, type: "user" | "assistant") =>
+    JSON.stringify({
+      message:
+        type === "user"
+          ? { content: uuid, role: type }
+          : { content: [{ text: uuid, type: "text" }], id: `msg_${uuid}`, role: type },
+      parentUuid,
+      sessionId: SESSION,
+      timestamp: new Date(at).toISOString(),
+      type,
+      uuid,
+    })
+  const configDir = await claudeConfig(
+    `${[row("asked", null, "user"), row("said", "asked", "assistant"), row("prior", "said", "user")].join("\n")}\n`,
+  )
+  const { discover, release } = heldDiscovery()
+  const live = running(undefined, SESSION, {
+    now: () => at + 1_000,
+    transcript: { configDir, discover, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.step")
+    const answered = until("the replay", () => live.answered("_INBOX.step"))
+    await Promise.race([
+      answered,
+      span(250, "a step after the rows of the transcript are restored"),
+    ])
+    live.mod.push(
+      { kind: "turn-start", turnId: "turn" },
+      {
+        at,
+        done: true,
+        index: 0,
+        kind: "step",
+        model: "claude-opus-5-5",
+        parts: [{ text: "A new answer.", type: "text" }],
+        turnId: "turn",
+      },
+    )
+    await until("the step", () => conversationFrames(live.frames(SESSION)).length > 0)
+    release()
+    await answered
+    await live.control(SESSION, replayRequest, "_INBOX.again")
+    const again = await until("the next replay", () => live.answered("_INBOX.again"))
+    expect(conversationFrames(again.frames).map(({ message }) => message.id)).toContain("u:prior")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a viewer of a session without a transcript gets its answer before one whose transcript is not read yet", async () => {
+  const held = heldDiscovery()
+  const unread = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: {
+      configDir: await claudeConfig(claudeRows()),
+      discover: held.discover,
+      sessionId: SESSION,
+    },
+  })
+  const fresh = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir: temp(), sessionId: SESSION },
+  })
+  try {
+    await unread.control(SESSION, watchRequest)
+    await unread.control(SESSION, replayRequest, "_INBOX.first")
+    await span(250, "a head start for the session whose transcript is not read yet")
+    await fresh.control(SESSION, watchRequest)
+    await fresh.control(SESSION, replayRequest, "_INBOX.first")
+    await until("the answer without a transcript", () => fresh.answered("_INBOX.first"))
+    expect(unread.answered("_INBOX.first")).toBeUndefined()
+  } finally {
+    for (const live of [unread, fresh]) {
+      live.runner.stop()
+      live.mod.close()
+    }
+    held.release()
+  }
+})
+
+test("the second in which an answer waits for the first read counts from the viewer's first request", async () => {
+  const held = heldDiscovery()
+  const session = async () =>
+    running(undefined, SESSION, {
+      now: () => BEFORE_ROWS,
+      transcript: {
+        configDir: await claudeConfig(claudeRows()),
+        discover: held.discover,
+        sessionId: SESSION,
+      },
+    })
+  const watched = await session()
+  const opened = await session()
+  try {
+    await watched.control(SESSION, watchRequest)
+    await span(1_000, "the whole wait of the session that is watched already")
+    await opened.control(SESSION, watchRequest)
+    await opened.control(SESSION, replayRequest, "_INBOX.first")
+    await span(250, "a head start for the session that is opened now")
+    await watched.control(SESSION, replayRequest, "_INBOX.first")
+    await until("the answer of the watched session", () => watched.answered("_INBOX.first"))
+    expect(opened.answered("_INBOX.first")).toBeUndefined()
+  } finally {
+    for (const live of [watched, opened]) {
+      live.runner.stop()
+      live.mod.close()
+    }
+    held.release()
+  }
+})
+
+const AGENT_CHILD = (id: string, title: string, state: string, agent: string) => ({
+  children: [{ agent, id, seq: expect.any(Number), state, title }],
+  kind: "subagent",
+})
+
+const ENDED_AGENT_CALLS = {
+  toolu_msg_003_0: AGENT_CHILD(
+    "toolu_msg_003_0",
+    "Count the notes",
+    "completed",
+    "general-purpose",
+  ),
+  toolu_msg_010_0: AGENT_CHILD("toolu_msg_010_0", "Use a missing agent", "failed", "no-such-agent"),
+  toolu_msg_011_1: AGENT_CHILD("toolu_msg_011_1", "Long check", "incomplete", "general-purpose"),
+}
+
+function agentResults(frames: readonly AgentStreamFrame[]): Record<string, unknown> {
+  return Object.fromEntries(
+    frames.flatMap((frame) =>
+      frame.kind === "tool-result" && frame.result.toolName === "Agent"
+        ? [[frame.result.toolCallId, frame.result.view ?? "no view"]]
+        : [],
+    ),
+  )
+}
+
+test("each Claude Code subagent of a recorded session names the Agent call that started it, and that call's result names the subagent as it ended", async () => {
+  const configDir = await claudeConfig(claudeRows())
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the subagent whose end started the last turn",
+      () =>
+        JSON.stringify(
+          shown(workFrames(live.nats, SESSION)).subagents?.map(({ state }) => state),
+        ) === JSON.stringify(["completed"]),
+    )
+    const named = workFrames(live.nats, SESSION).flatMap((frame) =>
+      frame.kind === "subagents" ? frame.subagents : [],
+    )
+    expect(named.map(({ id, toolCallId }) => [id, toolCallId])).toContainEqual([
+      "toolu_msg_007_1",
+      "toolu_msg_007_1",
+    ])
+    expect(named.filter(({ id, toolCallId }) => toolCallId !== id)).toEqual([])
+    await live.control(SESSION, replayRequest, "_INBOX.children")
+    const answer = (await until("the replay", () =>
+      live.answered("_INBOX.children"),
+    )) as AgentStreamReplay
+    expect(agentResults(answer.frames)).toEqual(ENDED_AGENT_CALLS)
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -682,6 +1151,7 @@ test("a Codex session sends the work its rollout records, and both frames again 
             startedAt: 1_798_493_189_132,
             state,
             title: "notes_checker",
+            toolCallId: "spawn_1",
             ...(state === "completed" && { endedAt: 1_798_493_189_484 }),
           },
         ],
@@ -692,6 +1162,58 @@ test("a Codex session sends the work its rollout records, and both frames again 
       stream.stop()
       await nats.close()
     }
+  }
+})
+
+test("a subagent that a Codex script started is named by the result of its own call, with the state it is in", async () => {
+  const started = "exec-25f44c0e-9c64-4a36-8943-e4cd02c99e3a"
+  const lines = fixture("codex/work-0.174.0-code-mode.jsonl")
+  const { inboxDirectory, path } = await codexRollout(lines)
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+    connection: nats,
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+    warn: () => {},
+  })
+  const follower = followRollout({ inboxDirectory, path, pollMs: 20, stream, warn: () => {} })
+  try {
+    nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(watchRequest))
+    await follower.read()
+    nats.emit(
+      agentStreamControlSubject(CODEX_SESSION),
+      JSON.stringify(replayRequest),
+      "_INBOX.script",
+    )
+    const answer = await until("the replay", () =>
+      nats.published
+        .filter(({ subject }) => subject === "_INBOX.script")
+        .map(({ data }) => JSON.parse(decoder.decode(data)) as AgentStreamReplay)
+        .at(-1),
+    )
+    const views = answer.frames.flatMap((frame) =>
+      frame.kind === "tool-result" && frame.result.toolCallId === started
+        ? [frame.result.view]
+        : [],
+    )
+    expect(views).toEqual([
+      {
+        children: [
+          {
+            id: "01a2be8e-d4f9-78c3-b3e0-0cbf095a7ef2",
+            seq: expect.any(Number),
+            state: "running",
+            title: "code_child",
+          },
+        ],
+        kind: "subagent",
+      },
+    ])
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
   }
 })
 
@@ -907,6 +1429,7 @@ test("a Codex host that stops, or that binds another session, sends each subagen
           startedAt: 1_798_493_189_132,
           state: "incomplete",
           title: "notes_checker",
+          toolCallId: "spawn_1",
         },
       ])
     } finally {

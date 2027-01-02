@@ -1,17 +1,19 @@
-load("//bazel:controls.bzl", "go_control_run_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
+# gazelle:exclude loss_notes_live_test.go
 
 go_library(
     name = "cipherd_lib",
     srcs = [
         "activation.go",
+        "after_restore.go",
         "approvals.go",
         "approve.go",
         "boot.go",
+        "connection_cut.go",
         "database_command.go",
         "edge_server.go",
         "issuer_keys.go",
@@ -19,13 +21,17 @@ go_library(
         "login_database.go",
         "logs.go",
         "main.go",
+        "nats_sets.go",
         "natscallout_boot.go",
         "old_sessions.go",
+        "ordinary_grade_sources.go",
+        "ordinary_grade_upstreams.go",
         "policyaddresses.go",
         "policyconfig.go",
         "policyhead.go",
         "profilescheck.go",
         "profilescheck_store.go",
+        "program_records_check.go",
         "rdsauth.go",
         "result_entry.go",
         "revoke_dispatch_signins.go",
@@ -46,9 +52,12 @@ go_library(
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
+        "//packages/envoy/internal/cipher/closer",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
@@ -64,6 +73,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/ordinarygrade",
         "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
@@ -93,14 +103,19 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_feature_rds_auth//:auth",
+        "@com_github_aws_smithy_go//:smithy-go",
         "@com_github_go_logr_logr//:logr",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@io_opentelemetry_go_otel//:otel",
         "@org_golang_google_grpc//grpclog",
         "@org_golang_x_oauth2//:oauth2",
@@ -132,8 +147,6 @@ go_binary(
     },
 )
 
-_NATIVE_GRANT_BUILD = "test.native.SESSION.>,_INBOX.>"
-
 # keep
 go_binary(
     name = "cipherd_test_native",
@@ -141,10 +154,24 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
+        "github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild": "7s",
         "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
         "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
         "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "7s",
-        "main.nativeGrantBuild": _NATIVE_GRANT_BUILD,
+    },
+)
+
+# keep
+go_binary(
+    name = "cipherd_test_native_frozen",
+    testonly = True,
+    embed = [":cipherd_lib"],
+    gotags = ["cipher_test_time_unit"],
+    x_defs = {
+        "github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild": "25s",
+        "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "20s",
+        "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "5s",
+        "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "25s",
     },
 )
 
@@ -155,20 +182,11 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
+        "github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild": "5s",
         "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
         "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
         "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "5s",
-        "main.nativeGrantBuild": _NATIVE_GRANT_BUILD,
     },
-)
-
-# keep
-go_binary(
-    name = "cipherd_test_native_deployed_times",
-    testonly = True,
-    embed = [":cipherd_lib"],
-    gotags = ["cipher_test_time_unit"],
-    x_defs = {"main.nativeGrantBuild": _NATIVE_GRANT_BUILD},
 )
 
 # keep
@@ -189,11 +207,80 @@ go_binary(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-_WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds"
+_WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinTenSeconds"
 
 _HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
 
 _PATHS_OUTAGE = "TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead"
+
+_CONNECTION_CUT_LIVE_TESTS = [
+    "TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds",
+    "TestASignInThatWasJudgedBeforeTheEndIsCut",
+    "TestNothingFromAfterTheEndReachesASessionOnAServerThatIsCutOff",
+]
+
+_ENDED_RIGHTS_LIVE_TESTS = [
+    "TestARevokedRightIsCutWithinTenSeconds",
+    "TestAReadThatHangsHoldsUpNoOtherService",
+    "TestServicesThatSignInAtTheSameMomentAreAllLetIn",
+    "TestALegacyMoveCutsTheLegacyAccountsConnectionsUnderTheMovedName",
+    "TestSessionsThatSignInWhileTheCommitsStandStillAreAllLetIn",
+]
+
+_LEGACY_MOVE_UNCUT_LIVE_TESTS = [
+    "TestWithoutTheCutTheMovedLegacyConnectionsActUntilTheirLoginsEndAndThePodComesInAfter",
+    "TestWithoutTheCutThePodsProgramTradesAgainWhenItWaitsLongerThanItsTokenLives",
+]
+
+_NATS_SETS_LIVE_TESTS = [
+    "TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone",
+    "TestANewServerWithoutALayoutLetsNobodyIn",
+    "TestAProgramTooOldForNativeStillRegisters",
+    "TestARefusalByTheListStoresNothing",
+    "TestASessionThatMovesSignsInOnTheOtherSet",
+    "TestASessionThatWasInIsRefusedOnceTheListChanges",
+    "TestEachSetHasItsOwnLevel",
+    "TestEachSetLetsInItsOwnPaths",
+    "TestNewServersThatRefuseTheServiceKeepNoPodOut",
+    "TestOneSetAwayStopsNothingOnTheOther",
+    "TestProgramsSignInOnBothSets",
+    "TestTodaysStopStopsNobodyOnTheNewServers",
+    "TestWithoutTheListTodaysServersLetInBoth",
+    "TestWithoutTheSettingTheBrokerHasOneSet",
+]
+
+_NATS_SETS_BOTH_CUT_TESTS = [
+    "TestAServerThatItsSettingLacksIsToldWithTheSetting",
+    "TestAnEndClosesTheConnectionsOnBothSets",
+    "TestAnEndStaysOpenWhileOneServerIsSilent",
+    "TestAnotherListWaitsForTheNewSet",
+    "TestTheCutWorksWithOneSetAwayFromTheStart",
+]
+
+_NATS_SETS_CUT_TESTS = [
+    "TestASignInThatWasJudgedBeforeTheEndIsCutWithASecondSet",
+    "TestTodaysServersAloneFinishNothing",
+]
+
+_FROZEN_SERVER_LIVE_TESTS = [
+    "TestAServerThatStandsStillKeepsTheEndOpenAndCutsOnceItGoesOn",
+    "TestFrozenMoveDoesNotWaitForItsCut",
+    "TestFrozenListChangeUsesExpiryWithoutAFalseProof",
+]
+
+_LIST_LOOK_LIVE_TESTS = [
+    "TestRestartedProgramChangesListAfterAbsentLook",
+    "TestPresentOrRenewedFirstListBlocksAReplacement",
+]
+
+_LOSS_AWAY_LIVE_TESTS = [
+    "TestALossWaitsForWhatIsAway",
+    "TestWithoutContactASessionEndsWithItsToken",
+]
+
+_LOSS_DOOR_LIVE_TESTS = ["TestALossTakenByACopyWithoutAHubIsCut"]
+
+_LOSS_NOTES_LIVE_TESTS = ["TestALossIsCutWithinTenSeconds"]
 
 _LOGIN_SILENCE_TESTS = [
     "TestLoginLevelHealthOfABrokerWhoseHubIsDown",
@@ -218,10 +305,18 @@ _DEPENDENCY_OUTAGE_TESTS = [
 _LONG_WAIT_TESTS = [
     "TestACopyWithoutItsHubTakesTheOperatorsRequests",
     "TestAMoveEndsTheOldLoginInTimeAndLabelsThePathAnew",
+    "TestAPersonWhoBecomesLimitedComesBackLimited",
     "TestASessionsListOutlivesItsLoginsAndItsMoves",
     "TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath",
     "TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing",
     "TestTheBrokerBinaryRelaysAnEdgeListenersRepositories",
+]
+
+_SESSION_MOVE_TESTS = [
+    "TestACommandEndsOnTheOldPathWithTheRealSignIn",
+    "TestACommandKilledAtARequestMovesASessionWithTheRealSignIn",
+    "TestACommandMovesASessionWithTheRealSignIn",
+    "TestASessionWithoutAPathIsServedByOneSide",
 ]
 
 _MULTIPROCESS_LOGIN = "TestLoginLevelHealthOfAnOlderBrokerBesideARefusedGeneration"
@@ -229,30 +324,37 @@ _MULTIPROCESS_LOGIN = "TestLoginLevelHealthOfAnOlderBrokerBesideARefusedGenerati
 _TYPESCRIPT_HOST_TESTS = [
     "TestATypeScriptHostComesBackOnItsSessionsPathByItself",
     "TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead",
+    "TestATypeScriptHostThatIsRestartedWithAnotherListIsInWithinTwentySeconds",
     "TestATypeScriptHostWithAnotherListComesInByItselfOnceTheFirstOneIsFree",
 ]
+
+_HUBPROCESS_BINARIES = {
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/hubprocess)",
+    }],
+    "command": "hubprocess",
+}
 
 _CIPHERD_NATIVE_BINARY = {
     "flags": [
         "-tags",
         "cipher_test_time_unit",
         "-ldflags",
-        "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
-        " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+        "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
         " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
-        " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s",
+        " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s" +
+        " -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=7s",
     ],
     "path": "$(rlocationpath :cipherd_test_native)",
 }
 
-_CIPHERD_NATIVE_DEPLOYED_TIMES_BINARY = {
+_CIPHERD_TIME_UNIT_BINARY = {
     "flags": [
         "-tags",
         "cipher_test_time_unit",
-        "-ldflags",
-        "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD,
     ],
-    "path": "$(rlocationpath :cipherd_test_native_deployed_times)",
+    "path": "$(rlocationpath :cipherd_test_time_unit)",
 }
 
 _CIPHERD_BINARIES = [
@@ -291,13 +393,7 @@ _CIPHERD_BINARIES = [
     },
     {
         "binaries": [
-            {
-                "flags": [
-                    "-tags",
-                    "cipher_test_time_unit",
-                ],
-                "path": "$(rlocationpath :cipherd_test_time_unit)",
-            },
+            _CIPHERD_TIME_UNIT_BINARY,
             {
                 "flags": [
                     "-tags",
@@ -318,17 +414,29 @@ _CIPHERD_BINARIES = [
                     "-tags",
                     "cipher_test_time_unit",
                     "-ldflags",
-                    "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
-                    " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+                    "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
                     " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s",
+                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s" +
+                    " -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=5s",
                 ],
                 "path": "$(rlocationpath :cipherd_test_native_no_reserve)",
             },
-            _CIPHERD_NATIVE_DEPLOYED_TIMES_BINARY,
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                    "-ldflags",
+                    "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=20s" +
+                    " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=5s" +
+                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=25s" +
+                    " -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=25s",
+                ],
+                "path": "$(rlocationpath :cipherd_test_native_frozen)",
+            },
         ],
         "command": "cipherd-test-native",
     },
+    _HUBPROCESS_BINARIES,
 ]
 
 # keep
@@ -349,6 +457,7 @@ go_test(
     srcs = [
         "account_powers_test.go",
         "activation_test.go",
+        "after_restore_test.go",
         "airlock_cache_live_test.go",
         "airlock_cluster_ranges_test.go",
         "airlock_mint_live_test.go",
@@ -363,6 +472,9 @@ go_test(
         "broker_moved_test.go",
         "carried_websocket_live_test.go",
         "configuration_test.go",
+        "connection_cut_live_test.go",
+        "connection_cut_stand_test.go",
+        "connection_cut_test.go",
         "cross_daemon_exchange_test.go",
         "decisions_multiprocess_test.go",
         "detached_reread_test.go",
@@ -371,9 +483,11 @@ go_test(
         "edge_line_test.go",
         "edge_server_test.go",
         "edge_test.go",
+        "ended_rights_live_test.go",
         "expiry_receipt_test.go",
         "google_api_caller_test.go",
         "grant_protocol_test.go",
+        "group_set_test.go",
         "groups_test.go",
         "hold_compiled_test.go",
         "introspect_binding_nats_test.go",
@@ -387,11 +501,15 @@ go_test(
         "judge_serving_s1_test.go",
         "judge_timeouts_test.go",
         "kms_boot_test.go",
+        "legacy_move_cut_live_test.go",
+        "legacy_move_uncut_live_test.go",
+        "list_look_live_test.go",
         "login_database_live_test.go",
         "login_reads_live_test.go",
         "logs_test.go",
         "main_test.go",
         "marked_log_helpers_test.go",
+        "member_word_live_test.go",
         "minted_boot_test.go",
         "minters_test.go",
         "multiprocess_test.go",
@@ -403,16 +521,30 @@ go_test(
         "nats_hold_reader_test.go",
         "nats_hold_test.go",
         "nats_narrowing_test.go",
+        "nats_sets_both_cut_test.go",
+        "nats_sets_cut_test.go",
+        "nats_sets_sessions_test.go",
+        "nats_sets_stand_test.go",
+        "nats_sets_test.go",
         "natscallout_generation_multiprocess_test.go",
         "natscallout_issuers_test.go",
         "natscallout_login_test.go",
         "oauth_secret_timeout_test.go",
         "old_sessions_test.go",
         "ordering_test.go",
+        "ordinary_grade_admission_budget_test.go",
+        "ordinary_grade_admission_http_test.go",
+        "ordinary_grade_client_test.go",
+        "ordinary_grade_get_test.go",
+        "ordinary_grade_migration_admission_http_test.go",
+        "ordinary_grade_outage_log_test.go",
+        "ordinary_grade_secret_gauge_test.go",
+        "ordinary_grade_start_test.go",
         "outage_test.go",
         "peer_reread_test.go",
         "person_containers_test.go",
         "person_pod_test.go",
+        "person_signin_operator_test.go",
         "person_signin_test.go",
         "person_subject_test.go",
         "pod_audiences_test.go",
@@ -429,6 +561,7 @@ go_test(
         "profilescheck_minted_test.go",
         "profilescheck_project_test.go",
         "profilescheck_test.go",
+        "program_records_check_test.go",
         "project_access_client_test.go",
         "project_profile_test.go",
         "project_repositories_test.go",
@@ -447,6 +580,8 @@ go_test(
         "second_prefix_test.go",
         "service_account_scope_test.go",
         "service_accounts_test.go",
+        "service_end_hub_live_test.go",
+        "service_end_route_live_test.go",
         "service_enrollers_test.go",
         "service_login_test.go",
         "serving_start_test.go",
@@ -455,6 +590,8 @@ go_test(
         "session_lists_client_live_test.go",
         "session_lists_clock_live_test.go",
         "session_lists_live_test.go",
+        "session_move_live_test.go",
+        "session_move_test.go",
         "session_paths_boot_test.go",
         "session_paths_callers_live_test.go",
         "session_paths_fence_live_test.go",
@@ -462,14 +599,18 @@ go_test(
         "session_paths_held_live_test.go",
         "session_paths_hub_live_test.go",
         "session_paths_live_test.go",
+        "session_paths_native_live_test.go",
         "session_paths_outage_live_test.go",
         "session_paths_successor_live_test.go",
         "session_paths_typescript_live_test.go",
         "session_reread_test.go",
         "session_wake_test.go",
+        "session_without_a_path_live_test.go",
+        "sign_ins_together_live_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
         "stored_sessions_test.go",
+        "subject_token_expiry_test.go",
         "successor_progress_test.go",
         "tailscale_federation_test.go",
         "test_time_unit_refusal_test.go",
@@ -489,30 +630,37 @@ go_test(
             _HOLDER_BOUND,
             _PATHS_OUTAGE,
             _WEBSOCKET_BOUND,
-        ] + _DEPENDENCY_OUTAGE_TESTS + _LOGIN_HEALTH_TESTS + _LOGIN_SILENCE_TESTS + _LONG_WAIT_TESTS + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
+        ] + _SESSION_MOVE_TESTS + _CONNECTION_CUT_LIVE_TESTS + _DEPENDENCY_OUTAGE_TESTS + _ENDED_RIGHTS_LIVE_TESTS + _FROZEN_SERVER_LIVE_TESTS + _LEGACY_MOVE_UNCUT_LIVE_TESTS + _LIST_LOOK_LIVE_TESTS + _LOGIN_HEALTH_TESTS + _LOGIN_SILENCE_TESTS + _LONG_WAIT_TESTS + _NATS_SETS_BOTH_CUT_TESTS + _NATS_SETS_CUT_TESTS + _NATS_SETS_LIVE_TESTS + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
         ":cipherd_test_native",  # keep
-        ":cipherd_test_native_deployed_times",  # keep
+        ":cipherd_test_native_frozen",  # keep
         ":cipherd_test_native_no_reserve",  # keep
         ":cipherd_test_time_unit",  # keep
         ":cipherd_test_time_unit_in_cluster",  # keep
         ":cipherd_test_uppercase_off",  # keep
+        "//bazel/tools:nats_server_2_15_4_published",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/cipher",  # keep
         "//packages/envoy/cmd/cipher:cipher_test_time_unit",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-native.golden",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/testnats/cmd/hubprocess",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
-    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},  # keep
+    env = {
+        "CIPHERD_RELEASED_NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_4_published)",
+        "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES),
+    },  # keep
     services = ["postgres"],  # keep
     shards = 12,  # keep
     tags = ["cpu:2"],  # keep
     tools = ["jq"],  # keep
     deps = [
+        "//packages/envoy/awsbody",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -523,10 +671,15 @@ go_test(
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/ciphertest/brokercontract",
         "//packages/envoy/internal/cipher/ciphertest/podclient",
+        "//packages/envoy/internal/cipher/closer",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/dispatchread/dispatchreadtest",
+        "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/identity/google",
@@ -540,6 +693,7 @@ go_test(
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/ordinarygrade",
         "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
@@ -560,8 +714,10 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipher/secretstore/gcp",
+        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+        "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
@@ -570,6 +726,8 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logging",
@@ -580,10 +738,16 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/roundtrip",
+        "//packages/envoy/testpool",
         "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
         "@com_github_aws_smithy_go//logging",
         "@com_github_go_logr_stdr//:stdr",
         "@com_github_google_uuid//:uuid",
@@ -593,6 +757,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nkeys//:nkeys",
         "@io_opentelemetry_go_otel//:otel",
+        "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//grpclog",
         "@org_golang_x_oauth2//:oauth2",
     ] + select({
@@ -602,13 +767,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -619,13 +790,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -636,13 +813,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -653,13 +836,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -670,13 +859,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -687,13 +882,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -704,13 +905,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -721,13 +928,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -738,13 +951,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -755,13 +974,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -772,13 +997,19 @@ go_test(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/sessionlist",
+            "//packages/envoy/internal/cipher/signinlog",
+            "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/id",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/internal/sessionmove",
+            "//packages/envoy/internal/sessionmove/live/livetest",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
+            "//packages/envoy/relaywire",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_server_v2//server",
@@ -815,117 +1046,6 @@ go_test_part(
     services = ["postgres"],
     shared = True,
     tags = ["cpu:2"],
-)
-
-# keep
-filegroup(
-    name = "entry16_judge_control_patches",
-    srcs = glob(["controls/entry16-judge/*.patch"]),
-    visibility = ["//scripts:__pkg__"],
-)
-
-# keep
-filegroup(
-    name = "entry16_serving_control_patches",
-    srcs = glob(["controls/entry16-serving/*.patch"]),
-    visibility = ["//scripts:__pkg__"],
-)
-
-# keep
-go_control_run_test(
-    name = "control_entry16_c2_judge_sender_clock_run",
-    size = "small",
-    deadline = 60,
-    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
-    filter = "TestTheColdJudgeTradeUsesBothHTTPArmsAndTheSenderClock",
-    library = ":cipherd_lib",
-    message = "cold trade requested [10s 10s]; want outer 10s, sender 30s, exchange 10s",
-    patch = "controls/entry16-judge/lose-sender-clock.patch",
-    services = [],
-    tags = [
-        "manual",
-        "nightly-harness-control",
-        "no-test-services",
-    ],
-    test = ":cipherd_judge_timeout_controls_test",
-)
-
-# keep
-go_control_run_test(
-    name = "control_entry16_a1_startup_aggregate_judge_phase_run",
-    size = "small",
-    deadline = 60,
-    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
-    filter = "TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents/aggregate",
-    library = ":cipherd_lib",
-    message = [
-        "the startup aggregate",
-        "test.timeout=20s",
-    ],
-    patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
-    services = [],
-    tags = [
-        "manual",
-        "nightly-harness-control",
-        "no-test-services",
-    ],
-    test = ":cipherd_judge_timeout_controls_test",
-    # The mutant never closes the aggregate's done channel, so the run ends when testwait gives up, at
-    # three quarters of -test.timeout: 20 s ends it about 15 s in, where the default ended it after 40 s.
-    test_args = [
-        "-test.run=^TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents$/^aggregate$",
-        "-test.v",
-        "-test.count=1",
-        "-test.timeout=20s",
-    ],
-)
-
-# keep
-go_control_run_test(
-    name = "control_entry16_a2_startup_aggregate_access_phase_run",
-    size = "small",
-    deadline = 60,
-    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
-    filter = "TestTheStartupAggregateStillOwnsTheAccessAccountPhase",
-    library = ":cipherd_lib",
-    message = [
-        "the aggregate to cancel its access-account phase",
-        "test.timeout=20s",
-    ],
-    patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
-    services = [],
-    tags = [
-        "manual",
-        "nightly-harness-control",
-        "no-test-services",
-    ],
-    test = ":cipherd_judge_timeout_controls_test",
-    # As in control_entry16_a1_startup_aggregate_judge_phase_run, the run ends when testwait gives up.
-    test_args = [
-        "-test.run=^TestTheStartupAggregateStillOwnsTheAccessAccountPhase$",
-        "-test.v",
-        "-test.count=1",
-        "-test.timeout=20s",
-    ],
-)
-
-# keep
-go_control_run_test(
-    name = "control_entry16_serving_judge_client_clock_run",
-    size = "small",
-    deadline = 60,
-    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
-    filter = "TestTheServingJudgeClientTakesTheAdmittedGiveUpInPlaceOfItsTenSecondGuard",
-    library = ":cipherd_lib",
-    message = "entry16 S1 classified live-serving Client.Timeout ended the held judge issue before fixture release",
-    patch = "controls/entry16-serving/lose-judge-client-clock.patch",
-    services = ["postgres"],
-    tags = [
-        "cpu:2",
-        "manual",
-        "nightly-harness-control",
-    ],
-    test = ":cipherd_judge_serving_s1_test",
 )
 
 # keep
@@ -1074,6 +1194,201 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "cipherd_connection_cut_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_CONNECTION_CUT_LIVE_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_ended_rights_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_ENDED_RIGHTS_LIVE_TESTS),
+        "-test.parallel=11",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_legacy_move_uncut_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_LEGACY_MOVE_UNCUT_LIVE_TESTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_nats_sets_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_NATS_SETS_LIVE_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_nats_sets_both_cut_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_NATS_SETS_BOTH_CUT_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_nats_sets_cut_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_NATS_SETS_CUT_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_frozen_server_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_FROZEN_SERVER_LIVE_TESTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_list_look_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_LIST_LOOK_LIVE_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# The file refuses to run while a test of it is not in CIPHERD_LOSS_TESTS: such a test would run nowhere.
+# keep
+go_test(
+    name = "cipherd_loss_away_test",
+    size = "small",
+    args = [
+        "-test.run",
+        anchored(_LOSS_AWAY_LIVE_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = list(existing_rule("cipherd_test_inner")["data"]) + ["//packages/envoy/cmd/dispatch-loss-test"],
+    deadline = 60,
+    embed = [":cipherd_lib"],
+    embedsrcs = ["loss_notes_live_test.go"],
+    env = {
+        "CIPHERD_LOSS_TESTS": " ".join(_LOSS_AWAY_LIVE_TESTS + _LOSS_DOOR_LIVE_TESTS + _LOSS_NOTES_LIVE_TESTS),
+        "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES + [{
+            "binaries": [{
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-loss-test)",
+            }],
+            "command": "dispatch-loss-test",
+        }]),
+    },
+    glob_test_srcs = True,
+    services = ["postgres_dispatch"],
+    shards = 1,  # keep
+    shared_inner = True,
+    tags = ["cpu:2"],
+    deps = existing_rule("cipherd_test_inner")["deps"] + [
+        "//packages/envoy/internal/lossdispatchtest",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "cipherd_loss_door_test",
+    size = "small",
+    of = "cipherd_loss_away_test",
+    args = [
+        "-test.run",
+        anchored(_LOSS_DOOR_LIVE_TESTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres_dispatch"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_loss_notes_test",
+    size = "small",
+    of = "cipherd_loss_away_test",
+    args = [
+        "-test.run",
+        anchored(_LOSS_NOTES_LIVE_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres_dispatch"],
+    shared = True,
+)
+
+# keep
 bun_build(
     name = "session_path_host_bundle",
     srcs = [
@@ -1105,20 +1420,90 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",
     data = [
         ":cipherd_test_native",
-        ":cipherd_test_native_deployed_times",
+        ":cipherd_test_time_unit",
         ":session_path_host_bundle",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/testnats/cmd/hubprocess",
     ],
     deadline = 60,
     env = {
         "CIPHERD_SESSION_PATH_HOST": "$(rlocationpath :session_path_host_bundle)",
-        "ENVOY_TEST_BINARIES": json.encode([{
-            "binaries": [
-                _CIPHERD_NATIVE_BINARY,
-                _CIPHERD_NATIVE_DEPLOYED_TIMES_BINARY,
-            ],
-            "command": "cipherd-test-native",
-        }]),
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "binaries": [_CIPHERD_NATIVE_BINARY],
+                "command": "cipherd-test-native",
+            },
+            {
+                "binaries": [_CIPHERD_TIME_UNIT_BINARY],
+                "command": "cipherd-test-time-unit",
+            },
+            _HUBPROCESS_BINARIES,
+        ]),
     },
     tools = ["bun"],
 )
+
+# keep
+exports_files(
+    ["testdata/judge-dispatch-check-answers.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/writes:__pkg__"],
+)
+
+_ENVOY_ADMIN = "//packages/envoy/cmd/envoy-admin"
+
+_LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "cipherd_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+            "-test.parallel=16",
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        data = [
+            _ENVOY_ADMIN,
+            _LISTENER,
+            ":cipherd_test_native",
+            "//packages/envoy/internal/cipher/store:files_migrations_any",
+            "//packages/envoy/internal/testnats/cmd/hubprocess",
+        ],
+        deadline = 60,
+        env = {
+            "ENVOY_TEST_BINARIES": json.encode([
+                {
+                    "binaries": [_CIPHERD_NATIVE_BINARY],
+                    "command": "cipherd-test-native",
+                },
+                {
+                    "binaries": [{
+                        "flags": [],
+                        "path": "$(rlocationpath %s)" % _ENVOY_ADMIN,
+                    }],
+                    "command": "envoy-admin",
+                },
+                {
+                    "binaries": [{
+                        "flags": [],
+                        "path": "$(rlocationpath %s)" % _LISTENER,
+                    }],
+                    "command": "envoy-listener",
+                },
+                _HUBPROCESS_BINARIES,
+            ]),
+        },
+    )
+    for name, case in zip(
+        [
+            "cipherd_session_move_back_test",
+            "cipherd_session_move_requests_test",
+            "cipherd_session_move_test",
+            "cipherd_session_without_a_path_test",
+        ],
+        _SESSION_MOVE_TESTS,
+    )
+]

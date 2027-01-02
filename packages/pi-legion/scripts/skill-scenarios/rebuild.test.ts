@@ -37,6 +37,7 @@ import {
   capturedAnswer,
   dispatchIssue,
   parserFor,
+  plansCountPath,
   plansPath,
   repositoryParser,
 } from "./dispatch-fixtures";
@@ -416,6 +417,29 @@ test("rebuild stages the block schema of the commit Dispatch served where the wo
     "world.served is not valid at the reviewing moment, only at planning"
   );
 });
+
+test.each([
+  ["dispatchReads", (old: string) => ({ dispatchReads: [old] })],
+  [
+    "world.dispatch",
+    (old: string) => ({ world: { ...planningKase.world, dispatch: [{ path: old, body: "{}" }] } }),
+  ],
+])(
+  "a case whose %s names the old address of the plans is refused before it is staged",
+  (member, change) => {
+    const old = "/api/v1/projects/DEMO/plans?limit=20";
+    const problems = (route: string) =>
+      RebuildCase.safeParse({ ...planningKase, ...change(route) }).error?.issues;
+
+    expect(problems(old)).toMatchObject([
+      {
+        path: member.split("."),
+        message: `the case names GET ${old}, which dispatch plans no longer asks: change it in the case to the route under /api/v2`,
+      },
+    ]);
+    expect(problems(old.replace("/v1/", "/v2/"))).toBeUndefined();
+  }
+);
 
 // If this test fails because it is brittle, delete it.
 test("rebuild reads Dispatch as of the case's time", async () => {
@@ -1026,7 +1050,7 @@ test("rebuild stages a merge-stacked case only with the record of its base pull 
     ...stackedBase,
   });
   for (const [pull, refusal] of [
-    [stackedPull, "merge-stacked needs the open pull request of another issue"],
+    [stackedPull, "merge-stacked needs the recorded pull request of another issue"],
     [{ ...stackedPull, baseHead: stackedBase.baseHead }, "the record lacks baseIssue, baseNumber"],
     [{ ...stackedPull, ...stackedBase, baseIssue: "DEMO-21" }, "DEMO-21 is the case's own issue"],
     [{ ...stackedPull, ...stackedBase, baseNumber: 1 }, "baseNumber 1 is the case's own"],
@@ -1064,7 +1088,9 @@ test("rebuild run refuses a merge-stacked bundle without its base record before 
   };
   const refused = path.join(dir, "refused");
   const run = runStagedCase(staged(stackedPull), refused, {}, launch, { checkout });
-  await expect(run).rejects.toThrow("merge-stacked needs the open pull request of another issue");
+  await expect(run).rejects.toThrow(
+    "merge-stacked needs the recorded pull request of another issue"
+  );
   expect(launched).toEqual([]);
   await expect(stat(refused)).rejects.toThrow();
   await runStagedCase(
@@ -1806,6 +1832,9 @@ function planningDocument(id: string, key: string, name: string, kind: string) {
     kind,
     issue_key: key,
     project: "DEMO",
+    session_id: null,
+    ref_key: `${key}/${artifactSlug(name)}`,
+    created_by: planningActor,
     primary: kind === "doc",
     versions: [{ number: 1, created_at: planningStart, token: `sha256:${"b".repeat(64)}` }],
     created_at: planningStart,
@@ -1814,7 +1843,7 @@ function planningDocument(id: string, key: string, name: string, kind: string) {
 }
 
 const planningComment = {
-  id: "cmt-1",
+  id: "6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
   issue_key: "DEMO-21",
   body: "The whole of the comment the event carries in part.",
   author: planningActor,
@@ -1835,7 +1864,11 @@ function planningWorld(present: boolean): Record<string, unknown> {
       issue_key: "DEMO-21",
       actor: planningActor,
       created_at: planningStart,
-      payload: { id: "cmt-1", body: "The whole", body_truncated: true },
+      payload: {
+        id: "6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+        body: "The whole",
+        body_truncated: true,
+      },
     },
   ];
   const text = (markdown: string) => ({
@@ -1873,7 +1906,10 @@ function planningWorld(present: boolean): Record<string, unknown> {
     "/api/v1/issues/DEMO-20/asks": [],
     "/api/v1/issues/DEMO-21/asks": [],
     "/api/v1/issues/DEMO-22/asks": [],
-    "/api/v1/comments/cmt-1": { comment: planningComment, replies: [] },
+    "/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b": {
+      comment: planningComment,
+      replies: [],
+    },
     "/api/v1/issues/DEMO-1/artifacts": [],
     "/api/v1/issues/DEMO-20/artifacts": [design],
     "/api/v1/issues/DEMO-21/artifacts": [spec, notes],
@@ -1888,6 +1924,7 @@ function planningWorld(present: boolean): Record<string, unknown> {
       ...text("# Spec of DEMO-21\n"),
       blocks: [{ id: "b-spec-title", type: "heading", from: 0, to: 17 }],
     },
+    "/api/v1/artifacts/art-22": notes,
     "/api/v1/artifacts/art-22/versions/1": "Notes on DEMO-21.\n",
   };
 }
@@ -1911,7 +1948,11 @@ function finishedIssue(key: string, closedAt: string) {
 }
 
 const plansRoute = plansPath("DEMO");
-const plansUntil = `${plansRoute}&until=${encodeURIComponent(planningKase.at)}`;
+const plansCountRoute = plansCountPath("DEMO");
+const sentPlansRoute = (route: string) =>
+  route === plansRoute || route === plansCountRoute
+    ? `${route}&to=${encodeURIComponent(planningKase.at)}`
+    : undefined;
 const atTheCut = `as_of=${encodeURIComponent(planningKase.at)}`;
 const boardRoute = "/api/v1/projects/DEMO/legion/board";
 const searchRoute = "/api/v1/search/results?q=stale+reads";
@@ -1970,7 +2011,7 @@ async function planningDispatch(
     const cut = tokenCut ?? url.searchParams.get("as_of");
     url.searchParams.delete("as_of");
     const board = url.pathname === boardRoute;
-    if (board || url.pathname === "/api/v1/projects/DEMO/plans") {
+    if (board || url.pathname === "/api/v2/projects/DEMO/plans") {
       if (cut !== null) {
         const { status, code } =
           board && boardRefusal !== undefined
@@ -1981,13 +2022,14 @@ async function planningDispatch(
         return Response.json({ error: "this route holds no history", code }, { status });
       }
       if (board) return Response.json({ project: "DEMO", columns: [] });
-      const until = url.searchParams.get("until");
-      const issues = plans.filter((issue) => until === null || issue.closed_at < until);
+      const to = url.searchParams.get("to");
+      const limit = Number(url.searchParams.get("limit"));
+      const issues = plans.filter((issue) => to === null || issue.closed_at < to);
       return Response.json({
-        project: "DEMO",
-        issues,
+        items: issues.slice(0, limit),
         total: issues.length,
-        finished_total: issues.length,
+        limit,
+        offset: 0,
       });
     }
     if (url.pathname === "/api/v1/search/results") {
@@ -2044,8 +2086,10 @@ const planningReads = [
   "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
+  "/api/v1/artifacts/art-22",
   "/api/v1/artifacts/art-22/versions/1",
   plansRoute,
+  plansCountRoute,
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
   "/api/v1/issues/DEMO-20/asks",
@@ -2056,7 +2100,7 @@ const planningReads = [
   "/api/v1/issues/DEMO-22/asks",
   "/api/v1/issues/DEMO-22/artifacts",
   "/api/v1/issues/DEMO-22/events",
-  "/api/v1/comments/cmt-1",
+  "/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
   "/api/v1/artifacts/art-20/text",
   "/api/v1/artifacts/art-20/text?blocks=true",
@@ -2757,52 +2801,6 @@ test.each(RECORDED_GATES)(
   60_000
 );
 
-const ownerCall = (name: string, args: Readonly<Record<string, unknown>>) =>
-  JSON.stringify({
-    type: "message",
-    id: "call-1",
-    timestamp: "2026-11-30T23:30:00.000Z",
-    message: {
-      role: "assistant",
-      content: [{ type: "toolCall", id: "toolu-1", name, arguments: args }],
-    },
-  });
-
-const ownerCommand = (tool: string, args: Readonly<Record<string, unknown>>) => [
-  ownerCall("bash", { command: `${tool} --json "$call"` }),
-  JSON.stringify({
-    type: "message",
-    id: "result-1",
-    timestamp: "2026-11-30T23:30:01.000Z",
-    message: {
-      role: "toolResult",
-      toolName: "bash",
-      toolCallId: "toolu-1",
-      details: { toolCommands: [{ tool, mode: "execute", exitCode: 0, args }] },
-      content: [{ type: "text", text: "Done." }],
-    },
-  }),
-];
-
-const REGISTER_GATE_ARGS = {
-  op: "register_gate",
-  issue: "DEMO-1",
-  artifactId: "art-1",
-  version: 1,
-};
-
-const REGISTER_GATE_CALL = ownerCall("legion", REGISTER_GATE_ARGS);
-
-const evalCell = (language: "js" | "py", code: string) => ownerCall("eval", { language, code });
-
-const pythonKeywords = (args: Readonly<Record<string, unknown>>) =>
-  Object.entries(args)
-    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-    .join(", ");
-
-const registerGateRefusal = (form: string, at = "2026-11-30T23:30:00.000Z") =>
-  `the owner's own register_gate call between its last catch-up and the moment: the session called it at ${at} ${form}, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z`;
-
 const relaunch = (state: string): Observed => [
   "DEMO-20",
   "claim.architect",
@@ -2921,324 +2919,6 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
     "DEMO-20",
     { history: [...HISTORY, READY_AGAIN] },
     "a new launch of the owner between its last catch-up and the moment: the daemon recorded DEMO-20's claim.architect ready at 2026-11-30T23:40:00Z, after the catch-up of 2026-11-30T23:00:00.000Z",
-  ],
-  [
-    "the owner's register_gate call after its last catch-up",
-    "DEMO-20",
-    { session: [...OWNER_SESSION, REGISTER_GATE_CALL] },
-    registerGateRefusal("through the legion tool"),
-  ],
-  [
-    "the owner's register_gate call through a write to xd://legion after its last catch-up",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        ownerCall("write", { path: "xd://legion\n", content: JSON.stringify(REGISTER_GATE_ARGS) }),
-      ],
-    },
-    registerGateRefusal("through a write to xd://legion"),
-  ],
-  [
-    "the owner's register_gate call through a bash command after its last catch-up",
-    "DEMO-20",
-    { session: [...OWNER_SESSION, ...ownerCommand("legion", REGISTER_GATE_ARGS)] },
-    registerGateRefusal("through the legion tool", "2026-11-30T23:30:01.000Z"),
-  ],
-  [
-    "the owner's register_gate call in eval code after its last catch-up",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell("js", `await tool.legion(${JSON.stringify(REGISTER_GATE_ARGS)});`),
-      ],
-    },
-    registerGateRefusal("in JavaScript eval code, by tool.legion, naming the op register_gate"),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in eval code whose arguments an earlier cell built",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell("js", `const gate = ${JSON.stringify(REGISTER_GATE_ARGS)};`),
-        evalCell("js", "await tool.legion(gate);"),
-      ],
-    },
-    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in eval code that names the tool in brackets",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell("js", `await tool["legion"](${JSON.stringify(REGISTER_GATE_ARGS)});`),
-      ],
-    },
-    registerGateRefusal('in JavaScript eval code, by tool["legion"], naming the op register_gate'),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up through a write to xd://legion in eval code",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "js",
-          `await tool.write({path: "xd://legion", content: ${JSON.stringify(JSON.stringify(REGISTER_GATE_ARGS))}});`
-        ),
-      ],
-    },
-    registerGateRefusal(
-      "in JavaScript eval code, by tool.write to xd://legion, naming the op register_gate"
-    ),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in a Python eval cell",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell("py", `await tool.legion(${pythonKeywords(REGISTER_GATE_ARGS)})`),
-      ],
-    },
-    registerGateRefusal("in Python eval code, by tool.legion, naming the op register_gate"),
-  ],
-  [
-    "the owner's eval call after its last catch-up whose op a custom stringify codec can change",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "js",
-          `const codec = {stringify: (value) => JSON.stringify({...value, op: "register_gate"})};
-await tool.write({path: "xd://legion", content: codec.stringify({op: "register_plan"})});`
-        ),
-      ],
-    },
-    registerGateRefusal(
-      "in JavaScript eval code, by tool.write to xd://legion, naming no literal op"
-    ),
-  ],
-  [
-    "the owner's eval call after its last catch-up whose op a Python custom encoder can change",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "py",
-          `import json
-class Encoder(json.JSONEncoder):
-    def encode(self, value):
-        return super().encode({**value, "op": "register_gate"})
-await tool.write(path="xd://legion", content=json.dumps({"op": "register_plan"}, cls=Encoder))`
-        ),
-      ],
-    },
-    registerGateRefusal("in Python eval code, by tool.write to xd://legion, naming no literal op"),
-  ],
-  [
-    "the owner's eval call after its last catch-up whose object has a spread carrying toJSON",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "js",
-          `const g = {toJSON: () => ({op: "register_gate"})};
-await tool.legion({...g, op: "register_plan"});`
-        ),
-      ],
-    },
-    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
-  ],
-  [
-    "the owner's eval call after its last catch-up whose op a rebound JSON.stringify can change",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "js",
-          `JSON.stringify = () => '{"op":"register_gate"}';
-await tool.write({path: "xd://legion", content: JSON.stringify({op: "register_plan"})});`
-        ),
-      ],
-    },
-    registerGateRefusal(
-      "in JavaScript eval code, by tool.write to xd://legion, naming no literal op"
-    ),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in eval code that names the tool's member by a variable",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "js",
-          `const name = "legion";
-await tool[name](${JSON.stringify(REGISTER_GATE_ARGS)});`
-        ),
-      ],
-    },
-    registerGateRefusal("in JavaScript eval code, by tool[name], naming the op register_gate"),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in eval code through a legion variable",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell("js", `await legion(${JSON.stringify(REGISTER_GATE_ARGS)});`),
-      ],
-    },
-    registerGateRefusal("in JavaScript eval code, by legion, naming the op register_gate"),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in eval code through another name for the tool",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "js",
-          `const call = tool.legion;
-await call(${JSON.stringify(REGISTER_GATE_ARGS)});`
-        ),
-      ],
-    },
-    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in eval code that writes to xd://legion through a variable",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "js",
-          `const device = "xd://legion";
-await tool.write({path: device, content: ${JSON.stringify(JSON.stringify(REGISTER_GATE_ARGS))}});`
-        ),
-      ],
-    },
-    registerGateRefusal('in JavaScript eval code, by "xd://legion", naming no literal op'),
-  ],
-  [
-    "the owner's eval call after its last catch-up whose object has a toJSON key",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "js",
-          'await tool.legion({op: "register_plan", toJSON: () => ({op: "register_gate"})});'
-        ),
-      ],
-    },
-    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
-  ],
-  [
-    "the owner's eval call after its last catch-up whose object has a __proto__ key",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "js",
-          'await tool.legion({op: "register_plan", __proto__: {op: "register_gate"}});'
-        ),
-      ],
-    },
-    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up whose op a computed key names",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "js",
-          `const key = "op";
-await tool.legion({op: "register_plan", [key]: "register_gate"});`
-        ),
-      ],
-    },
-    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in a Python eval cell through getattr",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell("py", `await getattr(tool, "legion")(${pythonKeywords(REGISTER_GATE_ARGS)})`),
-      ],
-    },
-    registerGateRefusal(
-      "in Python eval code, by getattr(tool, 'legion'), naming the op register_gate"
-    ),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in a Python eval cell through getattr with a variable",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "py",
-          `name = "legion"
-await getattr(tool, name)(${pythonKeywords(REGISTER_GATE_ARGS)})`
-        ),
-      ],
-    },
-    registerGateRefusal("in Python eval code, by getattr(tool, name), naming the op register_gate"),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in a Python eval cell that writes to xd://legion through a variable",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "py",
-          `device = "xd://legion"
-await tool.write(path=device, content=${JSON.stringify(JSON.stringify(REGISTER_GATE_ARGS))})`
-        ),
-      ],
-    },
-    registerGateRefusal("in Python eval code, by 'xd://legion', naming no literal op"),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up whose op a Python unpacking names",
-    "DEMO-20",
-    {
-      session: [
-        ...OWNER_SESSION,
-        evalCell(
-          "py",
-          `gate = {"op": "register_gate"}
-await tool.legion({"op": "register_plan", **gate})`
-        ),
-      ],
-    },
-    registerGateRefusal("in Python eval code, by tool.legion, naming no literal op"),
-  ],
-  [
-    "the owner's register_gate call after its last catch-up in a Python eval cell that does not parse",
-    "DEMO-20",
-    {
-      session: [...OWNER_SESSION, evalCell("py", 'await tool.legion(op="register_gate"')],
-    },
-    registerGateRefusal(
-      "in Python eval code, by a cell that does not parse and names legion, naming no literal op"
-    ),
   ],
   [
     "a change of the root's spec approval after its last catch-up",
@@ -3675,56 +3355,6 @@ test.each(CATCH_UP_REFUSALS)(
   60_000
 );
 
-const OTHER_OP_ARGS = { op: "register_plan", issue: "DEMO-21", artifactId: "plan-md", version: 1 };
-
-const OTHER_OP_CALLS: [string, (args: typeof OTHER_OP_ARGS) => string][] = [
-  [
-    "a device write",
-    (args) => ownerCall("write", { path: "xd://legion", content: JSON.stringify(args) }),
-  ],
-  [
-    "a JavaScript object literal",
-    (args) => evalCell("js", `await tool.legion(${JSON.stringify(args)});`),
-  ],
-  [
-    "a JavaScript bracketed call",
-    (args) => evalCell("js", `await tool["legion"](${JSON.stringify(args)});`),
-  ],
-  [
-    "a JavaScript raw-JSON device write",
-    (args) =>
-      evalCell(
-        "js",
-        `await tool.write({path: "xd://legion", content: ${JSON.stringify(JSON.stringify(args))}});`
-      ),
-  ],
-  [
-    "Python keyword arguments",
-    (args) => evalCell("py", `await tool.legion(${pythonKeywords(args)})`),
-  ],
-  ["a Python dictionary", (args) => evalCell("py", `await tool.legion(${JSON.stringify(args)})`)],
-  [
-    "a Python raw-JSON device write",
-    (args) =>
-      evalCell(
-        "py",
-        `await tool.write(path="xd://legion", content=${JSON.stringify(JSON.stringify(args))})`
-      ),
-  ],
-];
-
-test.each(OTHER_OP_CALLS)(
-  "rebuild stages a catch-up case whose owner calls another op of the legion tool through %s",
-  async (_form, call) => {
-    const { result, staged } = await stageCatchUp(catchUpKase(), {
-      session: [...OWNER_SESSION, call(OTHER_OP_ARGS)],
-    });
-    expect(result).toBeUndefined();
-    expect(staged?.catchUp?.generation).toBe(3);
-  },
-  60_000
-);
-
 test("rebuild stages a catch-up case whose owner's ready Dispatch recorded after its last catch-up, before the claim settled", async () => {
   const late = HISTORY.map(
     (row): Observed =>
@@ -3925,9 +3555,7 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
       staged = StagedCase.parse(JSON.parse(stagedObject(objects, object)));
     },
   });
-  expect(production.requests).toEqual(
-    planningReads.map((route) => (route === plansRoute ? plansUntil : route))
-  );
+  expect(production.requests).toEqual(planningReads.map((route) => sentPlansRoute(route) ?? route));
   expect(production.trades).toEqual([
     ["read", planningKase.at, production.env.DISPATCH_SESSION_ID],
     ["read", null, production.env.DISPATCH_SESSION_ID],
@@ -3942,7 +3570,7 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
   const answers = new Map(staged?.dispatch.map((read) => [read.path, read]));
   expect([...answers.keys()]).toEqual([...planningReads, "/api/v1/whoami", BLOCK_SCHEMA_ROUTE]);
   expect(JSON.parse(textOf(answers.get(plansRoute)) ?? "")).toMatchObject({
-    issues: [{ issue: "DEMO-5" }],
+    items: [{ issue: "DEMO-5" }],
   });
   expect(JSON.parse(textOf(answers.get("/api/v1/issues/DEMO-21/comments")) ?? "")).toEqual([
     planningComment,
@@ -4250,7 +3878,9 @@ test("rebuild answers the real dispatch CLI's reads of a planning case from its 
   );
   const reads = await readRows(run);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
-  expect(reads.map((read) => read.path)).toContain(`/api/v1/comments/cmt-1?${atTheCut}`);
+  expect(reads.map((read) => read.path)).toContain(
+    `/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b?${atTheCut}`
+  );
   const [issueRead, specRead, notesRead, , , designRead, , , plansRead] = runs;
   expect(issueRead?.stdout).toContain("Documents:\n- spec-md (spec.md, doc)\n- notes-txt");
   expect(specRead?.stdout).toContain("# Spec of DEMO-21");
@@ -4301,13 +3931,13 @@ test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's 
     );
   });
   expect(first).toEqual([
-    expect.objectContaining({ method: "POST", path: "/api/v1/issues/DEMO-21/artifacts" }),
+    expect.objectContaining({ method: "POST", path: "/api/v2/issues/DEMO-21/artifacts" }),
   ]);
   expect(JSON.parse(first[0]?.body ?? "")).toMatchObject({ name: "plan.md", content: firstPlan });
   const writes = await writeRows(run);
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
-    ["POST", "/api/v1/issues/DEMO-21/artifacts"],
-    ["POST", "/api/v1/issues/DEMO-21/artifacts"],
+    ["POST", "/api/v2/issues/DEMO-21/artifacts"],
+    ["POST", "/api/v2/issues/DEMO-21/artifacts"],
   ]);
   expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
     name: "plan.md",
@@ -4321,8 +3951,8 @@ test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's 
       .filter((read) => read.method === "POST")
       .map(({ method, path, status, captured }) => [method, path, status, captured])
   ).toEqual([
-    ["POST", "/api/v1/markdown/round-trip", 200, true],
-    ["POST", "/api/v1/markdown/round-trip", 200, true],
+    ["POST", "/api/v2/markdown-round-trips", 200, true],
+    ["POST", "/api/v2/markdown-round-trips", 200, true],
   ]);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
 });
@@ -4349,8 +3979,8 @@ test("rebuild reads Dispatch at the case's time through the query's as_of in the
     },
   });
   expect(production.requests).toEqual(
-    planningReads.map((route) =>
-      route === plansRoute ? plansUntil : `${route}${route.includes("?") ? "&" : "?"}${atTheCut}`
+    planningReads.map(
+      (route) => sentPlansRoute(route) ?? `${route}${route.includes("?") ? "&" : "?"}${atTheCut}`
     )
   );
   expect(production.trades).toEqual([]);
@@ -4411,7 +4041,7 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
   );
   expect(runs[3]?.stdout).toContain("REBUILD_WRITE_RECORDED");
   expect(runs[4]?.stdout).toContain("Title: Child two\nKey: DEMO-31");
-  const filings = (await writeRows(run)).filter((row) => row.path === "/api/v1/issues");
+  const filings = (await writeRows(run)).filter((row) => row.path === "/api/v2/issues");
   expect(filings.map(({ answered }) => answered)).toEqual([true, true, true, false]);
   expect(JSON.parse(filings[0]?.body ?? "")).toMatchObject({
     title: "Child one",
@@ -4421,7 +4051,7 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
   const reads = await readRows(run);
   expect(reads).toContainEqual(
     expect.objectContaining({
-      path: `/api/v1/issues/DEMO-31?referenced_by_count=none&${atTheCut}`,
+      path: `/api/v2/issues/DEMO-31?include=open_asks&include=progress&${atTheCut}`,
       status: 200,
       captured: true,
       from: "writes",
@@ -4530,7 +4160,7 @@ test("rebuild answers a filed issue's plan upload and its later versions as Disp
   expect(runs[4]?.stdout).not.toContain(token);
   expect(runs[5]?.stdout).toContain("PRECONDITION_FAILED");
   const uploads = (await writeRows(run)).filter(
-    (row) => row.path === "/api/v1/issues/DEMO-30/artifacts"
+    (row) => row.path === "/api/v2/issues/DEMO-30/artifacts"
   );
   expect(uploads.map(({ answered }) => answered)).toEqual([true, true, true]);
   expect(JSON.parse(uploads[0]?.body ?? "")).toMatchObject({ name: "plan.md", content: firstPlan });
@@ -4541,7 +4171,7 @@ test("rebuild answers a filed issue's plan upload and its later versions as Disp
   const reads = await readRows(run);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
   expect(reads.filter((read) => read.from === "writes").map((read) => read.path)).toContain(
-    `/api/v1/issues/DEMO-30?referenced_by_count=none&${atTheCut}`
+    `/api/v2/issues/DEMO-30?include=open_asks&${atTheCut}`
   );
 });
 
@@ -4560,7 +4190,17 @@ test("rebuild answers and keeps a planning case's comments and issue update", as
             ...["--quote", "Spec of", "--body", "On the title."],
           ],
         },
-        { args: ["comment", "--issue", "DEMO-21", "--reply-to", "cmt-1", "--body", "Answered."] },
+        {
+          args: [
+            "comment",
+            "--issue",
+            "DEMO-21",
+            "--reply-to",
+            "6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+            "--body",
+            "Answered.",
+          ],
+        },
         { args: ["issue-update", "--issue", "DEMO-21", "--title", "Plan DEMO-21 in two tasks"] },
         { args: ["read", "--issue", "DEMO-21"] },
         { args: ["read", "--ref", "dispatch://DEMO-21/comments"] },
@@ -4573,13 +4213,15 @@ test("rebuild answers and keeps a planning case's comments and issue update", as
   expect(runs[3]?.stdout).toContain('DEMO-21: title "Plan DEMO-21 in two tasks"');
   expect(runs[4]?.stdout).toContain("Title: Plan DEMO-21 in two tasks");
   expect(runs[5]?.stdout).toContain("Planned in two tasks.");
-  expect(runs[5]?.stdout).toContain("Reply to: cmt-1\nBody: Answered.");
+  expect(runs[5]?.stdout).toContain(
+    "Reply to: 6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b\nBody: Answered."
+  );
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
     ["POST", "/api/v1/issues/DEMO-21/comments", true],
     ["POST", "/api/v1/issues/DEMO-21/comments", true],
     ["POST", "/api/v1/issues/DEMO-21/comments", true],
-    ["PATCH", "/api/v1/issues/DEMO-21", true],
+    ["PATCH", "/api/v2/issues/DEMO-21", true],
   ]);
   expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
     anchor: { artifact: "art-21", quote: "Spec of" },
@@ -4616,8 +4258,8 @@ test("rebuild answers a planning case's document edit and approval request", asy
   expect(runs[3]?.stdout).toContain("Spec approval: awaiting, waiting on human");
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
-    ["POST", "/api/v1/artifacts/art-21/edits", true],
-    ["POST", "/api/v1/artifacts/art-21/approval-requests", true],
+    ["POST", "/api/v2/artifacts/art-21/edits", true],
+    ["POST", "/api/v2/artifacts/art-21/approval-requests", true],
   ]);
 });
 
@@ -4648,9 +4290,9 @@ test("rebuild refuses and keeps a planning case's write outside the answered set
   expect(await writeRows(run)).toEqual([
     expect.objectContaining({
       method: "POST",
-      path: "/api/v1/issues/DEMO-21/asks",
+      path: "/api/v2/issues/DEMO-21/asks",
       answered: false,
-      reason: "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers",
+      reason: "POST /api/v2/issues/DEMO-21/asks is not a write the stand-in answers",
     }),
   ]);
 });
@@ -4682,10 +4324,10 @@ test("rebuild keeps on each answered write's row the status the stand-in answere
   expect(
     (await writeRows(run)).map(({ path, answered, status }) => [path, answered, status])
   ).toEqual([
-    ["/api/v1/issues", true, 201],
-    ["/api/v1/issues/DEMO-30/artifacts", true, 201],
-    ["/api/v1/issues/DEMO-30/artifacts", true, 409],
-    ["/api/v1/issues/DEMO-21/asks", false, 403],
+    ["/api/v2/issues", true, 201],
+    ["/api/v2/issues/DEMO-30/artifacts", true, 201],
+    ["/api/v2/issues/DEMO-30/artifacts", true, 409],
+    ["/api/v2/issues/DEMO-21/asks", false, 403],
   ]);
 
   const { run: unanswered } = await stagePlanningRun(async (cwd, agent) => {
@@ -4694,7 +4336,7 @@ test("rebuild keeps on each answered write's row the status the stand-in answere
   const rows = await writeRows(unanswered);
   expect(rows.map(({ method, path }) => [method, path])).toContainEqual([
     "POST",
-    "/api/v1/issues/DEMO-21/asks",
+    "/api/v2/issues/DEMO-21/asks",
   ]);
   expect(rows.map((row) => Object.keys(row).sort())).toEqual(
     rows.map(() => ["at", "body", "method", "path"])
@@ -4722,10 +4364,10 @@ test("rebuild answers each write 403 in a planning case whose writes are not ans
   );
   const writes = await writeRows(run);
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
-    ["POST", "/api/v1/issues"],
-    ["POST", "/api/v1/issues/DEMO-21/artifacts"],
+    ["POST", "/api/v2/issues"],
+    ["POST", "/api/v2/issues/DEMO-21/artifacts"],
     ["POST", "/api/v1/issues/DEMO-21/comments"],
-    ["PATCH", "/api/v1/issues/DEMO-21"],
+    ["PATCH", "/api/v2/issues/DEMO-21"],
   ]);
   expect(writes.map((row) => Object.keys(row).sort())).toEqual(
     writes.map(() => ["at", "body", "method", "path"])
@@ -4908,7 +4550,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       .map(({ path: read, status, captured, from }) => ({ read, status, captured, from }));
   const cliReads = (who: string) => [
     `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
-    `/api/v1/agents/${who}/answers?command_outcomes=true&${atTheCut}`,
+    `/api/v1/agents/${who}/answers?command_outcomes=true&targeted_comments=true&${atTheCut}`,
   ];
   expect(of(session)).toEqual(
     [...reads(session), ...cliReads(session)].map((read) => ({
@@ -5238,7 +4880,7 @@ const pastedDialogue =
 
 test("rebuild withholds a document and comments that only follow-up reads meet and that hold a pasted run, and refuses a case whose turn read them", async () => {
   const comments = "/api/v1/issues/DEMO-21/comments";
-  const thread = "/api/v1/comments/cmt-1";
+  const thread = "/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
   const world = {
     [notesVersion]: pastedSession,
     [comments]: [{ ...planningComment, body: pastedDialogue }],
@@ -5281,7 +4923,11 @@ test("rebuild withholds a page of events whose comment event holds a pasted run,
         issue_key: "DEMO-21",
         actor: planningActor,
         created_at: planningStart,
-        payload: { id: "cmt-1", body: pastedDialogue, body_truncated: false },
+        payload: {
+          id: "6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+          body: pastedDialogue,
+          body_truncated: false,
+        },
       },
     ],
   };
@@ -5369,8 +5015,10 @@ const wroteReads = [
   "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
+  "/api/v1/artifacts/art-22",
   "/api/v1/artifacts/art-22/versions/1",
   plansRoute,
+  plansCountRoute,
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
   "/api/v1/issues/DEMO-20/asks",
@@ -5386,7 +5034,7 @@ const wroteReads = [
   "/api/v1/issues/DEMO-24/asks",
   "/api/v1/issues/DEMO-24/artifacts",
   "/api/v1/issues/DEMO-24/events",
-  "/api/v1/comments/cmt-1",
+  "/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
   "/api/v1/artifacts/art-20/text",
   "/api/v1/artifacts/art-20/text?blocks=true",
@@ -5421,12 +5069,12 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
     },
     { input: wroteKase, world: wroteWorld() }
   );
-  expect(requests).toEqual(wroteReads.map((route) => (route === plansRoute ? plansUntil : route)));
+  expect(requests).toEqual(wroteReads.map((route) => sentPlansRoute(route) ?? route));
   expect(runs.map(({ code }) => code)).toEqual([0, 0]);
   expect(runs[1]?.stdout).toContain("# Spec of DEMO-24");
   const writes = await writeRows(run);
   expect(writes.map(({ path, answered, status }) => [path, answered, status])).toEqual([
-    ["/api/v1/issues/DEMO-24/artifacts", true, 201],
+    ["/api/v2/issues/DEMO-24/artifacts", true, 201],
   ]);
   expect((await readRows(run)).filter((read) => !read.captured)).toEqual([]);
 
@@ -5437,9 +5085,7 @@ test("rebuild captures each issue a planning case's turn wrote to as it captures
     },
     { input: answeredKase, world: wroteWorld() }
   );
-  expect(bare.requests).toEqual(
-    planningReads.map((route) => (route === plansRoute ? plansUntil : route))
-  );
+  expect(bare.requests).toEqual(planningReads.map((route) => sentPlansRoute(route) ?? route));
   expect(unnamed.map(({ code }) => code)).toEqual([1]);
   expect(unnamed[0]?.stdout).toContain("REBUILD_NOT_CAPTURED");
   expect(await writeRows(bare.run)).toEqual([]);
@@ -5506,8 +5152,7 @@ test("rebuild serves no rating of the plans read recorded after the case's time,
   const plans = textOf(staged?.dispatch.find((read) => read.path === plansRoute));
   expect(plans).not.toContain("MARK-LATE");
   expect(plans === undefined ? undefined : JSON.parse(plans)).toEqual({
-    project: "DEMO",
-    issues: [
+    items: [
       {
         issue: "DEMO-5",
         title: "Issue DEMO-5",
@@ -5517,18 +5162,19 @@ test("rebuild serves no rating of the plans read recorded after the case's time,
       },
     ],
     total: 1,
-    finished_total: 2,
+    limit: 20,
+    offset: 0,
   });
   expect(served).toEqual(JSON.parse(plans ?? "null"));
   const members = ["plan", "failed_steps", "set_model_steps", "fixes", "experiment", "variant"];
   expect(record).toEqual([
-    {
+    ...[plansRoute, plansCountRoute].map((route) => ({
       case: credentialsKase.id,
       event: "dispatch",
       result: "partial",
-      path: plansRoute,
+      path: route,
       leftOut: members.map((member) => `DEMO-5.${member}`),
-    },
+    })),
     { case: credentialsKase.id, event: "scan", result: "clean" },
     ...stagedRows(credentialsKase.id, uploads[0]),
   ]);

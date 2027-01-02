@@ -320,7 +320,7 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 		},
 		"POST /api/v2/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
 		"/": {
-			noCaller: "the dashboard's files, and the JSON 404 of a path no route answers, read no credential",
+			noCaller: "the dashboard's files, and the JSON refusal of a path no route answers, read no credential",
 			probes:   []callerProbe{{method: http.MethodGet, path: "/"}, {method: http.MethodGet, path: "/api/v1/no-such-route"}},
 		},
 	}
@@ -330,6 +330,7 @@ var probeWildcard = regexp.MustCompile(`\{([a-z_]+)(?:\.\.\.)?\}`)
 
 var stateProbeBodies = map[string]string{
 	"PUT /api/v2/asks/{id}/state":                          `{"state":"resolved"}`,
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state": `{"state":"accepted"}`,
 	"PUT /api/v2/comments/{id}/state":                      `{"state":"open"}`,
 	"PUT /api/v2/going-runs/{id}/state":                    `{"state":"stopped"}`,
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": `{"state":"accepted"}`,
@@ -381,6 +382,7 @@ func (rig *callerRig) routeTable(t *testing.T) map[string]string {
 	if len(v1.Routes) == 0 || len(v2.Items) == 0 {
 		t.Fatalf("the indexes list %d routes of /api/v1 and %d of /api/v2, want both versions' tables", len(v1.Routes), len(v2.Items))
 	}
+	maps.Copy(table, internalRows(t, rig.mux))
 	return table
 }
 
@@ -566,7 +568,7 @@ func (walk *callerWalk) send(t *testing.T, row callerRow, probe callerProbe, cre
 //     caller's resolution;
 //   - no answer's body differs from what the chain beneath the header wrote: its length is the
 //     bytes its access-log line counted. The header's writer is outermost, outside the line, as
-//     the Link writer of /api/v1 is (linkSuccessor), so a writer that added, dropped or changed a
+//     the Link writer of /api/v1 is (LinkSuccessor), so a writer that added, dropped or changed a
 //     body byte's count makes the two differ; a socket's upgrade has no body of the route's and is
 //     not counted.
 //

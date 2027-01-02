@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Post one raw queued notice as an ordinary root issue comment, including on a closed issue. Only a credential proving legion-daemon:\u003cPROJECT\u003e for the issue's project may call it, with that exact actor; legion-status is not required. body ends with \\n\\n\u003c!-- legion-outbox:N --\u003e for a positive int64 N. Normalize line endings once, then apply ordinary raw block count, 32000 UTF-16 units per block and decision-block rules. The default Go JSON encoding of only normalized body and actor is at most 1048576 bytes; alternate spelling and additive members buy no base room. Optional artifact_refusal has only status (400..599) and code ([A-Z][A-Z0-9_]{0,127}), at most 172 canonical bytes of overhead; the physical request ceiling is 1048748 bytes. Malformed metadata is 400 NOTICE_ARTIFACT_REFUSAL_INVALID in the decoder before key claim. Placement, mentions, delivery, turn, suggestion and visibility members are refused, including null. Dispatch adds only required party-address backslashes and the fixed bounded artifact-refusal sentence before the marker, without reapplying ordinary source bounds to that generated growth. A delivering party or decision in final source is 500 NOTICE_RENDER_FAILED and writes nothing; a caller that is no proven daemon is 403 NOTICE_DAEMON_REQUIRED, whatever issue the path names, but a limited token is refused before that with its own code, such as 403 READ_ONLY_TOKEN; another project's daemon, a missing issue and an issue that the daemon's person does not see are 403 PROJECT_SCOPE; and a wrong supplied actor is 403 ACTOR_SESSION_MISMATCH. Returns 201 with the ordinary comment response and keyed comment recovery under the original row key. A receiver without this route leaves the sender's row pending; no ordinary-route fallback is permitted.",
+    "description": "Post one raw queued notice as an ordinary root issue comment, including on a closed issue. Only a credential proving legion-daemon:\u003cPROJECT\u003e for the issue's project may call it, with that exact actor; legion-status is not required. body ends with \\n\\n\u003c!-- legion-outbox:N --\u003e for a positive int64 N. Normalize line endings once, then apply ordinary raw block count, 32000 UTF-16 units per block and decision-block rules. The default Go JSON encoding of only normalized body and actor is at most 1048576 bytes; alternate spelling and additive members buy no base room. Optional artifact_refusal has only status (400..599) and code ([A-Z][A-Z0-9_]{0,127}), at most 172 canonical bytes of overhead; the physical request ceiling is 1048748 bytes. Malformed metadata is 400 NOTICE_ARTIFACT_REFUSAL_INVALID in the decoder before key claim. Placement, mentions, delivery, turn, suggestion and visibility members are refused, including null. Dispatch adds only required party-address backslashes and the fixed bounded artifact-refusal sentence before the marker, without reapplying ordinary source bounds to that generated growth. A delivering party or decision in final source is 500 NOTICE_RENDER_FAILED and writes nothing; a caller that is no proven daemon is 403 NOTICE_DAEMON_REQUIRED, whatever issue the path names, but a limited token is refused before that with its own code, such as 403 READ_ONLY_TOKEN; another project's daemon, a missing issue and an issue that the caller does not see are 403 PROJECT_SCOPE; and a wrong supplied actor is 403 ACTOR_SESSION_MISMATCH. Returns 201 with the ordinary comment response and keyed comment recovery under the original row key. A receiver without this route leaves the sender's row pending; no ordinary-route fallback is permitted. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "postApiV2IssuesByKeyNoticeComments",
     "parameters": [
       {
@@ -62,7 +62,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -73,9 +73,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -96,6 +96,11 @@
             "schema": {
               "$ref": "#/components/schemas/CommentWriteResponseWithWriteAdvice"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -111,14 +116,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -133,10 +138,8 @@
     "x-refusal-codes": {
       "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
-      "ANCHOR_MISSING": 409,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
-      "ARTIFACT_DELETED": 410,
       "ASK_ID_INPUT": 400,
       "AUTHOR_NAMES_NOBODY": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -149,17 +152,12 @@
       "DECISION_BLOCK_IN_BODY": 400,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
-      "DOCUMENT_UNLOADABLE": 409,
-      "DOC_NEWER_CONTENT": 409,
-      "DOC_SCHEMA": 409,
-      "DOC_SERVICE_UNAVAILABLE": 503,
       "EDIT_QUEUE_FULL": 429,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
-      "INVALID_ANCHOR": 400,
       "INVALID_COMMENT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
@@ -175,7 +173,6 @@
       "NOTICE_ARTIFACT_REFUSAL_INVALID": 400,
       "NOTICE_DAEMON_REQUIRED": 403,
       "NOTICE_RENDER_FAILED": 500,
-      "NOT_DOCUMENT": 400,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -185,21 +182,22 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "ROUTE_CHANGED": 409,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,
-      "TARGET_AMBIGUOUS": 409,
-      "TARGET_NOT_FOUND": 404,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
       "TURN_REQUIRES_ASK": 400,
       "UNAUTHORIZED": 401,
-      "VISIBILITY_NOT_ADMITTED": 400
+      "VISIBILITY_NOT_ADMITTED": 400,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

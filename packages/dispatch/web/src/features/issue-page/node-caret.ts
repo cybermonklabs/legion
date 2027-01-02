@@ -1,8 +1,8 @@
+import type { DisplayTree } from "@legion/contracts";
 import type { EditorView, holdEditsToBlock as holdEditsInEditor } from "@legion/proof-editor";
-
-import type { DisplayTree } from "../../api/types";
+import { isListTabExit } from "@legion/proof-editor/list-tab-exit";
+import { changeTheBoxRange } from "../../lib/readers-place";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { changeTheBoxRange } from "../doc/readers-place";
 import { refocusWhenSettled } from "../doc/refocus-when-settled";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { importWhenOnline } from "../shell/DeploymentResilience";
@@ -79,7 +79,7 @@ export function confineKey(
   const block = blockIn(editable, blockId);
   const selected = block === null ? null : selectionIn(block);
   if (block === null || selected === null) {
-    if (event.key === "Tab") {
+    if (event.key === "Tab" && (event.target !== editable || isListTabExit(event))) {
       event.stopPropagation();
     } else if (couldEdit(event)) {
       event.preventDefault();
@@ -131,7 +131,8 @@ export function tabStopsFrom(
       !box.contains(stop) ||
       stop === editable ||
       block.contains(stop) ||
-      shownBar?.contains(stop) === true
+      shownBar?.contains(stop) === true ||
+      (!editable.contains(stop) && stop.closest('[role="alert"]') !== null)
     ) {
       return true;
     }

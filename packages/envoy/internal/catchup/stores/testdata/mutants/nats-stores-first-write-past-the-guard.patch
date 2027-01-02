@@ -1,0 +1,14 @@
+# nats-stores-first-write-past-the-guard: a first write is sent without the question whether the index of the leader lists the key.
+# package: ./internal/catchup/stores/
+# must fail: TestAFirstWriteOverAListedRecordIsRefused
+--- a/packages/envoy/internal/catchup/stores/records.go
++++ b/packages/envoy/internal/catchup/stores/records.go
+@@ -143,7 +143,7 @@
+ 	}
+ 	revision, held := at.Value.Seq, false
+ 	_, absent := s.absences.of(at.Key, at.StoreID, s.connection())
+-	if revision == 0 && !absent {
++	if absent {
+ 		found, err := bus.ReadSubject(ctx, s.api, recordsStream, recordsSubject+at.Key, "catchup")
+ 		if err != nil {
+ 			return RecordWrite{}, err

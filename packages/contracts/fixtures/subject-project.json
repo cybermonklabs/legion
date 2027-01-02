@@ -41,6 +41,30 @@
       "type": "step.recorded"
     },
     {
+      "subject": "notifications.dispatch.record.PRIV.PRIV-7.milestone.recorded",
+      "project": "PRIV",
+      "issue": "PRIV-7",
+      "type": "milestone.recorded"
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.milestone.recorded",
+      "project": "PRIV",
+      "issue": "PRIV-7",
+      "type": "milestone.recorded"
+    },
+    {
+      "subject": "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.milestone.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.milestone.changed",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
       "subject": "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.step.recorded",
       "project": "",
       "issue": "",
@@ -169,6 +193,16 @@
       "want": "notifications.role.ACME.release-manager"
     },
     {
+      "fn": "keptRoleSubject",
+      "args": ["ACME.release-manager"],
+      "want": "notifications.envoy.kept.role.ACME.release-manager"
+    },
+    {
+      "fn": "githubCIRepairSubject",
+      "args": ["acme", "widgets.js"],
+      "want": "notifications.github.acme.widgets_js.ci.repair"
+    },
+    {
       "fn": "githubFilter",
       "args": ["*.*"],
       "want": "notifications.github.*.*"
@@ -241,6 +275,14 @@
   "issueProject": [
     { "key": "INFRA-12", "project": "INFRA", "ok": true },
     { "key": "PRIV-1", "project": "PRIV", "ok": true },
+    { "key": "CORE-0", "project": "CORE", "ok": true },
+    { "key": "INFRA-007", "project": "INFRA", "ok": true },
+    { "key": "A1-00", "project": "A1", "ok": true },
+    { "key": "A1A1A1A1A1-010101010101010101010", "project": "A1A1A1A1A1", "ok": true },
+    { "key": "A1A1A1A1A1A-1", "project": "", "ok": false },
+    { "key": "INFRA-", "project": "", "ok": false },
+    { "key": "INFRA-\u0660", "project": "", "ok": false },
+    { "key": "INFRA--1", "project": "", "ok": false },
     { "key": "INFRA", "project": "", "ok": false },
     { "key": "infra-12", "project": "", "ok": false },
     { "key": "A-1", "project": "", "ok": false },
@@ -428,6 +470,48 @@
       "subject": "notifications.envoy.exceptions.notifications.team.deploy-squad",
       "project": "_",
       "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.PRIV.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.github.sjawhar.legion.pull.1",
+      "project": "",
+      "repo": "sjawhar/legion",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.private.PRIV.notifications.envoy.exceptions.notifications.agent.INFRA.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    {
+      "subject": "notifications.envoy.exceptions.private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.ACME.notifications.envoy.exceptions.private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "ACME",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.ACME.notifications.envoy.exceptions.private.PRIV.notifications.github.sjawhar.legion.pull.1",
+      "project": "ACME",
+      "repo": "sjawhar/legion",
       "ok": true
     },
     {
@@ -838,6 +922,11 @@
       "legacy": true
     },
     {
+      "topic": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.ses_a",
+      "canonical": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.*.ses_a",
+      "legacy": true
+    },
+    {
       "topic": "notifications.envoy.kept.role.lead-reviewer",
       "canonical": "notifications.envoy.kept.role._.lead-reviewer",
       "legacy": true
@@ -931,6 +1020,10 @@
     {
       "canonical": "notifications.envoy.exceptions.notifications.agent.*.ses_a",
       "twin": "notifications.envoy.exceptions.notifications.agent.ses_a"
+    },
+    {
+      "canonical": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.*.ses_a",
+      "twin": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.ses_a"
     },
     {
       "canonical": "notifications.envoy.kept.role.PRIV.lead-reviewer",

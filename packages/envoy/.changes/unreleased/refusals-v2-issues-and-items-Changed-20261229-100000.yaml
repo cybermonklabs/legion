@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  The `/api/v2` routes of issues and their items (`/api/v2/issues` and its sub-paths but an issue's
+  asks, subscribers and Legion run reports; `/api/v2/artifacts` and its sub-paths but a document's
+  asks and subscribers; a project's `artifacts`; `/api/v2/comments`, `/api/v2/messages`,
+  `/api/v2/handoffs/{id}`, `/api/v2/results/{id}/state`, `/api/v2/references`,
+  `/api/v2/reference-reads`, `/api/v2/reference-targets`, `/api/v2/block-links`,
+  `/api/v2/block-schema`, `/api/v2/words` and the markdown round trips) now answer each refusal the
+  API writes as an RFC 9457 problem under `application/problem+json`: `type`, `title`, `status` and
+  `detail` (equal to `error`), then `code`, `error` and every member the refusal carried before, in
+  the same order. Every `/api/v1` route keeps `{code, error}`.
+
+  These refusals no longer carry an upstream's words, on `/api/v1` and `/api/v2` alike:
+  `GITHUB_UNREADABLE` for a read of a linked repository that GitHub did not answer,
+  `ENVOY_UNAVAILABLE` for a listener that did not say who holds a role, which sessions replaced one
+  or whether the session that holds a claim is still working, and `CHECK_PROVED_BY_CI` for a CI
+  record Dispatch could not read answer in fixed words. On the routes above, a request body whose
+  read failed, JSON or multipart, is refused 400 `REQUEST_BODY_UNREADABLE` as "could not read the
+  request body". On the test hooks, under `/api/v2/_test/` and their `/api/v1` paths alike, a call
+  that a process could not read or encode names no error text in `TEST_HOOK_FAILED`, and a call no
+  process answered names none in `TEST_HOOK_UNAVAILABLE`. Dispatch logs each such failure's fields,
+  with the code and the operation, in place of its text.
+time: 2026-12-29T10:00:00Z

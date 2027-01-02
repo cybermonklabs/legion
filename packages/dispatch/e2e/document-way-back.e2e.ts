@@ -126,7 +126,7 @@ test("a correction that lands after a live update took away the control the read
   await claimIssue(issue.key, { actor: claimant, as: "agent" });
   const correction = await holdFirstRequest(
     page,
-    new RegExp(`/api/v1/artifacts/${made.artifact.id}(\\?|$)`),
+    new RegExp(`/api/v2/artifacts/${made.artifact.id}$`),
     { method: "PATCH" }
   );
 

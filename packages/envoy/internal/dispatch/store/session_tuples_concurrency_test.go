@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -6,11 +8,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock/clocktest"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func openSessionTuplesStoreWithDeadlockTimeout(t *testing.T, timeout string) *Store {
+	t.Helper()
+	database, _ := withSessionTuples(t, openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["deadlock_timeout"] = timeout
+	}))
+	return database
+}
 
 type sessionStepResult struct {
 	state SessionTuplesState
@@ -142,7 +154,7 @@ func TestSessionTuplesProof06InsertWaitsForFirstUseThenHoldsOnlyNode(t *testing.
 }
 
 func TestSessionTuplesProof05ChangeWaitsForFinalDeletingStep(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "final-step", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('final-step','carol')`)
@@ -192,7 +204,7 @@ func TestSessionTuplesProof05ChangeWaitsForFinalDeletingStep(t *testing.T) {
 }
 
 func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "step-waits", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('step-waits','carol')`)
@@ -214,22 +226,16 @@ func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
 	requireSessionTupleProject(t, database, "step-waits", "BETA")
 }
 
+// A step waits for a lock for a quarter of deadlock_timeout, so 8 s give the graph write 2 s to queue behind the step.
 func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "8s")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "circle", 201, 0, 0)
 	sessionTupleUse(t, database, "circle", "ALPHA")
 	sessionTupleNode(t, database, "session", "circle-source")
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event)
+	withoutTriggers(t, ctx, database,
+		`insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event)
 			values('session','circle-source','aaa','session','circle',now(),'{"kind":"user","id":"carol"}',0)`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	var seq int64
 	if err := database.Pool.QueryRow(ctx, `select seq from graph_tuples where from_id='circle-source'`).Scan(&seq); err != nil {
 		t.Fatal(err)
@@ -250,14 +256,14 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 		t.Fatalf("step did not hold tuple before its source read: %+v", result)
 	}
 	written := startRowSecurityStatement(t, ctx, writer, `update graph_tuples set source_event=source_event where seq=$1`, seq)
-	if err, early := awaitBlockedBy(t, database, stepPID, writerPID, written); early {
-		t.Fatalf("graph write did not wait for step's tuple: %v", err)
+	if result, early := awaitBlockedBy(t, database, stepPID, writerPID, step); early {
+		t.Fatalf("step gave way before the graph write waited for its tuple: %+v", result)
 	}
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	result := testwait.Receive(t, "step to give way", step)
-	if result.err == nil || ReadSQLState(result.err).Is("40P01") || !ReadSQLState(result.err).Is("55P03", "57014", "25P04") {
+	if result.err == nil || ReadSQLState(result.err).Is(pgerrcode.DeadlockDetected) || !ReadSQLState(result.err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled, TransactionTimeout) {
 		t.Fatalf("step error=%v, want bounded give-way and never 40P01", result.err)
 	}
 	if err := testwait.Receive(t, "graph write after step gives way", written); err != nil {
@@ -271,7 +277,7 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 }
 
 func TestSessionTuplesProof16WaitsForConcurrentTupleVersionBySeq(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "versioned", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('versioned','carol')`)
@@ -308,15 +314,15 @@ func TestSessionTuplesProof16WaitsForConcurrentTupleVersionBySeq(t *testing.T) {
 	requireSessionTupleProject(t, database, "versioned", "ALPHA")
 }
 
-func TestSessionTuplesProof13CommitAcrossPreparingSeesUrgency(t *testing.T) {
+func TestSessionTuplesProof13CommitAcrossALimitingSeesUrgency(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
 	ctx := testwait.Context(t)
-	sessionTupleSeed(t, database, "preparing", 201, 0, 0)
+	sessionTupleSeed(t, database, "limiting", 201, 0, 0)
 	change, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if _, err := change.Exec(ctx, sessionTuplePlaceFirst, "preparing"); err != nil {
+	if _, err := change.Exec(ctx, sessionTuplePlaceFirst, "limiting"); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `insert into project_privacy_preparations(project_key,revision,state,asked_by,asked_at) values('BETA',1,'preparing','carol',now())`)
+	changeRow(t, database, `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`)
 	if err := change.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -326,8 +332,8 @@ func TestSessionTuplesProof13CommitAcrossPreparingSeesUrgency(t *testing.T) {
 	if err := database.DrainSessionTuplesInBackground(ctx, discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration { calls++; return time.Hour }); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 0 || sessionTupleMarked(t, database, "preparing") {
-		t.Fatalf("post-commit preparation: paced=%d mark=%t", calls, sessionTupleMarked(t, database, "preparing"))
+	if calls != 0 || sessionTupleMarked(t, database, "limiting") {
+		t.Fatalf("a mark committed after a person was limited: paced=%d mark=%t", calls, sessionTupleMarked(t, database, "limiting"))
 	}
-	requireSessionTupleProject(t, database, "preparing", "ALPHA")
+	requireSessionTupleProject(t, database, "limiting", "ALPHA")
 }

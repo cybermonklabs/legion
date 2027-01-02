@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,8 +24,6 @@ import (
 )
 
 const ciIntakeConnectionName = "dispatch-ci-intake"
-
-const ciIntakeDurable = bus.DispatchCIDurable
 
 // ReserveCIIntakeLeases reserves two connections for each durable: one for the intake goroutine
 // to acquire and release its hold, and one for the renewal goroutine. The server reserves these
@@ -75,13 +72,7 @@ func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, 
 		intakes = append(intakes, intake)
 	}
 	copies := intakes[0]
-	meters := registerCIIntakeMetrics(met, func() int {
-		var held int
-		for _, intake := range intakes {
-			held += intake.heldCount()
-		}
-		return held
-	}, copies.replayer.Attempts)
+	meters := registerCIIntakeMetrics(met, copies.replayer.Attempts)
 	windowFailures := ciIntakeWindowFailures(met)
 	var running sync.WaitGroup
 	for _, intake := range intakes {
@@ -123,33 +114,19 @@ type CIIntake struct {
 	// (ciIntakeTuning.replayRetryPause); zero after a try that did not fail.
 	replayAfter time.Time
 	backoff     time.Duration
-	working     sync.WaitGroup
 	open        ciOpenMessages
 	openHeads   openHeadMarks
-
-	heldMu  sync.Mutex
-	held    map[uint64]bool
-	pending map[uint64][]func(cievents.HeldMessage)
-}
-
-func newCIIntake(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
-	if met == nil {
-		met = metrics.New()
-	}
-	intake := newCILane(tuning, client, pool, leases, registry, bus.Stream, ciIntakeDurable, ciIntakeDurable)
-	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, intake.replayer.Attempts)
-	intake.windowFailures = ciIntakeWindowFailures(met)
-	return intake
+	oldEnd      oldEnd
 }
 
 func newCILane(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, stream, durable, positionKey string) *CIIntake {
 	intake := &CIIntake{
 		tuning: tuning, nats: client, pool: pool, leases: leases, registry: registry, holder: uuid.New(),
-		stream: stream, durable: durable, positionKey: positionKey, held: map[uint64]bool{}, pending: map[uint64][]func(cievents.HeldMessage){},
+		stream: stream, durable: durable, positionKey: positionKey,
 		openHeads: openHeadMarks{pool: pool, log: tuning.log.With("durable", durable), intake: "dispatch ci intake"},
 	}
 	if durable == bus.DispatchCIDurable {
-		intake.replayer = cievents.NewReplayer(registry, intake.publishReplay)
+		intake.replayer = cievents.NewReplayer(registry)
 	}
 	return intake
 }
@@ -161,21 +138,16 @@ func ciIntakeWindowFailures(met *metrics.Registry) *metrics.Counter {
 
 // Run binds the durable and delivers from it while this process holds its hold, until ctx ends: it
 // tries every bindEvery, waiting for a durable the hub does not hold yet, and stands by while
-// another process holds the hold. Once ctx ends it waits, up to the stop's budget, for the held
-// work it started, under the hold, before it releases it (awaitHeldWork). It returns once the
-// marking its bind started has ended (openHeadMarks), so no marking outlives the caller's pool.
+// another process holds the hold. It returns once the marking its bind started has ended
+// (openHeadMarks), so no marking outlives the caller's pool.
 func (c *CIIntake) Run(ctx context.Context) {
 	defer c.openHeads.running.Wait()
 	for {
 		hold := c.bind(ctx)
 		if hold == nil {
-			c.awaitHeldWork()
 			return
 		}
 		c.deliver(ctx, hold)
-		if ctx.Err() != nil {
-			c.awaitHeldWork()
-		}
 		c.open.clear()
 		c.clearHolderGauges()
 		releaseCtx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
@@ -186,23 +158,6 @@ func (c *CIIntake) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-	}
-}
-
-const ciHeldWorkOutlived = "dispatch ci intake: held work still runs at the stop's budget; the stop goes on without it"
-
-func (c *CIIntake) awaitHeldWork() {
-	done := make(chan struct{})
-	go func() {
-		c.working.Wait()
-		close(done)
-	}()
-	budget := time.NewTimer(c.tuning.stopBudget)
-	defer budget.Stop()
-	select {
-	case <-done:
-	case <-budget.C:
-		c.tuning.log.Warn(ciHeldWorkOutlived, "held", c.heldCount(), "budget", c.tuning.stopBudget)
 	}
 }
 
@@ -234,8 +189,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		return nil
 	}
 	c.tuning.log.Info("dispatch ci intake: took the hold", "durable", c.durable)
-	if err := c.ensureCIDurable(ctx); err != nil {
-		c.tuning.log.Error("dispatch ci intake: bind the durable", "durable", c.durable, "error", err)
+	if !c.durableStands(ctx, hold) {
 		c.releaseNow(hold)
 		return nil
 	}
@@ -248,8 +202,8 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	if c.replayer == nil {
 		return hold
 	}
-	if err := cievents.Rederive(ctx, c.pool, c.registry); err != nil {
-		c.tuning.log.Error("dispatch ci intake: rederive the projections", "error", err)
+	if err := cievents.RecordVersions(ctx, c.pool, c.registry); err != nil {
+		c.tuning.log.Error("dispatch ci intake: record the projections' versions", "error", err)
 		c.releaseNow(hold)
 		return nil
 	}
@@ -262,6 +216,28 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	return hold
 }
 
+func (c *CIIntake) durableStands(ctx context.Context, hold *duty.Hold) bool {
+	for {
+		err := c.ensureCIDurable(ctx)
+		if err == nil {
+			return true
+		}
+		if !errors.Is(err, bus.ErrOldStreamEnd) {
+			c.tuning.log.Error("dispatch ci intake: bind the durable", "durable", c.durable, "error", err)
+		}
+		if !c.oldEnd.Unsettled() {
+			return false
+		}
+		select {
+		case <-time.After(c.tuning.bindEvery):
+		case <-hold.Lost():
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
 func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	state, err := c.consumerInfo(ctx)
 	if err != nil {
@@ -269,7 +245,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	}
 	if c.stream != bus.Stream {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
-		_, err = c.nats.CIStreamInfo(bounded, c.stream)
+		_, err = c.dedicatedStreamInfo(bounded)
 		cancel()
 		if err != nil {
 			return err
@@ -284,14 +260,12 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		return requireCIFilter(state.Config, want)
 	}
 	want := bus.DispatchCIDurableConfig()
-	if c.durable == bus.DispatchCINotificationsDurable {
-		want.Durable = c.durable
-		want.FilterSubjects = nil
-		want.DeliverPolicy = nats.DeliverAllPolicy
-		want.FilterSubject = contracts.GithubCIRepairFilter()
-	}
+	want.Durable = c.durable
+	want.FilterSubjects = nil
+	want.DeliverPolicy = nats.DeliverAllPolicy
+	want.FilterSubject = contracts.GithubCIRepairFilter()
 	if state.Exists {
-		return c.bindCIDurableConfig(ctx, state, want)
+		return c.bindCIDurableConfig(state, want)
 	}
 	stream, err := c.nats.NotificationStreamInfo(ctx)
 	if err != nil {
@@ -301,16 +275,20 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if position.stored && position.epoch == stream.Epoch && stream.LastSeq >= position.fetchedSeq {
-		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
-		want.OptStartSeq = max(position.fetchedSeq+1, stream.FirstSeq)
-	}
-	if hook := c.tuning.beforeCreate.Load(); hook != nil {
-		if err := (*hook)(); err != nil {
+	if position.stored && position.epoch >= stream.Epoch {
+		start, wentBack, err := c.settleEnd(ctx, position, stream)
+		if err != nil {
 			return err
 		}
+		if wentBack {
+			if err := c.recordWentBack(ctx, position, start, stream); err != nil {
+				return err
+			}
+		}
+		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
+		want.OptStartSeq = max(start, stream.FirstSeq)
 	}
-	if err := c.nats.CreateCIDurable(ctx, want); err != nil {
+	if err := c.tuning.aroundCreate(func() error { return c.nats.CreateCIDurable(ctx, want) })(); err != nil {
 		// Another creator can win even though we own this process's hold.
 		if !errors.Is(err, bus.ErrDurableExists) {
 			return err
@@ -322,7 +300,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		if !state.Exists {
 			return errors.New("durable disappeared after concurrent create")
 		}
-		return c.bindCIDurableConfig(ctx, state, want)
+		return c.bindCIDurableConfig(state, want)
 	}
 	return nil
 }
@@ -335,36 +313,11 @@ func requireCIFilter(got nats.ConsumerConfig, want string) error {
 	return fmt.Errorf("the CI durable has filters %q and %v, want only %q", got.FilterSubject, got.FilterSubjects, want)
 }
 
-func (c *CIIntake) bindCIDurableConfig(ctx context.Context, state bus.CIConsumerState, want nats.ConsumerConfig) error {
-	got := state.Config
-	if c.durable == bus.DispatchCINotificationsDurable {
-		if err := requireCIFilter(got, want.FilterSubject); err != nil {
-			return err
-		}
+func (c *CIIntake) bindCIDurableConfig(state bus.CIConsumerState, want nats.ConsumerConfig) error {
+	if err := requireCIFilter(state.Config, want.FilterSubject); err != nil {
+		return err
 	}
-	if slices.Contains(want.FilterSubjects, contracts.GitHubCIReceiptFilter) && !slices.Contains(got.FilterSubjects, contracts.GitHubCIReceiptFilter) {
-		old := slices.DeleteFunc(slices.Clone(want.FilterSubjects), func(s string) bool { return s == contracts.GitHubCIReceiptFilter })
-		filters := slices.Clone(got.FilterSubjects)
-		if got.FilterSubject != "" {
-			filters = append(filters, got.FilterSubject)
-		}
-		slices.Sort(old)
-		slices.Sort(filters)
-		if !slices.Equal(old, filters) {
-			return fmt.Errorf("the CI durable has unexpected filters and cannot safely add the receipt filter")
-		}
-		got.FilterSubject, got.FilterSubjects = "", want.FilterSubjects
-		info, err := c.nats.UpdateCIDurable(ctx, got)
-		if err != nil {
-			return fmt.Errorf("add the receipt filter without replacing the CI durable: %w", err)
-		}
-		if info.Created.UnixMicro() != state.Created || info.AckFloor.Stream < state.AckFloorStreamSeq ||
-			!slices.Contains(info.Config.FilterSubjects, contracts.GitHubCIReceiptFilter) {
-			return fmt.Errorf("the receipt filter update did not preserve the CI durable and its position")
-		}
-		got = info.Config
-	}
-	if differences := bus.CIDurableDifferences(got, want); len(differences) != 0 {
+	if differences := bus.CIDurableDifferences(state.Config, want); len(differences) != 0 {
 		c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
 	}
 	return nil
@@ -381,7 +334,7 @@ func (c *CIIntake) clearHolderGauges() {
 	if c.replayer == nil {
 		return
 	}
-	c.metrics.lag.Set(0)
+	c.metrics.lag.set(bus.CIConsumerState{})
 	c.metrics.oldestPending.Set(0)
 	c.metrics.bound.Set(0)
 }
@@ -401,9 +354,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
-		if hook := c.tuning.afterFetch.Load(); hook != nil {
-			(*hook)(delivering, len(messages), err)
-		}
+		c.tuning.runAfterFetch(delivering, len(messages), err)
 		if delivering.Err() != nil {
 			c.handBack(messages)
 			return
@@ -452,9 +403,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		if c.replaying && delivering.Err() == nil && !c.tuning.now().Before(c.replayAfter) {
 			c.replayBatch(delivering)
 		}
-		if hook := c.tuning.fetched.Load(); hook != nil {
-			(*hook)(len(messages))
-		}
+		c.tuning.runAfterBatch(len(messages))
 		if failed {
 			return
 		}
@@ -547,25 +496,12 @@ func (c *CIIntake) replayBatch(ctx context.Context) {
 	}
 }
 
-func (c *CIIntake) publishReplay(ctx context.Context, item contracts.Envelope) error {
-	if hook := c.tuning.beforePublish.Load(); hook != nil {
-		if err := (*hook)(); err != nil {
-			return err
-		}
-	}
-	_, err := c.nats.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
-	return err
-}
-
 func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 	epoch := c.epoch.Load()
 	var batch, alone []bus.CIMessage
 	newest, oldest := time.Time{}, time.Time{}
 	var newestSeq uint64
 	for _, msg := range messages {
-		if c.isHeld(msg.StreamSeq) {
-			continue
-		}
 		if msg.NumDelivered >= ciRepeatedDeliveries {
 			alone = append(alone, msg)
 		} else {
@@ -578,9 +514,6 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 		if oldest.IsZero() || msg.Published.Before(oldest) {
 			oldest = msg.Published
 		}
-	}
-	if newestSeq == 0 {
-		return
 	}
 	inFlight := make(map[uint64]time.Time, len(batch)+len(alone))
 	for _, msg := range batch {
@@ -606,12 +539,9 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 }
 
 func (c *CIIntake) recordFetch(ctx context.Context, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	if hook := c.tuning.beforeFetchRecord.Load(); hook != nil {
-		if err := (*hook)(); err != nil {
-			return err
-		}
-	}
-	return recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest)
+	return c.tuning.aroundFetchRecord(func() error {
+		return recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest)
+	})()
 }
 
 func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMessage, alone bool) {
@@ -621,23 +551,17 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	var newest time.Time
 	now := c.tuning.now()
 	for i, msg := range messages {
-		seq := msg.StreamSeq
 		raws[i] = cievents.Raw{
-			Stream: c.stream, Subject: msg.Subject, Data: msg.Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: msg.Published,
-			CanHold:          c.canHold,
+			Stream: c.stream, Subject: msg.Subject, Data: msg.Data, StreamEpoch: epoch, StreamSeq: msg.StreamSeq, PublishedAt: msg.Published,
 			ParkLockConflict: alone && now.Sub(msg.Published) >= ciConflictParkAge,
-			Hold: func(id, effect string, work func(cievents.HeldMessage)) {
-				c.registerHold(seq, func(h cievents.HeldMessage) { work(c.claimSettled(h, id, effect)) })
-			},
 		}
-		newestSeq = max(newestSeq, seq)
+		newestSeq = max(newestSeq, msg.StreamSeq)
 		if msg.Published.After(newest) {
 			newest = msg.Published
 		}
 	}
 	results, err := c.commit(ctx, epoch, raws, alone, newestSeq, newest)
 	if err != nil {
-		c.dropPending()
 		if ctx.Err() == nil {
 			c.tuning.log.Error("dispatch ci intake: a batch failed; it is handed back", "messages", len(messages), "error", err)
 		}
@@ -673,18 +597,15 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	for _, result := range results {
 		applied = append(applied, result.Applied...)
 	}
-	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
+	err = cievents.MarkOwed(ctx, tx, applied)
+	if err = c.tuning.runBeforeCommit(err); err != nil {
 		return nil, err
-	}
-	if hook := c.tuning.beforeCommit.Load(); hook != nil {
-		if err := (*hook)(); err != nil {
-			return nil, err
-		}
 	}
 	// Receipt readiness and the backfill's repair barrier need contiguous positions.
 	// Their watchers record the broker's ACK floor after committed messages are acknowledged.
 	if c.replayer != nil {
-		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest); err != nil {
+		acknowledged, open := c.open.afterBatch(raws, results, newest)
+		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest, acknowledged, open); err != nil {
 			return nil, err
 		}
 	}
@@ -726,15 +647,10 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 		cievents.CountRepairAnswer(c.metrics.repairAnswers, result)
 	}
 	switch result.Outcome {
-	case cievents.Hold:
-		c.open.settled(msg.StreamSeq, settledHeld)
-		c.startHold(msg, result.Kind)
 	case cievents.HandBackLater:
-		c.forgetPending(msg.StreamSeq)
 		_ = c.nakWithDelay(msg, c.tuning.retryLaterDelay)
 		c.open.settled(msg.StreamSeq, settledHandedBack)
 	default:
-		c.forgetPending(msg.StreamSeq)
 		_ = c.ack(msg, ciAckOutcome(result))
 		c.open.settled(msg.StreamSeq, settledAcknowledged)
 	}
@@ -749,254 +665,8 @@ func ciAckOutcome(result cievents.Result) eventline.AckOutcome {
 	return eventline.AckAck
 }
 
-func (c *CIIntake) canHold() bool {
-	c.heldMu.Lock()
-	defer c.heldMu.Unlock()
-	return len(c.held)+len(c.pending) < c.tuning.maxHeld
-}
-
-func (c *CIIntake) registerHold(seq uint64, work func(cievents.HeldMessage)) {
-	c.heldMu.Lock()
-	defer c.heldMu.Unlock()
-	c.pending[seq] = append(c.pending[seq], work)
-}
-
-func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
-	c.heldMu.Lock()
-	works := c.pending[msg.StreamSeq]
-	delete(c.pending, msg.StreamSeq)
-	c.held[msg.StreamSeq] = true
-	c.heldMu.Unlock()
-	var ended sync.Once
-	var counted sync.Once
-	end := func() {
-		ended.Do(func() {
-			c.heldMu.Lock()
-			delete(c.held, msg.StreamSeq)
-			c.heldMu.Unlock()
-		})
-	}
-	handle := cievents.HeldMessage{
-		Ack: func() error {
-			defer end()
-			c.open.released(msg.StreamSeq, false)
-			err := c.ack(msg, eventline.AckAck)
-			if err == nil {
-				counted.Do(func() { c.metrics.applied.Inc([2]string{"kind", kind}) })
-			}
-			return err
-		},
-		NakWithDelay: func(delay time.Duration) error {
-			defer end()
-			c.open.released(msg.StreamSeq, true)
-			return c.nakWithDelay(msg, delay)
-		},
-		InProgress: msg.InProgress,
-		StreamSeq:  msg.StreamSeq,
-		StreamTime: msg.Published,
-	}
-	for _, work := range works {
-		c.working.Go(func() { work(handle) })
-	}
-}
-
-func (c *CIIntake) claimSettled(held cievents.HeldMessage, id, effect string) cievents.HeldMessage {
-	ack, nak := held.Ack, held.NakWithDelay
-	held.Ack = func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
-		defer cancel()
-		if _, err := c.pool.Exec(ctx, `delete from ci_event_held where delivery_id = $1 and effect = $2`, id, effect); err != nil {
-			return fmt.Errorf("dispatch ci intake: clear the pending claim of %s's %s before acknowledging it: %w", id, effect, err)
-		}
-		return ack()
-	}
-	held.NakWithDelay = func(delay time.Duration) error {
-		ctx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
-		defer cancel()
-		if _, err := c.pool.Exec(ctx, `with pending as (delete from ci_event_held where delivery_id = $1 and effect = $2)
-			delete from applied_deliveries where delivery_id = $1 and effect = $2`, id, effect); err != nil {
-			return fmt.Errorf("dispatch ci intake: drop the claim of %s's %s before handing it back: %w", id, effect, err)
-		}
-		return nak(delay)
-	}
-	return held
-}
-
-func (c *CIIntake) forgetPending(seq uint64) {
-	c.heldMu.Lock()
-	defer c.heldMu.Unlock()
-	delete(c.pending, seq)
-}
-
-func (c *CIIntake) dropPending() {
-	c.heldMu.Lock()
-	defer c.heldMu.Unlock()
-	clear(c.pending)
-}
-
-func (c *CIIntake) isHeld(seq uint64) bool {
-	c.heldMu.Lock()
-	defer c.heldMu.Unlock()
-	return c.held[seq]
-}
-
-func (c *CIIntake) heldCount() int {
-	c.heldMu.Lock()
-	defer c.heldMu.Unlock()
-	return len(c.held)
-}
-
 func (c *CIIntake) consumerInfo(ctx context.Context) (bus.CIConsumerState, error) {
 	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 	defer cancel()
 	return c.nats.CIConsumerInfoOn(bounded, c.stream, c.durable)
-}
-
-type ciStreamReads interface {
-	NotificationStreamInfo(ctx context.Context) (bus.NotificationStreamState, error)
-	CIConsumerInfo(ctx context.Context, durable string) (bus.CIConsumerState, error)
-	FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (time.Time, bool, error)
-}
-
-func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet func() bool) (ciStreamReading, bus.CIConsumerState, error) {
-	stream, err := hub.NotificationStreamInfo(ctx)
-	if err != nil {
-		return ciStreamReading{}, bus.CIConsumerState{}, fmt.Errorf("read the stream: %w", err)
-	}
-	consumer, err := hub.CIConsumerInfo(ctx, durable)
-	if err != nil {
-		return ciStreamReading{}, consumer, fmt.Errorf("read the durable: %w", err)
-	}
-	if !consumer.Exists {
-		return ciStreamReading{}, consumer, errCIDurableGone
-	}
-	isQuiet := consumer.NumPending == 0 && consumer.NumAckPending == 0 && quiet()
-	var oldest time.Time
-	var found bool
-	if !isQuiet {
-		oldest, found, err = hub.FirstStoredAfter(ctx, consumer.AckFloorStreamSeq, contracts.DispatchCIFilterSubjects())
-		if err != nil {
-			return ciStreamReading{}, consumer, fmt.Errorf("read oldest pending message: %w", err)
-		}
-	}
-	after, err := hub.NotificationStreamInfo(ctx)
-	if err != nil {
-		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
-	}
-	if after.Epoch != 0 && after.Epoch != stream.Epoch {
-		return ciStreamReading{}, consumer, fmt.Errorf("the notification stream changed during its position watch")
-	}
-	return ciStreamReading{
-		firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
-		epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,
-		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, quiet: isQuiet, oldest: oldest, oldestFound: found,
-	}, consumer, nil
-}
-
-func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
-	defer func() {
-		if hook := c.tuning.watched.Load(); hook != nil {
-			(*hook)()
-		}
-	}()
-	var consumer bus.CIConsumerState
-	var checked ciStreamReading
-	read := func(ctx context.Context) (ciStreamReading, error) {
-		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
-		defer cancel()
-		var err error
-		if c.stream == bus.Stream && c.durable == ciIntakeDurable {
-			checked, consumer, err = readCIStream(bounded, c.nats, c.durable, c.open.quiet)
-		} else {
-			checked, consumer, err = c.readDedicatedCIStream(bounded, messages)
-		}
-		return checked, err
-	}
-	finding, recorded, err := watchCIPosition(ctx, c.pool, c.positionKey, read, time.Now())
-	if errors.Is(err, errCIDurableGone) {
-		c.gone.Store(true)
-		return err
-	}
-	if err != nil {
-		return fmt.Errorf("watch the position: %w", err)
-	}
-	c.epoch.Store(finding.position.epoch)
-	if finding.recreated {
-		c.open.clear()
-	}
-	if c.replayer == nil {
-		return nil
-	}
-	if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
-		cievents.LogCIReceiptWindowIncomplete(c.tuning.log, checked.epoch, finding.recoveryFirstSeq, checked.firstSeq-1)
-	} else if finding.recoveryUnknown != "" {
-		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
-			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
-	}
-	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
-		c.open.forgetLostHandbacks()
-	}
-	for _, gap := range recorded {
-		c.metrics.gapMessages.Add(int64(gap.count))
-		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch, "reason", gap.reason,
-			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "messages", gap.count,
-			"gap_from", gap.from, "gap_to", gap.to)
-		if gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
-			c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", "interior_gap_unproved",
-				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
-		}
-	}
-	c.metrics.lag.Set(int64(consumer.NumPending))
-	oldest := int64(0)
-	if !checked.quiet && !finding.position.behindSince.IsZero() {
-		oldest = max(0, int64(checked.now.Sub(finding.position.behindSince)/time.Second))
-	}
-	c.metrics.oldestPending.Set(oldest)
-	return nil
-}
-
-// readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
-// copies, so its retained head and the first unacknowledged delivery can supply age evidence.
-func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
-	stream, err := c.nats.CIStreamInfo(ctx, c.stream)
-	if err != nil {
-		return ciStreamReading{}, bus.CIConsumerState{}, fmt.Errorf("read stream %s: %w", c.stream, err)
-	}
-	consumer, err := c.nats.CIConsumerInfoOn(ctx, c.stream, c.durable)
-	if err != nil {
-		return ciStreamReading{}, consumer, fmt.Errorf("read the durable: %w", err)
-	}
-	if !consumer.Exists {
-		return ciStreamReading{}, consumer, errCIDurableGone
-	}
-	after, err := c.nats.CIStreamInfo(ctx, c.stream)
-	if err != nil {
-		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
-	}
-	if after.Epoch != stream.Epoch {
-		return ciStreamReading{}, consumer, fmt.Errorf("stream %s changed during its position watch", c.stream)
-	}
-	reading := ciStreamReading{
-		firstSeq: stream.FirstSeq, lastSeq: after.LastSeq, firstTime: stream.FirstTime, lastTime: after.LastTime,
-		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
-		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true,
-		quiet: consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
-	}
-	if c.stream == cievidence.CopiesStream && !reading.quiet {
-		next := consumer.AckFloorStreamSeq + 1
-		reading.oldest = c.open.publishedAt(next)
-		if reading.oldest.IsZero() {
-			for _, msg := range messages {
-				if msg.StreamSeq == next {
-					reading.oldest = msg.Published
-					break
-				}
-			}
-		}
-		if reading.oldest.IsZero() && stream.FirstSeq == next {
-			reading.oldest = stream.FirstTime
-		}
-		reading.oldestFound = !reading.oldest.IsZero()
-	}
-	return reading, consumer, nil
 }

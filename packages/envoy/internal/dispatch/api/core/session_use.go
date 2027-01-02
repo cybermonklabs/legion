@@ -3,81 +3,99 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"slices"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const (
-	sessionUseTimeout = time.Second
-	sessionUseBegin   = `begin isolation level read committed; set local lock_timeout = '200ms'`
-	sessionTieRetry   = `select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
-		where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`
-)
-
-type missedRecord struct{ what, reason string }
-
-func heldToOneProject(caller ciphertoken.Caller) bool {
-	return (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
-}
-
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
-	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Broker: true}
-	if heldToOneProject(caller) {
-		use.Project = caller.Projects[0]
-	}
-	return s.recordSessionUse(asof.WithoutCut(ctx), use)
+	actor := BrokerSessionActor(caller)
+	use := namedSessionUse(actor, caller.Session)
+	use.Project, use.Broker = Deref(actor.Project), true
+	return s.recordSessionUse(ctx, use, nil)
 }
 
 func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
-	if _, past := asof.CutFrom(ctx); past || CredentialProvesSession(caller) {
+	if CredentialProvesSession(caller) {
 		return nil
 	}
-	use := store.SessionUse{Session: session}
-	if caller.Owner != nil {
-		use.Person = model.CanonicalLogin(*caller.Owner)
-	}
-	if caller.Credential != nil {
-		use.Projects = caller.Credential.Projects
-	}
-	return s.recordSessionUse(ctx, use)
+	return s.recordSessionUse(ctx, namedSessionUse(caller, session), nil)
 }
 
-func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
+func (s *Server) WriteAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
 	NoteActorSession(r, session, supplied)
 	return s.recordNamedSession(r.Context(), caller, session)
 }
 
-func (s *Server) actThroughSession(r *http.Request, caller model.Actor, session string) error {
+func (s *Server) ActThroughSession(r *http.Request, session string) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
 	accesslog.NoteActingSession(r.Context(), session)
 	return s.recordNamedSession(r.Context(), caller, session)
 }
 
-func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) error {
+// ReadThroughSession records a read that names session as a use of it: only where a personal token
+// makes the read, and only where session is not known to act for another person and is no Legion
+// daemon's.
+//
+// A read that leaves something out while session has no record gives wholeUnrecorded, which tells
+// whether it is whole all the same. It is asked once the record failed. Where it says no, or fails,
+// the record gets the longer second try, and a record that fails again fails the read.
+func (s *Server) ReadThroughSession(r *http.Request, session string, wholeUnrecorded func(context.Context) (bool, error)) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	if !HoldsPersonalToken(caller) {
+		return nil
+	}
+	if err := s.RefuseNamedConversationSession(r.Context(), s.Database(), caller, session); err != nil {
+		if RefusesAnotherPerson(err) {
+			return nil
+		}
+		return err
+	}
+	accesslog.NoteActingSession(r.Context(), session)
+	err := s.recordSessionUse(r.Context(), namedSessionUse(caller, session), wholeUnrecorded)
+	if _, refused := errors.AsType[*apicode.Refused](err); err == nil || refused {
+		return err
+	}
+	return fmt.Errorf("%w: %w", Errorf(apicode.InternalError,
+		"the session's use could not be recorded, so nothing was read; retry the request"), err)
+}
+
+func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, wholeUnrecorded func(context.Context) (bool, error)) error {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil
 	}
-	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.recorded(use) {
+	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.Recorded(use) {
 		return nil
 	}
-	ctx = store.WithSystemWork(store.WithoutBeforeCommit(ctx))
+	request := ctx
+	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
 	if err != nil {
-		if s.knownPublic(ctx, s.Deps.Store.Pool) {
+		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
+			return err
+		}
+		_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
+		if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
-				"session", use.Session, "reason", reason, "count", s.SessionRecords.miss("use", reason), "error", err)
+				"session", use.Session, "reason", reason, "count", s.SessionRecords.Miss("use", reason), "error", err)
 			return nil
 		}
 		if settled, err = s.writeSessionUseBounded(ctx, use); err != nil {
@@ -85,35 +103,34 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) err
 		}
 	}
 	if settled {
-		s.SessionRecords.mu.Lock()
-		s.SessionRecords.remember(use.Session).use = use
-		s.SessionRecords.mu.Unlock()
+		s.SessionRecords.Mu.Lock()
+		s.SessionRecords.Remember(use.Session).Use = use
+		s.SessionRecords.Mu.Unlock()
 	}
 	return nil
 }
 
-func missedRecordReason(err error) string {
-	state := store.ReadSQLState(err)
-	switch {
-	case state.Is(pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected):
-		return "lock"
-	case state.Is(pgerrcode.QueryCanceled, "25P04"), errors.Is(err, context.DeadlineExceeded):
-		return "time"
-	}
-	return "error"
-}
-
-func (s *Server) knownPublic(ctx context.Context, q store.Queryer) bool {
+func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store.SessionUse) bool {
 	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
-	required, err := access.RecipientAccessRequired(ctx, q)
+	required, err := access.SessionUseRequired(ctx, q, use)
 	return err == nil && !required
+}
+
+func (s *Server) readsWhole(ctx context.Context, wholeUnrecorded func(context.Context) (bool, error)) bool {
+	if wholeUnrecorded == nil {
+		return true
+	}
+	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
+	defer cancel()
+	whole, err := wholeUnrecorded(ctx)
+	return err == nil && whole
 }
 
 func (s *Server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse) (bool, error) {
 	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: sessionUseBegin})
+	tx, err := s.Deps.Store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, sessionUseSettings)
 	if err != nil {
 		return false, err
 	}
@@ -123,10 +140,13 @@ func (s *Server) writeSessionUseBriefly(ctx context.Context, use store.SessionUs
 func (s *Server) writeSessionUseBounded(ctx context.Context, use store.SessionUse) (bool, error) {
 	ctx, cancel := BoundedTransaction(ctx)
 	defer cancel()
-	tx, err := s.Begin(ctx)
 	settled := false
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err == nil {
-		settled, err = s.writeSessionUse(ctx, tx, use)
+		defer tx.Rollback(ctx)
+		if err = limitToTransactionBound(ctx, tx); err == nil {
+			settled, err = s.writeSessionUse(ctx, tx, use)
+		}
 	}
 	if stoppedBeforeCommit(ctx, err) {
 		return false, Errorf(apicode.TransactionTimeout,
@@ -152,63 +172,19 @@ func (s *Server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.Sessi
 	return settled, nil
 }
 
-func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, person string) error {
-	ctx = store.WithoutBeforeCommit(asof.WithoutCut(ctx))
-	err := writeSessionTie(ctx, pool, pgx.TxOptions{BeginQuery: sessionUseBegin}, session, person)
+func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, person string, proof access.SessionProof) (bool, error) {
+	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
+	newest, err := writeSessionTie(ctx, pool, sessionUseSettings, session, person, proof)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		return err
+		return newest, err
 	}
 	ctx, cancel := BoundedTransaction(ctx)
 	defer cancel()
-	err = writeSessionTie(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, session, person)
+	newest, err = writeSessionTie(ctx, pool, "", session, person, proof)
 	if stoppedBeforeCommit(ctx, err) {
-		return Errorf(apicode.TransactionTimeout,
+		return false, Errorf(apicode.TransactionTimeout,
 			"the session's person could not be recorded within %s, so the request was not applied; retry the request",
 			ServerTransactionBound)
 	}
-	return err
-}
-
-func writeSessionTie(ctx context.Context, pool *store.Pool, options pgx.TxOptions, session, person string) error {
-	tx, err := pool.BeginTx(ctx, options)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := limitToTransactionBound(ctx, tx); err != nil {
-		return err
-	}
-	if underTransactionBound(ctx) {
-		if _, err := tx.Exec(ctx, sessionTieRetry); err != nil {
-			return err
-		}
-	}
-	if err := access.TieSessionIn(ctx, tx, session, person); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func (records *sessionRecords) recorded(use store.SessionUse) bool {
-	records.mu.Lock()
-	defer records.mu.Unlock()
-	element, held := records.items[use.Session]
-	if !held {
-		return false
-	}
-	records.order.MoveToFront(element)
-	last := element.Value.(*sessionRecord).use
-	return last.Session == use.Session && last.Person == use.Person && last.Project == use.Project &&
-		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
-}
-
-func (records *sessionRecords) miss(what, reason string) int {
-	records.mu.Lock()
-	defer records.mu.Unlock()
-	if records.missed == nil {
-		records.missed = make(map[missedRecord]int)
-	}
-	missed := missedRecord{what: what, reason: reason}
-	records.missed[missed]++
-	return records.missed[missed]
+	return newest, err
 }

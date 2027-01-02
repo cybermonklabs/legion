@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import type { DispatchEvent, InboxRow, MyAnswersResponse, MyReplyRow } from "@legion/contracts";
 import {
   QueryClient,
   QueryClientProvider,
@@ -10,21 +10,20 @@ import { act, cleanup, render, renderHook, screen, waitFor, within } from "@test
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { holdListReads } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
+import { lateEndings } from "../../__tests__/late-endings";
+import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import {
   answerAskSnoozes,
   answerInboxDismisses,
   answerInboxDismissesByType,
-  answerRoute,
 } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -33,20 +32,10 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type {
-  DispatchEvent,
-  InboxDismissResponse,
-  InboxRow,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { agentRow, plannerAgentRow, replyRow } from "../threads/replies-fixture";
-import { FIRST_BACKOFF_MS, SendExpiredError, stoppedWriteNote } from "../writes/keyed-write";
-import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
@@ -410,6 +399,9 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
   expect(dismissRefusalText(1, false, "not found")).toBe("Could not dismiss 1 thread: not found.");
+  expect(dismissRefusalText(1, false, "It is gone.")).toBe(
+    "Could not dismiss 1 thread: It is gone."
+  );
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
@@ -543,177 +535,6 @@ test("a row a refused dismiss put back is the reader's hand's again, held under 
     client.setQueryData(inboxThreadsQuery().queryKey, threadsRead([replyRow("c9")]));
   });
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
-});
-
-test.each([
-  ["answered ask", replyRow("ask-1", { ask_type: "question", kind: "ask" })],
-  ["comment", replyRow("c1")],
-  ["issue message", replyRow("m1", { kind: "message" })],
-  ["direct Agent", agentRow("a1")],
-] as const)(
-  "a remotely muted %s leaves the Inbox even while its old row holds focus",
-  async (_kind, thread) => {
-    const id = thread.thread_id;
-    const markKind = thread.kind === "agent" ? "agent" : "reply";
-    const row = rowId({ kind: "thread", thread });
-    const control = replyRow("c9");
-    const initial = [thread, control];
-    const client = seeded(initial, [], answersPage([answerEntry()]));
-    const mark = spyOn(api, "getInboxMuteStatus").mockResolvedValue({ muted: false });
-    restores.push(mark);
-    client.setQueryData(inboxThreadsQuery().queryKey, {
-      ...threadsRead(initial),
-      mute_held: false,
-    });
-    renderInbox(client);
-    const both = [row, "reply:c9"].sort();
-    await waitFor(() => expect(rowIds().sort()).toEqual(both));
-    const held = document.querySelector<HTMLElement>(`[data-inbox-row="${row}"]`);
-    expect(held).not.toBeNull();
-    act(() => held?.focus());
-    expect(document.activeElement).toBe(held);
-    expect(mark).not.toHaveBeenCalled();
-
-    const inbox = { ...threadsRead([control]), mute_held: false };
-    act(() => {
-      client.setQueryData(inboxThreadsQuery().queryKey, inbox);
-    });
-    expect(client.getQueryData<MyRepliesResponse>(inboxThreadsQuery().queryKey)).toEqual(inbox);
-    await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
-    expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([markKind, id]);
-    await waitFor(() => expect(rowIds().sort()).toEqual(both));
-
-    mark.mockResolvedValue({ muted: true });
-    await act(async () => {
-      await client.invalidateQueries({ queryKey: [...myRepliesKey, "held-mute-status"] });
-    });
-    await waitFor(() => expect(rowIds()).toEqual(["reply:c9"]));
-  }
-);
-
-test("a server-held Mute refuses once and releases the queue for another row's Dismiss", async () => {
-  const user = userEvent.setup();
-  const mute = answerRoute<() => Promise<{ dismissed: number }>>(
-    "POST",
-    "/api/v2/me/inbox/mute"
-  ).mockRejectedValue(new ApiError(503, { code: "INBOX_MUTE_HELD", error: "Mute is held." }));
-  const dismiss = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
-  const rows = [replyRow("c1", { subject: "First" }), replyRow("c9", { subject: "Second" })];
-  const capable = { ...threadsRead(rows), mute_held: false };
-  const client = seeded(rows);
-  client.setQueryData(inboxThreadsQuery().queryKey, capable);
-  renderInbox(client);
-  await screen.findByRole("button", { name: "Dismiss: First" });
-  act(() => document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]')?.focus());
-  await user.keyboard("m");
-  await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
-  await user.click(screen.getByRole("button", { name: "Dismiss: Second" }));
-  await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
-  expect(dismiss.mock.calls[0]?.[0]).toMatchObject({ threads: ["reply:c9"] });
-  expect(mute).toHaveBeenCalledTimes(1);
-});
-
-test.each(["replayed", "expired"] as const)("keeps an unconfirmed Mute (%s)", async (retry) => {
-  await onFakeClock(async () => {
-    const user = userOnFakeClock();
-    const first = replyRow("c1", { subject: "First" });
-    const second = replyRow("c9", { subject: "Second" });
-    const muted = { ...first, dismissed_at: AS_OF, muted: true, unread: false, unread_count: 0 };
-    const storedAnswer = { dismissed: 1 };
-    const stored = new Map<string, InboxDismissResponse>();
-    let inbox = [first, second];
-    let done: MyReplyRow[] = [];
-    const lost = Promise.withResolvers<InboxDismissResponse>();
-    const held = Promise.withResolvers<InboxDismissResponse>();
-    const path = "/api/v2/me/inbox/mute";
-    const mute = answerRoute<(body: unknown, bounds: WriteBounds) => Promise<InboxDismissResponse>>(
-      "POST",
-      path
-    )
-      .mockImplementationOnce((_body, { key }) => {
-        stored.set(key, storedAnswer);
-        inbox = [second];
-        done = [muted];
-        return lost.promise;
-      })
-      .mockReturnValueOnce(held.promise)
-      .mockImplementation(async (_body, { key }) => {
-        const answer = stored.get(key);
-        if (answer === undefined) throw new Error("this key does not carry the persisted mute");
-        return answer;
-      });
-    const dismiss = answerInboxDismisses().mockImplementation(async () => {
-      inbox = [];
-      done = [muted, { ...second, dismissed_at: AS_OF }];
-      return { dismissed: 1 };
-    });
-    const client = seeded(inbox);
-    client.setQueryData(inboxThreadsQuery().queryKey, { ...threadsRead(inbox), mute_held: false });
-    restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-    restores.push(
-      spyOn(api, "listMyReplies").mockImplementation(async ({ state }) => ({
-        ...threadsRead(state === "dismissed" ? done : inbox),
-        mute_held: false,
-      }))
-    );
-    const view = renderInbox(client, "/", <PendingWritesIndicator />);
-    try {
-      act(() => document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]')?.focus());
-      await user.keyboard("m");
-      await tick(0);
-      expect(mute).toHaveBeenCalledTimes(1);
-      const key = mute.mock.calls[0]?.[1].key;
-      expect(key).toEqual(expect.any(String));
-
-      await act(async () => lost.reject(new NetworkError(path, new TypeError("Failed to fetch"))));
-      await tick(FIRST_BACKOFF_MS);
-      expect(mute).toHaveBeenCalledTimes(2);
-      await user.click(screen.getByRole("button", { name: "Dismiss: Second" }));
-      await tick(0);
-      expect(dismiss).not.toHaveBeenCalled();
-      await act(async () =>
-        held.reject(new ApiError(503, { code: "INBOX_MUTE_HELD", error: "Mute is held." }))
-      );
-      await tick(0);
-      expect(dismiss).toHaveBeenCalledTimes(1);
-      expect(dismiss.mock.calls[0]?.[0]).toMatchObject({ threads: ["reply:c9"] });
-      const pending = within(screen.getByRole("region", { name: "Pending changes" }));
-      expect(pending.getByText(/^Not confirmed: Threads muted/)).toBeInTheDocument();
-      expect(screen.queryByText(/Could not mute/)).toBeNull();
-      if (retry === "expired") {
-        jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
-      }
-      await user.click(pending.getByRole("button", { name: /^Retry$/ }));
-      await tick(0);
-      if (retry === "expired") {
-        const writes = writesOf(client);
-        const expired = writes.rows().find((write) => write.key === key);
-        if (expired === undefined)
-          throw new Error("the expired Mute is missing from Pending changes");
-        expect(expired.status === "refused" && expired.refusal).toBeInstanceOf(SendExpiredError);
-        expect(pending.getByText(/expired/i)).toBeVisible();
-        expect(pending.queryByRole("button", { name: /^Retry$/ })).toBeNull();
-        act(() => writes.retry(expired.id));
-        await tick(0);
-        expect(writes.rows().find((write) => write.id === expired.id)).toBe(expired);
-        expect(mute.mock.calls.map(([, bounds]) => bounds.key)).toEqual([key, key]);
-      } else {
-        expect(mute.mock.calls.map(([, bounds]) => bounds.key)).toEqual([key, key, key]);
-        expect(mute.mock.calls[2]?.[0]).toEqual(mute.mock.calls[0]?.[0]);
-        expect(screen.queryByRole("region", { name: "Pending changes" })).toBeNull();
-      }
-      await user.click(screen.getByRole("button", { name: "Inbox options" }));
-      const options = within(screen.getByRole("dialog", { name: "Inbox options" }));
-      await user.click(options.getByRole("button", { name: "Done" }));
-      await tick(0);
-      const original = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
-      if (original === null) throw new Error("Done did not draw the original mute");
-      expect(within(original).getByText("Muted", { exact: true })).toBeInTheDocument();
-    } finally {
-      view.unmount();
-      client.clear();
-    }
-  });
 });
 
 test("a read of either view or the count asked while a dismiss is out waits for its answer, and never puts the thread back", async () => {
@@ -1509,88 +1330,151 @@ test.each([
   }
 );
 
-test("a dismissal the reader stopped says it may have been made, not that it was refused", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const dismissed = answerInboxDismisses();
-  dismissed.mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
-  );
-  const client = seeded([replyRow("c1"), replyRow("c9")]);
-  renderInbox(client);
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-    await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
-    await stopTheLateWrite(client);
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the dismissal of 1 thread", "made", {
-        anew: "Dismissing it again sends a new write.",
-      })
+test.each(lateEndings)(
+  "a dismissal %s says it may have been made, not that it was refused",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const dismissed = answerInboxDismisses();
+    dismissed.mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    client.clear();
+    const client = seeded([replyRow("c1"), replyRow("c9")]);
+    renderInbox(client);
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+      await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+      spyOn(api, "listMyReplies").mockResolvedValue(threadsRead([replyRow("c9")]));
+      await end(client, dismissed);
+      expect(rowIds(), "the list was not read again").toEqual(["reply:c9"]);
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the dismissal of 1 thread", "made", {
+          anew: "Dismissing it again sends a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      client.clear();
+    }
   }
-});
+);
 
-test("a move back to the Inbox the reader stopped says it may have been made", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const dismissed = answerInboxDismisses();
-  dismissed.mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
-  );
-  const client = seeded([]);
-  client.setQueryData(dismissedThreadsQuery().queryKey, {
-    pageParams: [undefined],
-    pages: [
-      threadsRead([
-        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
-        replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
-      ]),
-    ],
+test.each(lateEndings)(
+  "a move back to the Inbox %s says it may have been made",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const dismissed = answerInboxDismisses();
+    dismissed.mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
+    );
+    const client = seeded([]);
+    client.setQueryData(dismissedThreadsQuery().queryKey, {
+      pageParams: [undefined],
+      pages: [
+        threadsRead([
+          replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+          replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+        ]),
+      ],
+    });
+    renderInbox(client, "/?show=done");
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+      await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+      spyOn(api, "listMyReplies").mockResolvedValue(
+        threadsRead([replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" })])
+      );
+      await end(client, dismissed);
+      expect(rowIds(), "the list was not read again").toEqual(["reply:c9"]);
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the move of 1 thread back to the Inbox", "made", {
+          anew: "Moving it back again sends a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      client.clear();
+    }
+  }
+);
+
+test.each(lateEndings)(
+  "a bulk snooze %s says it may have been saved, not that it was refused",
+  async (_ending, { end, stopped }) => {
+    const snoozes = answerAskSnoozes().mockRejectedValue(
+      new NetworkError("/api/v2/me/marks/ask/ask-1", new TypeError("Failed to fetch"))
+    );
+    restores.push(snoozes);
+    const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([ask]));
+    const client = seeded([], [ask]);
+    renderInbox(client);
+    try {
+      await screen.findByText("Which approach?");
+      const user = userEvent.setup();
+      const asksMark = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')][0];
+      await user.click(asksMark as HTMLElement);
+      await screen.findByText("1 selected");
+      jest.useFakeTimers();
+      const picker = screen.getByLabelText("Snooze selected asks");
+      await pickIn(userOnFakeClock(), () => picker, "Tomorrow");
+      await end(client, snoozes);
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toBe(
+          stoppedWriteNote("the snooze of 1 of 1", "saved", {
+            anew: "It stays marked, and the next pick snoozes it as a new write.",
+            stopped,
+          })
+        )
+      );
+    } finally {
+      realClock();
+      client.clear();
+    }
+  }
+);
+
+test("a bulk snooze whose asks may each have been saved counts the answers it does not name", async () => {
+  const lost = new Set<string>();
+  const snoozes = answerAskSnoozes().mockImplementation((id, body, bounds) => {
+    const path = `/api/v2/me/marks/ask/${id}`;
+    bounds.sent?.({ body, method: "PATCH", path });
+    const again = lost.has(id);
+    lost.add(id);
+    return Promise.reject(
+      again
+        ? refusedNamingNoKey(403, "FORBIDDEN", `no access to ${id}`)
+        : new NetworkError(path, new TypeError("Failed to fetch"))
+    );
   });
-  renderInbox(client, "/?show=done");
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-    await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
-    await stopTheLateWrite(client);
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the move of 1 thread back to the Inbox", "made", {
-        anew: "Moving it back again sends a new write.",
-      })
-    );
-  } finally {
-    realClock();
-    client.clear();
-  }
-});
-
-test("a bulk snooze the reader stopped says it may have been saved, not that it was refused", async () => {
-  const snoozes = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v1/me/asks/ask-1/snooze", new TypeError("Failed to fetch"))
-  );
   restores.push(snoozes);
-  const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
-  restores.push(spyOn(api, "getInbox").mockResolvedValue([ask]));
-  const client = seeded([], [ask]);
+  const asks = [
+    issueAsk({ id: "ask-1", question: "Which approach?" }),
+    issueAsk({ id: "ask-2", question: "Which name?" }),
+  ];
+  restores.push(spyOn(api, "getInbox").mockResolvedValue(asks));
+  const client = seeded([], asks);
   renderInbox(client);
   try {
-    await screen.findByText("Which approach?");
+    await screen.findByText("Which name?");
     const user = userEvent.setup();
-    const asksMark = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')][0];
-    await user.click(asksMark as HTMLElement);
-    await screen.findByText("1 selected");
+    for (const mark of document.querySelectorAll<HTMLElement>(
+      '[data-inbox-row] [role="checkbox"]'
+    )) {
+      await user.click(mark);
+    }
+    await screen.findByText("2 selected");
     jest.useFakeTimers();
     const picker = screen.getByLabelText("Snooze selected asks");
     await pickIn(userOnFakeClock(), () => picker, "Tomorrow");
-    await stopTheLateWrite(client);
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toBe(
-        stoppedWriteNote("the snooze of 1 of 1", "saved", {
-          anew: "It stays marked, and the next pick snoozes it as a new write.",
-        })
-      )
+    await tick(5_000);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Dispatch has not confirmed the snooze of 2 of 2: it may have been saved. " +
+        'Dispatch\'s last answer: "no access to ask-1". Dispatch gave 1 other answer too. ' +
+        "They stay marked, and the next pick snoozes them as a new write."
     );
   } finally {
     realClock();

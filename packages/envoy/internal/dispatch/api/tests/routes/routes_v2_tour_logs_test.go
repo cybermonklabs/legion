@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 type logAnswer struct {
@@ -58,7 +59,7 @@ func TestV2LogPositions(t *testing.T) {
 		t.Helper()
 		response := get(t, pattern, path, query)
 		defer response.Body.Close()
-		var refusal apitest.RefusedAnswer
+		var refusal apitest.RefusalAnswer
 		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
 			t.Fatalf("decode the refusal: %v", err)
 		}
@@ -218,18 +219,20 @@ func TestV2LogPositions(t *testing.T) {
 			t.Fatalf("GET /api/v2: %d %s", response.Code, response.Body.String())
 		}
 		entries := map[string]core.RouteIndexV2EntryForTest{}
-		for _, entry := range apitest.DecodeBody[api.RouteIndexV2ForTest](t, response).Items {
+		for _, entry := range apitest.DecodeBody[requestkit.RouteIndexV2ForTest](t, response).Items {
 			entries[entry.Method+" "+entry.Path] = entry
 		}
 		for route, want := range map[string]api.RouteIndexPositionForTest{
-			"GET /api/v2/issues/{key}/events":       {Field: "seq", Type: "integer"},
-			"GET /api/v2/artifacts/{id}/events":     {Field: "seq", Type: "integer"},
-			"GET /api/v2/events":                    {Field: "id", Type: "integer"},
-			"GET /api/v2/references":                {Field: "source_seq", Type: "integer"},
-			"GET /api/v2/me/threads":                {Field: "dismissed_at,thread_id", Type: "time,id"},
-			"GET /api/v2/comments/{id}/corrections": {Field: "edited_at,id", Type: "time,id"},
-			"GET /api/v2/messages/{id}/corrections": {Field: "edited_at,id", Type: "time,id"},
-			"GET /api/v2/agents":                    {Field: "last_seen,session_id", Type: "time,id"},
+			"GET /api/v2/issues/{key}/events":          {Field: "seq", Type: "integer"},
+			"GET /api/v2/artifacts/{id}/events":        {Field: "seq", Type: "integer"},
+			"GET /api/v2/events":                       {Field: "id", Type: "integer"},
+			"GET /api/v2/references":                   {Field: "source_seq", Type: "integer"},
+			"GET /api/v2/me/threads":                   {Field: "dismissed_at,thread_id", Type: "time,id"},
+			"GET /api/v2/issues/{key}/ask-threads":     {Field: "last_activity_at,id", Type: "time,id"},
+			"GET /api/v2/issues/{key}/comment-threads": {Field: "last_activity_at,id", Type: "time,id"},
+			"GET /api/v2/issues/{key}/message-threads": {Field: "last_activity_at,id", Type: "time,id"},
+			"GET /api/v2/comments/{id}/corrections":    {Field: "edited_at,id", Type: "time,id"},
+			"GET /api/v2/messages/{id}/corrections":    {Field: "edited_at,id", Type: "time,id"},
 		} {
 			entry, listed := entries[route]
 			switch {

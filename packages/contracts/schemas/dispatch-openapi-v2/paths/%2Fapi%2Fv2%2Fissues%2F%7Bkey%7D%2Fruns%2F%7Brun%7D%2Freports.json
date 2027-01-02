@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Submit a report for a launch bound for durable reports and its binding_id under a required Idempotency-Key. The worker's credential must prove the bound session. Only the issue's own proven daemon supplies session, when forwarding that worker's report. Send a summary and the verdict, commit, return_to and failed_tasks where the role calls for them. A task may report its result pull request with the exact commit. Send the original GitHub repository_id and pull_id together so Dispatch can confirm the pull before its attribution arrives. If Dispatch cannot confirm the original identity, retry the same submission. A planner, implementer, tester or reviewer must send its handoff in body as one JSON object written as text; other roles send no body. Fields shown as Markdown, including summary and text entries in proof, obey the body limits and cannot contain an ask block. Dispatch writes an accepted receipt, any handoff, and one workflow.report.accepted event together. A closed task or retired task launch can submit authenticated historical evidence. A retired step launch cannot submit a fresh report. An identical submission returns its original accepted or historical reply, including after the Idempotency-Key expires. Read the named receipt for its current disposition. A step correction names the latest returned receipt for the same launch in after_receipt.",
+    "description": "Submit a report for a launch bound for durable reports and its binding_id under a required Idempotency-Key. The worker's credential must prove the bound session. Only the issue's own proven daemon supplies session, when forwarding that worker's report. Send a summary and the verdict, commit, return_to and failed_tasks where the role calls for them. A task may report a result pull request with the exact commit. Include repository_id and pull_id together. A producing task must include both if its launch named no repository. Dispatch matches observations under any recorded name when the launch, earlier evidence, or the issue project's record establishes the repository ID. If the launch named no repository, the submitted repository_id establishes the match. If a named launch has no established repository ID, a complete observation under that name can confirm its pull. A newer complete observation under the name from another repository keeps the report pending. After a rename, a new launch can name the current repository. A report that requires an observation stays pending until Dispatch records it. Once the repository ID is known, only observations from that repository confirm the report. Retry the same submission once Dispatch has the missing evidence. Other tasks can report a pull request without a complete observation. Dispatch refuses conflicting pull IDs within the selected repository. A receipt with confirmed IDs can be accepted while the pull request still awaits attribution to this issue. A planner, implementer, tester or reviewer must send its handoff in body as one JSON object written as text; other roles send no body. Fields shown as Markdown, including summary and text entries in proof, obey the body limits and cannot contain an ask block. Dispatch writes an accepted receipt, any handoff, and one workflow.report.accepted event together. A closed task or retired task launch can submit authenticated historical evidence. A retired step launch cannot submit a fresh report. A failing report from a retired launch of a generated or converted merger meets the merger's return rule as a live one does, so Dispatch refuses it with 409 RUN_REPORT_CONFLICT when no required check failed and no merge conflict stands at the pull request's head. An identical submission returns its original accepted or historical reply, including after the Idempotency-Key expires. Read the named receipt for its current disposition. A step correction names the latest returned receipt for the same launch in after_receipt.",
     "operationId": "putApiV2IssuesByKeyRunsByRunReports",
     "parameters": [
       {
@@ -71,7 +71,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -82,9 +82,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -105,6 +105,11 @@
             "schema": {
               "$ref": "#/components/schemas/Receipt"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -120,14 +125,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -140,6 +145,7 @@
       "no_command": "program-only:run-report"
     },
     "x-refusal-codes": {
+      "ACTOR_KIND": 400,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -176,6 +182,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -190,7 +197,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

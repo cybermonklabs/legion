@@ -22,25 +22,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
-var routeCacheControls = map[string]string{
-	"GET /api/v2/projects/{key}/controller":   "private, no-store",
-	"GET /api/v2/openapi":                     "max-age=300",
-	"GET /api/v2/request-keys/{key}/received": "private, no-store",
-}
+const openAPICacheControl = "max-age=300"
 
-var routesWithTheirOwnValidator = map[string]bool{
-	"GET /api/v2/artifacts/{id}/comments": true,
-	"GET /api/v2/comments/{id}/body":      true,
-	"GET /api/v2/issues/{key}/comments":   true,
-	"GET /api/v2/issues/{key}/events":     true,
-	"GET /api/v2/issues/{key}/references": true,
-	"GET /api/v2/me/inbox":                true,
-	"GET /api/v2/reference-targets":       true,
-}
+var routeCacheControls = map[string]string{}
+
+var routesWithTheirOwnValidator = map[string]bool{}
 
 type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder
 
@@ -82,7 +74,7 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 	ownValidator := routesWithTheirOwnValidator[name]
 	for index, answer := range []*httptest.ResponseRecorder{plain, gzipped} {
 		wantCacheControl := cmp.Or(routeCacheControls[name], api.TaggedAnswerCacheControlForTest)
-		if name == "GET /api/v2/openapi" && answer.Header().Get(callerheadertest.Header) != "" {
+		if wantCacheControl == openAPICacheControl && answer.Header().Get(callerheadertest.Header) != "" {
 			wantCacheControl = api.TaggedAnswerCacheControlForTest
 		}
 		tag := answer.Header().Get("ETag")
@@ -147,16 +139,16 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 	return true
 }
 
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked OfINFRA979 that
+// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked Undecoded that
 // name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
-// those rows out, and the other GET row marked OfINFRA979 names NoETag
+// those rows out, and the other GET row marked Undecoded names NoETag
 // (TestTheLegionBoardReadCarriesNoETag).
 func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	apitest.SeedLegionProjects(t, handler, "CONDREAD")
 	apitest.NameLegionDaemon(t, handler, "CONDREAD", "http://legion-condread.invalid:13370")
-	routes := api.ServerRoutesForTest(served)
+	routes := testserver.ServedRoutes(served)
 	for _, read := range []struct{ pattern, target string }{
 		{"/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
 		{"/api/v2/projects/{key}/legion/observations", "/api/v2/projects/CONDREAD/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z"},
@@ -180,7 +172,7 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	}
 }
 
-// TestTheLegionBoardReadCarriesNoETag reads the /api/v2 GET row marked OfINFRA979 that names
+// TestTheLegionBoardReadCarriesNoETag reads the /api/v2 GET row marked Undecoded that names
 // NoETag, which the route tour leaves out with the rest of those rows: the Legion board. Its answer
 // holds computed_at, the moment its handler computed it, so it moves with the clock: no two reads
 // send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and its
@@ -190,11 +182,11 @@ func TestTheLegionBoardReadCarriesNoETag(t *testing.T) {
 	t.Parallel()
 	const readsApart = time.Second
 	fake := clocktest.New(apitest.FakeClockEpoch)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Register: apptest.RegisterModules})
 	apitest.SeedMeasuresSettings(t, database)
 	apitest.SeedLegionProjects(t, handler, "NOETAG")
 	apitest.NameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.invalid:13370")
-	routes := api.ServerRoutesForTest(served)
+	routes := testserver.ServedRoutes(served)
 	for _, read := range []struct {
 		pattern, target string
 		computedAt      []string
@@ -366,7 +358,7 @@ func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	for _, row := range []core.RouteRowForTest{ownTag, ownCacheControl} {
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			if !core.ApiRouteTagsItsAnswersForTest(route) {
 				t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 			}
@@ -413,7 +405,7 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 		core.WriteErrorForTest(w, r, apicode.InternalError, "internal server error")
 	}
 	mux := http.NewServeMux()
-	for _, route := range api.MountRowForTest(failing) {
+	for _, route := range requestkit.MountRowForTest(failing) {
 		if !core.ApiRouteTagsItsAnswersForTest(route) {
 			t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 		}
@@ -569,8 +561,8 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 // holds a typed block that names its id, which keeps it, a typed block that names none, as a
 // version another build stored can, and a paragraph. The upload writes an id into each typed
 // block's opening line, so the test writes that text into version 1's row itself, and inserts a
-// version 2 that holds the same unnamed block in another text: the id a version mints is named
-// from that version's own text, so version 2's is not version 1's.
+// version 2 that holds the same unnamed block in another text: the server derives a block's id
+// from the artifact and the block, so version 2 gives the unchanged block version 1's id.
 func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -649,8 +641,8 @@ func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 		t.Fatalf("store version 2 with the same task that names no id: %v", err)
 	}
 	second := "/api/v2/artifacts/" + document.ID + "/versions/2?include=blocks"
-	if other := mintedOf(t, apitest.ReadVersionBlocks(t, handler, second), "GET "+second); other == minted {
-		t.Errorf("GET %s gives the task that names no id %s, the id version 1 gives it, want one named from version 2's own text", second, other)
+	if other := mintedOf(t, apitest.ReadVersionBlocks(t, handler, second), "GET "+second); other != minted {
+		t.Errorf("GET %s gives the task that names no id %s, and version 1 gives it %s, want the one id the artifact and the unchanged block derive", second, other, minted)
 	}
 }
 

@@ -11,7 +11,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -52,13 +54,11 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 	t.Run("a refusal names the route of the version that answers", func(t *testing.T) {
 		issue := tour.Issue(t)
 		for _, version := range []string{"/api/v1", "/api/v2"} {
-			for _, items := range []string{"asks", "comments"} {
-				response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, version+"/artifacts/"+issue.Document+"/"+items, nil, "alice")
-				code, message := testserver.RefusalOf(t, response)
-				if response.Code != http.StatusBadRequest || code != "ARTIFACT_LINKED" || !strings.Contains(message, version+"/issues/"+issue.Key+"/") {
-					t.Errorf("%s: an issue document's %s answered %d %s, want 400 ARTIFACT_LINKED naming %s/issues/%s/",
-						version, items, response.Code, response.Body.String(), version, issue.Key)
-				}
+			response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, version+"/artifacts/"+issue.Document+"/asks", nil, "alice")
+			code, message := testserver.RefusalOf(t, response)
+			if response.Code != http.StatusBadRequest || code != "ARTIFACT_LINKED" || !strings.Contains(message, version+"/issues/"+issue.Key+"/") {
+				t.Errorf("%s: an issue document's asks answered %d %s, want 400 ARTIFACT_LINKED naming %s/issues/%s/",
+					version, response.Code, response.Body.String(), version, issue.Key)
 			}
 		}
 	})
@@ -115,7 +115,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 			}
 		}
 
-		if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/projects",
+		if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/projects",
 			map[string]string{"key": apitest.BrokerTestProject, "name": "The token's project"}, "alice"); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: %d %s", apitest.BrokerTestProject, created.Code, created.Body.String())
 		}
@@ -135,7 +135,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 		route := tour.StepRoute(t, testserver.TourStep{Method: http.MethodPost, Pattern: "/issues/{key}/handoffs"})
 		response := tour.Send(t, route, testserver.TourRequest{
 			Path: map[string]string{"key": issue.Key},
-			Body: map[string]any{"phase": "plan", "body": strings.Repeat("a", int(api.HandoffRequestLimitForTest))},
+			Body: map[string]any{"phase": "plan", "body": strings.Repeat("a", int(issues.HandoffRequestLimitForTest))},
 			As:   testserver.TourBearer("agent-token"),
 		}, "")
 		if code, message := testserver.RefusalOf(t, response); response.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" ||
@@ -152,7 +152,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 			t.Fatalf("a text past a JSON body's bound answered %d %s, want 200 within the route's own", above.Code, above.Body.String())
 		}
 		past := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, path,
-			map[string]any{"markdown": strings.Repeat("a", int(core.MarkdownRoundTripLimitForTest))}, "alice")
+			map[string]any{"markdown": strings.Repeat("a", int(graph.MarkdownRoundTripLimitForTest))}, "alice")
 		if code, _ := testserver.RefusalOf(t, past); past.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
 			t.Fatalf("a body past the route's own bound answered %d %s, want 413 REQUEST_TOO_LARGE", past.Code, past.Body.String())
 		}

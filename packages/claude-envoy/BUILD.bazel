@@ -2,8 +2,6 @@ load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-# Every file of the package but the build's outputs (dist/, legion/) and .cache/, as the whole-
-# package glob each target held before. No target takes it whole; the lists below pick from it.
 _PACKAGE_FILES = glob(
     ["**"],
     exclude = [
@@ -13,19 +11,12 @@ _PACKAGE_FILES = glob(
     ],
 )
 
-# The license and notice files at the package root, in any case. scripts/build.ts writes each
-# LICENSE*, LICENCE*, COPYING* and NOTICE* file there into THIRD_PARTY_NOTICES
-# (scripts/third-party-notices.ts), so every target that builds the package reads them. Prepack
-# (scripts/pack-skills.sh) lists LICENSE* and LICENCE*, and `bun pm pack` ships the LICENSE and
-# LICENCE files whatever package.json's `files` names.
 _LICENSES = [
     path
     for path in _PACKAGE_FILES
     if path.split("/")[0].lower().startswith(("licen", "copying", "notice"))
 ]
 
-# The READMEs at the package root, in any case: prepack (scripts/pack-skills.sh) lists README*,
-# and `bun pm pack` ships each README file there whatever package.json's `files` names.
 _READMES = [
     path
     for path in _PACKAGE_FILES
@@ -67,9 +58,6 @@ _PACKED_SCRIPTS = glob(
     exclude = ["scripts/build.ts"],
 )
 
-# Every TypeScript file tsconfig.json's `include` names in this package, so :typecheck reads each
-# of them, this package's one `scripts/` TypeScript file among them. The one include outside the
-# package, ../pi-shared/src/omp-host.d.ts, comes with //packages/pi-shared:srcs.
 _TYPESCRIPT = glob([
     "bin/**/*.ts",
     "hooks/**/*.ts",
@@ -87,7 +75,6 @@ _TEST_FILES = glob(
     ],
 )
 
-# The guides package.json's `files` ships beside README.md, which _READMES holds.
 _GUIDES = [
     "AGENTS.md",
     "ARCHITECTURE.md",
@@ -117,29 +104,14 @@ _ROOT_FILES = [
 
 _PACKS = ["//:bun_install_inputs"]
 
-_RELEASE_SCRIPTS = [
-    "//:.github/scripts/check-private-names.sh",
-    "//:.github/scripts/release-claude-envoy-check-packed.sh",
-    "//:.github/scripts/release-claude-envoy-manifest-repository.sh",
-    "//:.github/scripts/release-claude-envoy-version.sh",
-    "//:.github/scripts/release-codex-envoy-check-packed.sh",
-    "//:.github/scripts/repo-paths.sh",
-]
-
-_TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + _RELEASE_SCRIPTS + [
-    "//:.github/actions/private-names-packed-plugin/action.yml",
+_TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + [
     "//packages/contracts:reads_claude_envoy",
-    "//packages/envoy-client:test_support",
-    "//packages/pi-shared:test_support",
+    "//packages/envoy-client:test_sources",
+    "//packages/pi-shared:test_sources",
     "//packages/test-fixtures:srcs",
     "//scripts:daemon-contract.sh",
 ]
 
-# test:main runs `bun test` with no file named, so Bun runs each file of the package whose name
-# ends in .test, _test, .spec or _spec, in any case, and then .js, .jsx, .ts, .tsx, .mjs, .cjs,
-# .mts or .cts. A `*.test.ts` file reaches the one target whose `srcs` hold it. Every other such
-# file reaches each test:main target here, as it did when each target held the whole package;
-# those under src/, tests/ and the other directories of _CODE already come with _TEST_DATA.
 _BUN_TEST_ENDINGS = tuple([
     kind + "." + extension
     for kind in [
@@ -208,15 +180,12 @@ bun_build(
 
 bun_script_test(
     name = "lint",
+    size = "small",
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    # `biome check src/ hooks/ scripts/` (package.json) walks those three directories, so :lint
-    # holds every file in them, not the TypeScript ones alone: _CODE holds src/ and hooks/ but for
-    # their `*.test.ts` files, which the glob here adds, and _PACKED_SCRIPTS holds the files of
-    # scripts/ beside scripts/build.ts, which _CODE holds.
     data = _CODE + _PACKED_SCRIPTS + glob(
         [
             "hooks/**/*.test.ts",
@@ -293,6 +262,7 @@ _CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
 _CODEX_HANDOFF_BOUNDARY_TEST = "tests/codex-role-handoff-boundary.test.ts"
 
 _CODEX_PARTITIONS = {
+    "bun_test_codex_follow_answers": "tests/codex-follow-answers.test.ts",
     "bun_test_codex_native_relay": "tests/codex-native-relay-recovery.test.ts",
     "bun_test_codex_native_relay_fallback_recovery": "tests/codex-native-relay-fallback-recovery.test.ts",
     "bun_test_codex_native_relay_wait_recovery": "tests/codex-native-relay-wait-recovery.test.ts",
@@ -306,6 +276,7 @@ _CODEX_ROLE_TESTS = {
     "bun_test_codex_role_server": [
         "tests/codex-lifecycle-end.test.ts",
         "tests/codex-phase-lock.test.ts",
+        "tests/codex-phase-reminders.test.ts",
         "tests/codex-role-outcomes.test.ts",
         "tests/codex-role-server.test.ts",
         "tests/codex-role-stale-plugin.test.ts",
@@ -324,21 +295,77 @@ _RECORD_TESTS = [
     "src/claude-keeper.test.ts",
     "src/claude-record-rows.test.ts",
     "src/host-file-records.test.ts",
+    "tests/claude-cleared-cards.test.ts",
+    "tests/claude-left-command.test.ts",
+    "tests/claude-record-delivery.test.ts",
+    "tests/claude-record-positions.test.ts",
+    "tests/claude-record-scope.test.ts",
+    "tests/claude-record-session.test.ts",
+    "tests/claude-record-stop.test.ts",
+    "tests/claude-record-sync.test.ts",
+    "tests/claude-record-takeover.test.ts",
+    "tests/claude-review-identity.test.ts",
+    "tests/claude-two-sessions.test.ts",
+    "tests/mod-record-attribution.test.ts",
+]
+
+_NATIVE_TESTS = [
+    "tests/claude-native-roles.test.ts",
+    "tests/native-channel.test.ts",
+]
+
+_NATIVE_MAIL_TESTS = ["tests/claude-native-mail.test.ts"]
+
+_NATIVE_MAIL_PERSON_ROWS = "(a person.s|on the) "
+
+_STOP_TESTS = [
+    "tests/claude-stop-told.test.ts",
+]
+
+_STOP_ROWS = {
+    "pod": "on the bridge of a pod, .* stays away after ",
+    "terminal": "on a terminal, .* stays away after ",
+}
+
+_STOP_RETURNS = "a message whose person was told of a Stop does not come back "
+
+_STOP_RETURNS_ON_A_POD = _STOP_RETURNS + "on the bridge of a pod, "
+
+_STOP_REST_ROWS = {
+    "pod": _STOP_RETURNS_ON_A_POD,
+    "terminal": "(?!%s)%s" % (_STOP_RETURNS_ON_A_POD, _STOP_RETURNS),
+    "other": "(?!%s)" % _STOP_RETURNS,
+}
+
+_RECORD_TURN_TESTS = [
+    "tests/claude-busy-note.test.ts",
+    "tests/claude-record-turns.test.ts",
 ]
 
 _CODEX_RECORD_DELIVERY_TESTS = [
     "tests/codex-record-delivery.test.ts",
 ]
 
+_CODEX_DIRECT_POST_TESTS = ["tests/codex-direct-posts.test.ts"]
+
 _CODEX_RECORD_DELIVERY_ROWS = {
     "cards": "a (card|command|run|server|shown) ",
-    "messages": "a (direct|message|person.s|session.s) ",
+    "messages": "a (message|person.s|session.s) ",
     "moves": "(after a kill, |cards |outside a pod|the |words )",
-    "turns": "after a kill during a turn",
+    "turns": "(a direct |after a kill during a turn)",
 }
 
 _CODEX_POD_SESSION_TESTS = [
     "tests/codex-pod-session.test.ts",
+]
+
+_CODEX_DISPATCH_TOOL_TESTS = ["tests/codex-dispatch-tool.test.ts"]
+
+_CODEX_MESSAGE_TESTS = [
+    "tests/codex-prompt-hook.test.ts",
+    "tests/codex-removals.test.ts",
+    "tests/codex-reopen.test.ts",
+    "tests/codex-takes.test.ts",
 ]
 
 _CODEX_HOOK_TAKE_TESTS = ["tests/codex-hook-take.test.ts"]
@@ -347,7 +374,13 @@ _CODEX_HOOK_TAKE_SERVER_ROWS = "(a card that comes again|a managed worker.s mess
 
 _CODEX_NEW_THREAD_TESTS = ["tests/codex-new-thread.test.ts"]
 
-_CODEX_NEW_THREAD_HELD_ROWS = "(a message that a killed process|with a role, after) "
+_CODEX_NEW_THREAD_ROWS = {
+    "held": "(a message that a killed process|with a role, after) ",
+    "moves": "(a role|after a /)",
+    "topics": "(a fork.s own|a person.s removal|a session goes on|a topic|an empty topic|the Envoy tools) ",
+}
+
+_CODEX_NEW_THREAD_NOTICE_TESTS = ["tests/codex-new-thread-notices.test.ts"]
 
 _CODEX_TAKEOVER_TESTS = ["tests/codex-record-takeover.test.ts"]
 
@@ -368,14 +401,78 @@ _CODEX_RECORD_TESTS = [
     "tests/codex-record-sync.test.ts",
 ]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_POD_SESSION_TESTS + [
+_CODEX_NATIVE_TESTS = {
+    "bun_test_codex_native_mail": [
+        "tests/codex-native-mail.test.ts",
+        "tests/codex-native-recovery.test.ts",
+    ],
+    "bun_test_codex_native_session": [
+        "tests/codex-native-new-thread.test.ts",
+        "tests/codex-native-paths.test.ts",
+        "tests/codex-native-roles.test.ts",
+    ],
+}
+
+_WRITER_ORDER_TESTS = [
+    "tests/mod-writer-orders.test.ts",
+    "tests/mod-writer-orders-2.test.ts",
+    "tests/mod-writer-server-orders.test.ts",
+]
+
+_TERMINAL_ORDER_TESTS = {
+    "bun_test_mod_orders": [
+        "tests/mod-orders.test.ts",
+        "tests/mod-orders-2.test.ts",
+        "tests/mod-orders-3.test.ts",
+        "tests/mod-orders-4.test.ts",
+    ],
+    "bun_test_mod_orders_second": [
+        "tests/mod-orders-5.test.ts",
+        "tests/mod-orders-6.test.ts",
+        "tests/mod-orders-7.test.ts",
+        "tests/mod-orders-8.test.ts",
+    ],
+    "bun_test_mod_orders_third": [
+        "tests/mod-orders-9.test.ts",
+        "tests/mod-orders-10.test.ts",
+        "tests/mod-orders-11.test.ts",
+        "tests/mod-orders-12.test.ts",
+    ],
+}
+
+_RETENTION_PROBES = {
+    "claude": "tests/retention-claude-live.test.ts",
+    "codex": "tests/retention-codex-live.test.ts",
+}
+
+_PROGRAM_TESTS = [
+    "tests/fallback-server.test.ts",
+    "tests/stop-open-asks-hook.test.ts",
+]
+
+_SHELL_ENTRYPOINT_TESTS = [
+    "src/shell-entrypoint-adapter.test.ts",
+    "src/shell-entrypoint-context.test.ts",
+    "src/shell-entrypoint-lifetime.test.ts",
+    "src/shell-entrypoint-process.test.ts",
+    "src/shell-entrypoint-replay.test.ts",
+    "src/shell-entrypoint-runner.test.ts",
+    "src/shell-entrypoint-shutdown.test.ts",
+    "src/shell-entrypoint-wrapper.test.ts",
+]
+
+_MOD_SWITCH_TEST = "tests/mod-switch.test.ts"
+
+_SEPARATE_TESTS = _RETENTION_PROBES.values() + _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _NATIVE_TESTS + _NATIVE_MAIL_TESTS + _RECORD_TURN_TESTS + _STOP_TESTS + _CODEX_TAKE_TESTS + _CODEX_DISPATCH_TOOL_TESTS + _CODEX_MESSAGE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
-    for test_files in _CODEX_ROLE_TESTS.values()
+    for test_files in _CODEX_ROLE_TESTS.values() + _CODEX_NATIVE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
     for test_file in test_files
 ] + [
     _CODEX_NO_PROC_TEST,
     _CODEX_WORKING_COPY_TEST,
     _CODEX_HANDOFF_BOUNDARY_TEST,
+    _MOD_SWITCH_TEST,
+] + _SHELL_ENTRYPOINT_TESTS + [
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -388,6 +485,17 @@ _CHANNEL_START_TESTS = glob(
     exclude = _SEPARATE_TESTS,
 )
 
+_CHANNEL_LINK_TESTS = [
+    "tests/envoy-channel-follows.test.ts",
+    "tests/envoy-channel-live-view-clear.test.ts",
+    "tests/envoy-channel-paths.test.ts",
+    "tests/envoy-channel-refused-topics.test.ts",
+    "tests/envoy-channel-relay-loss.test.ts",
+    "tests/envoy-channel-reopen.test.ts",
+    "tests/envoy-channel-replay.test.ts",
+    "tests/envoy-channel-start-reopen.test.ts",
+]
+
 _CHANNEL_TESTS = glob(
     [
         "tests/envoy-channel-*.test.ts",
@@ -395,7 +503,7 @@ _CHANNEL_TESTS = glob(
         "tests/legacy-stop-read.test.ts",
         "tests/router-reply-session.test.ts",
     ],
-    exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS,
+    exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_LINK_TESTS,
 )
 
 _CODEX_TESTS = glob(
@@ -403,13 +511,50 @@ _CODEX_TESTS = glob(
     exclude = _SEPARATE_TESTS,
 )
 
+[
+    bun_test(
+        name = "retention_%s_acceptance" % host,
+        size = "small",
+        srcs = [probe],
+        bun_args = [
+            "--timeout",
+            "60000",
+            "--preload",
+            "@legion/test-fixtures/row-deadline",
+            probe,
+        ],
+        data = _TEST_DATA + (_CODEX_STAGED if host == "codex" else []),
+        script = None,
+        services = ["nats"],
+        tags = ["cpu:4"],
+        tools = [host],
+    )
+    for host, probe in _RETENTION_PROBES.items()
+]
+
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
+        exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_LINK_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = [
+        "nats_servers",
+        "tmux",
+        "zsh",
+    ],
+)
+
+bun_test(
+    name = "bun_test_mod_switch",
+    size = "small",
+    srcs = [_MOD_SWITCH_TEST],
     data = _TEST_MAIN_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
@@ -456,10 +601,76 @@ bun_test(
     ]
 ]
 
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = srcs,
+        bun_args = bun_args,
+        data = _TEST_MAIN_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, srcs, bun_args in [
+        ("bun_test_record_turns", _RECORD_TURN_TESTS, []),
+    ] + [
+        (
+            "bun_test_record_stops_rest_" + part,
+            _STOP_TESTS,
+            [
+                "-t",
+                "'^(?!.*(%s))%s'" % (
+                    "|".join(_STOP_ROWS.values()),
+                    rows,
+                ),
+            ],
+        )
+        for part, rows in _STOP_REST_ROWS.items()
+    ] + [
+        (
+            "bun_test_record_stops_" + part,
+            _STOP_TESTS,
+            [
+                "-t",
+                "'%s'" % rows,
+            ],
+        )
+        for part, rows in _STOP_ROWS.items()
+    ] + [
+        (
+            "bun_test_native_mail_person",
+            _NATIVE_MAIL_TESTS,
+            [
+                "-t",
+                "'^%s'" % _NATIVE_MAIL_PERSON_ROWS,
+            ],
+        ),
+        (
+            "bun_test_native_mail_rest",
+            _NATIVE_MAIL_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _NATIVE_MAIL_PERSON_ROWS,
+            ],
+        ),
+    ]
+]
+
 bun_test(
     name = "bun_test_channel",
     size = "small",
     srcs = _CHANNEL_TESTS,
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_channel_link",
+    size = "small",
+    srcs = _CHANNEL_LINK_TESTS,
     data = _TEST_MAIN_DATA,
     script = "test:main",
     tags = ["cpu:4"],
@@ -477,9 +688,42 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_writer_orders",
+    size = "small",
+    srcs = _WRITER_ORDER_TESTS,
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = test_files,
+        data = _TEST_MAIN_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, test_files in _TERMINAL_ORDER_TESTS.items()
+]
+
+bun_test(
+    name = "bun_test_native",
+    size = "small",
+    srcs = _NATIVE_TESTS,
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
     name = "bun_test_transcript_sources",
     size = "small",
-    srcs = _TRANSCRIPT_SOURCES_TESTS,
+    srcs = _TRANSCRIPT_SOURCES_TESTS + _PROGRAM_TESTS,
     data = _TEST_MAIN_DATA,
     script = "test:main",
     tags = ["cpu:4"],
@@ -501,6 +745,23 @@ bun_test(
     for name, srcs, bun_args in [
         ("bun_test_codex_records", _CODEX_RECORD_TESTS, []),
         ("bun_test_codex_takes", _CODEX_TAKE_TESTS, []),
+        ("bun_test_codex_messages", _CODEX_MESSAGE_TESTS, []),
+        (
+            "bun_test_codex_dispatch_tool_hook",
+            _CODEX_DISPATCH_TOOL_TESTS,
+            [
+                "-t",
+                "'^the hook '",
+            ],
+        ),
+        (
+            "bun_test_codex_dispatch_tool_rest",
+            _CODEX_DISPATCH_TOOL_TESTS,
+            [
+                "-t",
+                "'^(?!the hook )'",
+            ],
+        ),
         (
             "bun_test_codex_hook_take_rest",
             _CODEX_HOOK_TAKE_TESTS,
@@ -517,20 +778,13 @@ bun_test(
                 "'^%s'" % _CODEX_HOOK_TAKE_SERVER_ROWS,
             ],
         ),
-        (
-            "bun_test_codex_new_thread_held",
-            _CODEX_NEW_THREAD_TESTS,
-            [
-                "-t",
-                "'^%s'" % _CODEX_NEW_THREAD_HELD_ROWS,
-            ],
-        ),
+        ("bun_test_codex_new_thread_notices", _CODEX_NEW_THREAD_NOTICE_TESTS, []),
         (
             "bun_test_codex_new_thread_rest",
             _CODEX_NEW_THREAD_TESTS,
             [
                 "-t",
-                "'^(?!%s)'" % _CODEX_NEW_THREAD_HELD_ROWS,
+                "'^(?!%s)'" % "|".join(_CODEX_NEW_THREAD_ROWS.values()),
             ],
         ),
         (
@@ -565,6 +819,7 @@ bun_test(
                 "'^(?!a message )'",
             ],
         ),
+        ("bun_test_codex_direct_posts", _CODEX_DIRECT_POST_TESTS, []),
         (
             "bun_test_codex_record_delivery_rest",
             _CODEX_RECORD_DELIVERY_TESTS,
@@ -583,6 +838,16 @@ bun_test(
             ],
         )
         for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
+    ] + [
+        (
+            "bun_test_codex_new_thread_" + part,
+            _CODEX_NEW_THREAD_TESTS,
+            [
+                "-t",
+                "'^%s'" % rows,
+            ],
+        )
+        for part, rows in _CODEX_NEW_THREAD_ROWS.items()
     ]
 ]
 
@@ -619,13 +884,27 @@ bun_test(
         size = "small",
         srcs = test_files,
         bun_args = ["--timeout=30000"],
-        data = _TEST_MAIN_DATA,
+        data = _TEST_MAIN_DATA + (["//packages/daemon/internal/runtime:codex.go"] if name == "bun_test_codex_role_server" else []),
         script = "test:main",
         tags = ["cpu:4"],
         tmpdir_left_empty = True,
         tools = ["codex"],
     )
     for name, test_files in _CODEX_ROLE_TESTS.items()
+]
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = test_files,
+        bun_args = ["--timeout=30000"],
+        data = _TEST_MAIN_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, test_files in _CODEX_NATIVE_TESTS.items()
 ]
 
 bun_test(
@@ -635,6 +914,7 @@ bun_test(
         _CODEX_WORKING_COPY_TEST,
         _CODEX_HANDOFF_BOUNDARY_TEST,
     ],
+    bun_args = ["--timeout=45000"],
     data = _TEST_MAIN_DATA + ["//packages/daemon/cmd/legion"],
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_WORKING_COPY_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion)",
@@ -690,9 +970,16 @@ bun_test(
     )
     for case in [
         "delivered",
+        "ended",
+        "first-prompt",
         "isolated",
         "listed",
+        "resumed",
         "stopped",
+        "stopped-held",
+        "stopped-together",
+        "stopped-together-held",
+        "terminals",
     ]
 ]
 
@@ -704,6 +991,17 @@ bun_test(
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_shell_entrypoint",
+    size = "small",
+    srcs = _SHELL_ENTRYPOINT_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
 )
 
 bun_test(
@@ -732,10 +1030,9 @@ bun_script_test(
         "bash",
         _PACK_SCRIPT,
     ],
-    data = _BUILD_SOURCES + _GUIDES + _READMES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + _CODEX_STAGED + _PACKED_SCRIPTS + [
+    data = _BUILD_SOURCES + _GUIDES + _READMES + _ROOT_FILES + _PACKS + _CODEX_STAGED + _PACKED_SCRIPTS + [
         _PACK_SCRIPT,
         ":built",
-        "//:.github/actions/private-names-packed-plugin/action.yml",
         "//scripts:daemon-contract.sh",
     ],
     env = _BUILT_ENV,
@@ -808,7 +1105,11 @@ filegroup(
 )
 
 exports_files(
-    ["package.json"],
+    [
+        ".changie.yaml",
+        "codex/package.json",
+        "package.json",
+    ],
     visibility = ["//visibility:public"],
 )
 
@@ -818,6 +1119,21 @@ exports_files(
         "codex/hooks/hooks.json",
     ],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+)
+
+filegroup(
+    name = "owner_client",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "codex/.codex-plugin/plugin.json",
+        "package.json",
+    ],
+    visibility = [
+        "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 filegroup(

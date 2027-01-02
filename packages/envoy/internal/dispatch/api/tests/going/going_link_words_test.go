@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -42,6 +43,7 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 	hidden, shown := seed(apitest.PrivateTestProject, "vault"), seed(apitest.BrokerTestProject, "door")
 	status := "dispatch://" + shown.issue + "/comment/" + testserver.StoreLegacyStatusComment(t, rig, shown.issue,
 		"Dispatch's parent status rule (R24): "+hidden.issue+", in work, is under this issue, so Dispatch moved it from `todo` to `in_progress`.")
+	statusMessage := strings.Replace(status, "/comment/", "/message/", 1)
 	apitest.RequireTaken(t, "read the private issue as a person off its project",
 		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+hidden.issue, nil, apitest.UnlistedPerson), http.StatusNotFound)
 
@@ -49,6 +51,7 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 	beside := func(words, short, href string) string { return words + " ([" + short + "](" + href + "))" }
 	cases := []struct{ name, sent, want string }{
 		{"the private issue a status comment names", link(hidden.issue, status), beside(hidden.issue, shown.issue+" comment", status)},
+		{"the private issue a status comment names, by its message address", link(hidden.issue, statusMessage), beside(hidden.issue, shown.issue+" message", statusMessage)},
 		{"the words the status comment shows its reader", link("Dispatch changed this issue", status), link("Dispatch changed this issue", status)},
 		{"a private issue's title", link("Rotate the vault credentials", "dispatch://"+hidden.issue),
 			beside("Rotate the vault credentials", hidden.issue, "dispatch://"+hidden.issue)},
@@ -91,13 +94,13 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 		}
 		reply, _ := json.Marshal(map[string]string{"text": strings.Join(sent, "\n\n")})
 		step := agentwire.StepRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Step: 1, Kind: agentwire.StepModel,
-			Body: json.RawMessage(`{}`), Frames: []agentwire.Frame{{Name: core.GoingReplyFrameForTest, Data: reply}}}
+			Body: json.RawMessage(`{}`), Frames: []agentwire.Frame{{Name: going.GoingReplyFrameForTest, Data: reply}}}
 		if _, err := client.Step(ctx, step); err != nil {
 			t.Fatal(err)
 		}
 		var stored string
 		if err := rig.Database.Pool.QueryRow(ctx, `select data->>'text' from going_run_events where run_id = $1 and name = $2`,
-			id, core.GoingReplyFrameForTest).Scan(&stored); err != nil {
+			id, going.GoingReplyFrameForTest).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
 		got := strings.Split(stored, "\n\n")

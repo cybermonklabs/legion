@@ -8,13 +8,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -40,14 +42,14 @@ func approveTestTokens(jkt string) []approveTestToken {
 
 func TestNoBrokerTokenGetsApprove(t *testing.T) {
 	t.Parallel()
-	credentials, rig := testserver.NewCredentialRelayRig(t)
+	credentials, rig := testserver.NewCredentialRelayRig(t, apptest.RegisterModules)
 	caller := testserver.NewBrokerCaller(t)
 	tokens := approveTestTokens(caller.Jkt)
 	for _, token := range tokens {
 		rig.Broker.Says(token.token, token.answer)
 	}
 
-	rows := testserver.ApproveRows(rig.Served)
+	table, rows := testserver.ServedRoutes(rig.Served), testserver.ApproveRows(rig.Served)
 	names := make([]string, 0, len(rows))
 	for _, route := range rows {
 		names = append(names, route.Method+" "+route.Pattern)
@@ -55,7 +57,6 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 	for _, want := range []string{
 		"POST /api/v1/credential-requests/{id}/approve",
 		"PUT /api/v2/credential-requests/{id}/state",
-		"POST /api/v1/machine-logins/{id}/revoke",
 		"DELETE /api/v2/machine-logins/{id}",
 		"POST /api/v1/me/agent-tokens",
 		"POST /api/v2/me/agent-tokens",
@@ -67,14 +68,14 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 		}
 	}
 	t.Logf("the route table names approve on %d rows: %v", len(rows), names)
+	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, testserver.NamesApprove)
 
 	for _, route := range rows {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			path := apitest.RouteProbePath(route.Pattern)
-			body := testserver.ApproveProbeBody(t, route)
+			asked := testserver.AtPublicAddress(t, table, route, apitest.RouteProbePath(route.Pattern), testserver.ApproveProbeBody(t, route))
 			before := credentials.Calls
 			for _, token := range tokens {
-				response := rig.Serve(caller.Presenting(t, route.Method, path, token.token, body))
+				response := rig.Serve(caller.Presenting(t, asked.Method, asked.Target, token.token, asked.Body))
 				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 				if response.Code != http.StatusForbidden || refusal.Code != token.code {
 					t.Fatalf("%s %s under %s = %d %s, want 403 %s", route.Method, route.Pattern, token.name,
@@ -92,10 +93,11 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 			if reached := credentials.Calls - before; reached != 0 {
 				t.Fatalf("%s %s: the broker tokens' requests reached the secrets broker %d times, want none", route.Method, route.Pattern, reached)
 			}
-			browser := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, route.Method, path, body, "", ""), apitest.BrokerTestPerson))
+			browser := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, asked.Method, asked.Target, asked.Body, "", ""), apitest.BrokerTestPerson))
 			if refused, why := testserver.AuthRefusal(browser, route.Caller); refused {
 				t.Fatalf("%s %s refuses %s's browser session with %s: %s", route.Method, route.Pattern, apitest.BrokerTestPerson, why, browser.Body.String())
 			}
+			visits.Add(route)
 		})
 	}
 }
@@ -117,7 +119,7 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 		})
 	}
 	t.Run("credential", func(t *testing.T) {
-		actor, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		actor, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 		if err != nil || actor.Credential == nil || !actor.Credential.SignInApprove || actor.Credential.ApproveOnly {
 			t.Fatalf("actor's credential = %+v, %v; want SignInApprove and not ApproveOnly", actor.Credential, err)
 		}
@@ -144,7 +146,7 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 
 func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	tokens := []struct {
 		name, token string
@@ -156,21 +158,25 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	for _, token := range tokens {
 		rig.Broker.Says(token.token, token.answer)
 	}
-	probed := 0
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if !slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopePerson) {
+	needsAPerson := func(route core.ApiRouteForTest) bool {
+		return slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopePerson)
+	}
+	visits := apptest.VisitsOfEntries(t, true, needsAPerson)
+	probed, table := 0, testserver.ServedRoutes(rig.Served)
+	for _, route := range core.RoutesAndEntries(table) {
+		if !needsAPerson(route) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
 		probed++
 		t.Run(name, func(t *testing.T) {
-			path := apitest.RouteProbePath(route.Pattern)
 			var body any
 			if route.Method != http.MethodGet {
 				body = testserver.RouteProbePayload(route)
 			}
+			asked := testserver.AtPublicAddress(t, table, route, apitest.RouteProbePath(route.Pattern), body)
 			for _, token := range tokens {
-				response := rig.Serve(caller.Presenting(t, route.Method, path, token.token, body))
+				response := rig.Serve(caller.Presenting(t, asked.Method, asked.Target, token.token, asked.Body))
 				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 				if response.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() {
 					t.Fatalf("%s under %s = %d %s, want 403 %s", name, token.name, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
@@ -181,6 +187,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 						name, token.name, refusal.Error, challenge, model.ScopePerson)
 				}
 			}
+			visits.Add(route)
 		})
 	}
 	if probed == 0 {

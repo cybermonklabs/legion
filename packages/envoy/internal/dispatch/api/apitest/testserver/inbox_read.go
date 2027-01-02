@@ -16,12 +16,10 @@ func SeedInboxRead(t *testing.T) apitest.InboxReadSeed {
 
 func SeedHeldInboxRead(t *testing.T) apitest.InboxReadSeed {
 	t.Helper()
-	return SeedInboxReadOn(t, TestServerOptions{InboxStatementBound: apitest.PastTheRun})
-}
-
-func SeedInboxMute(t *testing.T) apitest.InboxReadSeed {
-	t.Helper()
-	return SeedInboxReadOn(t, TestServerOptions{InboxMuteEnabled: true})
+	trace := &apitest.StatementTrace{}
+	seed := SeedInboxReadOn(t, TestServerOptions{InboxStatementBound: apitest.PastTheRun, Tracer: trace})
+	seed.Trace = trace
+	return seed
 }
 
 func SeedInboxReadOn(t *testing.T, options TestServerOptions) apitest.InboxReadSeed {
@@ -43,7 +41,6 @@ func SeedInboxReadOn(t *testing.T, options TestServerOptions) apitest.InboxReadS
 	seed.SecondIssue = second.Key
 	seed.Second = apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+second.Key+"/comments", "Who reviews this?")
 	other := apitest.CreateInteractionIssue(t, handler, "OTHER", "Elsewhere", "A spec")
-	seed.OtherIssue = other.Key
 	seed.Other = apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+other.Key+"/comments", "Is the runbook current?")
 	document := CreateProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n")
 	seed.Document = apitest.SeedUnreadThread(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", "Does step one still hold?")

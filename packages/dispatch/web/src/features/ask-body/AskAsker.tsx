@@ -1,8 +1,7 @@
+import type { Ask, AskRead } from "@legion/contracts";
+import { Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { Ask, AskRead } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useTooltips } from "../../components/tooltips";
 import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
@@ -26,13 +25,13 @@ const ON_PAGE = {
 
 export function AskAsker({
   ask,
-  label,
+  children,
   onOpenChange,
   open,
   thread,
 }: {
   ask: Ask;
-  label: ReactNode;
+  children: ReactNode;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   thread: AskRead | undefined;
@@ -63,7 +62,7 @@ export function AskAsker({
             </CopyButton>
           )}
           {tmuxTarget === undefined ? null : (
-            <CopyButton value={tmuxTarget} what={ASK_CARD_WORDS.copy_tmux_what}>
+            <CopyButton showsValue value={tmuxTarget} what={ASK_CARD_WORDS.copy_tmux_what}>
               <code className="font-mono">{tmuxTarget}</code>
             </CopyButton>
           )}
@@ -91,8 +90,8 @@ export function AskAsker({
       }}
       label={
         <>
-          {label}
-          <ChevronIcon expanded={open} />
+          {children}
+          <Icon name={open ? "chevron-up" : "chevron-down"} />
         </>
       }
       onOpenChange={onOpenChange}

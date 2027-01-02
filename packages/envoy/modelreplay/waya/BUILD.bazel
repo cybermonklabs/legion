@@ -1,0 +1,154 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+# gazelle:exclude fanout_gate_test.go
+# gazelle:exclude fanout_recovery_test.go
+# gazelle:exclude fanout_replay_test.go
+# gazelle:exclude fanout_rig_test.go
+# gazelle:exclude fanout_stays_test.go
+
+go_library(
+    name = "waya",
+    srcs = [
+        "arm.go",
+        "trace.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/modelreplay/waya",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/modelreplay"],
+)
+
+go_test(
+    name = "waya_test",
+    size = "small",  # keep
+    srcs = [
+        "arm_test.go",
+        "trace_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":waya"],
+    deps = ["//packages/envoy/modelreplay"],
+)
+
+_TESTDATA = "packages/envoy/modelreplay/waya/testdata/"
+
+# The file, the module, and the numbers of traces and of steps of each draw.
+_MODEL_RUNS = [
+    ("fanout_replay.qnt", "wayAOneCopy", 1, 11),
+    ("fanout_replay.qnt", "wayALoopOrders", 4, 90),
+    ("fanout_replay.qnt", "wayALateCopy", 1, 28),
+    ("fanout_replay.qnt", "wayALostRow", 1, 23),
+    ("fanout_replay.qnt", "wayAEndedMail", 1, 28),
+    ("fanout_recovery.qnt", "recoveryRouted", 1, 23),
+    ("fanout_stays.qnt", "staysLateCopy", 1, 6),
+    ("fanout_stays.qnt", "staysMoved", 1, 11),
+    ("fanout_stays.qnt", "staysRestarted", 1, 10),
+]
+
+_MODEL_FILES = [
+    "testdata/fanout_recovery.qnt",
+    "testdata/fanout_replay.qnt",
+    "testdata/fanout_stays.qnt",
+]
+
+# keep
+genrule(
+    name = "model_traces",
+    testonly = True,
+    srcs = _MODEL_FILES + [
+        "//packages/envoy/modelreplay:model-traces.sh",
+        "//tests/models:way_a",
+    ],
+    outs = ["model-traces/%s.tar" % module for _, module, _, _ in _MODEL_RUNS],
+    cmd = " ".join([
+        "bash $(location //packages/envoy/modelreplay:model-traces.sh)",
+        "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
+        "$(location //bazel/tools:quint)",
+        "$(location //bazel/tools:quint_row)",
+        "$(location //bazel/tools:quint_evaluator)",
+        "$(location //bazel/tools:quint_evaluator_row)",
+        "$(location //bazel/tools:jq)",
+        "300",
+        "$(locations //tests/models:way_a)",
+    ] + ["$(location %s)" % file for file in _MODEL_FILES] + [
+        "--",
+    ] + [
+        "$(location model-traces/%s.tar) %s %s 0x6c15 %d %d %d" % (
+            module,
+            _TESTDATA + main,
+            module,
+            traces,
+            traces,
+            steps,
+        )
+        for main, module, traces, steps in _MODEL_RUNS
+    ]),
+    tags = [
+        "block-network",
+    ],
+    tools = [
+        "//bazel/tools:jq",
+        "//bazel/tools:quint",
+        "//bazel/tools:quint_evaluator",
+        "//bazel/tools:quint_evaluator_row",
+        "//bazel/tools:quint_row",
+        "//packages/envoy/modelreplay/quintrun/quinttrace",
+    ],
+)
+
+# keep
+go_test(
+    name = "fanout_replay_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "fanout_gate_test.go",
+        "fanout_recovery_test.go",
+        "fanout_replay_test.go",
+        "fanout_rig_test.go",
+        "fanout_stays_test.go",
+    ],
+    data = _MODEL_FILES + [
+        ":model_traces",
+        "//:bazel_pins",
+        "//tests/models:way_a",
+    ],
+    deadline = 60,
+    embed = [":waya"],
+    env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :model_traces)"},
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = ["quint"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/slice",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/modelreplay",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The two cases that join a loss with a takeover, or with another stay of the session.
+# keep
+test_suite(
+    name = "composition_search_test",
+    tests = [
+        "//tests/models:formal_model_way_a_recovery",
+        "//tests/models:formal_model_way_a_stays",
+    ],
+)

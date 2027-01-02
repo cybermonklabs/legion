@@ -32,7 +32,6 @@ func SearchTextOutsideLinkAddresses(markdown string) (projected string, err erro
 }
 
 type searchTextRead struct {
-	unvisitedDisplay
 	source   string
 	out      strings.Builder
 	body     int

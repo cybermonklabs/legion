@@ -27,6 +27,11 @@ type Requester struct {
 	// so an account bound or listed for no service, or for a service other than those above,
 	// proves nothing here.
 	Service string
+	// GoogleSessionService is the service of the verified runtime for a google-session grant.
+	// A person's VM sign-in can prove this service without acting as it for other secrets. A
+	// google-session secret's requesters alone are matched against it (Secret.lists): a secret a
+	// service owns is that service's own, which is Service, so its owner rule admits no person.
+	GoogleSessionService string
 	// Withheld is the names the session's operator withheld from it by revoking a grant of them
 	// the session got without asking (requests.Machine.RevokeByApprover). Evaluate answers each,
 	// and every other name served from the same source (Set.Withholds), as a human-tier secret.
@@ -206,9 +211,10 @@ func (s *Set) RequesterRestriction(name string, r Requester) (reason string, unr
 // holds from its source) is then read by ProjectRule: no state is ErrNoProjectState, a project
 // Dispatch does not hold is denied to everyone (ReasonProjectMissing), and a private project is
 // denied to a credential that does not name it (ReasonProjectNotNamed); a public project, and a
-// private one r names, go on to owner and tier unchanged. An agent-tier secret a group owns goes
-// to a session whose person the group reader admits to that group, and is an approval request to
-// the group for anyone else. A name withheld from r (Requester.Withheld), or served from the
+// private one r names, go on to owner and tier. An agent-tier secret a group owns goes at once
+// to a member's session. An agent-tier Google service-account secret also goes at once to a
+// session whose registered service is listed. Other eligible requests wait for group approval.
+// A name withheld from r (Requester.Withheld), or served from the
 // source of a name that is (Set.Withholds), is decided as a human-tier secret: what r would have
 // got at once is an approval request to the owner, or to anyone for a shared secret, and a
 // service's own secret, which no person approves, is denied.
@@ -246,7 +252,8 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 		}
 	case secret.Tier == TierAgent && !withheld && (secret.ownership == ownerShared ||
 		secret.ownership == ownerPerson && record.CanonicalLogin(r.Operator) == secret.Owner ||
-		secret.ownership == ownerGroup && record.GroupAdmits(s.Groups(), secret.Owner, r.Operator)):
+		secret.ownership == ownerGroup && (record.GroupAdmits(s.Groups(), secret.Owner, r.Operator) ||
+			secret.Type() == TypeGoogleServiceAccount && r.Service != "" && slices.Contains(secret.requesterNames(), r.Service))):
 		d.Outcome = Automatic
 	default:
 		d.Outcome, d.Approver = Approval, secret.approver()

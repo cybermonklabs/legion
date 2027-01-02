@@ -33,6 +33,40 @@ name the versions a move map's module_merge can read in its go mod tidy
 in that repository.
 When these sums name no version, the output is an empty proxy tree and no module is downloaded.
 
+The action keeps its scratch in a directory it makes below its own working directory (a sandbox's
+execution root, or the execution root itself when the action runs unsandboxed) and points TMPDIR
+there, so the copy of the srcs and what module-proxy.sh and go write are not in the TMPDIR Bazel
+passes on from the client, or /tmp where the client sets none. Every mode keeps its Go module cache
+there, and graph mode also its GOCACHE and the pristine and worker trees. When Bazel cancels a build,
+on SIGINT or SIGTERM to the client or on another action's failure without --keep_going, it ends
+the running action with SIGKILL, which no trap catches; processwrapper-sandbox gives an action the
+host's TMPDIR, so a scratch tree there would stay after each cancelled build. Bazel removes
+what stays below the working directory itself: in a sandbox, when an action of the same mnemonic
+reuses the stashed sandbox, or in the first build that sets up sandboxing after its server starts
+again, which can delete it in the background; unsandboxed, when the next build plants the execution
+root's symlink forest again. --sandbox_debug keeps it, as it keeps each sandbox. The EXIT trap
+removes the tree when the action ends of itself.
+module-proxy.sh leaves GOPATH empty, so go takes $HOME/go, in the scratch, as GOPATH and keeps its
+checksum-database state below it (pkg/sumdb); GOMODCACHE is set to the scratch as well. Where the
+user's output base holds a colon, GOPATH's list separator, so does the scratch path: go then drops
+the GOPATH it took from HOME, but keeps that state below the part of the path before the colon,
+outside the scratch. module_cache.bzl sets GOPATH below its own scratch, and go fails at once on
+a set GOPATH that a colon splits, so that action fails with such an output base.
+
+The go commands read proxy.golang.org and sum.golang.org, and go does not try a read again when the
+network breaks it off. module-proxy.sh runs each such command through fetch, which runs it again
+when its error output shows a network break and no failed verification: at most three tries in
+all, GO_MODULE_PROXY_RETRY_WAIT seconds apart (5 by default). Each try is a new go process over the
+same GOMODCACHE, so it reads what the try before did not finish, and go verifies each zip and go.mod
+against the same sums. Each try's error output is passed on, and only the last try's standard
+output. A break is matched at the end of go's line where its words also end a parse error:
+"unexpected EOF" ends a broken read, but a go.mod with an open quote reads "unexpected EOF in
+string". fetch never tries a checksum mismatch again. For each module version go refused with one,
+fetch names the sums line, as <file>:<line> below the tree, that pins it with the hash go refused:
+go prints that hash on the line after "verifying <module>@<version>: checksum mismatch" and
+"downloaded:", as "<sums file>: h1:...". Another sums line may pin the same version with the hash
+go downloaded, and is not named.
+
 graph: no proxy, but what Go's module commands make of the workspace files, for
 //bazel/go:check_go_work_sum to compare with the committed ones. The action runs `go mod download
 all` in the root workspace, in the worker image's (worker_drops), which holds the files of the
@@ -60,6 +94,11 @@ the main repository's, which bazel/sh/harness.sh copies whole into each harness'
 pinned_go_module_proxy is for a single module. Its repository rule acquires and verifies
 the module files; a sandboxed build action unpacks the archive. Bazel's repository
 contents cache lets a new worker restore that archive without contacting the Go origin.
+The downloader's TMPDIR there is the repository's own directory, and the downloader removes its
+scratch below it when it ends. Bazel deletes the directory, with the rest of the repository's,
+before it fetches the repository again, so scratch that a cancelled fetch leaves there goes then.
+fetch_go_module_proxy is that acquisition as a function, for a repository rule that takes
+GO_MODULE_PROXY_FETCH_ATTRS: pinned_go_module_proxy calls it.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
@@ -73,8 +112,10 @@ pinned=$PWD/$3
 downloader=$PWD/$4
 mode=$5
 shift 5
-work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy-srcs.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+work=$(mktemp -d "$PWD/go-module-proxy.XXXXXX")
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+mkdir "$work/tmp"
+export TMPDIR=$work/tmp
 for pair in "$@"; do
   src=${pair%%=*}
   dest=$work/src/${pair#*=}
@@ -243,6 +284,58 @@ extract_go_module_proxy = rule(
     },
 )
 
+GO_MODULE_PROXY_FETCH_ATTRS = {
+    "_archiver": attr.label(default = "//bazel:change-base-archive.sh", allow_single_file = True),
+    "_downloader": attr.label(default = "//bazel/go:module-proxy.sh", allow_single_file = True),
+    "_pinned": attr.label(default = "//bazel/tools:go-module-pinned.sh", allow_single_file = True),
+    "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
+}
+
+def go_module_proxy_go(rctx):
+    """The go command of the host-compatible SDK.
+
+    Args:
+      rctx: the context of a repository rule with GO_MODULE_PROXY_FETCH_ATTRS.
+
+    Returns:
+      The path of the SDK's bin/go.
+    """
+    return rctx.path(rctx.attr._sdk_root).dirname.get_child("bin", "go")
+
+def fetch_go_module_proxy(rctx, directory, who):
+    """Acquires and verifies the modules that the module files in <directory>/input name.
+
+    module-proxy.sh downloads in its workspace mode: the tree holds only modules that the input's
+    go.work, go.work.sum, go.mod and go.sum files name and pin, and the fetch fails, naming the pin,
+    where a download does not match its sum. The result is <directory>/files.tar, which
+    extract_go_module_proxy unpacks into a GOPROXY=file:// tree. With no <directory>/input, the
+    archive holds an empty tree.
+
+    Args:
+      rctx: the context of a repository rule with GO_MODULE_PROXY_FETCH_ATTRS.
+      directory: the directory, relative to the repository, that holds input/ and gets files.tar.
+      who: names the caller in the downloader's messages and in the failure.
+    """
+    root = rctx.path(directory)
+    environment = {"BASH_ENV": None, "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+    input = root.get_child("input")
+    if input.exists:
+        result = rctx.execute([
+            "bash",
+            rctx.path(rctx.attr._downloader),
+            go_module_proxy_go(rctx),
+            rctx.path(rctx.attr._pinned),
+            input,
+            root.get_child("files"),
+            who,
+        ], environment = dict(environment, TMPDIR = str(root)))
+        if result.return_code:
+            fail("%s: %s%s" % (who, result.stdout, result.stderr))
+        rctx.delete(input)
+    result = rctx.execute(["bash", rctx.path(rctx.attr._archiver), root], environment = environment)
+    if result.return_code:
+        fail("%s: %s%s" % (who, result.stdout, result.stderr))
+
 def _pinned_go_module_proxy_impl(rctx):
     if rctx.attr.base_state:
         if rctx.attr.srcs or not rctx.attr.base_module:
@@ -257,29 +350,9 @@ def _pinned_go_module_proxy_impl(rctx):
             fail("pinned_go_module_proxy: srcs must be one go.mod and its go.sum")
         srcs = [rctx.path(src) for src in rctx.attr.srcs]
 
-    archiver = rctx.path(rctx.attr._archiver)
-    environment = {"BASH_ENV": None, "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
-    if srcs:
-        sdk = rctx.path(rctx.attr._sdk_root).dirname
-        downloader = rctx.path(rctx.attr._downloader)
-        pinned = rctx.path(rctx.attr._pinned)
-        for src in srcs:
-            rctx.file("input/" + src.basename, rctx.read(src), executable = False)
-        result = rctx.execute([
-            "bash",
-            downloader,
-            sdk.get_child("bin", "go"),
-            pinned,
-            rctx.path("input"),
-            rctx.path("files"),
-            rctx.name,
-        ], environment = environment)
-        if result.return_code:
-            fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
-        rctx.delete("input")
-    result = rctx.execute(["bash", archiver, rctx.path(".")], environment = environment)
-    if result.return_code:
-        fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
+    for src in srcs:
+        rctx.file("input/" + src.basename, rctx.read(src), executable = False)
+    fetch_go_module_proxy(rctx, ".", "pinned_go_module_proxy " + rctx.name)
     rctx.file("BUILD.bazel", """\
 load("@@//bazel/go:module_proxy.bzl", "extract_go_module_proxy")
 
@@ -297,10 +370,6 @@ pinned_go_module_proxy = repository_rule(
         "srcs": attr.label_list(allow_files = True, doc = "The source labels of one go.mod and its go.sum."),
         "base_state": attr.label(allow_single_file = True, doc = "State file of a change_base repository, instead of srcs."),
         "base_module": attr.string(doc = "Module directory below the change_base repository's files/; omitted where using srcs."),
-        "_archiver": attr.label(default = "//bazel:change-base-archive.sh", allow_single_file = True),
-        "_downloader": attr.label(default = "//bazel/go:module-proxy.sh", allow_single_file = True),
-        "_pinned": attr.label(default = "//bazel/tools:go-module-pinned.sh", allow_single_file = True),
-        "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
-    },
+    } | GO_MODULE_PROXY_FETCH_ATTRS,
     doc = "Acquire one module's verified Go proxy during repository loading; :proxy extracts it offline.",
 )

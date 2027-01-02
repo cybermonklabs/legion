@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,7 +60,7 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 		onMessage  bool
 	}{
 		{name: "a mention in a comment on an issue", want: "TEST", post: comment(func(t *testing.T, handler http.Handler) string {
-			return "/api/v1/issues/" + apitest.CreateInteractionIssue(t, handler, "TEST", "A mention", "before").Key + "/comments"
+			return "/api/v2/issues/" + apitest.CreateInteractionIssue(t, handler, "TEST", "A mention", "before").Key + "/comments"
 		})},
 		{name: "a mention in a comment on a project's document", want: "CORE", post: comment(func(t *testing.T, handler http.Handler) string {
 			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice"); response.Code != http.StatusCreated {
@@ -68,7 +70,7 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 		})},
 		{name: "a message on an issue", want: "TEST", onMessage: true, post: func(t *testing.T, handler http.Handler) string {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message", "before")
-			return requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+			return requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 				"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 			}, "alice")).ID
 		}},
@@ -108,14 +110,14 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 		{name: "a mention", retryMode: "steer", keys: func(id string) [2]string {
 			return [2]string{id + ":session:s1:steer", id + ":session:s1:steer:2"}
 		}, post: func(t *testing.T, handler http.Handler, issue string) (string, string) {
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 				"body": "[planner](dispatch://agent/s1) " + long,
 			}, "alice")
 			if response.Code != http.StatusCreated {
 				t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
 			}
 			id := apitest.DecodeBody[model.Comment](t, response).ID
-			return id, "/api/v1/comments/" + id + "/deliveries"
+			return id, "/api/v2/comments/" + id + "/deliveries"
 		}, state: func(t *testing.T, database *store.Store, id string, attempt int) string {
 			attempts := testserver.SettledCommentDeliveries(t, database, id)
 			if len(attempts) != attempt {
@@ -124,12 +126,12 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 			return attempts[attempt-1].State
 		}},
 		{name: "a message", retryMode: "aside", keys: func(id string) [2]string {
-			return [2]string{id + ":steer", id + ":aside"}
+			return [2]string{id + ":session:s1:steer", id + ":session:s1:steer:2"}
 		}, post: func(t *testing.T, handler http.Handler, issue string) (string, string) {
-			id := requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+			id := requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/messages", map[string]any{
 				"body": long, "target": "session:s1", "delivery": "steer",
 			}, "alice")).ID
-			return id, "/api/v1/messages/" + id + "/deliveries"
+			return id, "/api/v2/messages/" + id + "/deliveries"
 		}, state: func(t *testing.T, database *store.Store, id string, attempt int) string {
 			return testserver.SettledMessageDelivery(t, database, id, attempt).State
 		}},
@@ -204,7 +206,7 @@ func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
 			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{
 				Envoy: envoy.New(listener.URL, envoy.WithSessionCopyForm(form), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL))),
 			}})
-			if err := api.ServerSendSystemFrameForTest(s, context.Background(), api.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
+			if err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
 				t.Fatalf("send the question: %v", err)
 			}
 			requireSentProject(t, sends(), form, "_")
@@ -220,7 +222,7 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 	}{
 		{"a message on an issue", "TEST", func(t *testing.T, handler http.Handler) model.Message {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message", "before")
-			return requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+			return requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 				"body": "Can this ship?", "target": "session:ghost", "delivery": "steer",
 			}, "alice"))
 		}},
@@ -231,7 +233,7 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 		for _, form := range []subjectnames.SessionCopyForm{false, true} {
 			t.Run(fmt.Sprintf("%s, the form %t", tc.name, form), func(t *testing.T) {
 				t.Parallel()
-				recorder := api.NewAgentPublishRecorder()
+				recorder := conversations.NewAgentPublishRecorder()
 				handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
 					EnvoyURL: apitest.StoppedAndLive(t).Url, Relay: true, AgentPublisher: recorder, SessionCopyForm: form,
 				})
@@ -250,16 +252,16 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 				if attempt := testserver.SettledMessageDelivery(t, database, message.ID, 2); attempt.State != model.DeliveryStateQueued {
 					t.Fatalf("the Retry's attempt settled %#v, want it queued", attempt)
 				}
-				stored := api.AgentPublishRecorderStoredForTest(recorder)
+				stored := conversations.AgentPublishRecorderStoredForTest(recorder)
 				if len(stored) != 2 {
 					t.Fatalf("the queue holds %+v, want one copy of each attempt", stored)
 				}
-				for index, mode := range []string{"steer", "aside"} {
+				for index, sent := range []string{"steer", "steer:2"} {
 					held := stored[index]
 					if held.Subject != subject || held.Envelope.Topic != topic {
 						t.Errorf("attempt %d's copy is on %s with topic %s, want %s with topic %s", index+1, held.Subject, held.Envelope.Topic, subject, topic)
 					}
-					if want := contracts.AgentSendDedupeKey("ghost", message.ID+":"+mode) + ":" + agent; held.MsgID != want {
+					if want := contracts.AgentSendDedupeKey("ghost", message.ID+":session:ghost:"+sent) + ":" + agent; held.MsgID != want {
 						t.Errorf("attempt %d's message id is %q, want %q, the one of its agent subject", index+1, held.MsgID, want)
 					}
 				}

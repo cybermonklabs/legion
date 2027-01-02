@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -125,7 +127,7 @@ func stepEnvironment(t *testing.T, db *store.Store) map[string]string {
 	}
 }
 
-func stepPostgresProxy(t *testing.T, env map[string]string, blocked *atomic.Bool) {
+func stepPostgresProxy(t *testing.T, env map[string]string, blocked *outage) {
 	t.Helper()
 	dsn, err := url.Parse(env["DATABASE_URL"])
 	if err != nil {
@@ -141,7 +143,7 @@ func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	var blocked atomic.Bool
+	var blocked outage
 	blocked.Store(true)
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
@@ -168,8 +170,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"version-counts-fill", "agent-projection-fill", "user-agent-unread-fill", "person-answers-fill", "workflow-step-order-fill",
-		"workflow-task-attempt-keys-fill", "decisions-phase-1", "dashboard-assets"} {
+	for _, pass := range []string{"moved-post-writers-copy", "workflow-step-order-fill", "workflow-task-attempt-keys-fill", "person-nodes-fill", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -181,70 +182,88 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 			requireStartingRoutes(t, p)
 			releaseResult(t, env, 0, "", "migrate")
 			waitReadyz(t, p)
-			const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
-			body, err := p.tryCallWithin(testwait.Context(t), http.MethodGet, "/assets/unpublished.js", "", http.StatusNotFound)
-			if err != nil || string(body) != notFound {
-				t.Errorf("an asset no build published answers %q, %v, want %q", body, err, notFound)
+			if pass == readiness.PassDashboardAssets {
+				const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+				body, err := p.tryCallWithin(testwait.Context(t), http.MethodGet, "/assets/unpublished.js", "", http.StatusNotFound)
+				if err != nil || string(body) != notFound {
+					t.Errorf("an asset no build published answers %q, %v, want %q", body, err, notFound)
+				}
 			}
 		})
 	}
 }
 
-// TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled holds the release pass
-// issue-last-event-fill: an issue whose events were written before issue_last_event's triggers
-// has no row of that table, and its build's receipt of the pass is missing, so a step-on server
-// is not ready; after `migrate` runs the pass, the server is ready and a changed_after read
-// answers the issue. With the pass out of releasePasses, `migrate` writes neither the row nor the
-// receipt, the server never reads ready, and the test fails.
-func TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled(t *testing.T) {
+// A process of each role waits for the copy of the messages: `api` and `rooms` would show a person
+// a database without its old posts, and `worker` would relay an attempt whose post has no comment
+// yet. It joins no registry before the copy's record reads done.
+func TestNoRoleIsReadyBeforeTheMessagesAreCopied(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
-	env := stepEnvironment(t, db)
-	releaseResult(t, env, 0, "", "migrate")
-	migrateSQL(t, db, migrateProject+`
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		values ('REL-1', 1, 'issue.created', '{"kind":"session","id":"old"}', '{"key":"REL-1","status":"todo"}', false);
-		delete from issue_last_event where key = 'REL-1';
-		delete from release_pass_receipts where pass = 'issue-last-event-fill';`)
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p, "pass issue-last-event-fill")
-	releaseResult(t, env, 0, "", "migrate")
-	waitReadyz(t, p)
-	page := builtPage(t, "changed_after=0", p.send(t, http.MethodGet, "/api/v2/issues?changed_after=0", "", asUser("operator@example.com")))
-	if !slices.Contains(page.keys(), "REL-1") {
-		t.Fatalf("changed_after=0 after migrate answered %v, want REL-1, whose event predates the triggers", page.keys())
+	row := releasePassFixtureFor(t, readiness.PassMovedPostsCopy)
+	for _, role := range []string{"api", "rooms", "worker"} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			env := stepEnvironment(t, db)
+			releaseResult(t, env, 0, "", "migrate")
+			migrateSQL(t, db, row.change)
+			env["DISPATCH_ROLES"] = role
+			p := stepProcess(t, db, env)
+			waitReadyz(t, p, row.missing)
+			requireStartingRoutes(t, p)
+			if p.loggedLine(logLine("dispatch: registered this server process")) {
+				t.Errorf("a process of role %s joined the registry before the messages were copied:\n%s", role, p.Output)
+			}
+			releaseResult(t, env, 0, "", "migrate")
+			waitReadyz(t, p)
+		})
 	}
 }
 
-func TestAStepOnServerListsThePersonsAnswersThatTheReleasePassFilled(t *testing.T) {
+func TestAStepOnServerListsWhatTheReleasePassFilledForAPerson(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	migrateSQL(t, db, migrateProject+`
-		insert into asks (id, issue_key, author, question)
-		values ('00000000-0000-4000-8000-000000000001', 'REL-1', '{"kind":"session","id":"old"}', 'Ship it?');
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		values ('REL-1', 1, 'ask.answered', '{"kind":"user","id":"operator@example.com"}',
-			'{"id":"00000000-0000-4000-8000-000000000001","answer":{"user":"operator@example.com","at":"2026-12-01T00:00:00Z","body":"Yes"}}', false);
-		delete from person_answers;
-		delete from release_pass_receipts where pass = 'person-answers-fill';`)
+		insert into comments (id, issue_key, author, body) values ('00000000-0000-4000-8000-000000000002', 'REL-1', '{"kind":"user","id":"operator@example.com"}', 'A remark');
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('person', 'operator@example.com', 'person', 'project', 'live', '{}', now(), '{"kind":"user","id":"operator@example.com"}', 0),
+			('comment', '00000000-0000-4000-8000-000000000002', 'comment', 'project', 'live', '{}', now(), '{"kind":"user","id":"operator@example.com"}', 0)
+		on conflict (kind, id) do nothing;
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('comment', '00000000-0000-4000-8000-000000000002', 'authored_by', 'person', 'operator@example.com', now(), '{"kind":"user","id":"operator@example.com"}', 0, true);
+		set constraints all immediate;
+		delete from person_nodes;
+		delete from person_node_hours;
+		delete from release_pass_receipts where pass = 'person-nodes-fill';`)
 	p := stepProcess(t, db, env)
-	waitReadyz(t, p, "pass person-answers-fill")
+	waitReadyz(t, p, "pass person-nodes-fill")
 	releaseResult(t, env, 0, "", "migrate")
 	waitReadyz(t, p)
-	answer := p.send(t, http.MethodGet, "/api/v1/me/answers", "", asUser("operator@example.com"))
+	answer := p.send(t, http.MethodGet, "/api/v1/people/operator@example.com/nodes", "", asUser("operator@example.com"))
 	var listed struct {
 		Total int
 		Rows  []struct {
-			AskID string `json:"ask_id"`
+			ID string `json:"id"`
 		}
 	}
 	if err := json.Unmarshal(answer.body, &listed); err != nil {
-		t.Fatalf("decode the person's answers %d %s: %v", answer.status, answer.body, err)
+		t.Fatalf("decode the person's list %d %s: %v", answer.status, answer.body, err)
 	}
-	if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].AskID != "00000000-0000-4000-8000-000000000001" {
-		t.Fatalf("the person's answers after migrate are %d %s, want the one answer stored before the triggers", answer.status, answer.body)
+	if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].ID != "00000000-0000-4000-8000-000000000002" {
+		t.Errorf("the person's list after migrate is %d %s, want the one comment stored before the triggers", answer.status, answer.body)
+	}
+
+	migrateSQL(t, db, `
+		delete from person_nodes;
+		delete from person_node_hours;
+		update release_pass_receipts set build = 'the-release-before' where pass = 'person-nodes-fill';`)
+	releaseResult(t, env, 0, "", "migrate")
+	if receipts := migrateRead[int](t, db, `select count(*) from release_pass_receipts where pass = 'person-nodes-fill'`); receipts != 2 {
+		t.Errorf("migrate left %d receipts of person-nodes-fill, want the earlier release's and its own", receipts)
+	}
+	if written := migrateRead[int](t, db, `select count(*) from person_nodes`); written != 0 {
+		t.Errorf("migrate wrote %d rows of person_nodes after an earlier release had filled the table, want none: the triggers alone write it from then on", written)
 	}
 }
 
@@ -308,14 +327,14 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 	waitReadyz(t, on, missing)
 
 	fillPID := migrateRead[int32](t, db, `select pid from pg_stat_activity where datname = current_database()
-		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, holder.Conn().PgConn().PID())
+		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, storetest.ConnOf(holder).PgConn().PID())
 	if err := runner.Cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	releaseProcessExit(t, runner, -1)
 	if !migrateRead[bool](t, db, `select not exists (select from pg_stat_activity where pid = $1
 		and datname = current_database() and $2::integer = any(pg_blocking_pids(pid)))
-		or pg_terminate_backend($1, 5000)`, fillPID, holder.Conn().PgConn().PID()) {
+		or pg_terminate_backend($1, 5000)`, fillPID, storetest.ConnOf(holder).PgConn().PID()) {
 		t.Fatal("the stopped migrate process still holds its uncommitted batch")
 	}
 	firstBatch()
@@ -340,7 +359,7 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 		default:
 		}
 		return migrateRead[bool](t, db, `select exists (select from pg_stat_activity where datname = current_database()
-			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, holder.Conn().PgConn().PID())
+			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, storetest.ConnOf(holder).PgConn().PID())
 	})
 	firstBatch()
 	if got := readReadyz(t, off.url(""), 250*time.Millisecond); got.Err == nil || off.listening() {
@@ -466,11 +485,12 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	requireStartingRoutes(t, p)
 }
 
+var refreshTokensRetiredLine = logLine("dispatch: retired the refresh tokens stored in plain text")
+
 //nolint:paralleltest // requireReadyz must read /readyz within one second.
 func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	seedLegacyBootReviews(t, db, 1)
 	releaseResult(t, env, 0, "", "migrate")
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
@@ -478,16 +498,12 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	requireStartingRoutes(t, p)
 	releaseWaitSnapshot(t, env, 0, "")
 	requireReadyz(t, p.url(""), time.Second, "registry")
-	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
-		t.Fatal("the review hash was filled before registration")
+	if p.loggedLine(refreshTokensRetiredLine) {
+		t.Fatal("a boot repair ran before registration")
 	}
 	unlock()
 	waitReadyz(t, p)
-	testwait.Eventually(t, "the boot repair to hash the review after the gate opens", func() bool {
-		return migrateRead[bool](t, db, `
-			select coalesce(content_sha256 = artifact_version_text_sha256(artifact_id, version)
-				and content_sha256_source = 'backfill', false) from artifact_reviews`)
-	})
+	p.awaitLoggedLine(t, refreshTokensRetiredLine)
 }
 
 func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
@@ -496,7 +512,7 @@ func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	unlock := holdServingRegistry(t, db)
-	var blocked atomic.Bool
+	var blocked outage
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
@@ -529,7 +545,7 @@ func TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseI
 	waitReadyz(t, p)
 }
 
-//nolint:paralleltest // it samples /readyz through three real readiness poll periods (readinessPollPeriod), each read held to requireReadyz's one second; load could break that bound or hide an incorrect registry-only answer between reads.
+//nolint:paralleltest // each of its reads of /readyz is held to requireReadyz's one second, a wall-clock bound the parallel tests' load could break.
 func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers(t *testing.T) {
 	db := storetest.Open(t)
 	env := map[string]string{
@@ -544,7 +560,8 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	}
 	upstream := dsn.Host
 	link := &postgresLink{open: map[net.Conn]struct{}{}}
-	var blocked atomic.Bool
+	var blocked outage
+	var healthDials atomic.Int64
 	release := make(chan struct{})
 	var once sync.Once
 	restore := func() {
@@ -555,19 +572,25 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	defer restore()
 	dsn.Host = listenPostgresProxy(t, func(client net.Conn) {
 		defer func() { _ = client.Close() }()
-		if blocked.Load() {
-			select {
-			case <-release:
-			case <-t.Context().Done():
-				return
-			}
+		if !blocked.Load() {
+			link.serve(client, upstream)
+			return
 		}
-		link.serve(client, upstream)
+		first := readPostgresFirstMessage(client)
+		switch slowPostgresFirstMessage(first) {
+		case postgresDelay:
+			healthDials.Add(1)
+		case postgresRejectSSL, postgresInvalid:
+			return
+		}
+		select {
+		case <-release:
+		case <-t.Context().Done():
+			return
+		}
+		link.serve(client, upstream, first...)
 	})
-	query := dsn.Query()
-	query.Del("connect_timeout")
-	dsn.RawQuery = query.Encode()
-	env["DATABASE_URL"] = dsn.String()
+	env["DATABASE_URL"] = releaseDSN(t, dsn.String(), "connect_timeout", fmt.Sprint(readinessPollTimeout.Seconds()))
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
@@ -576,10 +599,12 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	link.cut()
 	p.awaitLoggedLine(t, logLine("dispatch: database connection failed during registration; retrying"))
 	waitReadyz(t, p, "registry", "database")
-	for end := time.Now().Add(3 * readinessPollPeriod); time.Now().Before(end); {
+	dialled := healthDials.Load()
+	testwait.Until(t, "three more dials for the health pool's one connection, each held until it times out: the registration sleeps between two of its own, so one is a readiness poll's, and it has ended", func() (int64, bool) {
 		requireReadyz(t, p.url(""), time.Second, "registry", "database")
-		testwait.Span(t, testwait.Poll, "the readiness poll runs in the server process, which neither the test's state nor synctest.Wait reaches, and a poll that leaves the diagnostic shows no effect to wait on, so a span between reads holds that it stays")
-	}
+		dials := healthDials.Load() - dialled
+		return dials, dials >= 3
+	})
 	requireStartingRoutes(t, p)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Fatalf("%d processes registered during the outage, want 0", n)
@@ -615,7 +640,7 @@ func cuttablePostgres(t *testing.T, env map[string]string) *postgresLink {
 	return link
 }
 
-func (l *postgresLink) serve(client net.Conn, upstream string) {
+func (l *postgresLink) serve(client net.Conn, upstream string, read ...byte) {
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		_ = client.Close()
@@ -627,7 +652,10 @@ func (l *postgresLink) serve(client net.Conn, upstream string) {
 		return
 	}
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(server, client); done <- struct{}{} }()
+	go func() {
+		_, _ = io.Copy(server, io.MultiReader(bytes.NewReader(read), client))
+		done <- struct{}{}
+	}()
 	go func() { _, _ = io.Copy(client, server); done <- struct{}{} }()
 	<-done
 	l.drop(client, server)
@@ -694,7 +722,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	seedLegacyBootReviews(t, db, 1)
+	seedReleaseFill(t, db, 1)
 	migrateSQL(t, db, `update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`)
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
@@ -715,8 +743,8 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Fatalf("%d processes registered without their build's assets", n)
 	}
-	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
-		t.Error("the review repair ran while the assets were absent")
+	if p.loggedLine(refreshTokensRetiredLine) {
+		t.Error("a boot repair ran while the assets were absent")
 	}
 	if migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) {
 		t.Error("the BM25 counts fill ran while the assets were absent")
@@ -729,8 +757,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 		t.Errorf("registered processes after publish = %d, want 1", n)
 	}
 	testwait.Eventually(t, "the repairs and the BM25 counts fill to run after registration", func() bool {
-		return migrateRead[bool](t, db, `select (select done from search_items_bm25_terms_fill)
-			and exists (select from artifact_reviews where content_sha256_source = 'backfill')`)
+		return migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) && p.loggedLine(refreshTokensRetiredLine)
 	})
 }
 
@@ -856,7 +883,7 @@ func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
 }
@@ -895,7 +922,7 @@ func TestAProbeWhoseClientLeavesKeepsThePrerequisiteReadsConnection(t *testing.T
 	answer := httptest.NewRecorder()
 	answered := make(chan struct{}, 1)
 	go func() {
-		readyzHandler(database, &readiness.Build{}, nil)(answer, httptest.NewRequestWithContext(probe, http.MethodGet, "/readyz", nil))
+		readyzHandler(database, &readiness.Build{}, nil, nil)(answer, httptest.NewRequestWithContext(probe, http.MethodGet, "/readyz", nil))
 		answered <- struct{}{}
 	}()
 	testwait.UntilBeforeAnswer(t, "the prerequisite read waits for the held table", "the probe", answered, func() (bool, bool) {
@@ -926,7 +953,7 @@ func TestAProbeWhoseClientLeavesKeepsThePrerequisiteReadsConnection(t *testing.T
 func TestReadyzRecoversOnTheNextProbeWhileTheTimedOutConnectionIsHeld(t *testing.T) {
 	gate := storetest.NewStatementGate()
 	database, link := storetest.LinkedStore(t, storetest.Open(t), gate)
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
 
@@ -956,14 +983,14 @@ func TestAReadyServerTurnsNotReadyWhileTheDatabaseIsUnreachable(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	var blocked atomic.Bool
+	var blocked outage
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	checkReadyzDatabaseLoss(t, p, &blocked)
 }
 
-func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *atomic.Bool) {
+func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *outage) {
 	t.Helper()
 	blocked.Store(true)
 	requireReadyz(t, p.url(""), 1200*time.Millisecond, "database")
@@ -980,17 +1007,17 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
 }
 
-//nolint:paralleltest // it waits out three readiness poll periods in six seconds and ten more seconds after the database is back, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could slow the polls so fewer of them fall inside those windows, or break that bound.
+//nolint:paralleltest // it holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could break that bound.
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
 	nameServerConnections(t, env)
-	var blocked atomic.Bool
+	var blocked outage
 	stepPostgresProxy(t, env, &blocked)
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
+	env["DISPATCH_PPROF_PORT"] = "0"
+	p := stepProcessThatPolledUntilReady(t, db, env)
 
 	tables := []string{"release_pass_receipts", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
@@ -1003,14 +1030,14 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 			t.Fatalf("%s: no scans recorded for prerequisite read", table)
 		}
 	}
+	awaitNoReleaseWork(t, p)
 	waitReadyz(t, p)
 	for range 20 {
 		requireReadyz(t, p.url(""), time.Second)
 	}
-	testwait.Receive(t, "three readiness poll periods to elapse", time.After(6*time.Second))
 	checkReadyzDatabaseLoss(t, p, &blocked)
-	testwait.Receive(t, "ten seconds after the database is back", time.After(10*time.Second))
-	endServerConnectionsToReportStats(t, db)
+	awaitNoReleaseWork(t, p)
+	stopToReportStats(t, db, p)
 	after := readScans()
 	t.Logf("Postgres release prerequisite scans: before %v; after %v", before, after)
 	assertTableStatsUnchanged(t, before, after)

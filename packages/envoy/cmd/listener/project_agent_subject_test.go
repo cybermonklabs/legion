@@ -25,7 +25,14 @@ const (
 // TestAMessageOnAProjectAgentSubjectIsHandedOver holds the takeover and hand-over passes over the mail
 // that a former session has on its agent subject under a project and under none. The next session gets
 // each message once, unless a project rule withholds it, and no copy of it loses the project that its
-// first subject alone names.
+// first subject alone names. A message there whose topic or role mark names a role is forged: that
+// subject names no role, so no pass copies it for one.
+//
+// Its two rows that hand mail to a connected session count one receipt of each message. The window is
+// bus.SessionConsumerAckWait, 60 s. The relay's own wait for a receipt, 3 s, never ends there, because
+// that wait reads a clock that the test never moves. In five runs on a build machine with 16
+// processors, each of the two rows took 0.50 s or less, with its server's start and every
+// acknowledgement in it.
 func TestAMessageOnAProjectAgentSubjectIsHandedOver(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -37,7 +44,7 @@ func TestAMessageOnAProjectAgentSubjectIsHandedOver(t *testing.T) {
 		{"through a shared listener's relay, held to the private project", projectAgentMailThroughTheSharedRelay},
 		{"through an edge listener's relay and socket, each held to the project", projectAgentMailThroughTheEdge},
 		{"never without the header that alone names its project", projectAgentMailTooLargeForItsOrigin},
-		{"to an edge session that takes the role, Dispatch's copies on either subject", dispatchCopiesReachTheEdgeSessionThatTakesTheRole},
+		{"to an edge session that takes the role, Dispatch's copies on its form, and none an agent subject names the role on", dispatchCopiesReachTheEdgeSessionThatTakesTheRole},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -74,12 +81,13 @@ func projectAgentMailIsHandedOver(t *testing.T, replaces bool) {
 		origins[item.EventID] = subject
 		return item.EventID
 	}
-	var direct, ofRole []string
+	var direct, ofRole, forged []string
 	for _, project := range []string{"INFRA", contracts.NoProject} {
 		subject := contracts.AgentSubject(project, projectAgentPrevious)
 		direct = append(direct, store(subject, subject))
-		ofRole = append(ofRole, store(subject, contracts.RoleTopicPrefix+copiesRole))
+		forged = append(forged, store(subject, contracts.RoleTopicPrefix+copiesRole))
 	}
+	ofRole = append(ofRole, store(contracts.LegacyAgentSubject(projectAgentPrevious), contracts.RoleTopicPrefix+copiesRole))
 	rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
 
 	next := rig.startTaker(t, projectAgentNext)
@@ -100,6 +108,7 @@ func projectAgentMailIsHandedOver(t *testing.T, replaces bool) {
 			t.Errorf("%s received the message %s of %s %d times, want once; it received %v", projectAgentNext, eventID, origins[eventID], got, received)
 		}
 	}
+	copiesRequireNone(t, received, projectAgentNext, forged...)
 	if !replaces {
 		copiesRequireNone(t, received, projectAgentNext, direct...)
 	}
@@ -126,9 +135,7 @@ func projectAgentMailThroughTheSharedRelay(t *testing.T) {
 			t.Fatalf("the relay's next message is %s, want the marker %s", got, marker)
 		}
 	}
-	if count := route.withheld(withheldPrivateProject); count != 1 {
-		t.Errorf("the relay counts %v frames withheld for %s, want 1", count, withheldPrivateProject)
-	}
+	route.awaitWithheld(t, withheldPrivateProject, 1)
 }
 
 func projectAgentMailThroughTheEdge(t *testing.T) {
@@ -210,30 +217,30 @@ func projectAgentMailTooLargeForItsOrigin(t *testing.T) {
 func dispatchCopiesReachTheEdgeSessionThatTakesTheRole(t *testing.T) {
 	const role = relaySocketProject + ".project-agent"
 	forward := func(t *testing.T, project string) contracts.Envelope {
-		return formsEnvelope(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")), contracts.RoleTopicPrefix+role, ""))
+		return formsEnvelope(t, dispatchComment(t, project, "The build is green.", contracts.RoleTopicPrefix+role, ""))
 	}
 	send := func(t *testing.T, project, topic string) contracts.Envelope {
-		event := apiEvent(project+"-1", "comment.created", comment(project+"-1", "Please look."))
-		mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": "role:" + role}
-		return formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, projectAgentPrevious, event, mention, id.New(), role), topic))
+		item := formsEnvelope(t, sentComment(t, projectAgentPrevious, project+"-1", "Please look.", "role:"+role, id.New()))
+		item.Role, item.Topic = role, topic
+		return item
 	}
 	own := func(project string) string { return contracts.AgentSubject(project, projectAgentPrevious) }
 	form := func(t *testing.T, project string) string { return formSubject(t, project, projectAgentPrevious) }
 	const held, lacked, none = relaySocketProject, relaySocketOtherProject, contracts.NoProject
 	for _, row := range []struct {
-		name    string
-		copy    func(t *testing.T) (subject string, item contracts.Envelope)
-		reaches bool
+		name            string
+		copy            func(t *testing.T) (subject string, item contracts.Envelope)
+		reaches, forged bool
 	}{
-		{"a role forward on Dispatch's form", func(t *testing.T) (string, contracts.Envelope) { return form(t, held), forward(t, held) }, true},
-		{"a role forward on the project's agent subject", func(t *testing.T) (string, contracts.Envelope) { return own(held), forward(t, held) }, true},
-		{"a role forward on the agent subject of no project", func(t *testing.T) (string, contracts.Envelope) { return own(none), forward(t, held) }, true},
-		{"a send for the role on Dispatch's form", func(t *testing.T) (string, contracts.Envelope) { return form(t, held), send(t, held, own(held)) }, true},
-		{"a send for the role on the project's agent subject", func(t *testing.T) (string, contracts.Envelope) { return own(held), send(t, held, own(held)) }, true},
-		{"a send for the role on Dispatch's form of no project", func(t *testing.T) (string, contracts.Envelope) { return form(t, none), send(t, held, own(none)) }, true},
-		{"another project's send for the role on Dispatch's form", func(t *testing.T) (string, contracts.Envelope) { return form(t, lacked), send(t, lacked, own(lacked)) }, false},
-		{"another project's send for the role on its agent subject", func(t *testing.T) (string, contracts.Envelope) { return own(lacked), send(t, lacked, own(lacked)) }, false},
-		{"another project's send for the role on Dispatch's form of no project", func(t *testing.T) (string, contracts.Envelope) { return form(t, none), send(t, lacked, own(none)) }, false},
+		{"a role forward on Dispatch's form", func(t *testing.T) (string, contracts.Envelope) { return form(t, held), forward(t, held) }, true, false},
+		{"refused: a role forward on the project's agent subject", func(t *testing.T) (string, contracts.Envelope) { return own(held), forward(t, held) }, false, true},
+		{"refused: a role forward on the agent subject of no project", func(t *testing.T) (string, contracts.Envelope) { return own(none), forward(t, held) }, false, true},
+		{"a send for the role on Dispatch's form", func(t *testing.T) (string, contracts.Envelope) { return form(t, held), send(t, held, own(held)) }, true, false},
+		{"refused: a send for the role on the project's agent subject", func(t *testing.T) (string, contracts.Envelope) { return own(held), send(t, held, own(held)) }, false, true},
+		{"a send for the role on Dispatch's form of no project", func(t *testing.T) (string, contracts.Envelope) { return form(t, none), send(t, held, own(none)) }, true, false},
+		{"another project's send for the role on Dispatch's form", func(t *testing.T) (string, contracts.Envelope) { return form(t, lacked), send(t, lacked, own(lacked)) }, false, false},
+		{"refused: another project's send for the role on its agent subject", func(t *testing.T) (string, contracts.Envelope) { return own(lacked), send(t, lacked, own(lacked)) }, false, true},
+		{"another project's send for the role on Dispatch's form of no project", func(t *testing.T) (string, contracts.Envelope) { return form(t, none), send(t, lacked, own(none)) }, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -253,8 +260,11 @@ func dispatchCopiesReachTheEdgeSessionThatTakesTheRole(t *testing.T) {
 				t.Fatalf("write the takeover record: %v", err)
 			}
 			runPassOfRecord(t, owner.client, rig.cfg, role, record)
-			if copies := copiesOf(storedEnvelopes(t, owner.client, bus.KeptRoleSubject(role)), item.EventID); copies != 1 {
-				t.Fatalf("the pass kept %d copies of the message on %s, want one", copies, subject)
+			if copies, want := copiesOf(storedEnvelopes(t, owner.client, bus.KeptRoleSubject(role)), item.EventID), map[bool]int{false: 1}[row.forged]; copies != want {
+				t.Fatalf("the pass kept %d copies of the message on %s, want %d", copies, subject, want)
+			}
+			if row.forged {
+				return
 			}
 			if err := drainKeptRole(ctx, rig.cfg, role, time.Now); err != nil {
 				t.Fatalf("drain role %s's kept lane: %v", role, err)

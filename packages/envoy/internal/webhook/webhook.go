@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type webhookLine struct {
@@ -75,6 +77,7 @@ type HandlerOption func(*handlerWaits)
 type handlerWaits struct {
 	slackAnswer, slackRoom       time.Duration
 	slackClock, slackAnswerClock clock.Clock
+	repeatGuard                  *RepeatGuard
 }
 
 func webhookWaits(opts []HandlerOption) handlerWaits {
@@ -114,7 +117,41 @@ type Publisher interface {
 func deliveryFailed(w http.ResponseWriter, action string, err error, on failedOn) {
 	result, status, answer := failureOutcome(err)
 	log.Print(failureLine(action, result, err, on))
-	http.Error(w, answer, status)
+	answerFailure(w, err, status, answer)
+}
+
+// answerFailure answers a delivery the route did not take. A 503 is the listener's refusal form, a
+// JSON listenerwire.APIError whose code names why (failureCode), so a reader of the delivery's
+// answer tells the causes apart without its words; GitHub and Slack read only the status. Another
+// status is answered in plain text.
+func answerFailure(w http.ResponseWriter, err error, status int, answer string) {
+	if status != http.StatusServiceUnavailable {
+		http.Error(w, answer, status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: failureCode(err), Error: answer})
+}
+
+// failureCode names why a delivery failed with a 503, as the listener's /v1 routes name the same
+// answer of the bus: an earlier publish of the same delivery still in process, or one whose
+// acknowledgement was lost, may have stored it; a full stream stored nothing; a subject the
+// deployed stream does not capture sent nothing; a record that changed under every attempt of a
+// write is a store conflict; anything else is the bus, or a bucket on it, not answering.
+func failureCode(err error) string {
+	switch {
+	case errors.Is(err, errRepeatActive), errors.Is(err, bus.ErrDuplicateInProcess), errors.Is(err, bus.ErrUnacknowledged):
+		return listenerwire.CodeMaybeStored
+	case bus.IsStreamFull(err):
+		return listenerwire.CodeStreamFull
+	case errors.Is(err, bus.ErrSubjectNotDeployed):
+		return listenerwire.CodeNotSent
+	case bus.IsCASConflict(err):
+		return listenerwire.CodeStoreConflict
+	}
+	return listenerwire.CodeBusUnanswered
 }
 
 type failedOn struct{ delivery, event, topic string }

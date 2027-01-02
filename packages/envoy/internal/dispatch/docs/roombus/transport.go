@@ -2,9 +2,17 @@ package roombus
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/sjawhar/envoy/envoybus"
+)
+
+// SealWindow bounds the clock skew of a room message in either direction, so a copy of one still
+// opens for up to ReplayWindow after the first, and a record that refuses copies lasts that long.
+const (
+	SealWindow   = envoybus.RoomSealWindow
+	ReplayWindow = 2 * SealWindow
 )
 
 // Transport carries room messages. Over, None and Unreachable make one, and each of its methods acts
@@ -14,9 +22,10 @@ type Transport interface {
 	Subscribe(pattern string, bound envoybus.QueueBound, handler, dropped func(envoybus.RoomMessage)) (Subscription, error)
 	Request(ctx context.Context, subject string, data []byte, bound envoybus.QueueBound, each func(envoybus.RoomMessage) (done bool)) (envoybus.Replies, error)
 	Reply(request envoybus.RoomMessage, data []byte) error
-	Connected() bool
+	Connection() envoybus.RoomConnection
 	ConnectionChanged() <-chan struct{}
 	MaxPayload() int64
+	Alone() bool
 }
 
 // Subscription is what a Bus reads of an envoybus.RoomSubscription.
@@ -28,6 +37,8 @@ type Subscription interface {
 }
 
 type connected struct{ *envoybus.Rooms }
+
+func (connected) Alone() bool { return false }
 
 // Over is the transport on Envoy's bus. Its caller closes rooms, after Bus.Flush.
 func Over(rooms *envoybus.Rooms) Transport { return connected{rooms} }
@@ -66,11 +77,13 @@ func (a absent) Request(context.Context, string, []byte, envoybus.QueueBound, fu
 
 func (a absent) Reply(envoybus.RoomMessage, []byte) error { return a.request }
 
-func (absent) Connected() bool { return false }
+func (absent) Connection() envoybus.RoomConnection { return envoybus.RoomCut }
 
 func (absent) ConnectionChanged() <-chan struct{} { return nil }
 
 func (absent) MaxPayload() int64 { return 0 }
+
+func (a absent) Alone() bool { return errors.Is(a.request, envoybus.ErrNoResponders) }
 
 type silent struct {
 	close sync.Once

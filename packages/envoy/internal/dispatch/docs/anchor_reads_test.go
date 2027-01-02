@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type anchorRead struct {
@@ -48,30 +50,18 @@ const (
 		where anchor->>'artifact_id' = $1 and not resolved and anchor->>'mark_id' = any($2::text[])
 		order by 1, 2
 	`
-	mainLockTableAskAnchorsQuery = `
-		select id::text, anchor->>'mark_id', state = 'open'
-		from asks
-		where anchor->>'artifact_id' = $1 and anchor->>'mark_id' = any($2::text[])
-		for share
-	`
-	mainLockTableCommentAnchorsQuery = `
-		select id::text, anchor->>'mark_id', resolved
-		from comments
-		where anchor->>'artifact_id' = $1 and anchor->>'mark_id' = any($2::text[])
-		for share
-	`
 )
 
 func anchorReads() []anchorRead {
 	return []anchorRead{
 		{
-			name:    "openAnchoredMarks asks",
+			name:    "anchoredMarks open asks",
 			query:   openAnchoredMarksQuery(asksAnchorTarget),
 			oracle:  mainOpenAnchoredAsksQuery,
 			ordered: true,
 		},
 		{
-			name:    "openAnchoredMarks comments",
+			name:    "anchoredMarks open comments",
 			query:   openAnchoredMarksQuery(commentsAnchorTarget),
 			oracle:  mainOpenAnchoredCommentsQuery,
 			ordered: true,
@@ -86,16 +76,6 @@ func anchorReads() []anchorRead {
 			query:   activeTableAnchorsQuery,
 			oracle:  mainActiveTableAnchorsQuery,
 			ordered: true,
-		},
-		{
-			name:   "checkTableAnchorRows asks",
-			query:  tableAskAnchorsQuery,
-			oracle: mainLockTableAskAnchorsQuery,
-		},
-		{
-			name:   "checkTableAnchorRows comments",
-			query:  tableCommentAnchorsQuery,
-			oracle: mainLockTableCommentAnchorsQuery,
 		},
 	}
 }
@@ -217,4 +197,59 @@ func anchorReadRows(t *testing.T, ctx context.Context, fixture anchorFixture, st
 		slices.Sort(read)
 	}
 	return read
+}
+
+// The closed read runs on every write of every document, so each table's branch must reach its
+// rows through that table's block id index. The test forces the generic plan a prepared statement
+// can settle on: with sequential scans off, a generic plan still reads every row of a small table
+// when no index matches the read's expression.
+func TestTheClearOfClosedAnchorsReadsTheirBlockIDIndexes(t *testing.T) {
+	t.Parallel()
+	plan := genericAnchorReadPlan(t, "closed_anchor_read", closedAnchoredRowsQuery,
+		[]string{"text", "uuid[]", "uuid[]"}, []string{anchorReadDocument, "'{}'", "'{}'"})
+	requireEachAnchorTableSearched(t, "the closed read", plan, func(target anchorTarget) string { return target.blockIndex })
+}
+
+// A settlement reads the closed rows a clear left with no block id, by the marks its tree still
+// holds; each table's branch must reach its rows through that table's index of the anchors that
+// name no block and record a clear, whose key the read's uuid comparison matches and whose predicate
+// the read's clauses imply, rather than through its anchor index, which holds every row anchored on
+// the document.
+func TestTheReadOfUnplacedClosedAnchorsSearchesTheirClearedAnchorIndexes(t *testing.T) {
+	t.Parallel()
+	plan := genericAnchorReadPlan(t, "unplaced_closed_anchor_read", clearedClosedRowsQuery,
+		[]string{"text", "text[]"}, []string{anchorReadDocument, "'{a-mark,another-mark}'"})
+	requireEachAnchorTableSearched(t, "the read of unplaced closed anchors", plan, func(target anchorTarget) string { return target.clearedIndex })
+}
+
+const anchorReadDocument = "'00000000-0000-4000-8000-00000000000a'"
+
+func genericAnchorReadPlan(t *testing.T, name, statement string, parameters, literals []string) json.RawMessage {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the plan: %v", err)
+	}
+	defer connection.Release()
+	return explaintest.GenericPlan(t, ctx, connection, name, statement, parameters, literals, "set local enable_seqscan = off")
+}
+
+func requireEachAnchorTableSearched(t *testing.T, read string, plan json.RawMessage, index func(anchorTarget) string) {
+	t.Helper()
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("%s reads %s, which no index condition keys:\n%s", read, strings.Join(unkeyed, ", "), plan)
+	}
+	searched := map[string]bool{}
+	for _, scan := range explaintest.IndexScans(t, plan) {
+		if scan.Cond != "" {
+			searched[scan.Index] = true
+		}
+	}
+	for _, target := range anchorTargets {
+		if !searched[index(target)] {
+			t.Errorf("%s searches no %s under an index condition:\n%s", read, index(target), plan)
+		}
+	}
 }

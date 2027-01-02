@@ -1,0 +1,15 @@
+# nats-visible-first-name-counts-on-every-agent-subject: the first name of a message counts also on an agent subject with more parts, where a publisher can write it.
+# package: ./internal/visible/
+# must fail: TestDirectToRequiresTheReadersOwnLane/first-name-on-a-longer-agent-subject
+# must fail: TestDirectToRequiresTheReadersOwnLane/first-name-on-the-agent-subject-of-a-project
+--- a/packages/envoy/internal/visible/direct.go
++++ b/packages/envoy/internal/visible/direct.go
+@@ -30,7 +30,7 @@
+ 	}
+ 	session := contracts.SubjectSession(c.frame.Subject())
+ 	ownLane := reader.Is(session) && (strings.HasPrefix(c.frame.Subject(), contracts.AgentTopicPrefix) || contracts.DispatchFormFor(c.frame.Subject(), session))
+-	return ownLane && (reader.Is(named) || c.frame.Subject() == contracts.LegacyAgentSubject(session) && named == contracts.SubjectSession(c.origin)), nil
++	return (ownLane || reader.Is(strings.SplitN(c.frame.Subject()+"..", ".", 4)[2])) && (reader.Is(named) || strings.HasPrefix(c.frame.Subject(), contracts.AgentTopicPrefix) && named == contracts.SubjectSession(c.origin)), nil
+ }
+ 
+ var (

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  In Dispatch's Inbox and on an issue's Threads tab, `o` opens the document that holds the
+  question, decision or comment of the focused row or the open thread, with the item in view.
+  This includes a thread that is already open beside the list. On the Threads tab, `o` does
+  nothing on a thread in no document, and the keyboard help does not offer it there. In the
+  Inbox, such a row still opens its ask or thread on its own page. Enter still reads or answers,
+  and Back returns to the thread with its unsent words.
+time: 2027-01-01T06:34:44Z
+custom:
+    Issue: INFRA-9221

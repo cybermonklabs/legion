@@ -1,6 +1,6 @@
 /** @stack real the browser reloads the server-backed Inbox and follows links across routes and tabs. */
 import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
-import type { Page } from "@playwright/test";
+import type { Dialog, Page } from "@playwright/test";
 
 import { openAgents, setLiveSessions } from "./agents";
 import {
@@ -33,6 +33,7 @@ import {
 import { chooseView, drawnIds, openField } from "./inbox-view";
 import { pressOnceTheShellListens } from "./keyboard";
 import { inboxRead } from "./pick-writes";
+import { openSignOut } from "./shell";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -126,8 +127,7 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
     await expect(page).toHaveURL(agentsAddress);
     await drawer.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
-    await pressOnceTheShellListens(page, "g");
-    await page.keyboard.press("i");
+    await pressOnceTheShellListens(page, "g", "i");
     await expect.poll(() => viewOf(page)).toEqual(remembered);
     await page.getByRole("button", { name: /^Blocked on you/ }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get("section")).toBe("needs-you");
@@ -166,8 +166,7 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
     await chooseView(page, "Group by", "priority");
     await shutDisplayMenu(page, drawer);
     await drawer.getByRole("button", { exact: true, name: "Close" }).click();
-    await pressOnceTheShellListens(page, "g");
-    await page.keyboard.press("i");
+    await pressOnceTheShellListens(page, "g", "i");
     await expect.poll(() => viewOf(page)).toEqual({ ...cleared, group: null });
     await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "P0");
     await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
@@ -182,10 +181,18 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
   }
 });
 
+const OTHER_TAB_SILENT = "Sign out and discard any unsent changes in your other Dispatch tabs?";
+
+function answerForSilentTab(dialog: Dialog): void {
+  void (dialog.message() === OTHER_TAB_SILENT ? dialog.accept() : dialog.dismiss());
+}
+
 async function switchLogin(page: Page, login: string, next: string): Promise<void> {
   const signIn = page.getByRole("link", { name: "Sign in with Google" });
-  await page.getByRole("button", { exact: true, name: "Sign out" }).click();
+  page.on("dialog", answerForSilentTab);
+  await (await openSignOut(page)).click();
   await expect(signIn).toBeVisible();
+  page.off("dialog", answerForSilentTab);
   const destination = await signIn.getAttribute("href");
   expect(new URL(destination ?? "", page.url()).searchParams.get("next")).toBe(next);
   await page.route(
@@ -199,7 +206,7 @@ async function switchLogin(page: Page, login: string, next: string): Promise<voi
     { times: 1 }
   );
   await signIn.click();
-  await expect(page.getByRole("link", { exact: true, name: login })).toBeVisible();
+  await expect(page.getByText(`Signed in as ${login}`, { exact: true })).toBeVisible();
 }
 
 // SLOW(>=2s): switch real accounts in one browser, then open the same account in a fresh browser.
@@ -227,7 +234,7 @@ test("the remembered Inbox view stays with its login in the same browser", async
     await switchLogin(page, "bob", "/");
     await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
     expect(viewOf(page).group).toBeNull();
-    await expect(sibling.getByRole("link", { exact: true, name: "bob" })).toBeVisible();
+    await expect(sibling.getByText("Signed in as bob", { exact: true })).toBeVisible();
     await expect.poll(() => viewOf(sibling).group).toBeNull();
     await expect.poll(() => new URL(sibling.url()).searchParams.get("item")).toBeNull();
     await chooseView(page, "Group by", "none");
@@ -235,7 +242,7 @@ test("the remembered Inbox view stays with its login in the same browser", async
     await expect.poll(() => viewOf(page).group).toBe("none");
     await switchLogin(page, "alice", "/");
     await expect.poll(() => viewOf(page).group).toBe("project");
-    await expect(sibling.getByRole("link", { exact: true, name: "alice" })).toBeVisible();
+    await expect(sibling.getByText("Signed in as alice", { exact: true })).toBeVisible();
     await expect.poll(() => viewOf(sibling).group).toBe("project");
     await sibling.close();
 
@@ -304,7 +311,7 @@ test("a bare Inbox with an automatic item restores the other login's saved view"
     expect(viewOf(inbox).group).toBeNull();
 
     await switchLogin(signInTab, "bob", "/");
-    await expect(inbox.getByRole("link", { exact: true, name: "bob" })).toBeVisible();
+    await expect(inbox.getByText("Signed in as bob", { exact: true })).toBeVisible();
     await expect.poll(() => viewOf(inbox).group).toBe("none");
     await expect.poll(() => new URL(inbox.url()).searchParams.get("item")).toBeNull();
   } finally {
@@ -390,7 +397,7 @@ test("Clear filters preserves the group and sort displayed by a shared Inbox lin
 });
 
 // SLOW(>=2s): below the split no row is picked, so only the filter keeps the shared address.
-test("removing a shared Inbox link's last chip does not bring the saved view back", async ({
+test("clearing a shared Inbox link's only narrowing does not bring the saved view back", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -424,9 +431,9 @@ test("removing a shared Inbox link's last chip does not bring the saved view bac
       await page.goto(link);
       await expect(inboxRow(page, mine.id)).toHaveAttribute("data-inbox-group", "P0");
       const panel = await openFilterFields(page);
-      const chip = panel.getByRole("button", { name: /^Remove .* filter$/ });
-      await chip.click();
-      await expect(chip).toHaveCount(0);
+      const clear = panel.getByRole("button", { exact: true, name: "Clear filters" });
+      await clear.click();
+      await expect(clear).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(panel).toHaveCount(0);
       await hidePhoneOptions(page);
@@ -584,15 +591,15 @@ test("a Done whose answers read failed offers Retry, and Retry from the keyboard
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await context.newPage();
-    let refuse = true;
+    let fail = true;
     await page.route("**/api/v1/me/answers**", (route) =>
-      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
+      fail ? route.fulfill({ json: { code: "TEST_FAILED" }, status: 500 }) : route.fallback()
     );
     await page.goto("/?show=done");
     const failure = page.getByRole("alert").filter({ hasText: "Could not load your answers" });
     const retry = failure.getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
-    refuse = false;
+    fail = false;
     const reread = page.waitForResponse(
       (response) => response.url().includes("/api/v1/me/answers") && response.ok()
     );
@@ -709,7 +716,7 @@ test("while Done's second page of dismissed threads is out, the Project list say
   try {
     const page = await context.newPage();
     const release = Promise.withResolvers<void>();
-    await page.route("**/api/v2/me/inbox/dismissed**", async (route) => {
+    await page.route("**/api/v1/me/replies**", async (route) => {
       if (new URL(route.request().url()).searchParams.has("cursor")) await release.promise;
       await route.fallback();
     });
@@ -718,7 +725,7 @@ test("while Done's second page of dismissed threads is out, the Project list say
     await expect(more).toHaveText("Show more");
     const held = page.waitForRequest(
       (request) =>
-        request.url().includes("/api/v2/me/inbox/dismissed") &&
+        request.url().includes("/api/v1/me/replies") &&
         new URL(request.url()).searchParams.has("cursor")
     );
     await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));

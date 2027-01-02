@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "in_progress",
+        "testing",
+        "needs_review"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "started_at",
+    "ended_at"
+  ],
+  "type": "object"
+}

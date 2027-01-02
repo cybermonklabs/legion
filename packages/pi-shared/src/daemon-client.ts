@@ -20,7 +20,8 @@ import {
   LegionErrorResponse,
   LegionEscalateRequest,
   LegionFreshSessionResponse,
-  LegionGateRegisterRequest,
+  type LegionGoalState,
+  LegionGoalStateResponse,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -57,7 +58,6 @@ import {
   LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
-  LegionTaskStopRequest,
   LegionTaskTakeRequest,
   LegionTaskTakeResponse,
   LegionTurnOutcomeRequest,
@@ -104,11 +104,13 @@ export interface StateReader {
 
 export interface LegionDaemonClient {
   readonly state: (reader: StateReader) => Promise<LegionState>;
+  readonly goalState: (reader: StateReader) => Promise<LegionGoalState>;
   readonly record: (
     issue: string,
     options: {
       readonly reader: StateReader;
       readonly claim?: string;
+      readonly view?: "goal";
       readonly signal?: AbortSignal;
     }
   ) => Promise<LegionIssue | undefined>;
@@ -117,7 +119,10 @@ export interface LegionDaemonClient {
     readonly signal?: AbortSignal;
   }) => Promise<number | undefined>;
   readonly register: (input: RegisterInput, signal?: AbortSignal) => Promise<LegionRegistration>;
-  readonly registerController: (input: RegisterInput) => Promise<LegionControllerRegistration>;
+  readonly registerController: (
+    input: RegisterInput,
+    signal?: AbortSignal
+  ) => Promise<LegionControllerRegistration>;
   readonly ready: (input: ReadyInput, options?: { readonly signal?: AbortSignal }) => Promise<void>;
   readonly readyForUpdate: (input: ReadyForUpdateInput) => Promise<void>;
   readonly declareWait: (
@@ -156,9 +161,6 @@ export interface LegionDaemonClient {
   readonly freshSession: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionFreshSessionResponse>>;
-  readonly gateRegister: (
-    input: z.input<typeof LegionGateRegisterRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly compact: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionCompactResponse>>;
@@ -216,9 +218,6 @@ export interface LegionDaemonClient {
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
-  readonly taskStop: (
-    input: z.input<typeof LegionTaskStopRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly taskTake: (
     input: z.input<typeof LegionTaskTakeRequest>
   ) => Promise<z.output<typeof LegionTaskTakeResponse>>;
@@ -232,22 +231,16 @@ export class LegionDaemonApiError extends Error {
     readonly code: string | undefined,
     readonly detail: string,
     readonly refusalShape: boolean,
-    readonly retryAfterMs: number
+    readonly retryAfterMs: number,
+    // The cause the daemon names beside `detail`, as the goal state's refusal of the tree's plans and
+    // tasks does. `detail` stays the refusal's own `error`, which a caller matches on.
+    readonly reason?: string
   ) {
     super(
-      `${method} ${path} failed with ${status}${code === undefined ? "" : ` ${code}`}: ${detail}`
+      `${method} ${path} failed with ${status}${code === undefined ? "" : ` ${code}`}: ${detail}${reason === undefined ? "" : ` (reason: ${reason})`}`
     );
     this.name = "LegionDaemonApiError";
   }
-}
-
-export function routeNotServed(error: unknown): boolean {
-  return (
-    error instanceof LegionDaemonApiError &&
-    error.status === 404 &&
-    error.code === undefined &&
-    error.refusalShape
-  );
 }
 
 function retiredClaimRefusal(error: unknown): boolean {
@@ -606,7 +599,8 @@ export function createLegionDaemonClient(
         refusal.value.code,
         refusal.value.error,
         true,
-        asked
+        asked,
+        refusal.value.reason
       );
     }
     throw new LegionDaemonApiError(
@@ -669,9 +663,20 @@ export function createLegionDaemonClient(
   return {
     state: (reader) =>
       read("GET", "/legion/v1/state", LegionStateResponse, undefined, undefined, reader),
+    goalState: (reader) =>
+      read(
+        "GET",
+        "/legion/v1/state?view=goal",
+        LegionGoalStateResponse,
+        undefined,
+        undefined,
+        reader
+      ),
     record: async (issue, reading) => {
-      const query =
-        reading?.claim === undefined ? "" : `?claim=${encodeURIComponent(reading.claim)}`;
+      const params: string[] = [];
+      if (reading.claim !== undefined) params.push(`claim=${encodeURIComponent(reading.claim)}`);
+      if (reading.view === "goal") params.push("view=goal");
+      const query = params.length === 0 ? "" : `?${params.join("&")}`;
       try {
         return await read(
           "GET",
@@ -698,8 +703,8 @@ export function createLegionDaemonClient(
       (await call("GET", "/healthz", undefined, reading?.signal)).daemonContract,
     register: (input, signal) =>
       read("POST", "/legion/v1/claims/register", LegionRegisterResponse, input, signal),
-    registerController: (input) =>
-      read("POST", "/legion/v1/claims/register", LegionControllerRegisterResponse, input),
+    registerController: (input, signal) =>
+      read("POST", "/legion/v1/claims/register", LegionControllerRegisterResponse, input, signal),
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),
     readyForUpdate: (input) => acknowledge("/legion/v1/claims/ready-for-update", input),
     exit: (input) => acknowledge("/legion/v1/claims/exit", input),
@@ -825,8 +830,6 @@ export function createLegionDaemonClient(
         LegionIntakeDiscardResponse,
         input
       ),
-    gateRegister: (input) =>
-      post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     escalate: (input) =>
@@ -858,8 +861,6 @@ export function createLegionDaemonClient(
         LegionPlanRegisterResponse,
         input
       ),
-    taskStop: (input) =>
-      post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
     taskTake: (input) =>
       post("/legion/v1/tasks/take", LegionTaskTakeRequest, LegionTaskTakeResponse, input),
   };

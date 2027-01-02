@@ -3,6 +3,7 @@
 package conversations_test
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,7 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -50,7 +54,7 @@ func newMentionFixture(t *testing.T) mentionFixture {
 }
 
 func (f mentionFixture) issuePath(collection string) string {
-	return "/api/v1/issues/" + f.issue + "/" + collection
+	return "/api/v2/issues/" + f.issue + "/" + collection
 }
 
 func (f mentionFixture) Request(t *testing.T, login, method, path string, input any, status int) *httptest.ResponseRecorder {
@@ -69,7 +73,7 @@ func (f mentionFixture) Comment(t *testing.T, login string, input map[string]any
 
 func (f mentionFixture) Ask(t *testing.T, question string) *httptest.ResponseRecorder {
 	t.Helper()
-	return f.Request(t, mentionAlice, http.MethodPost, f.issuePath("asks"), map[string]any{
+	return f.Request(t, mentionAlice, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks", map[string]any{
 		"question": question, "asked_of": apitest.MentionBob,
 	}, http.StatusCreated)
 }
@@ -140,7 +144,7 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		t.Fatalf("inbox.Read threads = %+v, want only %s", page.Threads, thread)
 	}
 	stored := page.Threads[0]
-	row, answered, err := api.ScanMyReplyRowForTest(t.Context(), stored.Row, apitest.TestOrigins)
+	row, answered, err := apiinbox.ScanMyReplyRowForTest(t.Context(), stored.Row, apitest.TestOrigins)
 	if err != nil {
 		t.Fatalf("read inbox.Read's row for %s: %v", thread, err)
 	}
@@ -148,11 +152,11 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		t.Fatalf("inbox.Read for %s: answer flag = %v, answer record held = %v", thread, answered, stored.Answer.Held())
 	}
 	if answered {
-		ask, err := api.ScanMyReplyAnswerForTest(stored.Answer)
+		ask, err := apiinbox.ScanMyReplyAnswerForTest(stored.Answer)
 		if err != nil {
 			t.Fatalf("read inbox.Read's answer for %s: %v", thread, err)
 		}
-		api.AnswerReplyForTest(&row.Reply, ask, apitest.TestOrigins)
+		apiinbox.AnswerReplyForTest(&row.Reply, ask, apitest.TestOrigins)
 	}
 	return row
 }
@@ -265,6 +269,144 @@ func TestAMentionOfAParticipantChangesNothingMore(t *testing.T) {
 	f.threadRowCount(t, apitest.MentionBob, root.ID, 1)
 }
 
+type namedInThread struct {
+	thread, newest string
+	at             time.Time
+	replies        string
+	inThread       map[string]any
+}
+
+func (f mentionFixture) nameInThread(t *testing.T, path, thread, body string, inThread map[string]any) namedInThread {
+	t.Helper()
+	input := maps.Clone(inThread)
+	input["body"] = body
+	written := apitest.DecodeBody[model.Comment](t, f.Request(t, mentionAlice, http.MethodPost, path, input, http.StatusCreated))
+	return namedInThread{thread, "reply", written.CreatedAt, path, inThread}
+}
+
+func (f mentionFixture) threadPart(t *testing.T, login, thread string) string {
+	t.Helper()
+	var part string
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select row(kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id, unread, dismissed_at, version)::text
+		from user_threads where login = $1 and thread_id = $2
+	`, login, thread).Scan(&part); err != nil {
+		t.Fatalf("read %s's row of thread %s: %v", login, thread, err)
+	}
+	return part
+}
+
+func TestAMentionGivesASnoozeAloneAPart(t *testing.T) {
+	t.Parallel()
+	const dave = "dave@example.com"
+	const named = "For " + apitest.BobLink + " and " + apitest.CarolLink + "."
+	ask := func(t *testing.T, f mentionFixture, login, question, askedOf string) model.Ask {
+		t.Helper()
+		return apitest.DecodeBody[model.Ask](t, f.Request(t, login, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks",
+			map[string]any{"question": question, "asked_of": askedOf}, http.StatusCreated))
+	}
+	for name, write := range map[string]func(t *testing.T, f mentionFixture, snooze func(kind, thread string)) namedInThread{
+		"a reply on an issue": func(t *testing.T, f mentionFixture, snooze func(string, string)) namedInThread {
+			root := apitest.DecodeBody[model.Comment](t, f.Comment(t, dave, map[string]any{"body": "The rollout started."})).ID
+			snooze("comment", root)
+			return f.nameInThread(t, f.issuePath("comments"), root, named, map[string]any{"reply_to": root})
+		},
+		"a reply on a document": func(t *testing.T, f mentionFixture, snooze func(string, string)) namedInThread {
+			path := "/api/v2/artifacts/" + testserver.CreateProjectDocument(t, f.handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n").ID + "/comments"
+			root := apitest.DecodeBody[model.Comment](t, f.Request(t, dave, http.MethodPost, path, map[string]any{"body": "Is it current?"}, http.StatusCreated)).ID
+			snooze("comment", root)
+			return f.nameInThread(t, path, root, named, map[string]any{"reply_to": root})
+		},
+		"a reply to an open question": func(t *testing.T, f mentionFixture, snooze func(string, string)) namedInThread {
+			asked := ask(t, f, mentionAlice, "Is the build green?", dave).ID
+			snooze("ask", asked)
+			return f.nameInThread(t, f.issuePath("comments"), asked, named, map[string]any{"ask_id": asked})
+		},
+		"an answer": func(t *testing.T, f mentionFixture, snooze func(string, string)) namedInThread {
+			asked := ask(t, f, dave, "Who deploys it?", mentionAlice).ID
+			snooze("ask", asked)
+			answered := apitest.DecodeBody[model.Ask](t, f.Request(t, mentionAlice, http.MethodPost, "/api/v1/asks/"+asked+"/answer",
+				map[string]any{"text": named, "expected_edited_at": nil}, http.StatusOK))
+			return namedInThread{asked, "answer", answered.Answer.At, f.issuePath("comments"), map[string]any{"ask_id": asked}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newMentionFixture(t)
+			apitest.SeedPeople(t, f.database, dave)
+			storetest.LetThreadRowsLackAPart(t, f.database)
+			written := write(t, f, func(kind, thread string) {
+				storetest.PlantSnoozeAlone(t, f.database, apitest.MentionBob, kind, thread)
+			})
+			requireBothUnread := func(kind, line, author string, at time.Time, count int) {
+				t.Helper()
+				if bob, carol := f.threadPart(t, apitest.MentionBob, written.thread), f.threadPart(t, apitest.MentionCarol, written.thread); bob != carol {
+					t.Errorf("after %q Bob's row is %s, want Carol's, %s", line, bob, carol)
+				}
+				for _, login := range []string{apitest.MentionBob, apitest.MentionCarol} {
+					requireMentionNewest(t, login, mentionInboxThread(t, f.inbox(t, login, inbox.StateUnread), written.thread),
+						written.thread, kind, line, author, at, count)
+				}
+			}
+			requireBothUnread(written.newest, named, mentionAlice, written.at, 1)
+
+			const later = "It is done."
+			input := maps.Clone(written.inThread)
+			input["body"] = later
+			replied := apitest.DecodeBody[struct {
+				CreatedAt time.Time `json:"created_at"`
+			}](t, f.Request(t, dave, http.MethodPost, written.replies, input, http.StatusCreated))
+			requireBothUnread("reply", later, dave, replied.CreatedAt, 2)
+		})
+	}
+}
+
+func TestAMentionKeepsASnoozeThatCommitsBesideIt(t *testing.T) {
+	t.Parallel()
+	f := newMentionFixture(t)
+	storetest.LetThreadRowsLackAPart(t, f.database)
+	root := apitest.DecodeBody[model.Comment](t, f.Comment(t, mentionAlice, map[string]any{"body": "The rollout started."})).ID
+	snooze := lockstep.HoldRow(t, f.database, &lockstep.Hold{Name: "Bob's snooze"}, `
+		insert into user_threads (login, thread_id, kind, project_key, issue_key) values ($1, $2, 'comment', 'TEST', $3)`, apitest.MentionBob, root, f.issue)
+	body := "Can " + apitest.BobLink + " check it?"
+	replied := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		replied <- apitest.DispatchRequest(t, f.handler, http.MethodPost, f.issuePath("comments"), map[string]any{"body": body, "reply_to": root}, mentionAlice)
+	}()
+	storetest.WaitForLockWaiters(t, snooze.Tx, 1)
+	if err := snooze.Tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit Bob's snooze: %v", err)
+	}
+	written := apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "the reply that names Bob", <-replied, http.StatusCreated))
+	requireMentionNewest(t, "the thread that Bob snoozed beside the mention", mentionInboxThread(t, f.inbox(t, apitest.MentionBob, inbox.StateUnread), root),
+		root, "reply", body, mentionAlice, written.CreatedAt, 1)
+}
+
+func TestAMentionInAQuestionThatWaitsOnThePersonChangesNoInbox(t *testing.T) {
+	t.Parallel()
+	read := func(planted bool) map[string]string {
+		f := newMentionFixture(t)
+		storetest.LetThreadRowsLackAPart(t, f.database)
+		ask := apitest.DecodeBody[model.Ask](t, f.Ask(t, "Is the rollout ready?")).ID
+		f.Request(t, apitest.MentionBob, http.MethodPatch, "/api/v2/me/marks/ask/"+ask, map[string]any{"snoozed_until": "2126-01-07T00:00:00Z"}, http.StatusOK)
+		if planted {
+			storetest.PlantSnoozeAlone(t, f.database, apitest.MentionBob, "ask", ask)
+		}
+		f.Comment(t, mentionAlice, map[string]any{"body": "Can " + apitest.BobLink + " say?", "ask_id": ask})
+		answers := map[string]string{}
+		for _, path := range []string{"/api/v2/me/inbox", "/api/v1/me/replies?state=unread", "/api/v1/me/replies?state=inbox", "/api/v2/me/marks"} {
+			answers[path] = apitest.AlikeOnEachRig(f.Request(t, apitest.MentionBob, http.MethodGet, path, nil, http.StatusOK).Body.String())
+		}
+		return answers
+	}
+	without := read(false)
+	for path, got := range read(true) {
+		if got != without[path] {
+			t.Errorf("where Bob held a snooze alone, GET %s answers %s\nwant %s", path, got, without[path])
+		}
+	}
+}
+
 func TestAMentionDoesNotReachTheWriter(t *testing.T) {
 	t.Parallel()
 	f := newMentionFixture(t)
@@ -281,19 +423,28 @@ func TestAMentionDoesNotReachTheWriter(t *testing.T) {
 func TestAMentionNamedTwiceIsOneRow(t *testing.T) {
 	t.Parallel()
 	f := newMentionFixture(t)
+	storetest.LetThreadRowsLackAPart(t, f.database)
+	snoozed := apitest.DecodeBody[model.Comment](t, f.Comment(t, mentionAlice, map[string]any{"body": "The build started."})).ID
+	storetest.PlantSnoozeAlone(t, f.database, apitest.MentionBob, "comment", snoozed)
+	twice := apitest.BobLink + " can ask " + apitest.BobLink + " about the build."
 	for _, tc := range []struct {
 		name string
 		body map[string]any
 	}{
-		{"two body links", map[string]any{"body": apitest.BobLink + " can ask " + apitest.BobLink + " about the build."}},
+		{"two body links", map[string]any{"body": twice}},
 		{"explicit target and body link", map[string]any{"body": "For " + apitest.BobLink, "mentions": []map[string]string{{"target": "person:" + apitest.MentionBob}}}},
+		{"two body links in a thread that Bob only snoozed", map[string]any{"body": twice, "reply_to": snoozed}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := f.Comment(t, mentionAlice, tc.body)
 			written := apitest.DecodeBody[model.Comment](t, response)
+			thread := written.ID
+			if written.ReplyTo != nil {
+				thread = *written.ReplyTo
+			}
 			apitest.RequireMentionPeople(t, response, apitest.MentionBob)
-			f.threadRowCount(t, apitest.MentionBob, written.ID, 1)
-			row := apitest.ReplyRow(t, apitest.GetMyReplies(t, f.handler, apitest.MentionBob, "?state=unread"), written.ID)
+			f.threadRowCount(t, apitest.MentionBob, thread, 1)
+			row := apitest.ReplyRow(t, apitest.GetMyReplies(t, f.handler, apitest.MentionBob, "?state=unread"), thread)
 			if row.Reply.ID != written.ID || row.UnreadCount != 1 {
 				t.Errorf("Bob's row = %+v, want the one write %s unread", row, written.ID)
 			}
@@ -515,8 +666,8 @@ func TestAMentionInAnIssueMessageReachesThePerson(t *testing.T) {
 	}
 	row := mentionInboxThread(t, f.inbox(t, apitest.MentionCarol, inbox.StateUnread), root.ID)
 	requireMentionNewest(t, "inbox.Read for the message root", row, root.ID, "reply", body, mentionAlice, written.CreatedAt, 1)
-	if row.Kind != "message" || row.Reply.ID != written.ID || row.ReadThrough == nil || row.ReadThrough.Before(parent.CreatedAt) {
-		t.Errorf("message thread = %+v, want the root's thread with only the newest reply unread", row)
+	if row.Kind != "comment" || row.Reply.ID != written.ID || row.ReadThrough == nil || row.ReadThrough.Before(parent.CreatedAt) {
+		t.Errorf("message thread = %+v, want the root's comment thread with only the newest reply unread", row)
 	}
 	f.threadRowCount(t, apitest.MentionCarol, parent.ID, 0)
 	f.threadRowCount(t, apitest.MentionCarol, written.ID, 0)
@@ -612,14 +763,6 @@ func TestAMentionInV2WritesReachesThePerson(t *testing.T) {
 	ask := apitest.DecodeBody[model.Ask](t, askResponse)
 	f.threadRowCount(t, apitest.MentionCarol, ask.ID, 1)
 
-	for _, id := range []string{comment.ID, message.ID, ask.ID} {
-		response := f.Request(t, apitest.MentionCarol, http.MethodGet, "/api/v2/me/marks?kind=thread&id="+id, nil, http.StatusOK)
-		marks := apitest.DecodeBody[core.PageForTest[core.MarkV2ForTest]](t, response)
-		if marks.Total != 1 || len(marks.Items) != 1 || marks.Items[0].ID != id || marks.Items[0].ReadThrough == nil {
-			t.Errorf("missing stored mark for a reader mentioned without writing in %s: %+v", id, marks)
-		}
-	}
-
 	answerResponse := f.Request(t, apitest.MentionBob, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state",
 		map[string]any{"state": "answered", "text": "The logs are ready for " + apitest.CarolLink, "expected_edited_at": nil}, http.StatusOK)
 	apitest.RequireMentionPeople(t, answerResponse, apitest.MentionCarol)
@@ -655,8 +798,8 @@ func TestARevokedPersonCannotReadTheirMentionedThread(t *testing.T) {
 		v1 := apitest.GetMyReplies(t, handler, login, "?state=unread&limit=1")
 		v2 := f.v2Threads(t, login, "unread")
 		page := f.inbox(t, login, inbox.StateUnread)
-		wire := apitest.DecodeBody[api.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?state=unread", nil, http.StatusOK))
-		counts := apitest.DecodeBody[api.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, http.StatusOK))
+		wire := apitest.DecodeBody[apiinbox.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?state=unread", nil, http.StatusOK))
+		counts := apitest.DecodeBody[apiinbox.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, http.StatusOK))
 		for _, view := range []struct {
 			name string
 			size int
@@ -729,7 +872,7 @@ func TestASessionCanMentionItsPerson(t *testing.T) {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[model.Issue](t, created)
-	response := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", token,
+	response := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", token,
 		map[string]any{"body": "Ready for " + aliceLink}))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("session comment returned %d: %s", response.Code, response.Body.String())

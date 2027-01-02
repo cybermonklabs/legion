@@ -101,23 +101,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": "65536"}, "DISPATCH_PPROF_PORT")
 	},
-	"DISPATCH_INBOX_MUTE_ENABLED": func(t *testing.T) {
-		for _, config := range []struct {
-			env  map[string]string
-			want bool
-		}{
-			{env: nil, want: false},
-			{env: map[string]string{"DISPATCH_INBOX_MUTE_ENABLED": "off"}, want: false},
-			{env: map[string]string{"DISPATCH_INBOX_MUTE_ENABLED": "on"}, want: true},
-		} {
-			boot := resolveWith(t, config.env)
-			opts := appContextOptions(boot, routes.AppContextOptions{})
-			if boot.InboxMuteEnabled != config.want || opts.InboxMuteEnabled != config.want {
-				t.Errorf("%v: InboxMuteEnabled boot=%t route=%t, want %t", config.env, boot.InboxMuteEnabled, opts.InboxMuteEnabled, config.want)
-			}
-		}
-		refusedWith(t, map[string]string{"DISPATCH_INBOX_MUTE_ENABLED": "yes"}, `DISPATCH_INBOX_MUTE_ENABLED="yes"`)
-	},
 	"DISPATCH_SERVER_URL": func(t *testing.T) {
 		if cfg, err := envoyJSON(t, map[string]string{"DISPATCH_SERVER_URL": "https://from-the-table.example"}); err != nil || cfg.Dispatch.ServerURL != "https://from-the-table.example" {
 			t.Errorf("set: %+v, %v; want the variable over envoy.json", cfg, err)
@@ -275,15 +258,17 @@ func TestAPoolSizeIsRefusedOnlyBelowItsFloorForTheProcesssRoles(t *testing.T) {
 		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"}, refusal)
 	refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"},
 		"DISPATCH_POOL_SIZE_OUTBOX: pool is outside the process's roles: pool outbox is not open for roles api")
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_LEASES": "3"},
+		"DISPATCH_POOL_SIZE_LEASES: pool is outside the process's roles: pool lease has no caller for roles api")
 
 	for _, env := range []map[string]string{
-		{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "7"},
-		{"DISPATCH_POOL_SIZE_SHARED": "7"},
+		{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "10"},
+		{"DISPATCH_POOL_SIZE_SHARED": "10"},
 	} {
-		for _, words := range []string{"DISPATCH_POOL_SIZE_SHARED: pool shared size 7 is below its floor of 8", "background index builds", "8 or more", "unset it"} {
+		for _, words := range []string{"DISPATCH_POOL_SIZE_SHARED: pool shared size 10 is below its floor of 11", "background index builds", "11 or more", "unset it"} {
 			refusedWith(t, env, words)
 		}
 	}
-	resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "8"})
-	resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms", "DISPATCH_POOL_SIZE_SHARED": "2"})
+	resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "11"})
+	resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms", "DISPATCH_POOL_SIZE_SHARED": "5"})
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -81,6 +82,57 @@ func TestGoingStreamAfterACommentItReadIsDeletedGivesOnlyTheWithdrawal(t *testin
 	}
 }
 
+// TestGoingStreamWithdrawsBetweenTextFramesOfOneRead deletes a source while the first saved frame
+// is written. Checking replay access once per batch sends the second frame and the saved ending.
+func TestGoingStreamWithdrawsBetweenTextFramesOfOneRead(t *testing.T) {
+	t.Parallel()
+	for _, withdraw := range []bool{false, true} {
+		t.Run(fmt.Sprintf("withdraw=%t", withdraw), func(t *testing.T) {
+			t.Parallel()
+			const phrase = "zarquonbatchwithdrawal"
+			answerer := &fakeAnswerer{searches: phrase, frames: []going.Event{
+				going.Text("Before the change."), going.Text("Words from the withdrawn source."), going.End(10, 0),
+			}}
+			rig := newGoingRoutesRig(t, answerer)
+			issue := apitest.CreateInteractionIssue(t, rig.Handler, "GWB", "A source lost between frames", "A scope.")
+			comment := apitest.CreateThreadComment(t, rig.Handler, issue.Key, map[string]any{"body": phrase}, "alice")
+			response := rig.Ask(t, "alice", map[string]any{"words": phrase, "project": "GWB"})
+			run := apitest.DecodeBody[apitest.AskedRun](t, apitest.WantStatus(t, "start the answer", response, http.StatusCreated))
+			if frames := rig.AwaitTerminal(t, run.ID); len(frames) != 3 {
+				t.Fatalf("stored %v, want the whole three-frame batch before streaming", frames)
+			}
+			if _, _, bodies := answerer.Read(); !strings.Contains(bodies[going.Hit{Kind: "comment", ID: comment.ID}.Key()].Passage, phrase) {
+				t.Fatal("the answer did not read the source this test withdraws")
+			}
+			sink := &apitest.StartedSink{
+				GoingStreamSink: &apitest.GoingStreamSink{HeaderField: http.Header{}, Flushed: make(chan struct{}, 1)},
+				Started:         make(chan struct{}),
+			}
+			var first sync.Once
+			sink.Wrote = func() {
+				first.Do(func() {
+					if withdraw {
+						apitest.DeleteThreadComment(t, rig.Handler, comment.ID, "alice")
+					}
+				})
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+run.ID+"/stream", nil)
+			request.Header.Set("X-Dispatch-User", "alice")
+			rig.Handler.ServeHTTP(sink, request)
+			_, _ = sink.Unflushed.WriteTo(sink.GoingStreamSink)
+			sent := sink.Text()
+			const firstFrame = "id: 1\nevent: text\ndata: {\"text\":\"Before the change.\"}\n\n"
+			if withdraw {
+				if want := firstFrame + withdrawnGoingStream(3); sent != want {
+					t.Errorf("the stream sent %q, want the first frame and withdrawal %q", sent, want)
+				}
+			} else if !strings.Contains(sent, "Words from the withdrawn source.") || !strings.Contains(sent, "event: end\n") {
+				t.Errorf("the standing source's stream omitted the remaining batch: %q", sent)
+			}
+		})
+	}
+}
+
 func TestGoingStreamAfterAnIssueMessageItReadIsDeletedGivesOnlyTheWithdrawal(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -88,10 +140,10 @@ func TestGoingStreamAfterAnIssueMessageItReadIsDeletedGivesOnlyTheWithdrawal(t *
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "GWM", "Where the answer reads", "The issue the message is on.")
 	const phrase = "zarquonwithdrawnmessage"
 	message := apitest.CreateIssueMessage(t, rig.Handler, issue.Key, map[string]any{"body": "The " + phrase + " drifted."}, "alice")
-	run := askQuotingPost(t, rig, answerer, "GWM", "message", message.ID, phrase)
+	run := askQuotingPost(t, rig, answerer, "GWM", "comment", message.ID, phrase)
 
-	if before := rig.ReadStream(t, run.ID, ""); before != apitest.QuotingStream("message", message.ID, phrase) {
-		t.Fatalf("before the delete the stream wrote\n%q\nwant\n%q", before, apitest.QuotingStream("message", message.ID, phrase))
+	if before := rig.ReadStream(t, run.ID, ""); before != apitest.QuotingStream("comment", message.ID, phrase) {
+		t.Fatalf("before the delete the stream wrote\n%q\nwant\n%q", before, apitest.QuotingStream("comment", message.ID, phrase))
 	}
 	apitest.DeleteIssueMessage(t, rig.Handler, message.ID, "alice")
 
@@ -226,7 +278,7 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	}
 	testwait.Receive(t, "the end of the open stream after the delete", served)
 
-	ending, err := api.ReadGoingTerminalEventForTest(ctx, api.ServerDepsForTest(rig.Server).Store.Pool, run.ID)
+	ending, err := apigoing.ReadGoingTerminalEventForTest(ctx, api.ServerDepsForTest(rig.Server).Store.Pool, run.ID)
 	if err != nil {
 		t.Fatalf("read the run's ending: %v", err)
 	}
@@ -278,7 +330,7 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 	if err := api.ServerRecordGoingSourcesForTest(rig.Server, ctx, run.ID, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: body}}, nil); err != nil {
 		t.Fatalf("record the comment as given to run %s: %v", run.ID, err)
 	}
-	if _, err := api.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text("The note says "+phrase+".")); err != nil {
+	if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text("The note says "+phrase+".")); err != nil {
 		t.Fatalf("store the frame of run %s: %v", run.ID, err)
 	}
 	stored := rig.StoredFrames(t, run.ID)

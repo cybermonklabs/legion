@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type protectedTestName struct {
@@ -32,7 +33,7 @@ func protectedTestNames() []protectedTestName {
 	pair := func(name, family, key string) {
 		names = append(names, protectedTestName{name: name, family: family, key: key}, protectedTestName{name: name + "%2", family: family, key: key})
 	}
-	for _, name := range []string{"delivery-events", "delivery-jobs", "legion-state-events"} {
+	for _, name := range []string{"delivery-events", "delivery-jobs", "legion-state-events", "delivery-pull-requests"} {
 		pair(name, "dispatch", "")
 	}
 	names = append(names,
@@ -44,8 +45,15 @@ func protectedTestNames() []protectedTestName {
 		protectedTestName{name: "listener-ci-repairs", family: "ci-repairs"},
 		protectedTestName{name: "clickhouse-notifications", family: "clickhouse"},
 		protectedTestName{name: "ossv-find-builder", family: "ossv-find"},
+		protectedTestName{name: "theorem-session-watch-wake", family: "session-watch"},
 		protectedTestName{name: "catchup-retirements", family: "catchup"},
+	)
+	for topic := 1; topic <= 12; topic++ {
+		names = append(names, protectedTestName{name: fmt.Sprintf("catchup-topic-%d", topic), family: "catchup-topic"})
+	}
+	names = append(names,
 		protectedTestName{name: "envoy-catchup", family: "catchup", stream: "ENVOY_CATCHUP_REQUESTS"},
+		protectedTestName{name: "catchup-old-mail", family: "catchup-old-mail", stream: "ENVOY_MAILBOXES"},
 	)
 	for generation := 1; generation <= 32; generation++ {
 		names = append(names, protectedTestName{name: fmt.Sprintf("keep-to-max-age-g%d", generation), family: "retention", generation: generation})
@@ -61,6 +69,15 @@ func protectedTestNames() []protectedTestName {
 	}
 	for _, project := range []string{"INFRA", "AB2"} {
 		names = append(names, protectedTestName{name: "proof-frontier-dispatch-" + project, family: "proof-frontier", key: project})
+	}
+	for slice := range 8 {
+		names = append(names, protectedTestName{name: fmt.Sprintf("fanout-rows-%d", slice), family: "fanout", stream: "KV_envoy_fanout"})
+	}
+	for slice := range 8 {
+		names = append(names,
+			protectedTestName{name: fmt.Sprintf("fanout-log-%d", slice), family: "fanout"},
+			protectedTestName{name: fmt.Sprintf("fanout-oldlog-%d", slice), family: "fanout"},
+		)
 	}
 	return names
 }
@@ -134,7 +151,14 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 	case "ossv-find-consumers":
 		return name.family == "ossv-find" && call == "create"
 	case "topology":
-		return name.family == "provisioned" && call == "create"
+		return slices.Contains([]string{"provisioned", "fanout", "catchup-old-mail"}, name.family) && call == "create"
+	case "fanout":
+		return name.family == "fanout" && (call == "reset" || call == "pull")
+	case "catchup-store":
+		return name.family == "catchup-topic" && (call == "create" || call == "pull" || call == "delete") ||
+			name.family == "catchup-old-mail" && (call == "reset" || call == "pull")
+	case "session-watch":
+		return name.family == "session-watch" && (call == "create" || call == "pull" || call == "ack")
 	}
 	return false
 }
@@ -193,8 +217,6 @@ func protectedTestCheck(want, got []string) []string {
 	return problems
 }
 
-// requireNothingDenied judges the whole grant, a builder's own denies included: of the subjects that
-// its publish allow admits under forms, its publish deny refuses none.
 func requireNothingDenied(t *testing.T, grant natsgrant.Permissions, forms []string) {
 	t.Helper()
 	for _, allow := range grant.Publish {
@@ -214,7 +236,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 	projects, machines := []string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}
 	pc, err := natsgrant.NewProtectedConsumers(projects, machines)
 	require.NoError(t, err)
-	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, storeWords, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, storeWords, jetStreamWord, tableDaemonAccount)
 	require.NoError(t, err)
 	current := protectedTestGeneration(t, bus.RetentionDurable)
 	for label, grant := range grants {
@@ -232,16 +254,22 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind = natsgrant.OSSVFindConsumersOwner(), "ossv-find-consumers"
 			case "Topology()":
 				owner, kind = natsgrant.TopologyOwner(), "topology"
+			case "Fanout()":
+				owner, kind = natsgrant.FanoutOwner(), "fanout"
+			case "CatchupStore()":
+				owner, kind = natsgrant.CatchupStoreOwner(), "catchup-store"
+			case "SessionWatch()":
+				owner, kind = natsgrant.SessionWatchOwner(), "session-watch"
 			case "ProofFrontier(AB2, INFRA)":
 				owner, kind, key = natsgrant.ProofFrontierOwner([]string{"AB2", "INFRA"}), "proof-frontier", "AB2,INFRA"
 			case "Operator(held)", "OperatorHeldIn(ENVOY_NOTIFICATIONS)":
 				owner, kind = natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), "held"
-			case "Operator(prepare)":
+			case "Operator(prepare)", "HeldClientsOperator()":
 				owner = natsgrant.OperatorOwner(natsgrant.OperatorPhasePrepare)
 			case "Operator(released)":
 				owner = natsgrant.OperatorOwner(natsgrant.OperatorPhaseReleased)
 			default:
-				if strings.HasPrefix(label, "WithinProjects(Daemon(), ") || strings.HasPrefix(label, "DaemonGenerationGrant(") {
+				if strings.HasPrefix(label, "WithinProjects(Daemon(), ") {
 					owner, kind = natsgrant.DaemonOwner(), "daemon"
 				}
 				for _, machine := range machines {
@@ -323,9 +351,33 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		{"ossv-find", "", natsgrant.OSSVFindOwner()},
 		{"ossv-find-consumers", "", natsgrant.OSSVFindConsumersOwner()},
 		{"topology", "", natsgrant.TopologyOwner()},
+		{"fanout", "", natsgrant.FanoutOwner()},
+		{"catchup-store", "", natsgrant.CatchupStoreOwner()},
+		{"session-watch", "", natsgrant.SessionWatchOwner()},
 	} {
 		require.Equal(t, protectedTestExpected(all, row.kind, row.key, current), pc.Deny(all, row.owner).PublishDeny, "%s %s", row.kind, row.key)
 	}
+}
+
+func TestTheTopologyStepMakesEachConsumerThatItDeclares(t *testing.T) {
+	t.Parallel()
+	protected, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"hub-a"})
+	require.NoError(t, err)
+	grant := natsgrant.FamilyDeny(protected.Deny(natsgrant.Topology(), natsgrant.TopologyOwner()), natsgrant.FamilyGrantNone)
+	var made []string
+	for _, store := range topology.Declared() {
+		for _, consumer := range store.Consumers {
+			create := "$JS.API.CONSUMER.CREATE." + store.Name() + "." + consumer.Config.Durable
+			if consumer.Config.FilterSubject != "" {
+				create += "." + consumer.Config.FilterSubject
+			}
+			reaches := func(entry string) bool { return natsgrant.SubjectsOverlap(entry, create) }
+			require.True(t, slices.ContainsFunc(grant.Publish, reaches), "the topology step may not publish %s", create)
+			require.False(t, slices.ContainsFunc(grant.PublishDeny, reaches), "the topology step is denied %s", create)
+			made = append(made, create)
+		}
+	}
+	require.Contains(t, made, "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail")
 }
 
 func TestProtectedConsumerGrantsCoverTheNextRetentionGeneration(t *testing.T) {
@@ -440,6 +492,13 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 	ownerProjects[0] = "AB2"
 	all := natsgrant.Permissions{Publish: []string{">"}}
 	require.Equal(t, protectedTestExpected(all, "proof-frontier", "INFRA", protectedTestGeneration(t, bus.RetentionDurable)), pc.Deny(all, owner).PublishDeny)
+}
+
+func TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes(t *testing.T) {
+	subject, err := listenerwire.ProjectWakeSubject("INFRA", true)
+	require.NoError(t, err)
+	require.True(t, bus.TokensContain(strings.Split(bus.PrivateLegionWakeSubjects(), "."), strings.Split(subject, ".")),
+		"%s does not take %s", bus.PrivateLegionWakeSubjects(), subject)
 }
 
 func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {

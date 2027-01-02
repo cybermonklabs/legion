@@ -1,7 +1,10 @@
 import { encodeRoleLeaseReadRequest } from "@legion/contracts/envoy-native";
+import { decodeAnswer } from "./calls";
 import { startRoleMail } from "./client";
 import type { Letter } from "./data";
 import type { Client, Env, Outside, StartClient, Told } from "./world";
+
+const SOON_MS = 1_000;
 
 type Change = Partial<Omit<Outside, "clock" | "names">>;
 type Breaks = (outside: Outside, env: Env) => Change;
@@ -23,6 +26,24 @@ export const BROKEN_CLIENTS: Record<string, Breaks> = {
     call: (verb, rights, body, answer) =>
       out.call(verb, rights, verb === "claim" ? without(body, "if_epoch") : body, answer),
   }),
+  "claims softly instead of by force without an epoch": (out) => ({
+    call: (verb, rights, body, answer) => {
+      const isBlind = verb === "claim" && JSON.parse(body).if_epoch === undefined;
+      out.call(verb, rights, isBlind ? changed(body, { mode: "soft" }) : body, answer);
+    },
+  }),
+  "names another epoch at the next try of a claim by force": (out) => {
+    let tries = 0;
+    return {
+      call: (verb, rights, body, answer) => {
+        const { mode, if_epoch: named } = JSON.parse(body);
+        const isByForce = verb === "claim" && mode === "hard" && named !== undefined;
+        if (isByForce) tries += 1;
+        const isAgain = isByForce && tries > 1;
+        out.call(verb, rights, isAgain ? changed(body, { if_epoch: named + 1 }) : body, answer);
+      },
+    };
+  },
   "claims under the name of another process": (out) => ({
     call: (verb, rights, body, answer) => {
       const other = { client_instance_id: "another" };
@@ -164,6 +185,51 @@ export const BROKEN_CLIENTS: Record<string, Breaks> = {
     tell: (l, told) => {
       if (told !== "lost") out.tell(l, told);
     },
+  }),
+  "says nothing of a role that stands still": (out) => ({
+    tell: (l, told) => {
+      if (told !== "no answer") out.tell(l, told);
+    },
+  }),
+  "says nothing of a pending role": (out) => ({
+    tell: (l, told) => {
+      if (told !== "pending") out.tell(l, told);
+    },
+  }),
+  "takes each other holder for one that keeps the role": (out, env) => ({
+    call: (verb, rights, body, answer) =>
+      out.call(verb, rights, body, (raw) => {
+        const read = decodeAnswer(verb, raw);
+        const holder = read !== undefined && "holder" in read ? read.holder : undefined;
+        const l = out.letterOf(JSON.parse(body));
+        if (l !== undefined && holder && holder.session !== env.session) out.tell(l, "lost");
+        answer(raw);
+      }),
+  }),
+  "claims a role that it has called lost": (out, env) => {
+    const last: Partial<Record<Letter, string>> = {};
+    return {
+      call: (verb, rights, body, answer) => {
+        const l = out.letterOf(JSON.parse(body));
+        if (verb === "claim" && l !== undefined) last[l] = body;
+        out.call(verb, rights, body, answer);
+      },
+      tell: (l, told) => {
+        out.tell(l, told);
+        const body = last[l];
+        if (told !== "lost" || body === undefined) return;
+        out.clock.setTimer(SOON_MS, () => out.call("claim", env.rights, body, () => {}));
+      },
+    };
+  },
+  "claims again at each refusal in its own name": (out, env) => ({
+    call: (verb, rights, body, answer) =>
+      out.call(verb, rights, body, (raw) => {
+        answer(raw);
+        const read = decodeAnswer(verb, raw);
+        const holder = read?.result === "refused" && "holder" in read ? read.holder : undefined;
+        if (holder?.session === env.session) out.call(verb, rights, body, answer);
+      }),
   }),
   "says nothing of a refusal": (out) => ({
     tell: (l, told) => {

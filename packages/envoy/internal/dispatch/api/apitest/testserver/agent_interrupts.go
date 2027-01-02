@@ -4,11 +4,33 @@ package testserver
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func PostInterrupt(t *testing.T, handler http.Handler, turnID string) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turnID}, "alice")
+}
+
+func ExpectInterrupt(t *testing.T, response *httptest.ResponseRecorder, turnID string, outcome agentstream.StopOutcome, withdrawn []string, reason string) {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("stop = %d %s, want 200", response.Code, response.Body)
+	}
+	got := apitest.DecodeBody[conversations.AgentInterruptResponseForTest](t, response)
+	if got.TurnID != turnID || got.Outcome != outcome || got.Reason != reason ||
+		(got.Withdrawn == nil) != (withdrawn == nil) ||
+		(withdrawn != nil && !slices.Equal(*got.Withdrawn, withdrawn)) {
+		t.Fatalf("stop = %s, want turn %s, outcome %s, withdrawals %#v, reason %q", response.Body, turnID, outcome, withdrawn, reason)
+	}
+}
 
 func SendWithdrawalMessage(t *testing.T, handler http.Handler, issue, session string) model.Message {
 	t.Helper()

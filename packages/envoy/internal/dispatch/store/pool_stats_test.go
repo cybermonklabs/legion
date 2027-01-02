@@ -1,7 +1,8 @@
+//go:build testhooks
+
 package store
 
 import (
-	"context"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -9,77 +10,25 @@ import (
 
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	database := openTestStore(t)
 
 	initial := database.Pool.Stats()
 	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != workerSharedPoolSize {
 		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, workerSharedPoolSize)
 	}
-	if _, err := OpenRequestPool(ctx, database.Pool); err != nil {
+	if _, err := openRequestPoolAtItsShare(t.Context(), database.Pool); err != nil {
 		t.Fatal(err)
 	}
 	requests, _ := SharedPartsFor(roles.All, PoolSizes{})
 
-	if _, err := database.Pool.TextTrees(); err != nil {
-		t.Fatalf("open text-trees pool: %v", err)
-	}
-	if _, err := database.Pool.Horizon(); err != nil {
-		t.Fatalf("open horizon pool: %v", err)
-	}
-	if _, err := database.Pool.IndexBuilds(); err != nil {
-		t.Fatalf("open index-builds pool: %v", err)
-	}
-	if _, err := database.Pool.Compaction(); err != nil {
-		t.Fatalf("open compaction pool: %v", err)
-	}
-	if _, err := database.Pool.Outbox(); err != nil {
-		t.Fatalf("open outbox pool: %v", err)
-	}
-	if err := database.Pool.OpenRelay(); err != nil {
-		t.Fatalf("open relay pool: %v", err)
-	}
-	leases, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("get lease callers: %v", err)
-	}
-	lease, err := leases.For("pool stats test")
-	if err != nil {
-		t.Fatalf("reserve a lease connection: %v", err)
-	}
-	if _, err := lease.Pool(); err != nil {
-		t.Fatalf("open leases pool: %v", err)
-	}
-	listener, err := database.Pool.Listener(ctx)
-	if err != nil {
-		t.Fatalf("open listener pool: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close(context.Background()) })
-	if _, err := database.Pool.healthPool(); err != nil {
-		t.Fatalf("open health pool: %v", err)
-	}
-	if _, err := database.Pool.RoomAppends(); err != nil {
-		t.Fatalf("open room-appends pool: %v", err)
-	}
-	if _, err := database.Pool.Rooms(); err != nil {
-		t.Fatalf("open rooms pool: %v", err)
-	}
-	if _, err := database.Pool.DocumentChecks(); err != nil {
-		t.Fatalf("open document-checks pool: %v", err)
-	}
-	if _, err := database.Pool.githubGraphQLPool(false); err != nil {
-		t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
-	}
-	if _, err := database.Pool.githubGraphQLPool(true); err != nil {
-		t.Fatalf("open the bulk GitHub GraphQL pool: %v", err)
-	}
+	openEveryPool(t, database.Pool)
 
 	want := []struct {
 		name     string
 		maxConns int32
 	}{
-		{"requests", int32(requests)},
-		{"system", workerSharedPoolSize},
+		{"request-role", int32(requests)},
+		{"requests", workerSharedPoolSize},
 		{"rooms", RoomsPoolSize},
 		{"document-checks", DocumentChecksPoolSize},
 		{"room-appends", roomAppendsPoolSize},
@@ -90,6 +39,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"relay", relayPoolSize},
 		{"compaction", compactionPoolSize},
 		{"horizon", horizonPoolSize},
+		{"event-wakes", eventWakesPoolSize},
 		{"text-trees", textTreePoolSize},
 		{"index-builds", IndexBuildConnections},
 		{"github-graphql-bulk", githubGraphQLLanePoolSize},

@@ -21,6 +21,30 @@ for (const encoding of ["text", "json"] as const) {
   });
 }
 
+const cut = (severity: string) =>
+  `{"time":"2026-12-30T09:00:00Z","severity":"${severity}","message":"dispatch: stream wri`;
+const served = (status: number) =>
+  JSON.stringify({
+    time: "2026-12-30T09:00:00Z",
+    severity: "INFO",
+    message: "dispatch: request",
+    method: "GET",
+    path: history,
+    user_agent: agent,
+    status,
+    elapsed_ms: 3,
+  });
+
+test("conversation refusals judge another writer's partial line in front of a request, and the request", () => {
+  const refused = [
+    cut("ERROR") + served(200),
+    `level=ERROR msg="x${served(200)}`,
+    `${cut("ERROR")}time=2026-12-30T09:00:00Z level=INFO msg="dispatch: request" method=GET status=200`,
+    cut("INFO") + served(503),
+  ];
+  expect(dispatchLogRefusals([...refused, cut("INFO") + served(200)].join("\n"))).toEqual(refused);
+});
+
 test("one recorded history-probe refusal excuses one request in a mixed log", () => {
   const url = `http://dispatch.example.test${history}?before=probe`;
   const page: HistoryProbeRecord = {
@@ -38,29 +62,31 @@ test("one recorded history-probe refusal excuses one request in a mixed log", ()
     status: 409,
   });
   expect(oldPluginRefusals(`${text}\n${json}`, true, page)).toEqual([json]);
+  const damaged = cut("ERROR") + served(409);
+  expect(oldPluginRefusals(damaged, true, page)).toEqual([damaged]);
   expect(oldPluginRefusals(json, false, page)).toEqual([json]);
   expect(oldPluginRefusals(json, true, { ...page, historyProbeFailures: [url] })).toEqual([json]);
 });
 
 test("pane accepts read complete request paths and numeric statuses in both encodings", () => {
-  const path = `/api/v1/messages/${session}/deliveries/`;
-  const text = `msg="dispatch: request" method=POST path=${path}1/accept user_agent="status=500" status=200`;
+  const path = `/api/v2/comments/${session}/deliveries/`;
+  const text = `msg="dispatch: request" method=PUT path=${path}1/state user_agent="status=500" status=200`;
   const json = JSON.stringify({
     message: "dispatch: request",
-    method: "POST",
-    path: `${path}2/accept`,
+    method: "PUT",
+    path: `${path}2/state`,
     status: 409,
   });
   const warning = JSON.stringify({
     message: "dispatch: request authenticated with a previous shared agent token",
-    method: "POST",
-    path: `${path}3/accept`,
+    method: "PUT",
+    path: `${path}3/state`,
     status: 500,
   });
   const other = JSON.stringify({
     message: "dispatch: request",
-    method: "POST",
-    path: `${path}4/accept/extra`,
+    method: "PUT",
+    path: `${path}4/state/extra`,
     status: 500,
   });
   expect(paneDelivery(session, [], [text, json, warning, other].join("\n"), 2)).toEqual({

@@ -1,4 +1,4 @@
-import type { CheckBlock } from "../../../api/types";
+import type { CheckBlock } from "@legion/contracts";
 import { isCheck, isStatement, type TreeNode } from "../issue-tree";
 import type { CheckState, StatementState } from "../page-words";
 import {
@@ -115,14 +115,16 @@ function checkReading(
   if (block === undefined) return { atBasis: false, earlier: [], node };
   const standing = checkStanding(block);
   const { state, stands } = standing;
+  const atBasis = stands !== undefined && standsAtBasis(stands);
+  const deciding = block.when === "after_merge" && atBasis ? stands : undefined;
   const results = newestFirst(block.results ?? []);
-  const latest = results.find(standsAsEvidence) ?? results[0];
+  const latest = deciding ?? results.find(standsAsEvidence) ?? results[0];
   const resultNodes = new Map(
     node.children.filter((child) => child.type === "result").map((child) => [child.id, child])
   );
   const drawnResult = latest === undefined ? undefined : resultNodes.get(latest.id);
   return {
-    atBasis: stands !== undefined && standsAtBasis(stands),
+    atBasis,
     atCommit: stateAtCommit(standing, commit),
     earlier: results.flatMap((result) => {
       const held = resultNodes.get(result.id);

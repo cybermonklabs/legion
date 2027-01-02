@@ -242,7 +242,9 @@ type readBack struct {
 
 func newReadBack(t *testing.T) *readBack {
 	t.Helper()
-	return newReadBackOn(t, migratedPool(t))
+	raw := migratedPool(t)
+	recordIssue(t, raw, "ACME", "ACME-1")
+	return newReadBackOn(t, raw)
 }
 
 func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
@@ -255,7 +257,7 @@ func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	}
 	pool := &refusingClearPool{TxPool: testpg.ForProject(raw)}
 	return &readBack{t: t, raw: raw, pool: pool, logs: logs, feed: feed, facts: &factsHandler{},
-		run: consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: &remadeFailures{}}}
+		run: consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: &remadeFailures{}, placed: &time.Time{}}}
 }
 
 func (r *readBack) message(subject string, data []byte, seq uint64, stored time.Time) *fakeDelivery {
@@ -595,7 +597,7 @@ func supersessionPair(t *testing.T) capturedPair {
 		source := object(t, fields, "payload")
 		fields["type"] = "result.superseded"
 		fields["payload"] = map[string]any{
-			"result_id": source["result_id"], "check_block_id": source["check_block_id"], "commit_sha": source["commit_sha"],
+			"result_id": source["result_id"], "check_block_id": source["check_block_id"],
 			"supersedes": "00000000-0000-4000-8000-0000000000d1",
 		}
 	})

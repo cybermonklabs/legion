@@ -21,11 +21,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -37,8 +37,8 @@ import (
 // TestSearchReadsOnCorpus prints the shared buffers, hit and read, that each of the two statements
 // that can answer a full search of the present reads on a corpus database: the fused statement, which
 // answers it with its meaning half (it holds an embedding distance, `<=>`), and the keyword
-// statement that runHedgedMeaningSearch starts beside it when the meaning half is slow, read from a
-// keywords_only search, which runs that same statement every time. It is the measurement of check
+// statement that follows a meaning statement that ran out of time, read from a keywords_only
+// search, which runs that same statement every time. It is the measurement of check
 // ce-placement-reads of dispatch://INFRA-5540 (root R10 with no reranker set):
 // scripts/search-reads-compare.sh copies this file into a base checkout, runs it from the base and
 // from this one against the same database, and compares the two builds' numbers. It sets no bound of
@@ -99,7 +99,7 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 		for _, form := range []struct {
 			statement, keywordsOnly string
 			scan                    []string
-		}{{"fused", "false", (*core.SearchMeaningScanForTest)}, {"keyword", "true", (*core.SearchKeywordScanForTest)}} {
+		}{{"fused", "false", (*searchkit.SearchMeaningScanForTest)}, {"keyword", "true", (*searchkit.SearchKeywordScanForTest)}} {
 			recorder.reset()
 			response := apitest.SearchRequest(t, handler, url.Values{
 				"q": {query.text}, "limit": {"20"}, "keywords_only": {form.keywordsOnly},
@@ -231,9 +231,8 @@ func explainOnce(database *store.Store, statement corpusReadStatement, scan []st
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) "+statement.sql, statement.args...).Scan(&raw); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			return readBlocks{}, fmt.Errorf("explain failed: SQLSTATE %s", pgErr.Code)
+		if refused := store.ReadSQLState(err).PgError(); refused != nil {
+			return readBlocks{}, fmt.Errorf("explain failed: SQLSTATE %s", refused.Code)
 		}
 		return readBlocks{}, errors.New("explain failed")
 	}
@@ -307,19 +306,19 @@ func settingKeyValue(setting string) (string, string, error) {
 }
 
 func requireBM25PlanReset(ctx context.Context, tx pgx.Tx, scan []string) error {
-	for _, setting := range core.SearchBM25PlanSettingsForTest {
+	for _, setting := range searchkit.SearchBM25PlanSettingsForTest {
 		if slices.ContainsFunc(scan, func(set string) bool {
 			key, _, err := settingKeyValue(set)
-			return err == nil && key == core.SearchBM25PlanSettingsNameForTest(&setting)
+			return err == nil && key == searchkit.SearchBM25PlanSettingsNameForTest(&setting)
 		}) {
 			continue
 		}
 		var got, reset string
-		if err := tx.QueryRow(ctx, "select current_setting($1), reset_val from pg_settings where name = $1", core.SearchBM25PlanSettingsNameForTest(&setting)).Scan(&got, &reset); err != nil {
-			return fmt.Errorf("read %s: %w", core.SearchBM25PlanSettingsNameForTest(&setting), err)
+		if err := tx.QueryRow(ctx, "select current_setting($1), reset_val from pg_settings where name = $1", searchkit.SearchBM25PlanSettingsNameForTest(&setting)).Scan(&got, &reset); err != nil {
+			return fmt.Errorf("read %s: %w", searchkit.SearchBM25PlanSettingsNameForTest(&setting), err)
 		}
 		if got != reset {
-			return fmt.Errorf("the page statement runs with %s = %s, not reset to %s, so the BM25 read's plan settings were not cleared before it", core.SearchBM25PlanSettingsNameForTest(&setting), got, reset)
+			return fmt.Errorf("the page statement runs with %s = %s, not reset to %s, so the BM25 read's plan settings were not cleared before it", searchkit.SearchBM25PlanSettingsNameForTest(&setting), got, reset)
 		}
 	}
 	return nil

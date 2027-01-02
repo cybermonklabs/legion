@@ -1,7 +1,6 @@
+import type { MyRepliesResponse } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import type { Request, Response } from "@playwright/test";
-
-import type { MyRepliesResponse } from "../web/src/api/types";
 import { dismissInbox, listMyReplies } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 
@@ -30,7 +29,9 @@ export async function seedDismissedThreads({
 
 export function dismissedPageQuery(request: Request): URLSearchParams | null {
   const url = new URL(request.url());
-  return request.method() === "GET" && url.pathname === "/api/v2/me/inbox/dismissed"
+  return request.method() === "GET" &&
+    url.pathname === "/api/v1/me/replies" &&
+    url.searchParams.get("state") === "dismissed"
     ? url.searchParams
     : null;
 }

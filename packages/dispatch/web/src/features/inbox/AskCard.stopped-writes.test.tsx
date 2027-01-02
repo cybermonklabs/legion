@@ -1,18 +1,18 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import type { AnswerAskInput, Ask, AskRead, Comment } from "@legion/contracts";
 // biome-ignore lint/style/noRestrictedImports: the pastes below carry a file, which user-event has no form for
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import {
   answerAskAnswers,
   answerAskHandOns,
   answerIssueComments,
 } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError, type WriteBounds } from "../../api/client";
-import type { AnswerAskInput, Ask, AskRead, Comment } from "../../api/types";
+import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
@@ -48,7 +48,7 @@ async function askBack(user: UserEvent, container: HTMLElement) {
   await user.click(within(container).getByRole("button", { name: "Ask back" }));
 }
 
-test("a hand-on the reader stopped says what Retry does, not a message's words", async () => {
+test("a hand-on the reader stopped says that it may have been made, and not that a Retry is harmless", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const handAskTo = answerAskHandOns().mockRejectedValue(dropped("/api/v1/asks/ask-1/asked-of"));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
@@ -63,11 +63,9 @@ test("a hand-on the reader stopped says what Retry does, not a message's words",
     await stopTheLateWrite(queryClient);
 
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the hand-on of this question", "made", {
-        method: "PUT",
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the hand-on of this question: it may have been made."
     );
+    expect(card.getByRole("button", { name: "Retry" })).toBeVisible();
   } finally {
     realClock();
     view.unmount();
@@ -130,6 +128,7 @@ test("an answer stopped on a question that closed promises no Retry the card doe
     expect(card.getByRole("alert").textContent).toBe(
       stoppedWriteNote("your answer", "saved", {
         anew: "The question has closed, and the record above shows how.",
+        stopped: new SendStoppedError(),
       })
     );
   } finally {
@@ -165,6 +164,54 @@ test("a clarification the reader stopped says Retry asks again under its key, no
     createComment.mockRestore();
   }
 });
+
+test.each([
+  { code: "FORBIDDEN", offered: 1, said: "Dispatch answers FORBIDDEN", status: 403 },
+  { code: "ISSUE_CLOSED", offered: 1, said: "Dispatch answers ISSUE_CLOSED", status: 409 },
+  { code: "CAP_EXCEEDED", offered: 0, said: "Dispatch answers CAP_EXCEEDED", status: 413 },
+])(
+  "a question back that Dispatch refuses with $code offers $offered Retry on the card",
+  async ({ code, offered, said, status }) => {
+    const createComment = answerIssueComments().mockImplementation(() =>
+      Promise.reject(new ApiError(status, { code, error: `Dispatch answers ${code}` }))
+    );
+    const open = answeredAsk({ answer: null, state: "open" });
+    const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+    const card = within(view.container);
+    try {
+      const user = userEvent.setup();
+      await user.click(card.getByLabelText("Ask a question back"));
+      await user.paste("Ship what, exactly?");
+      await askBack(user, view.container);
+      expect(await card.findByRole("alert")).toHaveTextContent(said);
+      expect(card.queryAllByRole("button", { name: "Retry" })).toHaveLength(offered);
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { code: "FORBIDDEN", offered: 1, said: "Dispatch answers FORBIDDEN", status: 403 },
+  { code: "INVALID_ANSWER", offered: 0, said: "Dispatch answers INVALID_ANSWER", status: 422 },
+])(
+  "an answer that Dispatch refuses with $code offers $offered Retry on the card",
+  async ({ code, offered, said, status }) => {
+    const { answerAsk, card, view } = await answerOpenQuestion(() =>
+      Promise.reject(new ApiError(status, { code, error: `Dispatch answers ${code}` }))
+    );
+    try {
+      await tick(0);
+      expect(card.getByRole("alert")).toHaveTextContent(said);
+      expect(card.queryAllByRole("button", { name: "Retry" })).toHaveLength(offered);
+    } finally {
+      realClock();
+      view.unmount();
+      answerAsk.mockRestore();
+    }
+  }
+);
 
 test("a reply the reader stopped says Retry asks again under its key", async () => {
   const createComment = answerIssueComments().mockRejectedValue(
@@ -207,9 +254,13 @@ function nextQuestion(overrides: Partial<Ask> = {}): Ask {
 }
 
 async function retryTheRefusal() {
-  await userOnFakeClock().click(
-    within(screen.getByRole("alert")).getByRole("button", { name: "Retry" })
-  );
+  await userOnFakeClock().pointer([
+    {
+      coords: { clientX: 300, clientY: 200 },
+      keys: "[MouseLeft]",
+      target: within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }),
+    },
+  ]);
   await tick(1_000);
 }
 
@@ -438,5 +489,36 @@ test("a stopped upload's Retry after the card moves to another ask adds the file
     realClock();
     view.unmount();
     uploadArtifact.mockRestore();
+  }
+});
+
+test("a card drawn again while its Approve is out gives the findings and takes the focus when Dispatch refuses it", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({
+    answer: null,
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    state: "open",
+  });
+  const refused = Promise.withResolvers<never>();
+  const answerAsk = answerAskAnswers().mockImplementation(() => refused.promise);
+  const card = (time: number) => <AskCard ask={open} initialThread={thread(open, [])} key={time} />;
+  const { rerender, view } = renderCard(card(1));
+  const drawn = within(view.container);
+  try {
+    await user.click(await drawn.findByRole("radio", { name: "Approve" }));
+    await user.click(drawn.getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    rerender(card(2));
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => refused.reject(specFormRefusal()));
+    await waitFor(() =>
+      expect(drawn.getByLabelText("Reason (required)")).toHaveValue(
+        specFormRefusalBody.changes_reason
+      )
+    );
+    await waitFor(() => expect(drawn.getByRole("button", { name: "Answer" })).toHaveFocus());
+  } finally {
+    view.unmount();
   }
 });

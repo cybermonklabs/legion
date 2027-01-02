@@ -14,6 +14,7 @@ import (
 )
 
 func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
+	t.Parallel()
 	for name, read := range both {
 		for _, phase := range []string{"outside", "prepare", "held"} {
 			for _, row := range []struct {
@@ -24,10 +25,10 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 				{"each server at the level", func(*census.Reading) {}, ""},
 				{"each server above the level", func(r *census.Reading) {
 					for i := range r.Servers {
-						r.Servers[i].Login.Level = 2
+						r.Servers[i].Login.Level = hubLevel + 1
 					}
 				}, ""},
-				{"one server below the level", func(r *census.Reading) { r.Servers[1].Login.Level = 0 }, RuleServerBelowLevel},
+				{"one server below the level", func(r *census.Reading) { r.Servers[1].Login.Level = hubLevel - 1 }, RuleServerBelowLevel},
 				{"one server reports no level", func(r *census.Reading) { r.Servers[1].Login = nil }, RuleNoLoginLevels},
 				{"one declared server gives no answer", func(r *census.Reading) { r.Servers[1].VarzAfter = nil }, RuleServerSilent},
 				{"one declared server is absent", func(r *census.Reading) { r.Servers = append(r.Servers[:1], r.Servers[2:]...) }, RuleServerSilent},
@@ -45,6 +46,7 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 				{"the StatefulSet made anew after the census", func(r *census.Reading) { r.Hub.UID = "former" }, RuleHubChanged},
 			} {
 				t.Run(name+"/"+phase+"/"+row.name, func(t *testing.T) {
+					t.Parallel()
 					s := releaseStack(t)
 					if phase != "outside" {
 						s.census.Hold = &census.HoldReading{ID: "example-hold", Phase: phase}
@@ -75,19 +77,20 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 }
 
 func TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name          string
 		denies, rules []string
 		level         int
 		want          Rule
 	}{
-		{"a caller that names nothing still needs the barrier denies", nil, nil, 0, RuleServerBelowLevel},
-		{"an unknown deny", []string{"notifications.example.unrecorded"}, nil, 1, RuleNoLevelRecord},
-		{"an unknown rule", nil, []string{"unknown rule"}, 1, RuleNoLevelRecord},
-		{"a fixture rule that begins at level 2", nil, []string{"example rule"}, 1, RuleServerBelowLevel},
-		{"the fixture rule on a hub at level 2", nil, []string{"example rule"}, 2, ""},
-		{"a further deny that begins at level 2", []string{"example.deny"}, nil, 1, RuleServerBelowLevel},
-		{"a level-1 deny after one that begins at level 2", []string{"example.deny", "notifications.envoy.list.>"}, nil, 1, RuleServerBelowLevel},
+		{"a caller that names nothing refuses a hub one level lower", nil, nil, hubLevel - 1, RuleServerBelowLevel},
+		{"an unknown deny", []string{"notifications.example.unrecorded"}, nil, hubLevel, RuleNoLevelRecord},
+		{"an unknown rule", nil, []string{"unknown rule"}, hubLevel, RuleNoLevelRecord},
+		{"a fixture rule that begins one level higher", nil, []string{"example rule"}, hubLevel, RuleServerBelowLevel},
+		{"the fixture rule on a hub at that level", nil, []string{"example rule"}, hubLevel + 1, ""},
+		{"a further deny that begins one level higher", []string{"example.deny"}, nil, hubLevel, RuleServerBelowLevel},
+		{"a level-1 deny after one that begins higher", []string{"example.deny", "notifications.envoy.list.>"}, nil, hubLevel, RuleServerBelowLevel},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := releaseStack(t)
@@ -95,7 +98,7 @@ func TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule(t *testing.T) {
 			for i := range s.census.Servers {
 				s.census.Servers[i].Login.Level = row.level
 			}
-			if row.level > 1 {
+			if row.level > hubLevel {
 				s.setAuthConf(raised(releaseRender(t), row.level))
 				require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(raised(stepRender(t), row.level)), 0600))
 			}
@@ -103,11 +106,11 @@ func TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule(t *testing.T) {
 			first := j.firstDeny
 			j.firstDeny = func(name string) (int, bool) {
 				if name == "example.deny" {
-					return 2, true
+					return hubLevel + 1, true
 				}
 				return first(name)
 			}
-			j.firstRule = func(name string) (int, bool) { return 2, name == "example rule" }
+			j.firstRule = func(name string) (int, bool) { return hubLevel + 1, name == "example rule" }
 			for _, step := range []bool{false, true} {
 				var result Result
 				var err error
@@ -129,6 +132,7 @@ func TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule(t *testing.T) {
 }
 
 func TestLoginLevelTheHubsFileMustSetTheNeededLevel(t *testing.T) {
+	t.Parallel()
 	at := func(level *int) string {
 		a := hubAuthorization(t)
 		a.LoginLevel = level
@@ -140,10 +144,10 @@ func TestLoginLevelTheHubsFileMustSetTheNeededLevel(t *testing.T) {
 			want           Rule
 		}{
 			{"no level", at(nil), RuleAuthConfBelowLevel},
-			{"a level below", at(new(0)), RuleAuthConfBelowLevel},
-			{"the level", at(new(1)), ""},
-			{"a level above", raised(at(new(1)), 2), ""},
-			{"a level whose marks disagree", strings.Replace(at(new(1)), `"envoy-login-level": "1"`, `"envoy-login-level": "2"`, 1), RuleAuthConfInvalid},
+			{"a level below", at(new(hubLevel - 1)), RuleAuthConfBelowLevel},
+			{"the level", at(new(hubLevel)), ""},
+			{"a level above", raised(at(new(hubLevel)), hubLevel+1), ""},
+			{"a level whose marks disagree", strings.Replace(at(new(hubLevel)), levelMark(hubLevel), levelMark(hubLevel+1), 1), RuleAuthConfInvalid},
 		} {
 			t.Run(phase+"/"+row.name, func(t *testing.T) {
 				s := releaseStack(t)
@@ -163,15 +167,16 @@ func TestLoginLevelTheHubsFileMustSetTheNeededLevel(t *testing.T) {
 }
 
 func TestLoginLevelTheRoleLeaseKeysRaiseTheNeededLevel(t *testing.T) {
+	t.Parallel()
 	for _, keys := range []bool{false, true} {
 		t.Run(fmt.Sprintf("role-lease-keys=%t", keys), func(t *testing.T) {
 			s := releaseStack(t)
 			s.in.RoleLeaseKeys = keys
 			j := currentJudge()
-			first := j.firstDeny
-			j.firstDeny = func(name string) (int, bool) {
+			first := j.firstCover
+			j.firstCover = func(name string) (int, bool) {
 				if name == "$KV.envoy_role_leases.hold.barrier" {
-					return 2, true
+					return hubLevel + 1, true
 				}
 				return first(name)
 			}
@@ -193,6 +198,7 @@ func patchedRule() natsversion.HubRule {
 }
 
 func TestLoginLevelOldClientsJudgesTotalsAndNoConnection(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, kind   string
 		level        *int
@@ -201,22 +207,24 @@ func TestLoginLevelOldClientsJudgesTotalsAndNoConnection(t *testing.T) {
 		patched, old bool
 	}{
 		{"an open old client that signed in after the server's start", "session", nil, 1, 0, false, true},
-		{"an open lower-level client", "daemon", new(1), 1, 0, false, true},
-		{"an ended lower-level client", "daemon", new(1), 0, 30 * time.Second, false, true},
-		{"a tagged client that ended five minutes before", "session", new(1), 0, 5 * time.Minute, false, true},
+		{"an open lower-level client", "daemon", new(hubLevel - 1), 1, 0, false, true},
+		{"an ended lower-level client", "daemon", new(hubLevel - 1), 0, 30 * time.Second, false, true},
+		{"a tagged client that ended five minutes before", "session", new(hubLevel - 1), 0, 5 * time.Minute, false, true},
 		{"an old client that ended thirty seconds before on a patched build", "session", nil, 0, 30 * time.Second, true, true},
 		{"an old client that ended two minutes before on a stock build", "session", nil, 0, 2 * time.Minute, false, true},
 		{"an old client that ended twenty-nine minutes before", "session", nil, 0, 29 * time.Minute, false, true},
 		{"an old client that ended two minutes before on a patched build", "session", nil, 0, 2 * time.Minute, true, false},
 		{"an old client that ended thirty-one minutes before", "session", nil, 0, 31 * time.Minute, false, false},
-		{"a client tagged at the level, open", "session", new(2), 1, 0, false, false},
-		{"a client tagged at the level, ended", "session", new(2), 0, 10 * time.Second, false, false},
+		{"a client tagged at the level, open", "session", new(hubLevel), 1, 0, false, false},
+		{"a client tagged at the level, ended", "session", new(hubLevel), 0, 10 * time.Second, false, false},
 		{"an untagged ClickHouse reader, open", "clickhouse", nil, 1, 0, false, false},
 		{"an untagged ClickHouse reader, ended", "clickhouse", nil, 0, 10 * time.Second, false, false},
-		{"a lower-level catchup-store client, open", "catchup-store", new(1), 1, 0, false, false},
-		{"a lower-level catchup-store client, ended", "catchup-store", new(1), 0, 10 * time.Second, false, false},
-		{"an untagged catchup-store client, open", "catchup-store", nil, 1, 0, false, false},
-		{"an untagged catchup-store client, ended", "catchup-store", nil, 0, 10 * time.Second, false, false},
+		{"a lower-level catchup-store client, open", "catchup-store", new(hubLevel - 1), 1, 0, false, true},
+		{"a lower-level catchup-store client, ended", "catchup-store", new(hubLevel - 1), 0, 10 * time.Second, false, true},
+		{"an untagged catchup-store client, open", "catchup-store", nil, 1, 0, false, true},
+		{"an untagged catchup-store client, ended", "catchup-store", nil, 0, 10 * time.Second, false, true},
+		{"a catchup-store client tagged at the level, open", "catchup-store", new(hubLevel), 1, 0, false, false},
+		{"a catchup-store client tagged at the level, ended", "catchup-store", new(hubLevel), 0, 10 * time.Second, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			reading := levelReading()
@@ -229,27 +237,21 @@ func TestLoginLevelOldClientsJudgesTotalsAndNoConnection(t *testing.T) {
 			if row.patched {
 				j.rule = patchedRule()
 			}
-			old := j.oldClients(reading, 2)
+			old := j.oldClients(reading, hubLevel)
 			if !row.old {
 				require.Empty(t, old)
 				return
 			}
 			require.Equal(t, []OldClient{{Server: "example-nats-0", Kind: row.kind, Level: row.level, Open: row.open, EndedAt: total.LastEnded}}, old)
-			err := oldClientsLeft(old, 2)
+			err := oldClientsLeft(old, hubLevel)
 			for _, part := range []string{"example-nats-0", row.kind, fmt.Sprint(row.open)} {
 				require.ErrorContains(t, err, part)
 			}
 			for _, phase := range []string{"prepare", "held"} {
 				t.Run(phase, func(t *testing.T) {
 					s := releaseStack(t)
-					s.setAuthConf(raised(releaseRender(t), 2))
 					s.census = reading
-					for i := range s.census.Servers {
-						s.census.Servers[i].Login.Level = 2
-					}
 					s.census.Hold = &census.HoldReading{ID: "example-hold", Phase: phase}
-					s.in.Rules = []string{"example level-two rule"}
-					j.firstRule = func(string) (int, bool) { return 2, true }
 					result, err := j.read(t.Context(), s.source, s.census, s.in)
 					if phase == "held" {
 						requirePassed(t, result, err)
@@ -267,6 +269,7 @@ func TestLoginLevelOldClientsJudgesTotalsAndNoConnection(t *testing.T) {
 }
 
 func TestLoginLevelOnlyHeldLiftsTheRuleOnOldClients(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"outside", "prepare", "held"} {
 		t.Run(phase, func(t *testing.T) {
 			s := releaseStack(t)
@@ -285,6 +288,7 @@ func TestLoginLevelOnlyHeldLiftsTheRuleOnOldClients(t *testing.T) {
 }
 
 func TestLoginLevelTheReadUsesTheStatefulSetsFirstOrdinal(t *testing.T) {
+	t.Parallel()
 	s := releaseStack(t)
 	set(s.object("statefulset", hubStatefulSet), map[string]any{"start": 1.0}, "spec", "ordinals")
 	set(s.object("statefulset", hubStatefulSet), 2.0, "spec", "replicas")

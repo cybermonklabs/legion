@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -64,7 +65,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		if got := apitest.CheckOf(t, read(), "source"); got.CIRepo != applicabilitySource || got.PassStands.Answer == model.PassStandsYes || len(got.ComparedWith) != 0 || got.CI != nil || len(got.Results) != 0 {
 			t.Fatalf("a missing source head must not fall back to the primary or derive CI: %+v", got)
 		}
-		if response := apitest.ApplyOp(t, handler, id, map[string]any{
+		if response := apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 			"op": "retype", "block": "source", "type": "check",
 			"attributes": map[string]any{"ci_repo": "Acme/Legion.git", "run": "Read the source head."},
 		}); response.Code != http.StatusOK {
@@ -142,7 +143,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		sideResult := testserver.RecordStored(t, handler, issue.Key, "after", applicabilityMerge)
 		read := apitest.ReadResults(t, handler, issue.Key)
 		apitest.ComparedNothing(t, read, "after", model.ReasonNotMerged, model.PassStandsNo)
-		apitest.StandsAt(t, read, "after", sideResult.ID, "a source result at a side merge", model.CommitOtherCommit, false)
+		apitest.StandsAt(t, read, "after", sideResult.ID, "a source result at a side merge", model.CommitAtBasis, false)
 		apitest.WriteKnownMergeOnBase(t, database, applicabilitySource, 10, applicabilityLive, "", "main", applicabilityOther)
 		if _, err := database.Pool.Exec(context.Background(), `update pull_request_heads set head_ref = 'source-release' where repo = $1 and number = 10`, applicabilitySource); err != nil {
 			t.Fatal(err)
@@ -184,7 +185,9 @@ func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
 	}
 	read := apitest.ReadResults(t, handler, issue.Key)
 	apitest.ComparedNothing(t, read, "after", model.ReasonNotMerged, model.PassStandsNo)
-	apitest.StandsAt(t, read, "after", afterResult.ID, "a source-owned pass before any merge", model.CommitOtherCommit, false)
+	if stands := apitest.StandsAt(t, read, "after", afterResult.ID, "a source-owned pass before any merge", model.CommitOtherCommit, false); stands.Repo != applicabilitySource {
+		t.Fatalf("a source-owned pass before any merge stands %+v, want other_commit decided in %s", stands, applicabilitySource)
+	}
 	check := apitest.CheckOf(t, read, "default")
 	if check.PassStands.Answer != model.PassStandsYes || len(check.ComparedWith) != 1 || check.ComparedWith[0].Repo != applicabilitySource || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != "" {
 		t.Fatalf("default_branch lost its pre-merge source-owned pass: %+v", check)
@@ -222,7 +225,7 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 		apitest.CiCheckBlock("live", `ci_repo="acme/legion" when="after_merge" subject="production"`))
 	deploy := func(repo, program, commit string) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/deploys", map[string]any{
 			"repo": repo, "program": program, "commit": commit,
 		}, "alice")
 		if response.Code != http.StatusCreated {
@@ -250,7 +253,7 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 
 func TestRepositoryScopedOwnBranchPreservesReadFailures(t *testing.T) {
 	t.Parallel()
-	for _, when := range []string{core.CheckWhenAfterMergeForTest, core.CheckWhenDefaultBranchForTest} {
+	for _, when := range []string{checkkit.CheckWhenAfterMergeForTest, checkkit.CheckWhenDefaultBranchForTest} {
 		t.Run(when, func(t *testing.T) {
 			t.Parallel()
 			github := &apitest.LinkedGitHub{

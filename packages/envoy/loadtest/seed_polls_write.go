@@ -47,16 +47,9 @@ func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPla
 	var done atomic.Int64
 	for _, bs := range specs {
 		g.Go(func() error {
-			res := a.callRetry(gctx, http.MethodGet, "/api/v1/artifacts/"+bs.issue.ArtifactID+"/text", who{}, nil)
-			if !res.ok() {
-				return fmt.Errorf("read spec %s (%s): %d %s %v", bs.issue.Key, bs.issue.ArtifactID, res.status, trunc(res.body), res.err)
-			}
-			var doc struct {
-				Markdown string `json:"markdown"`
-				Token    string `json:"token"`
-			}
-			if err := json.Unmarshal(res.body, &doc); err != nil || doc.Token == "" {
-				return fmt.Errorf("decode spec %s text: %v %s", bs.issue.Key, err, trunc(res.body))
+			doc, err := readDocumentText(a.callRetry(gctx, http.MethodGet, documentTextPath(bs.issue.ArtifactID), who{}, nil))
+			if err != nil {
+				return fmt.Errorf("read spec %s (%s): %w", bs.issue.Key, bs.issue.ArtifactID, err)
 			}
 			var content strings.Builder
 			content.WriteString(strings.TrimRight(doc.Markdown, "\n"))
@@ -72,7 +65,7 @@ func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPla
 				"precondition": map[string]any{"document": doc.Token},
 				"actor":        sessionActor("ses-polls"),
 			}
-			up := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+bs.issue.Key+"/artifacts", who{}, body, "polls-spec-"+bs.issue.Key)
+			up := a.callRetryKeyed(gctx, http.MethodPost, "/api/v2/issues/"+bs.issue.Key+"/artifacts", who{}, body, "polls-spec-"+bs.issue.Key)
 			if !up.landed() && (up.err != nil || up.status != http.StatusCreated) {
 				return fmt.Errorf("upload spec with blocks on %s: %d %s %v", bs.issue.Key, up.status, trunc(up.body), up.err)
 			}
@@ -100,7 +93,7 @@ func writePollsCopyDocs(ctx context.Context, a *api, copies []pollsCopyPlan, blo
 				"content": "# Copied Question\n\n" + pollsQuestionBlockMarkdown(cp.blockID, cp.question),
 				"actor":   sessionActor("ses-polls"),
 			}
-			res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+cp.issue.Key+"/artifacts", who{}, body, "polls-copy-"+cp.issue.Key)
+			res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v2/issues/"+cp.issue.Key+"/artifacts", who{}, body, "polls-copy-"+cp.issue.Key)
 			landed := res.landed()
 			if !landed && (res.err != nil || res.status != http.StatusCreated) {
 				return fmt.Errorf("upload copy doc on %s: %d %s %v", cp.issue.Key, res.status, trunc(res.body), res.err)
@@ -134,7 +127,7 @@ func writePollsCopyDocs(ctx context.Context, a *api, copies []pollsCopyPlan, blo
 	return out, nil
 }
 
-func pollsWrittenID(ctx context.Context, a *api, res callResult, list, within, field, text string) (string, error) {
+func pollsWrittenID(ctx context.Context, a *api, res callResult, list, field, text string) (string, error) {
 	if !res.landed() {
 		if !res.ok() {
 			return "", fmt.Errorf("%d %s %v", res.status, trunc(res.body), res.err)
@@ -144,22 +137,11 @@ func pollsWrittenID(ctx context.Context, a *api, res callResult, list, within, f
 		}
 		return "", fmt.Errorf("no id in %s", trunc(res.body))
 	}
-	back := a.callRetry(ctx, http.MethodGet, list, who{}, nil)
-	if !back.ok() {
-		return "", fmt.Errorf("landed, and the read back of %s answered %d %s %v", list, back.status, trunc(back.body), back.err)
-	}
-	var rows []map[string]json.RawMessage
-	if err := json.Unmarshal(back.body, &rows); err != nil {
-		return "", fmt.Errorf("landed, and the read back of %s: %w", list, err)
+	rows, err := readList[map[string]json.RawMessage](ctx, a, list, who{})
+	if err != nil {
+		return "", fmt.Errorf("landed, and the read back: %w", err)
 	}
 	for _, row := range rows {
-		if within != "" {
-			var inner map[string]json.RawMessage
-			if json.Unmarshal(row[within], &inner) != nil {
-				continue
-			}
-			row = inner
-		}
 		var got, id string
 		if json.Unmarshal(row[field], &got) == nil && got == text && json.Unmarshal(row["id"], &id) == nil && id != "" {
 			return id, nil
@@ -174,7 +156,7 @@ func writePollsReplyChains(ctx context.Context, a *api, chains []pollsChainPlan)
 	g.SetLimit(pollsWorkers)
 	for i, ch := range chains {
 		g.Go(func() error {
-			comments := "/api/v1/issues/" + ch.issue.Key + "/comments"
+			comments := "/api/v2/issues/" + ch.issue.Key + "/comments"
 			ids := make([]string, 0, ch.depth+1)
 			rootText := fmt.Sprintf("Polls reply chain %03d root (depth %d) on %s.", i+1, ch.depth, ch.issue.Key)
 			rootBody := map[string]any{
@@ -182,7 +164,7 @@ func writePollsReplyChains(ctx context.Context, a *api, chains []pollsChainPlan)
 				"actor": sessionActor("ses-polls"),
 			}
 			rootRes := a.callRetryKeyed(gctx, http.MethodPost, comments, who{}, rootBody, fmt.Sprintf("polls-chain-%03d-0", i))
-			rootID, err := pollsWrittenID(gctx, a, rootRes, comments, "", "body", rootText)
+			rootID, err := pollsWrittenID(gctx, a, rootRes, comments, "body", rootText)
 			if err != nil {
 				return fmt.Errorf("create chain %d root on %s: %w", i, ch.issue.Key, err)
 			}
@@ -195,7 +177,7 @@ func writePollsReplyChains(ctx context.Context, a *api, chains []pollsChainPlan)
 					"actor":    sessionActor("ses-polls"),
 				}
 				res := a.callRetryKeyed(gctx, http.MethodPost, comments, who{}, replyBody, fmt.Sprintf("polls-chain-%03d-%d", i, step))
-				cid, err := pollsWrittenID(gctx, a, res, comments, "", "body", replyText)
+				cid, err := pollsWrittenID(gctx, a, res, comments, "body", replyText)
 				if err != nil {
 					return fmt.Errorf("create chain %d reply %d on %s: %w", i, step, ch.issue.Key, err)
 				}
@@ -229,9 +211,9 @@ func writePollsAsks(ctx context.Context, a *api, asks []pollsAskPlan) (unanchore
 			if ak.anchored {
 				body["anchor"] = map[string]any{"artifact": "spec", "quote": ak.quote}
 			}
-			asks := "/api/v1/issues/" + ak.issue.Key + "/asks"
+			asks := "/api/v2/issues/" + ak.issue.Key + "/asks"
 			res := a.callRetryKeyed(gctx, http.MethodPost, asks, who{}, body, fmt.Sprintf("polls-ask-%03d", i))
-			id, err := pollsWrittenID(gctx, a, res, asks+"?state=all", "", "question", ak.question)
+			id, err := pollsWrittenID(gctx, a, res, asks+"?state=all", "question", ak.question)
 			if err != nil {
 				return fmt.Errorf("create ask %d on %s: %w", i, ak.issue.Key, err)
 			}
@@ -262,9 +244,9 @@ func writePollsMessages(ctx context.Context, a *api, msgs []pollsMessagePlan) ([
 				"body":  m.body,
 				"actor": sessionActor("ses-polls"),
 			}
-			messages := "/api/v1/issues/" + m.issue.Key + "/messages"
+			messages := "/api/v2/issues/" + m.issue.Key + "/messages"
 			res := a.callRetryKeyed(gctx, http.MethodPost, messages, who{}, body, fmt.Sprintf("polls-msg-%03d", i))
-			id, err := pollsWrittenID(gctx, a, res, messages, "message", "body", m.body)
+			id, err := pollsWrittenID(gctx, a, res, messages, "body", m.body)
 			if err != nil {
 				return fmt.Errorf("create message %d on %s: %w", i, m.issue.Key, err)
 			}
@@ -288,7 +270,7 @@ func writePollsAnswerComments(ctx context.Context, a *api, windows []pollsWindow
 				prefix := fmt.Sprintf("Polls answer %s #%02d: ", w.sessionID, item+1)
 				text := pollsCommentBody(uint64(wi)*100+uint64(item)+1, prefix, w.textLen)
 				body := map[string]any{"body": text}
-				res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+w.issue.Key+"/comments",
+				res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v2/issues/"+w.issue.Key+"/comments",
 					who{person: w.person}, body, fmt.Sprintf("polls-ans-%03d-%02d", wi, item))
 				if !res.landed() && !res.ok() {
 					return fmt.Errorf("create person comment %d/%d on %s (%s): %d %s %v",

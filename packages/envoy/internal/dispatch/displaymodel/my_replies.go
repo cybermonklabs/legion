@@ -34,9 +34,17 @@ type MyReplyRow struct {
 	Anchor           *model.Anchor          `json:"anchor,omitempty"`
 	Session          *model.MyReplySession  `json:"session,omitempty"`
 	DismissedAt      *time.Time             `json:"dismissed_at,omitempty"`
-	Muted            bool                   `json:"muted,omitempty" description:"This dismissal stays in effect through later writes until Move to Inbox."`
 	Version          *int64                 `json:"version,omitempty"`
+	CheckIn          *CheckInRowMark        `json:"check_in,omitempty" description:"The thread's check-in that is not removed, judged as GET /api/v2/issues/{key}?include=check_in judges it. Absent where the thread has none."`
 	model.NamedDocument
+}
+
+// CheckInRowMark gives the state, next due time and mark of the check-in in this thread.
+type CheckInRowMark struct {
+	ID        string            `json:"id"`
+	State     string            `json:"state" enum:"active,paused"`
+	NextDueAt *time.Time        `json:"next_due_at" description:"Null while the check-in is paused or its issue is closed."`
+	Mark      model.CheckInMark `json:"mark"`
 }
 
 type MyReplyReply struct {
@@ -58,5 +66,4 @@ type MyRepliesResponse struct {
 	Offset     int          `json:"offset"`
 	AsOf       time.Time    `json:"as_of"`
 	NextCursor string       `json:"next_cursor,omitzero"`
-	MuteHeld   *bool        `json:"mute_held,omitempty"`
 }

@@ -35,35 +35,47 @@ const mailID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 var reportArgs = []string{"session", "report", "session-a"}
 var giveArgs = []string{"session", "give-again", "session-a", "--since", "2026-12-28T00:00:00Z"}
+var placeArgs = []string{"session", "set-place", "session-a"}
 
 func reportWith(reason string) string {
-	return fmt.Sprintf(`{"status":"report","session":"session-a","at":1798525800000,"mailbox_id":"mailbox-1","log_id":"log-1","unread":[],"reasons":[{"code":%q,"since":1798525100000,"by":"session-b","session":"session-before","change":8,"seq":48212,"log_seq":19205,"lag_ms":70100,"log_behind":9,"why":"loss_look","direct_mail":true}],"mailboxes":[{"session":"session-a","place":{"seq":48210,"log_seq":19200},"newest":48213,"waiting":2,"waiting_is_least":true,"log_may_hold_more":true,"oldest":{"seq":48212,"log_seq":19205,"first_at":1798524900000},"withheld_newest":48211,"passed_unseen":48209}],"mailboxes_left_out":3,"at_host":[{"session":"session-a","seq":48212,"log_seq":19205,"message_id":%q,"first_at":1798524900000},{"session":"session-before","seq":48213}],"at_host_left_out":4,"refused_above_place":[{"seq":48214,"notice":"0123456789abcdef0123456789abcdef"}],"gaps":[{"kind":"lost","session":"session-a","mailbox_id":"mailbox-1","since":1798524900000,"noted":false,"reason":"future_gap_reason"}],"given_again":[{"session":"session-a","since":1798416000000,"given_at":1798525800000,"next":48002,"to":48210},{"session":"session-before","since":1798416000000,"given_at":1798525700000,"next":32011,"to":33000}],"late":5,"fanout":[{"slice":3,"sessions":["session-a"],"passed":19205,"log_last":19210,"written_at":1798525799000,"lag_ms":400},{"slice":4,"sessions":["session-before"],"passed":19000,"log_last":19210,"written_at":1798525798000,"lag_ms":800}]}`, reason, mailID)
+	return fmt.Sprintf(`{"status":"report","session":"session-a","at":1798525800000,"mailbox_id":"mailbox-1","log_id":"log-1","unread":[],"reasons":[{"code":%q,"since":1798525100000,"by":"session-b","session":"session-before","change":8,"seq":48212,"log_seq":19205,"lag_ms":70100,"log_behind":9,"why":"loss_look","direct_mail":true}],"reasons_left_out":8,"mailboxes":[{"session":"session-a","place":{"seq":48210,"log_seq":19200},"newest":48213,"waiting":2,"waiting_is_least":true,"log_may_hold_more":true,"oldest":{"seq":48212,"log_seq":19205,"first_at":1798524900000},"withheld_newest":48211,"passed_unseen":48209}],"mailboxes_left_out":3,"at_host":[{"session":"session-a","seq":48212,"log_seq":19205,"message_id":%q,"first_at":1798524900000},{"session":"session-before","seq":48213}],"at_host_left_out":4,"refused_above_place":[{"seq":48214,"notice":"0123456789abcdef0123456789abcdef"}],"refused_left_out":6,"gaps":[{"kind":"lost","session":"session-a","mailbox_id":"mailbox-1","since":1798524900000,"noted":false,"reason":"future_gap_reason"}],"gaps_left_out":7,"given_again":[{"session":"session-a","since":1798416000000,"given_at":1798525800000,"next":48002,"to":48210},{"session":"session-before","since":1798416000000,"given_at":1798525700000,"next":32011,"to":33000}],"late":5,"fanout":[{"slice":3,"sessions":["session-a"],"passed":19205,"log_last":19210,"written_at":1798525799000,"lag_ms":400},{"slice":4,"sessions":["session-before"],"passed":19000,"log_last":19210,"written_at":1798525798000,"lag_ms":800}]}`, reason, mailID)
+}
+
+func reportOfMailboxes(count int) string {
+	mailboxes := make([]string, count)
+	for i := range mailboxes {
+		mailboxes[i] = fmt.Sprintf(`{"session":"session-%d"}`, i)
+	}
+	return `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[],"mailboxes":[` + strings.Join(mailboxes, ",") + `],"mailboxes_left_out":3}`
 }
 
 type operatorCase struct {
-	name                  string
-	args                  []string
-	report, give, refusal string
-	silent, reportSilent  bool
-	code                  int
-	first, mailbox        string
-	want, absent          []string
-	calls                 int
+	name                       string
+	args                       []string
+	report, give, set, refusal string
+	silent, reportSilent       bool
+	code                       int
+	first, mailbox             string
+	want, absent               []string
+	calls                      int
 }
 
 func operatorCases() []operatorCase {
 	var cases []operatorCase
 	for _, reason := range []string{"host_busy", "future_reason"} {
-		cases = append(cases, operatorCase{name: "reason_" + reason, args: reportArgs, report: reportWith(reason), first: "unread:", want: []string{reason, "by: session-b", "session: session-before", "change: 8", "seq: 48212", "log_seq: 19205", "lag_ms: 70100", "why: loss_look", "direct_mail: true", "log_id: log-1", "waiting: at least 2", "oldest:", "2026-12-29T", "at_host:", mailID, "session-before", "refused_above_place:", "withheld_newest: 48211", "passed_unseen: 48209", "fanout:", "Older refusals", "log_may_hold_more: true", "Mail may remain in the log without a mailbox copy yet.", "given_again: 2", "next: 48002", "next: 32011", "to: 33000", "slice: 3 sessions: session-a", "slice: 4 sessions: session-before", "log_behind: 9", "reason: future_gap_reason", "late: 5", "mailboxes_left_out: 3", "at_host_left_out: 4", "noted: false"}, calls: 1})
+		cases = append(cases, operatorCase{name: "reason_" + reason, args: reportArgs, report: reportWith(reason), first: "unread:", want: []string{reason, "by: session-b", "session: session-before", "change: 8", "seq: 48212", "log_seq: 19205", "lag_ms: 70100", "why: loss_look", "direct_mail: true", "log_id: log-1", "waiting: at least 2", "oldest:", "2026-12-29T", "at_host:", mailID, "session-before", "refused_above_place:", "withheld_newest: 48211", "passed_unseen: 48209", "fanout:", "Older refusals", "log_may_hold_more: true", "Mail may remain in the log without a mailbox copy yet.", "given_again: 2", "next: 48002", "next: 32011", "to: 33000", "slice: 3 sessions: session-a", "slice: 4 sessions: session-before", "log_behind: 9", "reason: future_gap_reason", "late: 5", "mailboxes_left_out: 3", "at_host_left_out: 4", "refused_left_out: 6", "gaps_left_out: 7", "reasons_left_out: 8", "noted: false"}, calls: 1})
 	}
 	cases = append(cases,
-		operatorCase{name: "nothing_waits", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[],"mailboxes":[{"session":"session-a","waiting":0,"waiting_is_least":false,"log_may_hold_more":false,"oldest":null,"withheld_newest":null,"passed_unseen":null}],"mailboxes_left_out":0,"at_host":[],"at_host_left_out":0,"refused_above_place":[],"gaps":[],"given_again":[],"late":0,"fanout":[]}`, want: []string{"waiting: 0", "oldest: none", "withheld_newest: none", "nothing holds it back", "given_again: none", "fanout: 0"}, calls: 1},
+		operatorCase{name: "nothing_waits", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[],"mailboxes":[{"session":"session-a","waiting":0,"waiting_is_least":false,"log_may_hold_more":false,"oldest":null,"withheld_newest":null,"passed_unseen":null}],"mailboxes_left_out":0,"at_host":[],"at_host_left_out":0,"refused_above_place":[],"refused_left_out":0,"gaps":[],"given_again":[],"late":0,"fanout":[]}`, want: []string{"waiting: 0", "oldest: none", "withheld_newest: none", "nothing holds it back", "given_again: none", "fanout: 0"}, calls: 1},
 		operatorCase{name: "exact_waiting", args: reportArgs, report: strings.Replace(reportWith("host_busy"), `"waiting_is_least":true`, `"waiting_is_least":false`, 1), want: []string{"waiting: 2"}, absent: []string{"at least 2"}, calls: 1},
 		operatorCase{name: "unread", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["record","mailboxes","old_copy"],"reasons":[]}`, first: "unread:", want: []string{"unread: record, mailboxes, old_copy", "mailboxes: unknown", "reasons: none known", "given_again: unknown"}, absent: []string{"waiting: 0", "nothing holds it back"}, calls: 1},
 		operatorCase{name: "absent_is_unknown", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["record"],"reasons":[],"mailboxes":[{"session":"session-a"}]}`, want: []string{"waiting: unknown", "oldest: unknown", "withheld_newest: unknown"}, absent: []string{"waiting: 0", "oldest: none", "withheld_newest: none"}, calls: 1},
 		operatorCase{name: "other_mailbox_identity", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"mailbox_id":"mailbox-new","unread":[],"reasons":[],"mailboxes":[{"session":"session-a","newest":17}]}`, want: []string{"waiting: unknown", "oldest: unknown"}, absent: []string{"waiting: 0", "oldest: none"}, calls: 1},
 		operatorCase{name: "place_wrong_without_unread", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"place_wrong","session":"session-a"}],"mailboxes":[{"session":"session-a","newest":17}]}`, want: []string{"waiting: unknown", "oldest: unknown", "place_wrong"}, absent: []string{"waiting: 0", "oldest: none"}, calls: 1},
+		operatorCase{name: "own_mailbox_and_64_replaced", args: reportArgs, report: reportOfMailboxes(65), want: []string{"mailbox: session-64 ", "mailboxes_left_out: 3"}, calls: 1},
+		operatorCase{name: "too_many_mailboxes", args: reportArgs, report: reportOfMailboxes(66), code: 4, want: []string{"invalid"}, calls: 1},
 		operatorCase{name: "replaced_chain_ends", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"replaced"}]}`, want: []string{"chain leads nowhere", "mail stays here"}, calls: 1},
+		operatorCase{name: "replaced_chain_unread", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["record"],"reasons":[{"code":"replaced"}]}`, want: []string{"reason: replaced"}, absent: []string{"leads nowhere"}, calls: 1},
 		operatorCase{name: "fanout_no_owner", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"fanout_still"}]}`, want: []string{"no owner runs", "or it hangs"}, calls: 1},
 		operatorCase{name: "away_without_since", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"away"}]}`, want: []string{"stopped by itself", "more than an hour ago"}, calls: 1},
 		operatorCase{name: "copy_log_before_restore", args: reportArgs, report: strings.Replace(reportWith("host_busy"), `"seq":48212,"log_seq":19205,"message_id"`, `"seq":48212,"log_seq":19205,"log_id":"log-before","message_id"`, 1), want: []string{"log_id: log-before"}, calls: 1},
@@ -96,8 +108,6 @@ func operatorCases() []operatorCase {
 		operatorCase{name: "marked_report_silent", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, reportSilent: true, code: 3, want: []string{"from: 48001", "present state is unknown", "does not answer"}, calls: 2},
 		operatorCase{name: "marked_report_unavailable", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: "unavailable", code: 1, want: []string{"from: 48001", "present state is unknown", "unavailable"}, calls: 2},
 		operatorCase{name: "marked_presence_unread", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["presence"],"reasons":[]}`, want: []string{"from: 48001", "present state is unknown", "given_again: unknown"}, calls: 2},
-		operatorCase{name: "marked_mark_unread", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["mark"],"reasons":[]}`, want: []string{"from: 48001", "present state is unknown"}, calls: 2},
-		operatorCase{name: "marked_suspended", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: reportWith("suspended"), want: []string{"suspended", "next start", "72 hours"}, calls: 2},
 		operatorCase{name: "mailbox", args: append(append([]string{}, giveArgs...), "--mailbox", "session-before"), mailbox: "session-before", give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: reportWith("host_busy"), want: []string{"from: 48001"}, calls: 2},
 		operatorCase{name: "replacement_during_replay", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"replaced","session":"session-before","by":"session-a"}],"given_again":[{"session":"session-before","since":1798416000000,"given_at":1798525800000,"next":32011,"to":33000}]}`, want: []string{"reason: replaced by: session-a session: session-before", "given_again: 1", "session: session-before", "next: 32011"}, calls: 1},
 		operatorCase{name: "old_session_wakes", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[],"given_again":[]}`, want: []string{"given_again: none"}, absent: []string{"next:"}, calls: 1},
@@ -131,9 +141,13 @@ func (s *readStandin) answer(ctx context.Context, subject string, raw []byte) ([
 		return nil, context.DeadlineExceeded
 	}
 	result := tc.report
-	if subject == "envoy.catchup.v1.give_again.operator" {
+	switch subject {
+	case "envoy.catchup.v1.report.operator":
+	case "envoy.catchup.v1.give_again.operator":
 		result = tc.give
-	} else if subject != "envoy.catchup.v1.report.operator" {
+	case "envoy.catchup.v1.set_place.operator":
+		result = tc.set
+	default:
 		return nil, errors.New("unexpected subject")
 	}
 	if result == "cut" {
@@ -263,7 +277,7 @@ func TestCommandCasesAndNoContentEscapes(t *testing.T) {
 
 func TestRetryKeepsPendingRequestIDAfterLostAnswerAndCompletion(t *testing.T) {
 	t.Parallel()
-	s := &readStandin{test: operatorCase{report: reportWith("suspended")}, messages: []string{privateMessage}}
+	s := &readStandin{test: operatorCase{report: reportWith("away")}, messages: []string{privateMessage}}
 	var lastID, retained string
 	starts := 0
 	loseFirst := true
@@ -380,6 +394,9 @@ func TestWrongInputNeverConnects(t *testing.T) {
 		return append(append(append([]string{}, giveArgs...), "--servers", "nats://127.0.0.1:4222", "--token-file", "/operator/token"), replaced...)
 	}
 	cases := [][]string{{}, {"session", "move", "session-a"}, {"session", "report"}, {"session", "report", "bad.session"}, {"session", "give-again", "session-a"}, giveArgs, full("--since", "invalid"), full("--mailbox", "bad.session"), full("--mailbox", ""), full("--token-file", ""), full("--below", "1")}
+	for _, args := range [][]string{{"session", "set-place"}, {"session", "set-place", "bad.session"}, append(slices.Clone(placeArgs), "--since", "2026-12-28T00:00:00Z")} {
+		cases = append(cases, append(args, "--servers", "nats://127.0.0.1:4222", "--token-file", "/operator/token"))
+	}
 	for _, servers := range []string{"", " ", " , ", "nats://user:password@127.0.0.1:4222", "https://hub.example.test", "hub.example.test:4222,http://hub.example.test", "nats://", "tls://:4222", "wss://hub.example.test?token=secret"} {
 		cases = append(cases, full("--servers", servers))
 	}
@@ -450,6 +467,53 @@ func TestAFailedRepeatKeepsItsRequestID(t *testing.T) {
 	}
 }
 
+func TestSetPlaceSaysWhatBecameOfIt(t *testing.T) {
+	t.Parallel()
+	mayBeSet := []string{"The place may have been set", "same command again"}
+	for _, tc := range []operatorCase{
+		{name: "set", set: `{"status":"set","place":{"seq":48000,"log_seq":90176}}`, first: "set: session: session-a", want: []string{"place: 48000 log_seq: 90176", "comes again", "told once that mail may be missing"}},
+		{name: "set to the start", set: `{"status":"set","place":{"seq":0,"log_seq":0}}`, want: []string{"place: 0 log_seq: 0"}},
+		{name: "right", set: `{"status":"right","place":{"seq":48210,"log_seq":90177}}`, first: "right: session: session-a", want: []string{"place: 48210 log_seq: 90177", "this try wrote nothing", "A try before it can have set it", "use give-again"}},
+		{name: "not_there", set: `{"status":"not_there"}`, code: 1, first: "not_there: session: session-a", want: []string{"has not ended by age", "This try wrote nothing", "loss-recovery procedure first"}, absent: []string{"place:"}},
+		{name: "not_known_here", set: `{"status":"not_known_here"}`, code: 1, first: "not_known_here:", want: []string{"living session on the old path", "This try wrote nothing"}, absent: []string{"place:"}},
+		{name: "set without a place", set: `{"status":"set"}`, code: 4, want: append([]string{"invalid"}, mayBeSet...)},
+		{name: "right without a number of the log", set: `{"status":"right","place":{"seq":48210}}`, code: 4, want: append([]string{"invalid"}, mayBeSet...)},
+		{name: "cut", set: "cut", code: 4, want: append([]string{"cut off"}, mayBeSet...)},
+		{name: "later version", set: `{"status":"set_v2"}`, code: 5, want: append([]string{"later version"}, mayBeSet...)},
+		{name: "unavailable", refusal: `{"code":"unavailable","retry_after_ms":1000}`, code: 1, want: append([]string{"retry_after_ms: 1000"}, mayBeSet...)},
+		{name: "bad_request", refusal: `{"code":"bad_request"}`, code: 1, want: []string{"bad_request"}, absent: []string{"may have been set"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.args = placeArgs
+			s := &readStandin{test: tc, messages: []string{privateMessage}}
+			out, errout, _ := runCase(t, tc, overStandin(s.answer))
+			if len(s.requests) != 1 || len(s.requests[0]) != 2 || s.requests[0]["session"] != "session-a" {
+				t.Fatalf("the read service got %v", s.requests)
+			}
+			if id, _ := s.requests[0]["request_id"].(string); !sessionmail.ValidRequestID(id) {
+				t.Errorf("request id %q", id)
+			}
+			for _, content := range []string{privateMessage, privateTopic, privateSender} {
+				if strings.Contains(out+errout, content) {
+					t.Errorf("message content escaped: %q", content)
+				}
+			}
+		})
+	}
+}
+
+func TestSetPlaceNeverClaimsAnUnansweredWrite(t *testing.T) {
+	t.Parallel()
+	claims := []string{"set: session:", "right: session:", "wrote nothing"}
+	s := &readStandin{test: operatorCase{silent: true}, messages: []string{privateMessage}}
+	runCase(t, operatorCase{args: placeArgs, code: 3, want: []string{"does not answer", "The place may have been set", "same command again"}, absent: claims}, overStandin(s.answer))
+	for _, kind := range []sessionmail.FailureKind{sessionmail.NotSent, sessionmail.Denied} {
+		failing := overStandin(func(context.Context, string, []byte) ([]byte, error) { return nil, &sessionmail.Failure{Kind: kind} })
+		runCase(t, operatorCase{args: placeArgs, code: 1, absent: append([]string{"may have been set"}, claims...)}, failing)
+	}
+}
+
 func operatorToken(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "operator-token")
@@ -505,7 +569,7 @@ func TestOpenDialsOnlyTheNamedServers(t *testing.T) {
 
 func TestAgainstARealHub(t *testing.T) {
 	t.Parallel()
-	const calls, replies, nothing = `["envoy.catchup.v1.report.operator", "envoy.catchup.v1.give_again.operator"]`, `["_INBOX_envoy._operator.catchup.>"]`, `["nothing"]`
+	const calls, replies, nothing = `["envoy.catchup.v1.report.operator", "envoy.catchup.v1.give_again.operator", "envoy.catchup.v1.set_place.operator"]`, `["_INBOX_envoy._operator.catchup.>"]`, `["nothing"]`
 	const lastSubject = "envoy.catchup.v1.last.operator"
 	type rig struct {
 		hub    *testnats.Server
@@ -526,6 +590,8 @@ func TestAgainstARealHub(t *testing.T) {
 		{name: "refusal", test: operatorCase{args: giveArgs, refusal: `{"code":"bad_request"}`, code: 1, want: []string{"bad_request"}, absent: []string{"may have taken effect"}, calls: 1}},
 		{name: "report denied", publish: nothing, test: operatorCase{args: reportArgs, code: 1, want: []string{"the hub refused"}}},
 		{name: "give-again denied", publish: nothing, test: operatorCase{args: giveArgs, code: 1, want: []string{"the hub refused"}, absent: []string{"may have taken effect"}}},
+		{name: "set-place", test: operatorCase{args: placeArgs, set: `{"status":"set","place":{"seq":48000,"log_seq":90176}}`, want: []string{"set: session: session-a place: 48000"}, calls: 1}},
+		{name: "set-place stopped while it waits", received: cancel, test: operatorCase{args: placeArgs, silent: true, code: 3, want: []string{"does not answer", "The place may have been set"}, calls: 1}},
 		{name: "reply subscription denied", subscribe: nothing, test: operatorCase{args: giveArgs, code: 1, want: []string{"the hub refused"}, absent: []string{"may have taken effect"}}},
 		{name: "stopped before the send", opened: cancel, test: operatorCase{args: giveArgs, code: 1, want: []string{"was not sent"}, absent: []string{"may have taken effect"}}},
 		{name: "stopped while it waits", received: cancel, test: operatorCase{args: giveArgs, silent: true, code: 3, want: []string{"does not answer", "may have taken effect"}, calls: 1}},

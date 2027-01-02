@@ -37,6 +37,8 @@ type listenerToken struct{}
 
 func (listenerToken) Read() (string, error) { return "listener-token", nil }
 
+func (listenerToken) Forget() {}
+
 func wakesOf(t *testing.T, m *Machine) func() []wakeCall {
 	t.Helper()
 	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set session_id = 'ses-' || id where session_id is null`); err != nil {
@@ -233,11 +235,52 @@ func TestSweeperDeletesOnlyExpiredGoogleAccountTokens(t *testing.T) {
 	}
 }
 
+// TestSweeperDeletesOrdinaryGradeObservationsNoReaderCanUse: a Tick deletes an expired observation
+// of a retired admission and keeps the same admission's ticket that has not expired.
+// store.Store.SweepOrdinaryGradeObservations holds the whole rule, and its own test checks it.
+func TestSweeperDeletesOrdinaryGradeObservationsNoReaderCanUse(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newFixture(t)
+	ctx := t.Context()
+	run := "0123456789abcdef0123456789abcdef"
+	if _, err := m.Store.Pool.Exec(ctx, `insert into ordinary_grade_install_bindings
+		(run_uuid, experiment_id, mlflow_experiment_id, repository, repository_id, ref)
+		values ($1, 'example-run', 1, 'example/experiment', 1, 'refs/heads/main')`, run); err != nil {
+		t.Fatal(err)
+	}
+	var admission string
+	if err := m.Store.Pool.QueryRow(ctx, `insert into ordinary_grade_installs
+		(run_uuid, operation_id, mode, repository_id, event_id, pushed_at, actor, install, installation_id,
+		protected_workflow, protected_workflow_ref, event_type)
+		values ($1, 'example-operation', 'pod_migration', 1, 1, clock_timestamp() - interval '1 hour', '{}', '{}', 1,
+		'example/grader/.github/workflows/grade.yml', 'refs/tags/reviewed', 'push')
+		returning admission_id`, run).Scan(&admission); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.Pool.Exec(ctx, `insert into ordinary_grade_install_retirements (admission_id) values ($1)`, admission); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Store.Pool.Exec(ctx, `insert into ordinary_grade_observations (observation_id, admission_id, scope, envelope, expires_at)
+		values ('expired', $1, '{}'::bytea, '{}'::bytea, clock_timestamp() - interval '1 minute'),
+		       ('live', $1, '{}'::bytea, '{}'::bytea, clock_timestamp() + interval '1 hour')`, admission); err != nil {
+		t.Fatal(err)
+	}
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
+	sweeper.Tick(ctx)
+	var observations []string
+	if err := m.Store.Pool.QueryRow(ctx, `select array_agg(observation_id) from ordinary_grade_observations`).Scan(&observations); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"live"}; !slices.Equal(observations, want) {
+		t.Fatalf("observations after the sweep = %v; want only the live one, %v", observations, want)
+	}
+}
+
 // sweepsOfATick is how many sweeps one Tick runs, each with a failure line of its own: the count
 // TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain drives and fails under, held apart from
 // the table in sweeper.go, so a sweep dropped from that table fails the test rather than
 // shrinking it.
-const sweepsOfATick = 10
+const sweepsOfATick = 11
 
 // sweepLines renders the sweeps' own lines among records, each sweep's failure line and
 // SweepRecoveredMessage, as "LEVEL message sweep=<name>", leaving out a failure's error, whose

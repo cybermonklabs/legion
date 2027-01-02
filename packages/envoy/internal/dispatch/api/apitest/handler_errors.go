@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -19,7 +20,9 @@ const ClosedByClientLine = `level=DEBUG msg="dispatch: request closed by its cli
 func CaptureDebugLog(t *testing.T) *LogBuffer {
 	t.Helper()
 	logged := &LogBuffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	options := logform.Options(nil)
+	options.Level = slog.LevelDebug
+	logtest.SetDefault(t, slog.NewTextHandler(logged, options))
 	testcleanup.Add(t, accesslog.SetOutput(logged))
 	return logged
 }
@@ -64,14 +67,4 @@ func RouteLines(t *testing.T, logged *LogBuffer, method, route string) []string 
 
 func OneLineReads(lines []string, status int) bool {
 	return len(lines) == 1 && accesslogtest.Field(lines[0], "status") == fmt.Sprint(status)
-}
-
-func OneRouteLine(t *testing.T, logged *LogBuffer, method, route string) string {
-	t.Helper()
-	named := RouteLines(t, logged, method, route)
-	if len(named) != 1 {
-		t.Fatalf("%d access-log lines name %s %s, want 1:\n%s",
-			len(named), method, route, strings.Join(AccessLines(t, logged), "\n"))
-	}
-	return named[0]
 }

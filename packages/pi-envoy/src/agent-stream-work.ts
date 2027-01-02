@@ -6,6 +6,11 @@ import {
   type AgentStreamSubagentState,
   agentStreamSubagentEnded,
 } from "@legion/contracts/agent-stream";
+import { workEndedAt } from "@legion/pi-shared/agent-stream-tools";
+import { grownFold } from "@legion/pi-shared/grown-fold";
+import type { AsyncJob } from "@legion/pi-shared/pi-types";
+import { readOnce } from "@legion/pi-shared/read-once";
+import { childEnds, hostEnds, recordedEnd, type TimedEnd, timedEnds } from "./omp-job-ends";
 import { fields } from "./transcript-messages";
 
 export const SUBAGENT_LIFECYCLE = "task:subagent:lifecycle";
@@ -24,14 +29,12 @@ export function runsTodoCommand(input: string): boolean {
   return /^\/todo[\s:]/.test(input);
 }
 
-const ENDS = new Map<unknown, AgentStreamSubagentState>([
-  ["completed", "completed"],
-  ["failed", "failed"],
-  ["aborted", "incomplete"],
-]);
-
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function finite(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 function snapshotPhases(raw: unknown): unknown[] | undefined {
@@ -49,11 +52,105 @@ function snapshotPhases(raw: unknown): unknown[] | undefined {
   return Array.isArray(details.phases) ? details.phases : undefined;
 }
 
-function startsTurn(raw: unknown): boolean {
+function turnInput(raw: unknown): "person" | "custom" | undefined {
   const entry = fields(raw);
-  if (entry?.type === "custom_message") return entry.startedTurn === true;
-  return entry?.type === "message" && fields(entry.message)?.role === "user";
+  if (entry?.type === "custom_message") return entry.startedTurn === true ? "custom" : undefined;
+  return entry?.type === "message" && fields(entry.message)?.role === "user" ? "person" : undefined;
 }
+
+function reply(raw: unknown): unknown {
+  const entry = fields(raw);
+  const role = entry?.type === "message" ? fields(entry.message)?.role : undefined;
+  return role === "assistant" || role === "toolResult" ? role : undefined;
+}
+
+type Frame = Readonly<Record<string, unknown>>;
+
+function runOf(
+  end: TimedEnd,
+  startedAt: number,
+  recordedAt: number
+): { readonly startedAt: number; readonly endedAt: number } {
+  const endedAt = workEndedAt({ ...end, at: recordedAt }, startedAt);
+  return {
+    endedAt,
+    startedAt: end.took === undefined ? Math.min(startedAt, endedAt) : endedAt - end.took,
+  };
+}
+
+interface ChildRecord {
+  readonly at: number;
+  readonly turn: boolean;
+  readonly activation: boolean;
+  readonly starts: readonly Frame[];
+  readonly ends: readonly TimedEnd[];
+  readonly jobs?: object;
+}
+
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+const taskChildren = readOnce((message) => {
+  const details = fields(fields(message)?.details);
+  const parentToolCallId = fields(message)?.toolCallId;
+  const starts = new Map<string, Frame>();
+  const ends = new Map<string, TimedEnd>();
+  for (const raw of list(details?.progress)) {
+    const item = fields(raw);
+    const id = text(item?.id);
+    if (id === undefined) continue;
+    starts.set(id, { id, agent: item?.agent, description: item?.description, parentToolCallId });
+    for (const end of timedEnds([item])) ends.set(id, end);
+  }
+  for (const raw of list(details?.results)) {
+    const result = fields(raw);
+    const id = text(result?.id);
+    if (id === undefined) continue;
+    starts.set(id, { id, agent: result?.agent, parentToolCallId, ...starts.get(id) });
+    const succeeded = result?.exitCode === 0 && text(result.error) === undefined;
+    const status = result?.aborted === true ? "aborted" : succeeded ? "completed" : "failed";
+    for (const end of timedEnds([{ id, status, durationMs: result?.durationMs }]))
+      ends.set(id, end);
+  }
+  return { starts: [...starts.values()], ends: [...ends.values()] };
+});
+
+function stamp(raw: unknown): number | undefined {
+  return finite(Date.parse(text(fields(raw)?.timestamp) ?? ""));
+}
+
+function childRecord(raw: unknown, last: unknown): ChildRecord | undefined {
+  const entry = fields(raw);
+  const input = turnInput(raw);
+  const turn = input === "person" || (input === "custom" && reply(last) !== "toolResult");
+  const activation = entry?.type === "custom" && entry.customType === "session_activation";
+  const message = entry?.type === "message" ? fields(entry.message) : undefined;
+  const result = message?.role === "toolResult" ? message : undefined;
+  const task = result?.toolName === "task" ? taskChildren(result) : undefined;
+  const jobs =
+    entry?.type === "custom_message" && entry.customType === "async-result"
+      ? entry
+      : result?.toolName === "wait" || result?.toolName === "write"
+        ? result
+        : undefined;
+  if (!turn && !activation && task === undefined && jobs === undefined) return undefined;
+  return {
+    at: stamp(raw) ?? Date.now(),
+    turn,
+    activation,
+    starts: task?.starts ?? [],
+    ends: task?.ends ?? [],
+    ...(jobs !== undefined && { jobs }),
+  };
+}
+
+const childRecords = grownFold<{ records: ChildRecord[]; last: unknown }>(
+  () => ({ records: [], last: undefined }),
+  (walk, raw) => {
+    const record = childRecord(raw, walk.last);
+    if (record !== undefined) walk.records.push(record);
+    if (reply(raw) !== undefined) walk.last = raw;
+  }
+);
 
 function planOf(phases: readonly unknown[]): AgentStreamPlanEntry[] {
   const entries: AgentStreamPlanEntry[] = [];
@@ -84,10 +181,18 @@ interface PlanSnapshot {
 
 export function latestPlan(branch: readonly unknown[]): PlanSnapshot {
   let followed = false;
+  let custom = false;
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const phases = snapshotPhases(branch[index]);
+    const role = reply(branch[index]);
+    if (role !== undefined || phases !== undefined) {
+      followed ||= custom && role !== "toolResult";
+      custom = false;
+    }
     if (phases !== undefined) return { plan: planOf(phases), followed };
-    followed ||= startsTurn(branch[index]);
+    const input = turnInput(branch[index]);
+    followed ||= input === "person";
+    custom ||= input === "custom";
   }
   return { plan: [], followed: false };
 }
@@ -96,6 +201,13 @@ function finished(plan: readonly AgentStreamPlanEntry[]): boolean {
   return (
     plan.length > 0 && plan.every(({ status }) => status === "completed" || status === "abandoned")
   );
+}
+
+export interface HostAgent {
+  readonly id: string;
+  readonly sessionFile: string | null;
+  readonly status?: string;
+  readonly createdAt?: number;
 }
 
 export interface SessionSubagentsDeps {
@@ -128,40 +240,125 @@ export class SessionSubagents {
     const frame = fields(data);
     const id = text(frame?.id);
     if (frame === undefined || id === undefined) return;
-    const row = this.#rows.get(id);
-    const title = text(frame.description) ?? row?.title ?? id;
-    if (frame.status === "started") {
+    if (frame.status === "started" && !this.#accepted.has(id)) {
       const sessionFile = text(frame.sessionFile);
-      const parent = this.#deps.sessionFile();
-      if (!this.#accepted.has(id)) {
-        if (this.#deps.hostMoved?.()) return;
-        if (sessionFile !== undefined && parent !== undefined) {
-          if (`${path.dirname(sessionFile)}.jsonl` !== parent) return;
+      const folder = this.#folder();
+      if (this.#deps.hostMoved?.()) return;
+      if (sessionFile !== undefined && folder !== undefined && !sessionFile.startsWith(folder)) {
+        return;
+      }
+    }
+    const now = Date.now();
+    const row =
+      frame.status === "started"
+        ? this.#start(frame, now)
+        : this.#end(id, recordedEnd(frame)?.state, now, frame.description);
+    if (row !== undefined) this.#publish();
+  }
+
+  restore(records: readonly ChildRecord[], agents: readonly HostAgent[]): AgentStreamSubagent[] {
+    const folder = this.#folder();
+    const host = new Map<string, HostAgent>();
+    for (const agent of agents) {
+      if (folder !== undefined && agent.sessionFile?.startsWith(folder)) host.set(agent.id, agent);
+    }
+    const file = (id: unknown) => (folder === undefined ? undefined : `${folder}${text(id)}.jsonl`);
+    const turnRunning = this.#turnRunning;
+    const children = new Map<string, AgentStreamSubagent>();
+    const runBefore = new Map<string, number | undefined>();
+    const noted = (row: AgentStreamSubagent | undefined) => {
+      if (row !== undefined) children.set(row.id, row);
+    };
+    const settle = (at: number) => {
+      for (const { id, state } of this.list()) {
+        if (state === "running" && host.get(id)?.status !== "running") {
+          noted(this.#end(id, "incomplete", at));
         }
       }
-      this.#accepted.add(id);
-      const agent = text(frame.agent);
-      const transcriptCursor =
-        sessionFile !== undefined && parent !== undefined
-          ? this.#deps.transcriptCursor?.(sessionFile)
+    };
+    for (const record of records) {
+      if (record.activation) settle(record.at);
+      if (record.turn) this.turnStarted();
+      for (const start of record.starts) {
+        const id = text(start.id);
+        if (id !== undefined) runBefore.set(id, children.get(id)?.startedAt);
+        noted(this.#start({ ...start, sessionFile: file(id) }, record.at));
+      }
+      const jobs =
+        record.jobs !== undefined && this.list().some(({ state }) => state === "running")
+          ? childEnds(record.jobs)
           : undefined;
-      this.#rows.set(id, {
-        id,
-        title,
-        state: "running",
-        ...(agent !== undefined && { agent }),
-        startedAt: Date.now(),
-        ...(transcriptCursor !== undefined && { transcriptCursor }),
-      });
-      this.#endedIn.delete(id);
-    } else {
-      const state = ENDS.get(frame.status);
-      if (row === undefined || state === undefined) return;
-      const { activity: _activity, ...rest } = row;
-      this.#rows.set(id, { ...rest, title, state, endedAt: Date.now() });
-      this.#endedIn.set(id, this.#turnRunning ? this.#turn : this.#turn + 1);
+      for (const end of [...record.ends, ...(jobs ?? [])]) {
+        const row = this.#rows.get(end.id);
+        if (row?.state !== "running" || row.startedAt === undefined) continue;
+        const { startedAt, endedAt } = runOf(end, row.startedAt, record.at);
+        if (startedAt <= (runBefore.get(end.id) ?? Number.NEGATIVE_INFINITY)) continue;
+        this.#rows.set(end.id, { ...row, startedAt });
+        noted(this.#end(end.id, end.state, endedAt));
+      }
     }
-    this.#publish();
+    for (const { id, sessionFile, status, createdAt } of host.values()) {
+      if (status !== "running" || this.#rows.get(id)?.state === "running") continue;
+      noted(this.#start({ id, sessionFile }, createdAt ?? Date.now()));
+    }
+    settle(Date.now());
+    this.#endedIn.clear();
+    for (const row of this.#rows.values()) {
+      if (agentStreamSubagentEnded(row)) this.#endedIn.set(row.id, this.#turn);
+    }
+    this.#turnRunning = turnRunning;
+    return [...children.values()];
+  }
+
+  drawn(records: readonly ChildRecord[], agents: readonly HostAgent[]): AgentStreamSubagent[] {
+    const replay = new SessionSubagents({ ...this.#deps, publish: () => undefined });
+    return replay.restore(records, agents).filter(({ id }) => !this.#accepted.has(id));
+  }
+
+  #folder(): string | undefined {
+    const parent = this.#deps.sessionFile();
+    return parent === undefined ? undefined : `${parent.replace(/\.jsonl$/, "")}${path.sep}`;
+  }
+
+  #start(frame: Frame, at: number): AgentStreamSubagent | undefined {
+    const id = text(frame.id);
+    if (id === undefined) return undefined;
+    const row = this.#rows.get(id);
+    const sessionFile = text(frame.sessionFile);
+    const agent = text(frame.agent);
+    const toolCallId = text(frame.parentToolCallId) ?? row?.toolCallId;
+    const transcriptCursor =
+      sessionFile !== undefined && this.#deps.sessionFile() !== undefined
+        ? this.#deps.transcriptCursor?.(sessionFile)
+        : undefined;
+    const next: AgentStreamSubagent = {
+      id,
+      title: text(frame.description) ?? row?.title ?? id,
+      state: "running",
+      ...(agent !== undefined && { agent }),
+      startedAt: at,
+      ...(transcriptCursor !== undefined && { transcriptCursor }),
+      ...(toolCallId !== undefined && { toolCallId }),
+    };
+    this.#rows.set(id, next);
+    this.#accepted.add(id);
+    this.#endedIn.delete(id);
+    return next;
+  }
+
+  #end(
+    id: string,
+    state: AgentStreamSubagentState | undefined,
+    at: number,
+    description?: unknown
+  ): AgentStreamSubagent | undefined {
+    const row = this.#rows.get(id);
+    if (row === undefined || state === undefined) return undefined;
+    const { activity: _activity, ...rest } = row;
+    const next = { ...rest, title: text(description) ?? row.title, state, endedAt: at };
+    this.#rows.set(id, next);
+    this.#endedIn.set(id, this.#turnRunning ? this.#turn : this.#turn + 1);
+    return next;
   }
 
   progress(data: unknown): void {
@@ -207,12 +404,13 @@ export class SessionSubagents {
     this.#turnRunning = false;
   }
 
-  clear(): void {
+  forget(): void {
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
     this.#rows.clear();
     this.#endedIn.clear();
     this.#accepted.clear();
     this.#deps.cleared?.();
-    this.#publish();
   }
 
   stop(): void {
@@ -237,13 +435,16 @@ export type SessionWorkAction = "read" | "publish";
 export interface SessionWorkDeps {
   readonly publish: (
     plan: readonly AgentStreamPlanEntry[],
-    subagents: readonly AgentStreamSubagent[]
+    subagents: readonly AgentStreamSubagent[],
+    children?: readonly AgentStreamSubagent[]
   ) => void;
   readonly sessionFile: () => string | undefined;
   readonly hostMoved?: SessionSubagentsDeps["hostMoved"];
   readonly failed: (action: SessionWorkAction, error: unknown) => void;
   readonly transcriptCursor?: SessionSubagentsDeps["transcriptCursor"];
   readonly cleared?: SessionSubagentsDeps["cleared"];
+  readonly agents?: () => readonly HostAgent[];
+  readonly settledJobs?: () => readonly AsyncJob[];
 }
 
 export class SessionWork {
@@ -266,8 +467,10 @@ export class SessionWork {
     });
   }
 
-  publish(): void {
-    this.#attempt("publish", () => this.#deps.publish(this.#plan, this.#subagents.list()));
+  publish(children?: readonly AgentStreamSubagent[]): void {
+    this.#attempt("publish", () =>
+      this.#deps.publish(this.#plan, this.#subagents.list(), children)
+    );
   }
 
   switching(reason: unknown): void {
@@ -275,17 +478,30 @@ export class SessionWork {
   }
 
   restore(branch: () => readonly unknown[], moved: boolean): void {
-    const kept = !moved || this.#switchReason === "fork";
+    const fork = moved && this.#switchReason === "fork";
     if (moved) this.#switchReason = undefined;
-    if (!kept) {
+    if (moved && !fork) {
       this.#clearedPlan = undefined;
       this.#known = [];
+      this.#subagents.forget();
     }
-    const { plan, followed } = this.#latest(branch);
+    let read: readonly unknown[] | undefined;
+    const entries = () => (read ??= branch());
+    const { plan, followed } = this.#latest(entries);
     if (followed && finished(plan)) this.#clearedPlan = JSON.stringify(plan);
     this.#show(plan);
-    if (kept) this.publish();
-    else this.#subagents.clear();
+    const children = fork
+      ? undefined
+      : this.#attempt("read", () => {
+          const ends = hostEnds(this.#deps.settledJobs?.() ?? []);
+          const settled = { at: Date.now(), turn: false, activation: false, starts: [], ends };
+          const records = [...childRecords(entries()).records, settled];
+          const agents = this.#deps.agents?.() ?? [];
+          return moved
+            ? this.#subagents.restore(records, agents)
+            : this.#subagents.drawn(records, agents);
+        });
+    this.publish(children);
   }
 
   refresh(branch: () => readonly unknown[]): void {
@@ -314,6 +530,11 @@ export class SessionWork {
 
   lifecycle(data: unknown): void {
     this.#subagents.lifecycle(data);
+  }
+
+  heard(channel: string, data: unknown): void {
+    if (channel === SUBAGENT_LIFECYCLE) this.lifecycle(data);
+    else if (channel === SUBAGENT_PROGRESS) this.progress(data);
   }
 
   progress(data: unknown): void {

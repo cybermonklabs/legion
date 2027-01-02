@@ -1,13 +1,30 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity"
+import {
+  type HandledIdentity,
+  HandledIdentitySchema,
+  MAY_BE_A_REPEAT,
+  REPEAT_LINES,
+  sayingRepeat,
+} from "@legion/envoy-client/host/identity"
+import type { StatusLine } from "@legion/envoy-client/host/records-outage"
 import { z } from "zod"
+import type { CameBy } from "../came-by-move"
 import { readKeptFile, readKeptFileSync } from "../kept-file"
 import { writeAtomicStateFile } from "../session-state"
 import { recordTakenMessage, type TakenMessage } from "../taken-messages"
+import { hasProcessEnded } from "./codex-process-reads"
 import { claimRuns } from "./codex-run-claims"
 import { hasCodexHostRecords } from "./codex-thread-id"
 
@@ -20,10 +37,27 @@ export interface CodexInboxItem {
   readonly take?: TakenMessage
   readonly identity?: HandledIdentity
   readonly cardIdentity?: HandledIdentity
-  /** True for a status line, which only the `PostToolUse` hook takes and no sweep queues. */
+  /** True for a status line, which only a hook takes and no sweep queues. */
   readonly status?: true
-  readonly cameByMove?: true
+  readonly shell?: true
+  readonly githubWithheld?: true
+  readonly retentionGap?: true
+  readonly gapShown?: true
+  readonly line?: StatusLine
+  readonly cameBy?: CameBy
+  readonly mayBeRepeat?: true
 }
+
+export const asPossibleRepeat = (item: CodexInboxItem): CodexInboxItem => ({
+  ...item,
+  mayBeRepeat: true,
+})
+
+export const withRepeatOf = (item: CodexInboxItem, other: CodexInboxItem): CodexInboxItem =>
+  other.mayBeRepeat === true ? asPossibleRepeat(item) : item
+
+export const shownContent = ({ content, mayBeRepeat }: CodexInboxItem): string =>
+  mayBeRepeat === true ? sayingRepeat(content) : content
 
 export const itemIdentity = ({
   identity,
@@ -33,6 +67,17 @@ export const itemIdentity = ({
 export type CodexInboxTaker = "hook" | "server"
 
 const TAKEN_DIRECTORY: Record<CodexInboxTaker, string> = { hook: "taken", server: "queued" }
+
+interface InboxTake {
+  readonly as: CodexInboxTaker
+  readonly accepts: (item: CodexInboxItem) => boolean
+}
+
+const TAKES: Record<CodexInboxTaker | "prompt hook", InboxTake> = {
+  hook: { as: "hook", accepts: () => true },
+  "prompt hook": { as: "hook", accepts: ({ status }) => status === true },
+  server: { as: "server", accepts: ({ status }) => status !== true },
+}
 
 const INBOXES = "codex-inbox"
 
@@ -100,6 +145,30 @@ export async function hookTakeState(
   return await takenBy(directory, name)
 }
 
+const gapName = (eventId: string): string => `0-retention-${inputDigest(eventId)}.json`
+
+export async function putGapLine(
+  directory: string,
+  eventId: string,
+  content: string,
+): Promise<void> {
+  const name = gapName(eventId)
+  if ((await hookTakeState(directory, name)) !== undefined) return
+  await putInbox(directory, { eventId, content, status: true, retentionGap: true }, name)
+}
+
+export async function gapLineShown(directory: string, eventId: string): Promise<boolean> {
+  const item = await readKeptFile(join(directory, TAKEN_DIRECTORY.hook, gapName(eventId)), asItem)
+  return item?.gapShown === true && item.eventId === eventId
+}
+
+export function statusLineShown(directory: string, name: string, item: CodexInboxItem): void {
+  if (item.retentionGap === true) {
+    writeRecord(join(directory, TAKEN_DIRECTORY.hook), name, { ...item, gapShown: true })
+  }
+  forgetHookTakes(directory, name)
+}
+
 export async function withdrawWaiting(directory: string, name: string): Promise<boolean> {
   try {
     await rm(join(directory, "waiting", name))
@@ -120,7 +189,7 @@ const NotedProcess = z.object({ pid: z.number().int().positive(), started: z.str
 
 const HookTakeNote = z.object({
   hook: NotedProcess,
-  codex: NotedProcess,
+  codex: NotedProcess.extend({ generation: z.string().optional() }),
   turnId: z.string().nullable(),
   toolUseId: z.string().nullable(),
 })
@@ -188,13 +257,25 @@ export async function hookTakes(directory: string, name: string): Promise<readon
 }
 
 export function forgetHookTakes(directory: string, name: string): void {
+  releaseHookTake(directory, name, "forget")
+}
+
+function releaseHookTake(directory: string, name: string, action: "forget" | "retry"): void {
   const takes = join(directory, "takes")
   const notes = namesInSync(join(takes, name))
   const others = namesInSync(takes).filter((other) => other !== name)
   const used = new Set(others.flatMap((other) => namesInSync(join(takes, other))))
-  rmSync(join(takes, name), { recursive: true, force: true })
   for (const note of notes) {
     if (!used.has(note)) rmSync(join(directory, "finished", note), { force: true })
+  }
+  if (action === "retry") {
+    renameSync(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
+  }
+  for (const note of notes) rmSync(join(takes, name, note), { force: true })
+  try {
+    rmdirSync(join(takes, name))
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTEMPTY")) throw error
   }
 }
 
@@ -234,18 +315,109 @@ export async function waitingItems(directory: string): Promise<readonly NamedIte
 }
 
 export function retryHookTake(directory: string, name: string): void {
+  releaseHookTake(directory, name, "retry")
+}
+
+async function outageLines(
+  directory: string,
+  lane: "taken" | "waiting",
+  { of, session }: StatusLine,
+  since = 0,
+): Promise<readonly { readonly name: string; readonly line: StatusLine }[]> {
+  const place = join(directory, lane)
+  const names = (await namesIn(place)).filter((name) => inboxItemTime(name) >= since)
+  const lines = await Promise.all(
+    names.map(async (name) => {
+      const item = await readKeptFile(join(place, name), asItem).catch(() => undefined)
+      const line = item?.line
+      return line?.of === of && line.session === session ? [{ name, line }] : []
+    }),
+  )
+  return lines.flat()
+}
+
+export async function hasReadOutage(directory: string, about: StatusLine): Promise<boolean> {
+  const { outage } = about
+  const taken = await outageLines(directory, "taken", about, outage)
+  return taken.some(({ line }) => line.outage === outage && !line.isOver)
+}
+
+export async function withdrawUnreadLines(directory: string, about: StatusLine): Promise<void> {
+  for (const { name, line } of await outageLines(directory, "waiting", about)) {
+    if (!line.isOver) await withdrawWaiting(directory, name)
+  }
+}
+
+async function linesWithHooks(directory: string): Promise<readonly NamedItem[]> {
+  return (await itemsWithHooks(directory)).filter(({ item }) => item.status === true)
+}
+
+async function dropWhereOver(
+  directory: string,
+  { name, item: { line } }: NamedItem,
+): Promise<boolean> {
+  if (line === undefined || line.of === "listener" || line.isOver) return false
+  const isEnd = (other: { readonly line: StatusLine }): boolean =>
+    other.line.isOver && other.line.outage === line.outage
+  const ends = (await outageLines(directory, "waiting", line)).filter(isEnd)
+  const taken = await outageLines(directory, "taken", line, line.outage)
+  if (ends.length === 0 && !taken.some(isEnd)) return false
   forgetHookTakes(directory, name)
-  renameSync(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
+  rmSync(join(directory, TAKEN_DIRECTORY.hook, name), { force: true })
+  if (!(await hasReadOutage(directory, line))) {
+    for (const end of ends) await withdrawWaiting(directory, end.name)
+  }
+  return true
+}
+
+async function returnLostLines(directory: string): Promise<void> {
+  try {
+    for (const lost of await linesWithHooks(directory)) {
+      const takes = await hookTakes(directory, lost.name)
+      const ended = await Promise.all(takes.map(({ hook }) => hasProcessEnded(hook)))
+      if (ended.length === 0 || !ended.every(Boolean)) continue
+      if (
+        lost.item.retentionGap &&
+        lost.item.eventId &&
+        (await gapLineShown(directory, lost.item.eventId))
+      ) {
+        forgetHookTakes(directory, lost.name)
+        continue
+      }
+      if (!(await dropWhereOver(directory, lost))) retryHookTake(directory, lost.name)
+    }
+  } catch (error) {
+    sayUnread(join(directory, "takes"), error)
+  }
+}
+
+export function markPossibleRepeat(directory: string, name: string): void {
+  const taken = join(directory, TAKEN_DIRECTORY.hook, name)
+  const item: CodexInboxItem = JSON.parse(readFileSync(taken, "utf8"))
+  const temporary = join(directory, `.${name}.tmp`)
+  writeFileSync(temporary, JSON.stringify(asPossibleRepeat(item)), { mode: 0o600 })
+  renameSync(temporary, taken)
 }
 
 export function returnServerTake(directory: string, name: string): void {
   renameSync(join(directory, TAKEN_DIRECTORY.server, name), join(directory, "waiting", name))
 }
 
+function keepUntilShown(item: CodexInboxItem | undefined): boolean {
+  return item?.status === true && (item.githubWithheld || item.retentionGap || item.shell) === true
+}
+
 export async function discardWaiting(
   directory: string,
-  keep: (name: string) => boolean | Promise<boolean> = () => false,
+  keep: (name: string, item?: CodexInboxItem) => boolean | Promise<boolean> = () => false,
 ): Promise<number> {
+  const lines = await linesWithHooks(directory).catch((error: unknown) => {
+    sayUnread(join(directory, "takes"), error)
+    return []
+  })
+  for (const { name, item } of lines) {
+    if (!keepUntilShown(item)) forgetHookTakes(directory, name)
+  }
   const waiting = join(directory, "waiting")
   let names: string[]
   try {
@@ -255,13 +427,28 @@ export async function discardWaiting(
   }
   let removed = 0
   for (const name of names) {
-    if (!name.endsWith(".json") || (await keep(name))) continue
+    if (!name.endsWith(".json")) continue
+    const item = await readWaiting(directory, name).catch((error: unknown) => {
+      sayUnread(join(waiting, name), error)
+      return null
+    })
+    if (item === null) continue
+    if (keepUntilShown(item)) continue
+    if (await keep(name, item)) continue
     try {
       await rm(join(waiting, name))
       removed++
     } catch {}
   }
   return removed
+}
+
+export async function discardStatusLines(directory: string): Promise<void> {
+  await returnLostLines(directory)
+  await discardWaiting(directory, async (_name, item) => {
+    if (item?.status !== true) return true
+    return item.line?.isOver === true && (await hasReadOutage(directory, item.line))
+  })
 }
 
 export const HOOK_CONTEXT_MAX_BYTES = 10_000
@@ -276,7 +463,7 @@ function sayUnread(path: string, error: unknown): void {
 
 export async function takeInbox(
   directory: string,
-  taker: CodexInboxTaker,
+  taker: keyof typeof TAKES,
   maxContextBytes?: number,
   prepareTake?: (
     name: string,
@@ -285,6 +472,8 @@ export async function takeInbox(
   returnTake: (name: string, item: CodexInboxItem) => Promise<void> = async (name) =>
     retryHookTake(directory, name),
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
+  const { as, accepts } = TAKES[taker]
+  if (as === "hook") await returnLostLines(directory)
   const waiting = join(directory, "waiting")
   let names: readonly string[]
   try {
@@ -294,7 +483,7 @@ export async function takeInbox(
     return []
   }
   if (names.length === 0) return []
-  const destination = join(directory, TAKEN_DIRECTORY[taker])
+  const destination = join(directory, TAKEN_DIRECTORY[as])
   await mkdir(destination, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
@@ -305,7 +494,7 @@ export async function takeInbox(
       sayUnread(join(waiting, name), error)
       continue
     }
-    if (item === undefined || (taker === "server" && item.status === true)) continue
+    if (item === undefined || !accepts(item)) continue
     const items = [...taken.map(({ item }) => item), item]
     if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes)
       break
@@ -335,7 +524,7 @@ export async function takeInbox(
     }
     taken.push({ item, name })
   }
-  if (taker === "hook" && taken.length > 0) {
+  if (as === "hook" && taken.length > 0) {
     try {
       await recordContext(
         directory,
@@ -406,8 +595,8 @@ export function inboxContext(items: readonly CodexInboxItem[]): string {
     INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
-        ? item.content
-        : `${dispatchItemLabel(item)}\n${item.content}`,
+        ? shownContent(item)
+        : `${dispatchItemLabel(item)}\n${shownContent(item)}`,
     ),
   ].join("\n\n")
 }
@@ -429,14 +618,18 @@ interface SentRecord extends CodexQueuedDelivery {
 export interface CodexDeliveries {
   context(text: string): readonly CodexInboxItem[] | undefined
   queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
+  followed(at: number): boolean
+  reminded(clientId: string): boolean
 }
 
 export const NO_DELIVERIES: CodexDeliveries = {
   context: () => undefined,
+  followed: () => false,
   queued: () => undefined,
+  reminded: () => false,
 }
 
-function digestOf(text: string): string {
+export function inputDigest(text: string): string {
   return createHash("sha256").update(text).digest("hex")
 }
 
@@ -446,9 +639,15 @@ const ContextFile = z.object({ items: z.array(z.unknown()) })
 
 const asSent = (value: unknown): readonly unknown[] => SentFile.parse(value).sent
 
+function writeRecord(directory: string, name: string, value: unknown): void {
+  const temporary = join(directory, `.${randomBytes(4).toString("hex")}.tmp`)
+  writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 })
+  renameSync(temporary, join(directory, name))
+}
+
 async function recordContext(directory: string, items: readonly CodexInboxItem[]): Promise<void> {
   await writeAtomicStateFile(
-    join(directory, "contexts", `${digestOf(inboxContext(items))}.json`),
+    join(directory, "contexts", `${inputDigest(inboxContext(items))}.json`),
     JSON.stringify({ items }),
   )
 }
@@ -463,8 +662,8 @@ export function recordQueued(
 ): string | undefined {
   const sentDirectory = join(directory, "sent")
   mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
-  const file = join(sentDirectory, `${digestOf(text)}.json`)
-  const kept = (readKeptFileSync(file, asSent) ?? []) as readonly SentRecord[]
+  const name = `${inputDigest(text)}.json`
+  const kept = (readKeptFileSync(join(sentDirectory, name), asSent) ?? []) as readonly SentRecord[]
   const { identity } = item
   const own =
     identity?.person === undefined ? undefined : { runId: runId ?? randomUUID(), identity }
@@ -473,7 +672,7 @@ export function recordQueued(
     {
       at,
       ...(clientId === undefined ? {} : { clientId }),
-      ...(text === item.content ? {} : { cut: true as const }),
+      ...(text === shownContent(item) ? {} : { cut: true as const }),
       ...(item.eventId === undefined ? {} : { eventId: item.eventId }),
       ...(item.dispatchMessageId === undefined
         ? {}
@@ -484,9 +683,7 @@ export function recordQueued(
       ...own,
     },
   ]
-  const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
-  writeFileSync(temporary, JSON.stringify({ sent }), { mode: 0o600 })
-  renameSync(temporary, file)
+  writeRecord(sentDirectory, name, { sent })
   return own?.runId
 }
 
@@ -542,6 +739,34 @@ export async function sentRuns(directory: string): Promise<readonly (OwnRun | Le
   return runs
 }
 
+const openFollowings = new Set<string>()
+
+function unlessCode(code: string, act: () => void): void {
+  try {
+    act()
+  } catch (error) {
+    if (!hasErrnoCode(error, code)) throw error
+  }
+}
+
+export function recordFollowing(directory: string): () => void {
+  const followings = join(directory, "following")
+  const from = Date.now()
+  const name = `${from}-${randomBytes(4).toString("hex")}.json`
+  const file = join(followings, name)
+  for (const each of [dirname(directory), directory, followings]) {
+    unlessCode("EEXIST", () => mkdirSync(each, { mode: 0o700 }))
+  }
+  writeRecord(followings, name, { from })
+  openFollowings.add(file)
+  return () => {
+    if (!openFollowings.delete(file)) return
+    unlessCode("ENOENT", () =>
+      writeFileSync(file, JSON.stringify({ from, until: Date.now() }), { flag: "r+" }),
+    )
+  }
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -560,6 +785,9 @@ function takenMessage(value: unknown): TakenMessage | undefined {
     : undefined
 }
 
+const withOwnRepeatLines = (text: string): string =>
+  REPEAT_LINES.reduce((words, line) => words.replaceAll(line, MAY_BE_A_REPEAT), text)
+
 function indexedContext(
   directory: string,
   digest: string,
@@ -568,7 +796,9 @@ function indexedContext(
   const items = readKeptFileSync(join(directory, "contexts", `${digest}.json`), (value) =>
     ContextFile.parse(value).items.map(asItem),
   )
-  return items !== undefined && inboxContext(items) === text ? items : undefined
+  const isSame =
+    items !== undefined && withOwnRepeatLines(inboxContext(items)) === withOwnRepeatLines(text)
+  return isSame ? items : undefined
 }
 
 export function contextOfAnyThread(
@@ -576,7 +806,7 @@ export function contextOfAnyThread(
   text: string,
 ): readonly CodexInboxItem[] | undefined {
   const inboxes = join(stateDirectory, INBOXES)
-  const digest = digestOf(text)
+  const digest = inputDigest(text)
   return namesInSync(inboxes)
     .values()
     .map((name) => {
@@ -590,14 +820,31 @@ export function contextOfAnyThread(
     .find((items) => items !== undefined)
 }
 
-export function inboxDeliveries(directory: string): CodexDeliveries {
+export function inboxDeliveries(
+  directory: string,
+  reminded: (clientId: string) => boolean = () => false,
+): CodexDeliveries {
+  const followings = join(directory, "following")
+  const ended = new Map<string, { readonly from: number; readonly until: number }>()
+  const following = (name: string, at: number): boolean => {
+    let span = ended.get(name)
+    if (span === undefined) {
+      const file = join(followings, name)
+      const { from, until } = readKeptFileSync(file, record) ?? {}
+      if (typeof from !== "number") return false
+      if (typeof until !== "number") return at > from && openFollowings.has(file)
+      span = { from, until }
+      ended.set(name, span)
+    }
+    return at > span.from && at < span.until
+  }
   return {
     context: (text) =>
       text.startsWith(INBOX_CONTEXT_HEADER)
-        ? indexedContext(directory, digestOf(text), text)
+        ? indexedContext(directory, inputDigest(text), text)
         : undefined,
     queued(text, clientId) {
-      const digest = digestOf(text)
+      const digest = inputDigest(text)
       const sent = readKeptFileSync(join(directory, "sent", `${digest}.json`), asSent)
       if (sent === undefined) return undefined
       const runs = sent.map(record).flatMap((fields) => {
@@ -619,11 +866,24 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
         ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
       }
     },
+    followed(at) {
+      let names: string[]
+      try {
+        names = readdirSync(followings)
+      } catch {
+        return false
+      }
+      return names.some((name) => name.endsWith(".json") && following(name, at))
+    },
+    reminded,
   }
 }
 
-export function viewDeliveries(directory: string): CodexDeliveries {
-  const kept = inboxDeliveries(directory)
+export function viewDeliveries(
+  directory: string,
+  reminded?: (clientId: string) => boolean,
+): CodexDeliveries {
+  const kept = inboxDeliveries(directory, reminded)
   const orNone = <Value>(read: () => Value | undefined): Value | undefined => {
     try {
       return read()
@@ -633,6 +893,8 @@ export function viewDeliveries(directory: string): CodexDeliveries {
   }
   return {
     context: (text) => orNone(() => kept.context(text)),
+    followed: (at) => orNone(() => kept.followed(at)) ?? false,
     queued: (text, clientId) => orNone(() => kept.queued(text, clientId)),
+    reminded: (clientId) => orNone(() => kept.reminded(clientId)) ?? false,
   }
 }
