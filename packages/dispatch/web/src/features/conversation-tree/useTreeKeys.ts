@@ -29,6 +29,7 @@ export interface TreeKeys {
   readonly mayMove: (id: string, way: MoveWay) => boolean;
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
+  readonly foldUnder: (id: string) => void;
   readonly leave: () => void;
   readonly next: () => void;
   readonly list: HTMLElement | null;
@@ -36,6 +37,7 @@ export interface TreeKeys {
   readonly options: Pick<OptionEdits, "into" | "reaches">;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
+  readonly openMenu: (id: string) => void;
   readonly openUnder: (id: string) => void;
   readonly select: (id: string) => void;
   readonly selected: string | null;
@@ -44,6 +46,8 @@ export interface TreeKeys {
   readonly startEdit: (row: TreeRow) => void;
   readonly toggleFold: (id: string, open?: boolean) => void;
   readonly tree: AssembledTree;
+  readonly unfoldAll: () => void;
+  readonly unfoldUnder: (id: string) => void;
   readonly moveRow: (id: string, way: MoveWay) => void;
   readonly several: boolean;
   readonly taken: {
@@ -64,8 +68,12 @@ function onOwnControl(): boolean {
   return active instanceof HTMLElement && active.matches(OWN_CONTROL);
 }
 
-function inAnswer(): boolean {
+function inAnswerForm(): boolean {
   return document.activeElement?.closest(IN_ANSWER) != null;
+}
+
+function inAnswer(): boolean {
+  return inAnswerForm() && document.activeElement?.matches(BODY_LINKS) !== true;
 }
 
 const ROW = `[${ROW_ATTRIBUTE}]`;
@@ -180,6 +188,24 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       },
     },
     {
+      effect: "moves the reader",
+      id: "tree-menu",
+      keys: ["Shift+F10", "ContextMenu"],
+      label: "Open the row's menu",
+      run: () => {
+        const row = current();
+        if (row !== undefined) keys().openMenu(row.id);
+      },
+      when: () => {
+        const { editing, selected } = keys();
+        return (
+          editing === false &&
+          selected !== null &&
+          document.activeElement?.getAttribute(ROW_ATTRIBUTE) === selected
+        );
+      },
+    },
+    {
       effect: "moves nothing",
       id: "tree-indent",
       keys: "Tab",
@@ -190,6 +216,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         if (selected === null || !tree.rows.has(selected)) return;
         taken.move("indent");
       },
+      when: () => !inAnswerForm(),
     },
     {
       effect: "moves nothing",
@@ -202,6 +229,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         if (selected === null || !tree.rows.has(selected)) return;
         taken.move("outdent");
       },
+      when: () => !inAnswerForm(),
     },
     ...(["up", "down"] as const).map(
       (way): KeyBinding => ({
@@ -335,13 +363,30 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
+      id: "tree-fold-under",
+      keys: "Shift+ArrowLeft",
+      label: "Fold all under the row",
+      run: () => {
+        const row = current();
+        if (row !== undefined) keys().foldUnder(row.id);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-unfold-under",
+      keys: "Shift+ArrowRight",
+      label: "Unfold all under the row",
+      run: () => {
+        const row = current();
+        if (row !== undefined) keys().unfoldUnder(row.id);
+      },
+    },
+    {
+      effect: "moves nothing",
       id: "tree-unfold-all",
       keys: "z",
       label: "Unfold every row you folded",
-      run: () => {
-        const { folded, toggleFold } = keys();
-        for (const id of folded) toggleFold(id, true);
-      },
+      run: () => keys().unfoldAll(),
     },
     {
       effect: "moves the reader",

@@ -158,8 +158,8 @@ export function useLineHands({
     return {
       keyDown: (key: string, event: KeyboardEvent<HTMLTextAreaElement>) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing) return;
-        const { itemOf: items, kindsAt: kinds, lineOf: byKey, lines: held } = linesNow.current;
-        const line = byKey.get(key);
+        const { itemOf: items, kindsAt: kinds, lines: held } = linesNow.current;
+        const line = held.store.lineOf(key);
         const item = items.get(key);
         if (line === undefined || item === undefined) return;
         const typed = line.stored === undefined ? kindsTyped(line.text, reachable(key)) : [];

@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func TestEachHolderOfALentConnectionGivesItBackAsNew(t *testing.T) {
@@ -18,12 +20,12 @@ func TestEachHolderOfALentConnectionGivesItBackAsNew(t *testing.T) {
 		want      error
 	}{
 		"a session key": {hold: func(ctx context.Context, s *Store) error {
-			return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(context.Context, *pgxpool.Conn) error { return nil })
+			return s.withSessionKey(ctx, advisorystore.LockMigration(), migrationLockKey, migrationLockName, func(context.Context, *pgxpool.Conn) error { return nil })
 		}},
 		"a session key, after its holder's context ended": {hold: func(ctx context.Context, s *Store) error {
 			ctx, end := context.WithCancel(ctx)
 			defer end()
-			return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(context.Context, *pgxpool.Conn) error {
+			return s.withSessionKey(ctx, advisorystore.LockMigration(), migrationLockKey, migrationLockName, func(context.Context, *pgxpool.Conn) error {
 				end()
 				return nil
 			})
