@@ -11,18 +11,18 @@
 // owner, on a public file of the rule feature-private that is gone, and on a rule whose entries
 // for the files the change touches outnumber those at the change base. A change that adds a
 // directory under tools/moves/registry/ is a move, which cannot also delete entries: there an
-// entry that no breach holds and a public file that is gone are printed and pass. A file the change does not touch is the same as on main, so a difference there is
-// drift on main: the check reports it, and the list may record it. A feature-cycle entry belongs
-// to each file of its first folder. A run with no base tree (a local run) checks every file. Run
-// it from anywhere:
+// entry that no breach holds and a public file that is gone are printed and pass. A file the
+// change does not touch is the same as on main, so a difference there is drift on main: the check
+// reports it, and the list may record it. A feature-cycle entry belongs to each file of its first
+// folder. A run with no base tree (a local run) checks every file. Run it from anywhere:
 //
 //   bun packages/dispatch/web/scripts/check-modules.ts                   check
 //   bun packages/dispatch/web/scripts/check-modules.ts --report owners   check, and print each entry
 //   bun packages/dispatch/web/scripts/check-modules.ts --prune           delete the stale entries
 //   bun packages/dispatch/web/scripts/check-modules.ts --write           rewrite both lists
 //
-// --prune and --write keep each entry's owner. The base comparison makes a rewrite that adds entries for the
-// files a change touches fail.
+// --prune and --write keep each entry's owner. The base comparison makes a rewrite that adds
+// entries for the files a change touches fail.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
