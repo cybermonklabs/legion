@@ -1030,7 +1030,7 @@ func (k *takeRun) reportRun(c *stepClaimant, p takePrompt) {
 	if k.reported(before) {
 		k.check("not-reported-before", false, "Dispatch's attempt %s already held a report when the agent of %s gave its own", before, p.delivery)
 	}
-	said, tester := "{}", k.facts.Role == string(claim.RoleTester)
+	said, tester := "", k.facts.Role == string(claim.RoleTester)
 	if tester {
 		said = handoffReport(k.r.key, c.session, "test")
 	}
