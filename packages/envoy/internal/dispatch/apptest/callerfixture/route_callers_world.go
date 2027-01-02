@@ -766,7 +766,7 @@ func (w *CallerWorld) projectsOf(t *testing.T) []string {
 
 func (w *CallerWorld) servedRoute(t *testing.T, mount CallerMount) core.ApiRouteForTest {
 	t.Helper()
-	routes := slices.Concat(api.ServerRoutesForTest(w.Served), w.Beside)
+	routes := slices.Concat(testserver.ServedRoutes(w.Served), w.Beside)
 	method, pattern, _ := mount.Address()
 	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
 		return route.Method == method && route.Pattern == pattern

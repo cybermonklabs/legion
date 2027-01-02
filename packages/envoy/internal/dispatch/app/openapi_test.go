@@ -180,7 +180,10 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := app.RenderOpenAPI()
+	withRowsAlone := slices.DeleteFunc(app.Modules(), func(module app.Module) bool {
+		return len(module.Build(everyRouteDeps).Operations) > 0
+	})
+	files, err := app.BuildSets(withRowsAlone, nil, everyRouteDeps).RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}

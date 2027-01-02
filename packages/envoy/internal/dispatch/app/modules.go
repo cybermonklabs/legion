@@ -17,8 +17,9 @@ import (
 // builds reads them when it runs.
 //
 // Served names each operation of the module whose address the server served before the module took it
-// over, by its method and its path, as "GET /agents". The server's decoder goes on reading the requests
-// of these, so no answer changes, and Huma reads those of every other operation.
+// over, by its method and its path, as "GET /agents" or, under /api/internal alone,
+// "GET /api/internal/agents". The server's decoder goes on reading the requests of these, so no answer
+// changes, and Huma reads those of every other operation.
 type Module struct {
 	Name   string
 	Build  func(core.Deps) Built
@@ -57,6 +58,7 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
+	{Name: "issue-acts", Build: issueActs},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {
