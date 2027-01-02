@@ -303,12 +303,9 @@ func TestDeletingADeliveryKeepsTheClaimsOfItsWords(t *testing.T) {
 			}
 			pull := firstSourcePull{title: "Work", branch: tc.branch, body: tc.body, commits: []string{"feat: work"}, merged: true}
 			if tc.read {
-				storeFirstSourceDelivery(t, rig.ctx, rig.pool, unreadRemovalNumber, pull, issue)
-			} else if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
-				Repo: gadgetsRepo, Number: unreadRemovalNumber, Title: pull.title, URL: firstSourceURL(unreadRemovalNumber), Author: "octocat",
-				CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, IssueKey: issue,
-			}); err != nil {
-				t.Fatal(err)
+				storeFirstSourceDelivery(t, rig.pool, unreadRemovalNumber, pull, issue)
+			} else {
+				storeDeliveryRow(t, rig.pool, unreadRemovalNumber, pull.title, issue, nil)
 			}
 			if tc.legacy {
 				claimMarkExec(t, rig.pool, `delete from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber)
@@ -317,11 +314,8 @@ func TestDeletingADeliveryKeepsTheClaimsOfItsWords(t *testing.T) {
 			if tc.readByDispatch {
 				storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, unreadRemovalNumber)
 			}
-			rig.recordRun(t, unreadRemovalNumber)
 			rig.requireHidden(t, "while only the delivery row holds the item", tc.hidden)
-			if left, err := DeletePullRequest(rig.ctx, rig.pool, DeliverySettings{}, gadgetsRepo, unreadRemovalNumber, time.Now().Add(time.Hour)); err != nil || left {
-				t.Fatalf("delete the delivery row: left %t, %v", left, err)
-			}
+			claimMarkExec(t, rig.pool, `delete from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber)
 			rig.requireHidden(t, "with the delivery row deleted before drain", tc.hidden)
 			rig.drain(t)
 			rig.requireHidden(t, "with the delivery row deleted after drain", tc.hidden)

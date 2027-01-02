@@ -18,7 +18,6 @@ var (
 	IssueRoleHoldersChanged            = declareEventPayload[IssueRoleHoldersChangedEventPayload]("issue.role_holders_changed")
 	IssueRoleFailed                    = declareEventPayload[IssueRoleFailedEventPayload](IssueRoleFailedEventType)
 	IssueEligibilityChanged            = declareEventPayload[IssueEligibilityChangedEventPayload](IssueEligibilityChangedEventType)
-	IssueDeployed                      = declareEventPayload[IssueDeployedEventPayload]("issue.deployed")
 	IssuePullRequestAttributionChanged = declareEventPayload[IssuePullRequestAttributionEventPayload]("issue.pull_request_attribution_changed")
 	IssuePullRequestClosed             = declareEventPayload[IssuePullRequestClosedEventPayload]("issue.pull_request_closed")
 )
@@ -87,15 +86,6 @@ type IssueRoleFailedEventPayload struct {
 	Detail  string    `json:"detail,omitempty"`
 	Launch  int64     `json:"launch"`
 	At      time.Time `json:"at"`
-}
-
-// IssueDeployedEventPayload is the payload of issue.deployed: a merged pull request of the issue, and
-// the completed deploy run that shipped it.
-type IssueDeployedEventPayload struct {
-	Repo        string    `json:"repo"`
-	Number      int       `json:"number"`
-	RunID       int64     `json:"run_id"`
-	CompletedAt time.Time `json:"completed_at"`
 }
 
 // IssuePullRequestAttributionEventPayload is an issue.pull_request_attribution_changed event's

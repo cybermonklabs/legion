@@ -226,7 +226,7 @@ func TestATakeOverDoesNotReplayBelowTheOldFloorAfterStreamReplacement(t *testing
 	relay.Misdirect(0, 1, subject)
 	reader := reconnectTestClient(t, relay.URL(), bus.WithStreamSubjectsRefresh(time.Hour))
 	pushes := &recordingPushes{}
-	in := &Intake{pool: pool, events: events.NewBroker(), settings: loadedSettingsCache(t, ctx, pool), attributor: NewAttributor(), pushes: pushes}
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes}
 	handled := make(chan uint64, 13)
 	in.heldDurable = newHeldDurable(tuning, reader, deliveryTestLeases(t, pool), deliveryConsumerConfig,
 		func(*natsgo.Msg) (string, *contracts.Envelope, bool) {
@@ -313,7 +313,7 @@ func TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage
 	}
 	last := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", afterCreate, openedForKey(afterCreate, key, "6202620262026202620262026202620262026202"))
 
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()))
 	taken := awaitPushBound(t, natsClient, old.Config.DeliverSubject, "the intake never took the generation-1 durable over")
 	if taken.Config.OptStartSeq != last+1 {
 		t.Fatalf("the take-over created the durable at %d, want %d, the sequence after the stream's last", taken.Config.OptStartSeq, last+1)
@@ -352,7 +352,7 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	for i := range before {
 		publishGitHubEnvelope(t, publisher, fmt.Sprintf("notifications.github.acme.widgets.pr.%d.comment", 6300+i), `{"kind":"comment"}`)
 	}
-	stopFirst := runIntake(t, newIntake(tuningFor(t), connect(), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	stopFirst := runIntake(t, newIntake(tuningFor(t), connect(), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()))
 	first := awaitPushBound(t, publisher, "", "the first intake never bound its durable")
 	if first.Config.OptStartSeq != before+1 {
 		t.Fatalf("the first intake created the durable at %d, want %d", first.Config.OptStartSeq, before+1)
@@ -383,7 +383,7 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 		t.Fatalf("control: after the cut the server reports the durable's ack floor as %d, want it above the stream's last sequence 2: the durable this case is for is the one nats-server v2.15.1 leaves at its floor of %d", cut.AckFloor.Stream, before)
 	}
 
-	startIntake(t, newIntake(tuningFor(t), connect(), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), connect(), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()))
 	taken := awaitPushBound(t, publisher, first.Config.DeliverSubject, "the second intake never took the durable over")
 	for _, number := range []int{firstAfter, secondAfter} {
 		waitFor(t, func() bool { return headRows(t, ctx, pool, number) == 1 }, func() string {
@@ -443,7 +443,7 @@ func TestATakeOverOfADurableACutLeftPastTheEndOfItsOneReadOfTheStreamStartsAtThe
 	for i := range before {
 		publishGitHubEnvelope(t, publisher, fmt.Sprintf("notifications.github.acme.widgets.pr.%d.comment", 6300+i), `{"kind":"comment"}`)
 	}
-	stopFirst := runIntake(t, newIntake(tuningFor(t), connect(uri), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	stopFirst := runIntake(t, newIntake(tuningFor(t), connect(uri), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()))
 	first := awaitPushBound(t, publisher, "", "the first intake never bound its durable")
 	if first.Config.OptStartSeq != before+1 {
 		t.Fatalf("the first intake created the durable at %d, want %d", first.Config.OptStartSeq, before+1)
@@ -496,7 +496,7 @@ func TestATakeOverOfADurableACutLeftPastTheEndOfItsOneReadOfTheStreamStartsAtThe
 	replies := testnats.StartReplyHold(t, uri)
 	client := connect(replies.URL(), bus.WithStreamSubjectsRefresh(time.Hour))
 	answered := replies.WatchReply("$JS.API.STREAM.INFO." + bus.Stream)
-	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()))
 	testwait.Receive(t, "the answer to the take-over's read of the stream's ends", answered)
 	for stored[len(stored)-1] < storedTo {
 		publish()
@@ -581,7 +581,7 @@ func TestATakeOverOfADurableThatIsGoneWhoseRecordedStartLayPastItsOneReadOfTheSt
 	replies := testnats.StartReplyHold(t, testnats.URL(t))
 	client := reconnectTestClient(t, replies.URL(), bus.WithStreamSubjectsRefresh(time.Hour))
 	answered := replies.WatchReply("$JS.API.STREAM.INFO." + bus.Stream)
-	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()))
 	testwait.Receive(t, "the answer to the take-over's read of the stream's ends", answered)
 	for stored[len(stored)-1] < recorded+storedPastTheRecorded {
 		publish()
@@ -736,7 +736,7 @@ func TestATakeOverWhoseFloorLiesPastTheOneReadOfTheStreamReplaysFromTheFirstMess
 		push := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
 		if i == notHandedOver {
 			push = pushEnvelope(t, "acme", "widgets", "refs/heads/release")
-		} else if _, err := earlier.route(ctx, nil, &push); err != nil {
+		} else if err := earlier.route(ctx, &push); err != nil {
 			t.Fatalf("hand push %d over before the take-over: %v", i, err)
 		}
 		published, err := client.PublishAckWithin(testwait.Context(t), push)
@@ -767,7 +767,7 @@ func TestATakeOverWhoseFloorLiesPastTheOneReadOfTheStreamReplaysFromTheFirstMess
 	var asked atomic.Int64
 	gitHub := newAppClient(t, githubtest.Spec{Record: func(*http.Request) { asked.Add(1) }, Handle: newFakeGitHub(t).mux.ServeHTTP})
 	importer := &gitHubReadingPushes{github: gitHub}
-	in := &Intake{pool: pool, github: gitHub, events: events.NewBroker(), settings: loadedSettingsCache(t, ctx, pool), attributor: NewAttributor(), pushes: importer}
+	in := &Intake{pool: pool, github: gitHub, events: events.NewBroker(), attributor: NewAttributor(), pushes: importer}
 	handed := make(chan uint64, 2*held)
 	in.heldDurable = newHeldDurable(tuning, client, deliveryTestLeases(t, pool), deliveryConsumerConfig,
 		func(*natsgo.Msg) (string, *contracts.Envelope, bool) {
@@ -906,7 +906,7 @@ func TestATakeOverOfADurableThatNeverDeliveredWhoseFloorLiesPastTheEndOfAStreamT
 
 	var requests atomic.Int64
 	gitHub := newAppClient(t, githubtest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: newFakeGitHub(t).mux.ServeHTTP})
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), gitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), gitHub, events.NewBroker(), NewAttributor()))
 	taken := awaitPushBound(t, natsClient, old.Config.DeliverSubject, "the intake never took the durable over")
 	if taken.Config.OptStartSeq != stored[purged] {
 		t.Fatalf("the take-over created the durable at %d, want %d, the first message the stream holds", taken.Config.OptStartSeq, stored[purged])

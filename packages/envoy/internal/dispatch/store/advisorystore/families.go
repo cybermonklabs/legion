@@ -171,17 +171,11 @@ var (
 	}
 	DeployProgram = Row{
 		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side. A close whose checks of the live deploy name programs holds each named program's key shared while it compares their current deploys, each asked for in a call of its own, repositories in the order of their names. No transaction holds two program keys exclusive: the one exclusive take is a deploy write's (delivery.lockDeployProgram), once in each transaction of RecordDeploy and of RecordProductionDeploys (which records several deploys of one program under it), and a close takes program keys shared only (delivery.LockCheckedDeploys). A wait over two program keys, one of them exclusive, could still meet a close in 40P01: a close over repositories A and B, in that order of names, holds a program key Q of A shared and asks for B's set key exclusive (deploy-program-set); a deploy write of a program P of B holds that set key shared and asks for P exclusive; a wait that holds P and asks for Q exclusive closes the ring. So a wait over two or more of this row's keys takes them all shared. Such a wait meets no ring through granted locks: of the locks held, only a deploy write's one program key exclusive conflicts with it, and what that write asks for after its program key, the owner locks of the repository's projects (events' AppendOnProjects), comes later in the published order. It can still queue behind a deploy write's exclusive request that itself waits, such as one for the key Q that the close above holds shared; where that queue closes a cycle, Postgres reorders it at its deadlock check, so the wait ends in no 40P01, but it can wait until deadlock_timeout, and a shorter statement_timeout can end it first.",
+		Guards:            "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side. A close whose checks of the live deploy name programs holds each named program's key shared while it compares their current deploys, each asked for in a call of its own, repositories in the order of their names. No transaction holds two program keys exclusive: the one exclusive take is a deploy write's (delivery.lockDeployProgram), once in each transaction of RecordDeploy and of RecordReceiptDeploy, and a close takes program keys shared only (delivery.LockCheckedDeploys). A wait over two program keys, one of them exclusive, could still meet a close in 40P01: a close over repositories A and B, in that order of names, holds a program key Q of A shared and asks for B's set key exclusive (deploy-program-set); a deploy write of a program P of B holds that set key shared and asks for P exclusive; a wait that holds P and asks for Q exclusive closes the ring. So a wait over two or more of this row's keys takes them all shared. Such a wait meets no ring through granted locks: of the locks held, only a deploy write's one program key exclusive conflicts with it, and what that write asks for after its program key, the owner locks of the repository's projects (events' AppendOnProjects), comes later in the published order. It can still queue behind a deploy write's exclusive request that itself waits, such as one for the key Q that the close above holds shared; where that queue closes a cycle, Postgres reorders it at its deadlock check, so the wait ends in no 40P01, but it can wait until deadlock_timeout, and a shorter statement_timeout can end it first.",
 		ChanceMeeting:     chance64,
 		KeyCapturedAt:     "87ea56b8",
 		Statements:        []Statement{{Exclusive, Transaction, deployProgramSQL}, {Shared, Transaction, deployProgramShared}},
 		StatementCaptures: []StatementCapture{{Shared, Transaction, "993265ea"}},
-	}
-	DeliverySessionGroups = Row{
-		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "The title rule for delivery sessions and the commit order of group updates.",
-		Why:        "A group write reads other groups; two concurrent changes could together strand a titled session.",
-		Statements: []Statement{{Exclusive, Transaction, deliverySessionGroupsSQL}},
 	}
 	ProjectCopies = Row{
 		Name: "project-copies", Key: pair(literal(int64(ProjectCopiesNamespace)), hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
@@ -308,13 +302,11 @@ var (
 		KeyCapturedAt: "5318b926",
 		Statements:    []Statement{{Shared, Session, migrationRunSQL}}, unlockSQL: migrationRunUnlock, sharedUnlock: true,
 	}
-	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), untimed, and so does
-	// Go, in a testhooks build, ahead of a session-group write (delivery's queueLockChanges).
 	DeliveryChangeLog = Row{
 		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
-		Why:        "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
-		Statements: []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}},
+		Guards:    "The order of delivery change sequence numbers as seen by a reader's watermark.",
+		Why:       "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
+		ReachedBy: "A write of a table of the delivery record fires a trigger that calls delivery_change_log, which takes it. This release writes none of those tables; a process of the release before does.",
 	}
 	LegionObservations = Row{
 		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -353,7 +345,7 @@ var (
 	}
 	RepositoryDefaultBranch = Row{
 		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, as a task's pull request binding holds it over its pull requests' repositories before their head rows' lock, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it. The statement over several repositories takes their keys shared only, and a transaction takes one repository's key exclusive, never several: an older build takes the shared keys in the order of the repositories' names, so an exclusive take of several of them across builds could deadlock.",
+		Guards:            "A repository's recorded default branch against the finalization of its pull requests: a head write holds the key shared before its pull request's link-read lock while it finalizes by the default branch it read, as a task's pull request binding holds it over its pull requests' repositories before their head rows' lock, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it. The statement over several repositories takes their keys shared only, and a transaction takes one repository's key exclusive, never several: an older build takes the shared keys in the order of the repositories' names, so an exclusive take of several of them across builds could deadlock.",
 		ChanceMeeting:     chance64,
 		KeyCapturedAt:     "993265ea",
 		Statements:        []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}, {Tried, Transaction, repositoryDefaultBranchTry}, {Tried, Transaction, repositoryDefaultBranchSharedTry}},
@@ -361,7 +353,7 @@ var (
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
+		Guards:            "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting:     chance64,
 		KeyCapturedAt:     "7481eb71",
 		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Tried, Transaction, pullRequestLinkReadTry}, {Tried, Transaction, pullRequestLinkReadSharedTry}},

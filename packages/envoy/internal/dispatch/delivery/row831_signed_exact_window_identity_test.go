@@ -98,7 +98,7 @@ func TestSignedProjectedPositiveStoresExactWindowRepositoryProof(t *testing.T) {
 	}
 	item := row831SignedExactWindowEvent(t, repoID, pullID, head, providerAt, new(true))
 	payload, fields := row831DecodeExactWindowPayload(t, item)
-	intake := newIntake(tuningFor(t), nil, r.pool, deliveryTestLeases(t, r.pool), fake.app.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	intake := newIntake(tuningFor(t), nil, r.pool, deliveryTestLeases(t, r.pool), fake.app.newTestClient(), events.NewBroker(), NewAttributor())
 	intake.windowRepos = []string{repo}
 	if err := intake.applyWindow(withReceivedAt(ctx, envelopeReceivedAt(&item)), &item, payload, fields); err != nil {
 		t.Fatal(err)

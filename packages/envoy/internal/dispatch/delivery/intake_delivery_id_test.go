@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -63,17 +63,8 @@ func count(t *testing.T, ctx context.Context, pool *store.Pool, statement string
 	return n
 }
 
-func deliveryGitHub(t *testing.T, issue string, run time.Time) *fakeGitHub {
+func deliveryGitHub(t *testing.T) *fakeGitHub {
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number": 42, "title": issue + ": a widget", "html_url": "https://github.com/acme/widgets/pull/42",
-			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
-			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-			"merge_commit_sha": fmt.Sprintf("%040x", 4242), "additions": 10, "deletions": 2, "body": "",
-			"head": map[string]any{"ref": "topic/widget"},
-		})
-	})
 	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") == "2" {
 			mustEncode(t, w, []any{})
@@ -81,44 +72,16 @@ func deliveryGitHub(t *testing.T, issue string, run time.Time) *fakeGitHub {
 		}
 		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
 	})
-	stamp := run.UTC().Format(time.RFC3339)
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
-		id, _ := strconv.ParseInt(r.PathValue("run_id"), 10, 64)
-		mustEncode(t, w, map[string]any{
-			"id": id, "head_sha": fmt.Sprintf("%040x", id), "status": "completed", "conclusion": "success",
-			"html_url": fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id), "head_branch": "main", "event": "push",
-			"created_at": stamp, "run_started_at": stamp, "updated_at": stamp,
-			"head_commit": map[string]any{"id": fmt.Sprintf("%040x", id), "message": "chore: a commit", "timestamp": stamp},
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}/jobs", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []any{map[string]any{
-			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success",
-			"started_at": stamp, "completed_at": run.Add(time.Hour).UTC().Format(time.RFC3339),
-		}}})
-	})
 	return fake
 }
 
 func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
 	issue := seedHeadIssue(t, ctx, pool, 950)
-	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	seedDeployRun(t, ctx, pool, 76, base.Add(3*time.Hour), base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select 'acme/widgets', 42, $1, id from deploys where run_id = 76`, fmt.Sprintf("%040x", 4242)); err != nil {
-		t.Fatal(err)
-	}
-	seedDeployRun(t, ctx, pool, 77, base.Add(5*time.Hour), base.Add(6*time.Hour), DeliveryJobConclusionSuccess)
-
-	fake := deliveryGitHub(t, issue, base.Add(7*time.Hour))
+	fake := deliveryGitHub(t)
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
@@ -129,57 +92,37 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
 		"updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
 	}, "acme/widgets", 42)
-	run := map[string]string{
-		"kind": "workflow", "action": "completed", "repo": "acme/widgets", "path": settings.DeployWorkflowPath, "run_id": "78",
-	}
 	prTopic := contracts.GithubResourceSubject("acme", "widgets", "pr", "42")
-	runTopic := contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "completed")
-
-	publishDelivery(t, natsClient, prTopic, "delivery-pr", merge)
-	awaitAcknowledged(t, natsClient)
-	publishDelivery(t, natsClient, runTopic, "delivery-run", run)
-	awaitAcknowledged(t, natsClient)
-	var written time.Time
-	if err := pool.QueryRow(ctx, `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = 42`).Scan(&written); err != nil {
-		t.Fatalf("the merged pull request's row was not written: %v", err)
-	}
-	firstPR, firstRun := appliedEffects(t, ctx, pool, "delivery-pr"), appliedEffects(t, ctx, pool, "delivery-run")
-
-	publishDelivery(t, natsClient, prTopic, "delivery-pr", merge)
-	awaitAcknowledged(t, natsClient)
-	publishDelivery(t, natsClient, runTopic, "delivery-run", run)
-	awaitAcknowledged(t, natsClient)
-
-	wantPR := map[string]int{
-		effectPullRequestHead: 1, effectAttribution: 1, effectPullRequest: 1,
-		effectDeployedEvent + " acme/widgets#42": 1, effectDeployRecorded: 1,
-	}
-	wantRun := map[string]int{effectRun: 1, effectRunJobs: 1, effectDeployRecorded: 1}
-	for _, check := range []struct {
-		delivery    string
-		first, want map[string]int
-	}{{"delivery-pr", firstPR, wantPR}, {"delivery-run", firstRun, wantRun}} {
-		got := appliedEffects(t, ctx, pool, check.delivery)
-		if fmt.Sprint(got) != fmt.Sprint(check.want) || fmt.Sprint(check.first) != fmt.Sprint(check.want) {
-			t.Errorf("%s applied %v the first time and holds %v after the second, want %v once", check.delivery, check.first, got, check.want)
+	headVersion := func() string {
+		t.Helper()
+		var version string
+		if err := pool.QueryRow(ctx, `select xmin::text from pull_request_heads where repo = 'acme/widgets' and number = 42`).Scan(&version); err != nil {
+			t.Fatalf("read the version of the merged pull request's head row: %v", err)
 		}
+		return version
 	}
-	var again time.Time
-	if err := pool.QueryRow(ctx, `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = 42`).Scan(&again); err != nil || !again.After(written) {
-		t.Errorf("replay left the measured row at %s, %v, want it refreshed after %s by the live classification", again, err, written)
+
+	publishDelivery(t, natsClient, prTopic, "delivery-pr", merge)
+	awaitAcknowledged(t, natsClient)
+	written, first := headVersion(), appliedEffects(t, ctx, pool, "delivery-pr")
+
+	publishDelivery(t, natsClient, prTopic, "delivery-pr", merge)
+	awaitAcknowledged(t, natsClient)
+
+	want := map[string]int{effectPullRequestHead: 1, effectAttribution: 1}
+	if got := appliedEffects(t, ctx, pool, "delivery-pr"); !maps.Equal(got, want) || !maps.Equal(first, want) {
+		t.Errorf("the delivery applied %v the first time and holds %v after the second, want %v once", first, got, want)
+	}
+	if again := headVersion(); again != written {
+		t.Errorf("the pull request's head row was written by transaction %s and again by %s: want the second hand-over to write nothing", written, again)
 	}
 	for _, effect := range []struct {
 		what      string
 		statement string
 		args      []any
 	}{
-		{"pull request rows", `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42`, nil},
 		{"head rows", `select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 42`, nil},
-		{"run rows", `select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 78`, nil},
 		{"attribution events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, model.IssuePullRequestAttributionChanged.Type()}},
-		{"issue.deployed events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, model.IssueDeployed.Type()}},
-		{"deploys of run 77", `select count(*) from deploys where run_id = 77`, nil},
-		{"deploys of run 78", `select count(*) from deploys where run_id = 78`, nil},
 	} {
 		if got := count(t, ctx, pool, effect.statement, effect.args...); got != 1 {
 			t.Errorf("%d %s, want 1", got, effect.what)
@@ -190,10 +133,9 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	issue := seedHeadIssue(t, ctx, pool, 951)
-	fake := deliveryGitHub(t, issue, time.Date(2024, 1, 1, 7, 0, 0, 0, time.UTC))
-	intake := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	fake := deliveryGitHub(t)
+	intake := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	payload, err := json.Marshal(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "42",
 		"title": issue + ": a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
@@ -206,7 +148,7 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	}
 
 	allow := refuseBranchCommits(t, ctx, pool)
-	_, failures := intake.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)})
+	failures := intake.route(ctx, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)})
 	if err := joined(failures); err == nil || !strings.Contains(err.Error(), branchCommitsRefusal) {
 		t.Fatalf("the head write whose branch seed was refused answered %v, want that refusal", err)
 	}
@@ -218,7 +160,7 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	}
 	allow()
 
-	if _, err := intake.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)}); err != nil {
+	if err := intake.route(ctx, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)}); err != nil {
 		t.Fatalf("the delivery handed back: %v", err)
 	}
 	if effects := appliedEffects(t, ctx, pool, "delivery-failed"); effects[effectPullRequestHead] != 1 {
@@ -239,7 +181,7 @@ func TestTheAppliedDeliveriesOlderThanSevenDaysArePruned(t *testing.T) {
 		at       time.Time
 	}{{"old", now.Add(-AppliedDeliveriesKept - time.Hour)}, {"recent", now.Add(-AppliedDeliveriesKept + time.Hour)}} {
 		if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at) values ($1, $2, $3)`,
-			applied.delivery, effectRun, applied.at); err != nil {
+			applied.delivery, effectPullRequestHead, applied.at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -247,7 +189,7 @@ func TestTheAppliedDeliveriesOlderThanSevenDaysArePruned(t *testing.T) {
 	if err != nil || pruned != 1 {
 		t.Fatalf("the prune deleted %d records, %v: want the one older than %s", pruned, err, AppliedDeliveriesKept)
 	}
-	if left := appliedEffects(t, ctx, pool, "recent"); left[effectRun] != 1 {
+	if left := appliedEffects(t, ctx, pool, "recent"); left[effectPullRequestHead] != 1 {
 		t.Fatalf("the recent record is gone: %v", left)
 	}
 }

@@ -3,12 +3,10 @@
 // upserts, and a delivery that comes again repeats none of them (claimEffect).
 //
 // routeWithinHold returns each part of an event that failed, and settle hands the event back to
-// NATS, keeps what the work needs in the database, or gives the part up (fateOf). A failure is only
-// logged where other work makes the same thing again: issue.deployed and the production deploys
-// (recordDeployed; the next pass of the reconcile), and the time of the last event (RecordEventAt;
-// the next event). A push's hand-off to the architecture importer (ArchitectureImports) commits in
-// the transaction that claims the push's delivery, so a push whose hand-off committed is not handed
-// over again when it comes back or the reconcile replays it (eventApply.push).
+// NATS, keeps what the work needs in the database, or gives the part up (fateOf). A push's hand-off
+// to the architecture importer (ArchitectureImports) commits in the transaction that claims the
+// push's delivery, so a push whose hand-off committed is not handed over again when it comes back or
+// the reconcile replays it (eventApply.push).
 //
 // An access grant, as a push does, records the architecture sources it reaches with the claim of
 // its delivery. A failed grant mark retries within the delivery bound. An authority end that could
@@ -21,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,15 +34,11 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
 // IntakeCaller is the caller kind of every call to GitHub the GitHub intake's handler
 // (Intake.deliver) makes for a webhook event (githubrate.WithCaller), which the rate reading counts
@@ -60,7 +53,6 @@ type Intake struct {
 	windowCI    CIRecords
 	cancels     []cancel.Entry
 	pushes      ArchitectureImports
-	settings    *SettingsCache
 	attributor  *Attributor
 	records     heldRecordWatch
 	openHeads   openHeadMarks
@@ -75,8 +67,8 @@ func (in *Intake) readTime() time.Time {
 	}
 	return in.clock.Now()
 }
-func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
-	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
+func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Intake {
+	in := &Intake{pool: pool, github: github, events: broker, attributor: attributor}
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		if tuning.repository != "" {
 			tokens := strings.SplitN(msg.Subject, ".", 5)
@@ -179,20 +171,8 @@ const pushSourceTimeout = 5 * time.Second
 // Run delivers GitHub events from the durable consumer while this process holds the durable's
 // hold, and stands by for the hold while another process holds it, until ctx is cancelled; then
 // it stops delivering and releases the hold (heldDurable.stop) under intakeStopBudget from ctx's
-// end before it returns. It binds the durable whether or not delivery settings are saved: a pull
-// request's head row (recordPullRequestHead) and a push of a branch (eventApply.push) read no
-// setting, and a deployment with none still compares its check results with pull request heads
-// (NewestPullRequestHead). Only the delivery timeline's own work reads the
-// settings (routeWithinHold). It binds nothing before the settings cache's first read has answered
-// (SettingsCache.Read), whatever that read found: until then the cache holds nil, and a deployment
-// with settings would route a merge, a workflow run and the event freshness by no settings and drop
-// them. A Run whose ctx ends before that read returns at once, having bound and held nothing.
-//
-// The durable carries the filter subjects githubIntakeSubjects, which no setting changes, so no
-// setting rebinds it. Each message is routed by the settings the cache holds when its handler
-// runs, so a settings change -- saved settings, a different deploy repository or workflow path --
-// takes effect as soon as the cache has read it, with no restart and no rebind. routeWithinHold
-// does the rest of the filtering, from those settings.
+// end before it returns. The durable carries the filter subjects githubIntakeSubjects, and
+// routeWithinHold does the rest of the filtering.
 //
 // Several envoy-dispatch processes run at once during a rolling release, of this build and of the
 // one before it, and exactly one of them delivers from the durable: the one holding its hold
@@ -202,26 +182,11 @@ const pushSourceTimeout = 5 * time.Second
 // intakeHoldRenew that the durable still delivers to it, and stops delivering the moment its hold
 // is lost.
 //
-// The PR-checks workflow path is live-reachable only for a fork-originated pull request: Envoy's
-// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) publishes a
-// workflow_run whose pull_requests array is non-empty only on its named-only pr_workflow subject,
-// which this intake neither names nor decodes. GitHub populates that array for a same-repo PR's
-// run but reports it empty for a cross-fork one. For the common same-repo case those runs never
-// arrive here at all; the five-minute reconcile is the only path that ever records them. Routed
-// rather than ignored because it is the only live-update path for the fork case, which does reach
-// it.
-//
 // While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
 // take-over starts and which stops with the hold or with ctx, and the marking each take-over starts
 // (openHeadMarks); Run returns once both have stopped, so the caller's stop closes neither the
 // client nor the pool under them.
 func (in *Intake) Run(ctx context.Context) {
-	in.tuning.runBeforeSettingsWait()
-	select {
-	case <-in.settings.Read():
-	case <-ctx.Done():
-		return
-	}
 	in.bound = func() {
 		in.openHeads.start(ctx, in.hold)
 		in.records.start(ctx, in.hold)
@@ -234,7 +199,7 @@ func (in *Intake) Run(ctx context.Context) {
 // routeWithinHold routes envelope under ctx, which ends at the message's deadline. handling is the
 // intake's hold without that deadline: a push's source hand-off starts its own deadline from it
 // (eventApply.push), so a lost-close write that used up the message's deadline does not stop it.
-func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, failures []partFailure) {
+func (in *Intake) routeWithinHold(ctx, handling context.Context, envelope *contracts.Envelope) (failures []partFailure) {
 	receivedAt := envelopeReceivedAt(envelope)
 	ctx = withReceivedAt(withDeliveryID(ctx, envelope.SourceEventID), receivedAt)
 	failed := func(part eventPart, errs ...error) {
@@ -247,51 +212,44 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 	raw := envelope.Payload
 	if raw == "" {
 		failed(partMergeWindow, in.applyWindow(ctx, envelope, nil, nil))
-		return false, failures
+		return failures
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 		failed(partEnvelope, fmt.Errorf("%w: %w", errMalformedPayload, err))
-		return false, failures
+		return failures
 	}
 	var kind string
 	if field, ok := fields["kind"]; ok {
 		if err := json.Unmarshal(field, &kind); err != nil {
 			failed(partEnvelope, fmt.Errorf("%w: kind: %w", errMalformedPayload, err))
-			return false, failures
+			return failures
 		}
 	}
 	if in.name == bus.DispatchPullRequestDurable && kind != "pr" {
 		failed(partEnvelope, fmt.Errorf("%w: pull request subject carries kind %q", errMalformedPayload, kind))
-		return false, failures
+		return failures
 	}
 	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
-	wrote := false
 	if work, kept := keptKinds[kind]; kept {
-		handled = settings != nil && work.settings != settingsUnused
 		apply := in.eventApply()
 		apply.handOff = withWebhookEvent(withReceivedAt(withDeliveryID(handling, envelope.SourceEventID), receivedAt), kind)
-		var errs []error
-		wrote, errs = work.apply(apply, ctx, settings, payload)
-		failed(work.part, errs...)
+		failed(work.part, work.apply(apply, ctx, payload)...)
 	} else {
 		switch kind {
-		case "review", "merge_group":
+		case "review", "merge_group", "workflow":
 		case githubauthorityevents.KindRepository, githubauthorityevents.KindInstallation,
 			githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
 			failed(partAuthority, in.applyGitHubAuthority(ctx, envelope))
-			return false, failures
+			return failures
 		default:
 			failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
-			return false, failures
+			return failures
 		}
 	}
-	if wrote {
-		in.recordDeployed(ctx, *settings)
-	}
 	if fencedOut(ctx) {
-		return handled, failures
+		return failures
 	}
 	failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
 	switch {
@@ -301,27 +259,7 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 	case kind == "workflow" && len(in.cancels) != 0:
 		failed(partMergeGroup, in.recordMergeGroupCancelRun(ctx, payload)...)
 	}
-	return handled, failures
-}
-
-func workflowPathIs(path, setting string) bool {
-	return path == setting || (!strings.Contains(setting, "/") && path == ".github/workflows/"+setting)
-}
-
-func sameWorkflow(a, b string) bool {
-	return workflowPathIs(a, b) || workflowPathIs(b, a)
-}
-
-var (
-	errDeployNotInstalled = errors.New("the App is not installed on the deploy repository")
-	errRunJobsNotAllEnded = errors.New("GitHub's list of the run's jobs is not whole, or names a job that has not ended")
-)
-
-func deployRepositoryError(err error, repoFull string, settings DeliverySettings) error {
-	if errors.Is(err, githubapp.ErrNoInstallation) && strings.EqualFold(repoFull, settings.DeployRepo) {
-		return fmt.Errorf("%w: %w", errDeployNotInstalled, err)
-	}
-	return err
+	return failures
 }
 
 var errMalformedPayload = errors.New("malformed envelope payload")
@@ -412,7 +350,6 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	defer cancel()
 
 	envelope := message.envelope
-	var handled bool
 	var failures []partFailure
 	if envelope == nil {
 		decoded, err := decodeEnvelope(msg.Data)
@@ -422,26 +359,13 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	if failures == nil {
-		var settings *DeliverySettings
-		if in.settings != nil {
-			settings = in.settings.Load()
-		}
-		handled, failures = in.routeWithinHold(ctx, handling, settings, envelope)
+		failures = in.routeWithinHold(ctx, handling, envelope)
 	}
 	if fencedOut(handling) {
 		return
 	}
 	if len(failures) != 0 {
-		var arrived bool
-		if end, arrived = in.settle(handling, msg, envelope, failures); !arrived {
-			return
-		}
-	}
-	if !handled || handling.Err() != nil {
-		return
-	}
-	if err := RecordEventAt(ctx, in.pool); err != nil {
-		in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
+		end = in.settle(handling, msg, envelope, failures)
 	}
 }
 
@@ -502,47 +426,6 @@ func (in *Intake) pullRequestWriter() pullRequestWriter {
 	}
 }
 
-// storeMergedDelivery reads current labels before deciding whether to store the merged pull
-// request or delete an older row. Labels can change after a merge.
-func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
-	repoFull, author := payload["repo"], payload["author"]
-
-	if containsString(settings.ExcludedRepos, repoFull) {
-		return false, nil
-	}
-	if !containsString(settings.PopulationAuthors, author) {
-		return false, nil
-	}
-
-	owner, repo, err := refs.SplitGitHubRepo(repoFull)
-	if err != nil {
-		return false, fmt.Errorf("%w: %w", errMalformedPayload, err)
-	}
-
-	var readFrom time.Time
-	if err := w.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&readFrom); err != nil {
-		return false, fmt.Errorf("read the time before the read of merged PR %s#%d: %w", repoFull, number, err)
-	}
-	fetched, fetchErr := FetchPullRequest(ctx, w.clock, w.github, owner, repo, number)
-	if fetchErr != nil {
-		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
-	}
-	if fetched.MergedAt == nil {
-		return false, fmt.Errorf("merged-PR envelope for %s#%d, but GitHub reports it unmerged", repoFull, number)
-	}
-
-	raw := RawPullRequest{Repo: repoFull, Number: number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: *fetched.MergedAt}
-	isPopulation, err := IsPopulationPR(raw, settings)
-	if err != nil {
-		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
-	}
-	if !isPopulation {
-		return false, deleteMergedDelivery(ctx, w.pool, settings, repoFull, number, readFrom)
-	}
-
-	return w.attributor.completePullRequest(ctx, w.clock, w.pool, w.github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
-}
-
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
 	switch payload["action"] {
 	case "synchronize":
@@ -555,119 +438,9 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 	return "", false
 }
 
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
-	messages := read
-	if messages == nil {
-		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number)
-		if err != nil {
-			if limited, ok := githubapp.AsRateLimit(err); ok {
-				return false, limited
-			}
-			return false, fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
-		}
-		messages = paged
-	}
-	inputs := attributionInputsFrom(attributionFacts{
-		Repo: repoFull, URL: fetched.URL, Title: fetched.Title, Body: fetched.Body,
-		HeadRef: fetched.HeadRef, CommitMessages: messages,
-	})
-	inputs.HeadRepo = &fetched.HeadRepo
-	return a.storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
-		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
-		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
-		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
-		Attribution: &inputs, Partial: false,
-	}, mergeEventAt)
-}
-
-func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {
-	if payload["kind"] != "workflow" {
-		return false, nil
-	}
-	repoFull := settings.DeployRepo
-	owner, repo, err := refs.SplitGitHubRepo(repoFull)
-	if err != nil {
-		return false, err
-	}
-	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
-	if err != nil {
-		return false, fmt.Errorf("%w: the run_id of a workflow run of %s: %w", errMalformedPayload, repoFull, err)
-	}
-	eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
-	handled, err := workflowDeliveryReceipt(ctx, pool, repoFull, runID, kind, eventAttempt)
-	if err != nil {
-		return false, fmt.Errorf("read whether the delivery of run %d was handled before: %w", runID, err)
-	}
-	if handled {
-		return true, nil
-	}
-
-	fetched, err := FetchWorkflowRun(ctx, clock, github, owner, repo, runID)
-	if err != nil {
-		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
-	}
-	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
-		readAttempt := 0
-		if fetched.RunAttempt != nil {
-			readAttempt = *fetched.RunAttempt
-		}
-		if readAttempt < eventAttempt || (fetched.CompletedAt == nil && (eventAttempt == 0 || readAttempt == eventAttempt)) {
-			return false, fmt.Errorf("deploy run %d attempt %d has not reported its completion", runID, eventAttempt)
-		}
-	}
-
-	if err := UpsertRun(ctx, pool, StoredRun(repoFull, kind, fetched)); err != nil {
-		return false, fmt.Errorf("upsert run %d: %w", runID, err)
-	}
-
-	if fetched.CompletedAt == nil {
-		return true, nil
-	}
-	if superseded, err := runSuperseded(ctx, pool, repoFull, runID, fetched.RunAttempt); err != nil || superseded {
-		return true, err
-	}
-	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, clock, github, owner, repo, runID)
-	if err != nil {
-		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
-	}
-	listing := listedAfterEnd(fetched.RunAttempt, whole).withJobAttempts(fetchedJobs)
-	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listing); err != nil {
-		return true, err
-	}
-	if kind == DeliveryRunKindDeploy && (!whole || slices.ContainsFunc(jobs, jobUnfinished)) {
-		return true, fmt.Errorf("%w: run %d of %s", errRunJobsNotAllEnded, runID, repoFull)
-	}
-	return true, nil
-}
-
-// workflowDeliveryReceipt reports whether a repeat of this workflow delivery can skip GitHub: the
-// delivery holds its run receipt (effectRun), the stored run has the delivery's route, and its jobs
-// are verified final for the attempt the delivery names. Main's repeat of such a delivery reads the
-// run and its jobs and writes no run: the run receipt stands. The jobs it would write are the ones
-// the store holds, final for that attempt.
-func workflowDeliveryReceipt(ctx context.Context, pool *store.Pool, repo string, runID int64, kind DeliveryRunKind, eventAttempt int) (bool, error) {
-	ran, err := effectClaimed(ctx, pool, effectRun)
-	if err != nil || !ran {
-		return false, err
-	}
-	stored, err := storedRunJobs(ctx, pool, repo, runID)
-	if err != nil {
-		return false, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
-	}
-	return stored.kind == kind && stored.final && eventAttempt > 0 && stored.attempt == eventAttempt, nil
-}
-
 const maxCommitPages = 5
 
 const commitPageLimit = 16 << 20
-
-func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]string, error) {
-	token := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
-	list, err := fetchCommitList(ctx, waits, client, token, owner, repo, number)
-	return list.Messages, err
-}
 
 func fetchCommitList(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
 	return client.PullRequestCommits(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
@@ -824,42 +597,4 @@ func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, clien
 		return fetch()
 	}
 	return m.compares.read(ctx, comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}, fetch)
-}
-
-func sessionTrailers(messages []string) []string {
-	sessions := distinct.New()
-	for _, message := range messages {
-		for _, match := range ompSessionTrailer.FindAllStringSubmatch(message, -1) {
-			sessions.Add(match[1])
-		}
-	}
-	return sessions.List()
-}
-
-func mapRunConclusion(raw string) *DeliveryRunConclusion {
-	c := DeliveryRunConclusion(raw)
-	if !slices.Contains(DeliveryRunConclusions, c) {
-		return nil
-	}
-	return &c
-}
-
-func mapJobConclusion(raw *string) *DeliveryJobConclusion {
-	if raw == nil {
-		return nil
-	}
-	c := DeliveryJobConclusion(*raw)
-	if !slices.Contains(DeliveryJobConclusions, c) {
-		return nil
-	}
-	return &c
-}
-
-func containsString(values []string, s string) bool {
-	for _, v := range values {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }

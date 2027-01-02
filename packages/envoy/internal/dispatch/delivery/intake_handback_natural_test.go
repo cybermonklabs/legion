@@ -34,9 +34,8 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	ackWaitPastTheRun(t)
 	tuning := tuningFor(t)
 	var row heldHandBack
-	pool, ctx := deliveryTestPool(t)
+	pool, _ := deliveryTestPool(t)
 	row.pool = pool
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	link := testnats.StartHandshakeHold(t, natsURL)
 	t.Cleanup(link.Restore)
@@ -139,8 +138,7 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 	logs := captureIntakeLogs(t)
 	ackWaitPastTheRun(t)
 	tuning := tuningFor(t)
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	link := testnats.StartHandshakeHold(t, natsURL)
 	t.Cleanup(link.Restore)

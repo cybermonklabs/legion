@@ -61,7 +61,7 @@ func TestTheServerRefusesAnInternalAddressThatBreaksItsRow(t *testing.T) {
 		{"an address that renames a path value of its row", workflow, "GET /api/internal/issues/{issue}/workflow holds the path values [issue]", func(row *core.RouteRow) {
 			row.Internal = core.InternalAddress{Programs: programs, Pattern: "/issues/{issue}/workflow"}
 		}},
-		{"a row at /api/internal itself that names no program", "GET /settings/delivery", "GET /api/internal names no program", func(row *core.RouteRow) {
+		{"a row at /api/internal itself that names no program", "GET /covered-repositories", "GET /api/internal names no program", func(row *core.RouteRow) {
 			row.Versions, row.Pattern = core.OnlyInternal, ""
 		}},
 		{"a row with cases at an address that names no program", workflow, "GET /api/internal/made-up-workflows/{key} names no program", func(row *core.RouteRow) {

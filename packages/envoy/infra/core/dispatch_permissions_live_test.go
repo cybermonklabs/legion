@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -208,16 +207,6 @@ func migratedDispatchDatabase(t *testing.T, binary string) string {
 	output, err := migrate.CombinedOutput()
 	require.NoError(t, err, "envoy-dispatch migrate printed:\n%s", output)
 	t.Logf("envoy-dispatch migrate ended in %s", time.Since(began).Round(time.Millisecond))
-	conn, err := pgx.Connect(ctx, databaseURL)
-	require.NoError(t, err)
-	defer conn.Close(context.WithoutCancel(ctx))
-	_, err = conn.Exec(ctx, `
-		insert into delivery_settings (
-			deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, population_authors, updated_by
-		)
-		values ('acme/widgets', '.github/workflows/deploy.yml', '{release}', '.github/workflows/pr-checks.yml', '{octocat}',
-			'{"kind": "system", "id": "dispatch-permissions-test"}')`)
-	require.NoError(t, err)
 	return databaseURL
 }
 

@@ -41,7 +41,6 @@ func (r *unreadRemovalRig) storeHead(t *testing.T, issue *string, source string,
 		values ($1, $2, 'removed-head', 'work', 'main', 'open', $3, $4, $5, 'Work')`,
 		gadgetsRepo, unreadRemovalNumber, issue, source, complete)
 	r.drain(t)
-	r.recordRun(t, unreadRemovalNumber)
 }
 
 func (r *unreadRemovalRig) removeHead(t *testing.T) {
@@ -226,7 +225,6 @@ func TestARemovalIsUnreadUnlessItsWordsWereRead(t *testing.T) {
 			if tc.read {
 				pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}
 				rig.storeRead(t, pull)
-				rig.recordRun(t, unreadRemovalNumber)
 			} else {
 				rig.storeHead(t, nil, string(sourceNone), tc.complete)
 			}

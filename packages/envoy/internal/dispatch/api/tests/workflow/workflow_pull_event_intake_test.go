@@ -720,7 +720,7 @@ func TestDefaultCheckerRecoversRepositoryProofAfterReadingARenamedPull(t *testin
 		t.Fatalf("the refused confirmation stored %d launches", n)
 	}
 
-	if err := delivery.RecordReconcileProgress(ctx, pool, "repository-identities", "~", time.Now()); err != nil {
+	if _, err := pool.Exec(ctx, `insert into repository_identity_cursor (repository) values ('~')`); err != nil {
 		t.Fatalf("leave the pass no repository name to ask GitHub for: %v", err)
 	}
 	runLegacyPullReconcile(t, rig)

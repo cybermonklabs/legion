@@ -47,10 +47,10 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	}
 
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	fetches, github := countingGitHub(t)
 	tuning := tuningFor(t)
-	intake := newIntake(tuning, client, pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuning, client, pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), NewAttributor())
 	ticks := fakeIntakeClock()
 	start := ticks.Now()
 	intake.holdClock = ticks

@@ -182,7 +182,7 @@ func TestABurstOfAccessChangesOwesTheHubOneMoreCheck(t *testing.T) {
 // that is written without him, and the check that this change owes loses its database connection. No
 // event marks his view, so only the failed check can have it read again: once the view's quiet period has
 // passed, its own check refuses him NOT_FOUND. Control: drop recheckViews's call of
-// dirtyAllLocked and he is sent nothing.
+// dirtyAll and he is sent nothing.
 func TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails(t *testing.T) {
 	t.Parallel()
 	gate := storetest.NewStatementGate()

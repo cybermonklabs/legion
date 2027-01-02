@@ -2,18 +2,12 @@ package delivery
 
 import (
 	"context"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func seedAttributionIssues(t *testing.T, ctx context.Context, pool *store.Pool, keys []string, links map[string][]string) {
@@ -57,24 +51,6 @@ func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attr
 		return "", source
 	}
 	return *key, source
-}
-
-func storedIssueKey(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) string {
-	t.Helper()
-	var issue *string
-	if err := pool.QueryRow(ctx,
-		`select issue_key from delivery_pull_requests where repo = $1 and number = $2`, repo, number).Scan(&issue); err != nil {
-		t.Fatalf("read the stored pull request %s#%d: %v", repo, number, err)
-	}
-	if issue == nil {
-		return "none"
-	}
-	return *issue
-}
-
-func ownHead(repo string, inputs AttributionInputs) *AttributionInputs {
-	inputs.HeadRepo = &repo
-	return &inputs
 }
 
 func TestAttributionIgnoresAnExternalLinkNamingAnotherPullRequest(t *testing.T) {
@@ -188,37 +164,23 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-252"}, map[string][]string{"ATTR-252": {link("acme/widgets", 250)}})
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-251"}, map[string][]string{"ATTR-251": {link("Acme/Widgets", 250), link("acme/widgets", 255)}})
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-252"}, map[string][]string{"ATTR-252": {link("Acme/Widgets", 255)}})
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	pulls := []PullRequestKey{{Repo: "acme/widgets", Number: 250}, {Repo: "acme/widgets", Number: 255}}
 	for _, pull := range pulls {
 		url := "https://github.com/acme/widgets/pull/" + strconv.Itoa(pull.Number)
-		key, source := resolvedKey(t, ctx, pool, attributionFacts{Repo: pull.Repo, URL: url, Title: "feat: no key here"})
+		facts := attributionFacts{Repo: pull.Repo, URL: url, Title: "feat: no key here"}
+		key, source := resolvedKey(t, ctx, pool, facts)
 		if key != "ATTR-251" || source != sourceExternalLink {
 			t.Errorf("#%d resolved %q from %q, want ATTR-251, the lower key of the two linking it, from %q",
 				pull.Number, key, source, sourceExternalLink)
 		}
-		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-			Repo: pull.Repo, Number: pull.Number, Title: "feat: no key here", URL: url,
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead(pull.Repo, AttributionInputs{}),
-		}); err != nil {
-			t.Fatalf("seed #%d: %v", pull.Number, err)
-		}
-		seedHeadRowIDs(t, ctx, pool, pull.Repo, pull.Number, "")
-	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
-		t.Fatalf("attribute the stored rows: %v", err)
-	}
-	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, pulls)
-	if err != nil {
-		t.Fatalf("read the stored rows' candidates: %v", err)
-	}
-	for _, pull := range pulls {
-		if stored := storedIssueKey(t, ctx, pool, pull.Repo, pull.Number); stored != "ATTR-251" {
-			t.Errorf("#%d is stored crediting %s, want ATTR-251", pull.Number, stored)
+		facts = withTestFactIDs(facts)
+		candidates, err := NewAttributor().resolveAttributionCandidates(ctx, pool, facts.Repo, facts.checkRepo(), facts.URL, attributionInputsFrom(facts))
+		if err != nil {
+			t.Fatalf("resolve the candidates of #%d: %v", pull.Number, err)
 		}
 		var keys []string
-		for _, candidate := range resolved[pull] {
-			keys = append(keys, candidate.Key)
+		for _, candidate := range candidates {
+			keys = append(keys, candidate.key)
 		}
 		if !slices.Equal(keys, []string{"ATTR-251", "ATTR-252"}) {
 			t.Errorf("#%d's candidates read %v, want [ATTR-251 ATTR-252]", pull.Number, keys)
@@ -235,338 +197,5 @@ func TestAttributionRefusesAKeyDispatchDoesNotHave(t *testing.T) {
 	})
 	if key != "" || source != sourceNone {
 		t.Fatalf("resolved %q from %q, want no issue: no source names a stored issue", key, source)
-	}
-}
-
-func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-161"}, nil)
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	for _, number := range []int{160, 162} {
-		if _, err := pool.Exec(ctx, `
-			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, partial)
-			values ('acme/widgets', $1, 'feat: history', $2, 'octocat', $3, $3, false)`,
-			number, "https://github.com/acme/widgets/pull/"+strconv.Itoa(number), merged); err != nil {
-			t.Fatalf("seed stored row #%d: %v", number, err)
-		}
-		seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
-	}
-	if _, err := pool.Exec(ctx, `
-		update delivery_pull_requests
-		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}',
-			attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}',
-			attribution_head_repo = 'acme/widgets', attribution_title_only_keys = '{}'
-		where number = 162`); err != nil {
-		t.Fatalf("store #162's inputs: %v", err)
-	}
-
-	var fetches160, commits160, firstCommit160, fetches162 atomic.Int32
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/160", func(w http.ResponseWriter, r *http.Request) {
-		fetches160.Add(1)
-		mustEncode(t, w, map[string]any{
-			"number": 160, "title": "feat: history", "html_url": "https://github.com/acme/widgets/pull/160",
-			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
-			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
-			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "fix/attr-161-history", "repo": map[string]any{"full_name": "acme/widgets"}},
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/160/commits", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("per_page") == "1" {
-			firstCommit160.Add(1)
-		} else {
-			commits160.Add(1)
-		}
-		mustEncode(t, w, []any{
-			map[string]any{"commit": map[string]any{"message": "feat: history\n\nOmp-Session: ses-160", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/162", func(w http.ResponseWriter, r *http.Request) {
-		fetches162.Add(1)
-		w.WriteHeader(http.StatusNotFound)
-	})
-	noRuns(t, fake)
-
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
-	reconcile.runOnce(ctx)
-	reconcile.runOnce(ctx)
-
-	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 160`))
-	if err != nil {
-		t.Fatalf("read #160: %v", err)
-	}
-	if pr.IssueKey == nil || *pr.IssueKey != "ATTR-161" || pr.Attribution == nil || len(pr.Attribution.BranchKeys) != 1 {
-		t.Fatalf("#160 issue = %v, inputs = %+v; want ATTR-161 from its stored head branch keys", pr.IssueKey, pr.Attribution)
-	}
-	if len(pr.Sessions) != 1 || pr.Sessions[0] != "ses-160" {
-		t.Fatalf("#160 sessions = %v, want the trailer its commits name", pr.Sessions)
-	}
-	if pull, commits, first := fetches160.Load(), commits160.Load(), firstCommit160.Load(); pull != 1 || commits != 1 || first != 0 {
-		t.Fatalf("#160 over two passes: %d pull reads, %d commits pages, %d first-commit reads; want 1, 1, 0", pull, commits, first)
-	}
-	if n := fetches162.Load(); n != 0 {
-		t.Fatalf("#162, whose inputs are stored, was fetched %d times; want 0", n)
-	}
-}
-
-func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-181"}, nil)
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: "acme/widgets", Number: 180, Title: "feat: commits fail once", URL: "https://github.com/acme/widgets/pull/180",
-		Author: "octocat", CreatedAt: &merged, Partial: true,
-	}); err != nil {
-		t.Fatalf("seed partial #180: %v", err)
-	}
-	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 180, "")
-
-	var commitsFailing atomic.Bool
-	commitsFailing.Store(true)
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/180", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number": 180, "title": "feat: commits fail once", "html_url": "https://github.com/acme/widgets/pull/180",
-			"user": map[string]any{"login": "octocat"}, "labels": []any{},
-			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
-			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "feature", "repo": map[string]any{"full_name": "acme/widgets"}},
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/180/commits", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("per_page") == "1" {
-			mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
-			return
-		}
-		if commitsFailing.Load() {
-			http.Error(w, "boom", http.StatusInternalServerError)
-			return
-		}
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "fix ATTR-181: commits"}}})
-	})
-	noRuns(t, fake)
-
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
-	passes := clocktest.New(time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC))
-	reconcile.clock = passes
-	reconcile.runOnce(ctx)
-	first, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
-	if err != nil {
-		t.Fatalf("read #180 after the first pass: %v", err)
-	}
-	if !first.Partial || first.Attribution != nil || first.IssueKey != nil || len(first.Sessions) != 0 {
-		t.Fatalf("#180 after its commits failed: partial = %v, inputs = %+v, issue = %v, sessions = %v; want still partial with nothing written",
-			first.Partial, first.Attribution, first.IssueKey, first.Sessions)
-	}
-
-	commitsFailing.Store(false)
-	passes.Advance(15 * time.Minute)
-	reconcile.runOnce(ctx)
-	second, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
-	if err != nil {
-		t.Fatalf("read #180 after the second pass: %v", err)
-	}
-	if second.Partial || second.Attribution == nil || len(second.Attribution.CommitKeys) != 1 || second.IssueKey == nil || *second.IssueKey != "ATTR-181" {
-		t.Fatalf("#180 after the commits answer: partial = %v, inputs = %+v, issue = %v; want complete with ATTR-181 from its commit message",
-			second.Partial, second.Attribution, second.IssueKey)
-	}
-}
-
-func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-191"}, nil)
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	for number := 190; number < 195; number++ {
-		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-			Repo: "acme/widgets", Number: number, Title: "feat: walked", URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
-		}); err != nil {
-			t.Fatalf("seed #%d: %v", number, err)
-		}
-		seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
-	}
-	checked := func() int {
-		var n int
-		if err := pool.QueryRow(ctx, `select count(*) from delivery_pull_requests where attribution_checked_at is not null`).Scan(&n); err != nil {
-			t.Fatalf("count checked rows: %v", err)
-		}
-		return n
-	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2); err != nil {
-		t.Fatalf("first pass: %v", err)
-	}
-	if n := checked(); n != 2 {
-		t.Fatalf("after one pass of 2: %d rows checked, want 2", n)
-	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2); err != nil {
-		t.Fatalf("second pass: %v", err)
-	}
-	if n := checked(); n != 4 {
-		t.Fatalf("after two passes of 2: %d rows checked, want 4 (the walk takes the unchecked rows next)", n)
-	}
-
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-191"}, map[string][]string{
-		"ATTR-191": {"https://github.com/acme/widgets/pull/194"},
-	})
-	changed, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2)
-	if err != nil {
-		t.Fatalf("third pass: %v", err)
-	}
-	var issue *string
-	if err := pool.QueryRow(ctx, `select issue_key from delivery_pull_requests where number = 194`).Scan(&issue); err != nil {
-		t.Fatalf("read #194: %v", err)
-	}
-	if changed != 1 || issue == nil || *issue != "ATTR-191" {
-		t.Fatalf("third pass changed %d rows, #194 issue = %v; want 1 and ATTR-191", changed, issue)
-	}
-}
-
-// TestAPassOverStoredPullRequestsPassesByAHeldRow: a pass that changes nothing of a row does not wait for a write that
-// holds it. It notes its check of the other rows, and the next pass takes the row that it left.
-func TestAPassOverStoredPullRequestsPassesByAHeldRow(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-196"}, nil)
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	for number := 196; number < 198; number++ {
-		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-			Repo: "acme/widgets", Number: number, Title: "feat: walked", URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
-		}); err != nil {
-			t.Fatalf("seed #%d: %v", number, err)
-		}
-		seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
-	}
-	checked := func() (numbers []int) {
-		if err := pool.QueryRow(ctx, `select coalesce(array_agg(number order by number), '{}') from delivery_pull_requests where attribution_checked_at is not null`).Scan(&numbers); err != nil {
-			t.Fatalf("read the checked rows: %v", err)
-		}
-		return numbers
-	}
-	holder, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `select from delivery_pull_requests where number = 196 for no key update`); err != nil {
-		t.Fatalf("hold the row of #196: %v", err)
-	}
-	passPool, pid := oneConnectionPool(t, pool)
-	passed := make(chan error, 1)
-	go func() {
-		_, err := NewAttributor().AttributePullRequests(ctx, passPool, nil, AttributionResolveBatch)
-		passed <- err
-	}()
-	if err, ended := storetest.WaitForQueuedBehind(t, holder, pid, passed); !ended {
-		t.Fatal("the pass waits for a row that it does not change")
-	} else if err != nil {
-		t.Fatalf("the pass beside the held row: %v", err)
-	}
-	if got := checked(); !slices.Equal(got, []int{197}) {
-		t.Errorf("the pass beside the held row checked %v, want #197 alone", got)
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 1); err != nil {
-		t.Fatalf("the next pass: %v", err)
-	}
-	if got := checked(); !slices.Equal(got, []int{196, 197}) {
-		t.Errorf("after a pass of one row the rows %v are checked, want the one that the pass before left too", got)
-	}
-}
-
-func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-171"}, nil)
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: "acme/widgets", Number: 170, Title: "feat: unlinked", URL: "https://github.com/acme/widgets/pull/170",
-		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
-	}); err != nil {
-		t.Fatalf("seed #170: %v", err)
-	}
-	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 170, "")
-
-	var pullFetches atomic.Int32
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/", func(w http.ResponseWriter, r *http.Request) {
-		pullFetches.Add(1)
-		w.WriteHeader(http.StatusNotFound)
-	})
-	noRuns(t, fake)
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
-
-	reconcile.runOnce(ctx)
-	issueOf := func() *string {
-		var issue *string
-		if err := pool.QueryRow(ctx, `select issue_key from delivery_pull_requests where number = 170`).Scan(&issue); err != nil {
-			t.Fatalf("read #170: %v", err)
-		}
-		return issue
-	}
-	if issue := issueOf(); issue != nil {
-		t.Fatalf("#170 issue = %s before any link names it, want none", *issue)
-	}
-
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-171"}, map[string][]string{
-		"ATTR-171": {"https://github.com/acme/widgets/pull/170"},
-	})
-	reconcile.runOnce(ctx)
-	if issue := issueOf(); issue == nil || *issue != "ATTR-171" {
-		t.Fatalf("#170 issue = %v after ATTR-171 linked it, want ATTR-171", issue)
-	}
-	if n := pullFetches.Load(); n != 0 {
-		t.Fatalf("pull request fetched %d times; want 0 (stored inputs need no GitHub call)", n)
-	}
-}
-
-func noRuns(t *testing.T, fake *fakeGitHub) {
-	t.Helper()
-	for _, workflow := range []string{"deploy.yml", "pr-checks.yml"} {
-		fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2F"+workflow+"/runs", func(w http.ResponseWriter, r *http.Request) {
-			mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-		})
-	}
-}
-
-// TestARefusedPartialRowIsReadAtMostOnceADay checks the cap of a partial row's back-off: a row
-// refused at its first read and again 32 hours later is due again a day after that, not 32 hours
-// after it.
-func TestARefusedPartialRowIsReadAtMostOnceADay(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: "acme/widgets", Number: 702, Title: "feat: refused", URL: "https://github.com/acme/widgets/pull/702",
-		Author: "octocat", CreatedAt: &merged, Partial: true,
-	}); err != nil {
-		t.Fatalf("seed partial #702: %v", err)
-	}
-	start := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
-	for _, refused := range []time.Duration{0, 32 * time.Hour} {
-		if err := backOffPartialPullRequest(ctx, pool, "acme/widgets", 702, start.Add(refused)); err != nil {
-			t.Fatalf("back off #702 at +%s: %v", refused, err)
-		}
-	}
-	for _, check := range []struct {
-		at  time.Duration
-		due bool
-	}{{56*time.Hour - time.Second, false}, {56 * time.Hour, true}} {
-		listed, err := ListPartialPullRequests(ctx, pool, start.Add(check.at))
-		if err != nil {
-			t.Fatalf("list partial pull requests at +%s: %v", check.at, err)
-		}
-		if due := len(listed) == 1; due != check.due {
-			t.Fatalf("at +%s #702 is due %v (%d rows listed), want %v", check.at, due, len(listed), check.due)
-		}
 	}
 }

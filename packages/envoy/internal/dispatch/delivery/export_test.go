@@ -13,18 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var (
-	MapRunConclusion    = mapRunConclusion
-	MapRunConclusionPtr = mapRunConclusionPtr
-	MapJobConclusion    = mapJobConclusion
-)
-
 // RecordMergeBotGroup records a group in the merge bot's store. That store imports this package, so the tests outside the
 // package set it.
 var RecordMergeBotGroup func(context.Context, *store.Pool, mergebot.Group) (bool, error)
 
-func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (bool, []partFailure) {
-	return in.routeWithinHold(ctx, ctx, settings, envelope)
+func (in *Intake) route(ctx context.Context, envelope *contracts.Envelope) []partFailure {
+	return in.routeWithinHold(ctx, ctx, envelope)
 }
 
 // TestIntake is one intake of the merge window's repositories, for a test outside the package:
@@ -34,7 +28,7 @@ type TestIntake struct{ in *Intake }
 // NewTestIntake is an intake over pool that reads GitHub through client and attributes pull
 // requests by attributor, for the merge window of windowRepos.
 func NewTestIntake(t testing.TB, pool *store.Pool, client *githubapp.Client, attributor *Attributor, windowRepos []string) TestIntake {
-	in := newIntake(tuningFor(t), nil, pool, nil, client, events.NewBroker(), nil, attributor)
+	in := newIntake(tuningFor(t), nil, pool, nil, client, events.NewBroker(), attributor)
 	in.windowRepos = windowRepos
 	return TestIntake{in: in}
 }
@@ -46,7 +40,7 @@ func (i TestIntake) Route(t testing.TB, id string, payload map[string]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.in.route(t.Context(), nil, &contracts.Envelope{SourceEventID: id, Payload: string(encoded)}); err != nil {
+	if err := i.in.route(t.Context(), &contracts.Envelope{SourceEventID: id, Payload: string(encoded)}); err != nil {
 		t.Fatalf("route the %s %s envelope %s: %v", payload["kind"], payload["action"], id, err)
 	}
 }

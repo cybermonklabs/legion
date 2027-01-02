@@ -66,9 +66,9 @@ func TestTheDatabaseHoldsTheClaimsThatTheRenderersGive(t *testing.T) {
 	if names := unlike(`select`); len(names) != 0 {
 		t.Errorf("the database holds others than the renderers give: %q", names)
 	}
-	const emptied = `create or replace function public.projects_item_claims() returns trigger language plpgsql security definer
+	const emptied = `create or replace function public.issues_item_claims() returns trigger language plpgsql security definer
 		set search_path = pg_catalog, public, pg_temp as $$ begin return null; end $$`
-	if names := unlike(emptied); !slices.Equal(names, []string{"function projects_item_claims()"}) {
+	if names := unlike(emptied); !slices.Equal(names, []string{"function issues_item_claims()"}) {
 		t.Errorf("control: with that function emptied the comparison names %q", names)
 	}
 }

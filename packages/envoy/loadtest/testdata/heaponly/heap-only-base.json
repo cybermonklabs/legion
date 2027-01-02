@@ -255,7 +255,7 @@
       "issue_last_event_rows": null,
       "events_inserts": 0,
       "by_relation": [
-        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16600, "database": "dispatch", "relation": "delivery_reconcile_progress", "relkind": "r", "table": "delivery_reconcile_progress", "record_type": "Heap/HOT_UPDATE", "records": 6, "block_refs": 6}
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16600, "database": "dispatch", "relation": "duty_passes", "relkind": "r", "table": "duty_passes", "record_type": "Heap/HOT_UPDATE", "records": 6, "block_refs": 6}
       ]
     },
     "append": {

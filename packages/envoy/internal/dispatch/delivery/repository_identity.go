@@ -19,7 +19,6 @@ import (
 const (
 	repositoryIdentityBatch        = 25
 	repositoryIdentityRESTAttempts = 100
-	repositoryIdentitiesStep       = "repository-identities"
 )
 
 var errRepositoryIdentityBudget = errors.New("the repository identity pass spent its REST allowance")
@@ -28,8 +27,9 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 	if r.github == nil {
 		return nil
 	}
-	after, err := ReconcileProgressScope(ctx, r.pool, repositoryIdentitiesStep)
-	if err != nil {
+	var after string
+	err := r.pool.QueryRow(ctx, `select repository from repository_identity_cursor`).Scan(&after)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("read the last repository name asked for: %w", err)
 	}
 	names, err := refs.RepositoryNames(ctx, r.pool, after, repositoryIdentityBatch)
@@ -117,7 +117,9 @@ func (r *Reconcile) storeRepositoryIdentities(ctx context.Context, through strin
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := RecordReconcileProgress(ctx, tx, repositoryIdentitiesStep, through, r.clock.Now()); err != nil {
+	if _, err := tx.Exec(ctx, `
+		insert into repository_identity_cursor (repository) values ($1)
+		on conflict (singleton) do update set repository = excluded.repository`, through); err != nil {
 		return fmt.Errorf("record the last repository name asked for: %w", err)
 	}
 	for _, observation := range observations {

@@ -36,7 +36,7 @@ func newTakeOverLossRig(t *testing.T) *takeOverLossRig {
 		t.Fatalf("connect through the reply hold: %v", err)
 	}
 	t.Cleanup(client.Close)
-	intake := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), nil, events.NewBroker(), nil, NewAttributor())
+	intake := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), nil, events.NewBroker(), NewAttributor())
 	d := &intake.heldDurable
 	t.Cleanup(func() {
 		stopping, cancel := context.WithTimeout(context.Background(), intakeStopBudget)

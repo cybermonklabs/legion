@@ -90,12 +90,7 @@ func TestASearchThatFindsNoLinkReadsNoLinkInOrder(t *testing.T) {
 	for index := range cited {
 		cited[index] = fmt.Sprintf("https://github.com/acme/cited/issues/%d", index+1)
 	}
-	if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
-		Repo: gadgetsRepo, Number: citing, Title: "Work", URL: firstSourceURL(citing), Author: "octocat",
-		CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, Attribution: ownHead(gadgetsRepo, AttributionInputs{CitedIssues: cited}),
-	}); err != nil {
-		t.Fatalf("store the pull request that cites: %v", err)
-	}
+	storeDeliveryRow(t, rig.pool, citing, "Work", nil, &AttributionInputs{CitedIssues: cited, HeadRepo: new(gadgetsRepo)})
 	tx, err := rig.pool.Begin(rig.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -227,13 +222,7 @@ func TestWordsTooLongForAnIndexEntryAreStoredAndFound(t *testing.T) {
 				if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, head); err != nil {
 					t.Fatalf("store the head of #%d: %v", number, err)
 				}
-				if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
-					Repo: gadgetsRepo, Number: number, Title: head.Title, URL: fmt.Sprintf("https://github.com/acme/gadgets/pull/%d", number), Author: "octocat",
-					CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged,
-					Attribution: ownHead(gadgetsRepo, AttributionInputs{TitleKeys: []string{unknown}, CitedIssues: []string{address}}),
-				}); err != nil {
-					t.Fatalf("store the delivery of #%d: %v", number, err)
-				}
+				storeDeliveryRow(t, rig.pool, number, head.Title, nil, &AttributionInputs{TitleKeys: []string{unknown}, CitedIssues: []string{address}, HeadRepo: new(gadgetsRepo)})
 				var keys, addresses []string
 				if err := rig.pool.QueryRow(rig.ctx, `select unfound_issue_keys, cited_addresses from pull_request_items where repo = $1 and number = $2`,
 					gadgetsRepo, number).Scan(&keys, &addresses); err != nil {

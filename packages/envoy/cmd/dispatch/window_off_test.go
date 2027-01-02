@@ -87,7 +87,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 			t.Fatal("the merge-window evaluator ran with no repository named")
 		}
 		testwait.Eventually(t, "the delivery reconcile to complete a pass", func() bool {
-			return strings.Contains(process.Output.String(), "dispatch delivery: delivery is not configured")
+			return process.loggedLine(deliveryReconcilePassLine)
 		})
 		for _, request := range github.requests(false) {
 			if strings.Contains(request, "/actions/workflows/.github/workflows/ci-results") && strings.HasSuffix(request, "/runs") {
@@ -120,11 +120,6 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 	kept := windowOffPullRequestEnvelope(t, github, 9, "closed", "ACME-2", "kept", strings.Repeat("9", 40))
 	readBefore := len(github.readsOfNoWindow())
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, population_authors, updated_by)
-		values ('acme/window', '.github/workflows/deploy.yaml', array['deploy'], '.github/workflows/checks.yaml', array['octocat'], '{"kind":"user","id":"alice"}')`); err != nil {
-		t.Fatalf("store the delivery settings: %v", err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `
 		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, owed_since) values
 		('a-merge', $1, $2, 'pr', 'closed', now()),
 		('a-push', 'notifications.github.acme.window.push', $3, 'push', '', now()),
@@ -138,27 +133,14 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 		return readWith(saved, process.Output), err == nil && saved == 0
 	})
 	var state string
-	var timeline bool
-	if err := database.Pool.QueryRow(t.Context(), `
-		select state, exists (select from delivery_pull_requests d where d.repo = h.repo and d.number = h.number)
-		from pull_request_heads h where repo = $1 and number = 9`, windowOffRepo).Scan(&state, &timeline); err != nil || state != "merged" || !timeline {
-		t.Fatalf("the head of the kept merge is %q and its timeline row is stored %t, %v; want merged, and the row", state, timeline, err)
+	if err := database.Pool.QueryRow(t.Context(), `select state from pull_request_heads where repo = $1 and number = 9`, windowOffRepo).Scan(&state); err != nil || state != "merged" {
+		t.Fatalf("the head of the kept merge is %q, %v; want merged", state, err)
 	}
 	for _, read := range github.readsOfNoWindow()[readBefore:] {
 		if read != windowOffMetadataRead && !strings.HasPrefix(read, "GET "+windowOffRepoPath+"/pulls/") {
 			t.Errorf("a pass without an App key asked GitHub for %s, which no kept event needs", read)
 		}
 	}
-	settingsReadLine := logLine("dispatch delivery: deploy_repo setting")
-	process.awaitLinesQueuedSoFar(t)
-	if process.loggedLine(settingsReadLine) {
-		t.Fatal("Dispatch logged a delivery settings refusal before the fixture wrote the invalid repository")
-	}
-	if _, err := database.Pool.Exec(t.Context(), `
-		update delivery_settings set deploy_repo = 'invalid-repository'`); err != nil {
-		t.Fatalf("write the invalid delivery settings after the broker-backed intake started: %v", err)
-	}
-	process.awaitLoggedLine(t, settingsReadLine)
 	process.Terminate(t)
 	process.WaitExit(t, "Dispatch to finish all GitHub activity with the scoped broker grants")
 	if got := github.refusedRequests(); len(got) != 0 {

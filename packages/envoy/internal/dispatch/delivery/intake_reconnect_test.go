@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -19,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -70,23 +69,16 @@ func TestAMessageInFlightWhenTheDurableIsGivenUpReachesTheProcessThatKeepsIt(t *
 	}
 }
 
-const (
-	handlerFinishedNumber = 777
-	handlerFinishedMerged = "2024-01-01T02:00:00Z"
-)
+const handlerFinishedNumber = 777
 
-func writingGitHub(t *testing.T, hold bool) (fetches *atomic.Int64, release func(), github *githubapp.Client) {
+func writingGitHub(t *testing.T, hold bool, issue string) (fetches *atomic.Int64, release func(), github *githubapp.Client) {
 	t.Helper()
 	fetches = &atomic.Int64{}
 	held := make(chan struct{})
 	release = sync.OnceFunc(func() { close(held) })
 	var first sync.Once
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
-		number, err := strconv.Atoi(r.PathValue("number"))
-		if err != nil {
-			t.Errorf("parse pull request number %q: %v", r.PathValue("number"), err)
-		}
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
 		holding := false
 		if hold {
@@ -98,29 +90,19 @@ func writingGitHub(t *testing.T, hold bool) (fetches *atomic.Int64, release func
 			case <-r.Context().Done():
 			}
 		}
-		mustEncode(t, w, map[string]any{
-			"number": number, "title": deployedIssue + ": a widget",
-			"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-			"user":     map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
-			"created_at": "2024-01-01T00:00:00Z", "merged_at": handlerFinishedMerged,
-			"merge_commit_sha": fmt.Sprintf("abc%d", number), "additions": 10, "deletions": 2, "body": "",
-			"head": map[string]any{"ref": "topic", "repo": map[string]any{"full_name": "acme/widgets"}},
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
-			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
+			"message": "feat: a widget\n\nDispatch: " + issue, "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 		}}})
 	})
 	return fetches, release, fake.newHoldingClient()
 }
 
-func TestAHandlerThatFinishedDuringTheOutageIsRedoneByTheKeeperAndShowsOnce(t *testing.T) {
+func TestAHandlerThatFinishedDuringTheOutageIsHandedToTheKeeperAndShowsOnce(t *testing.T) {
 	t.Parallel()
 	handlerFinishedDuringTheOutage(t, false)
 }
 
-func TestAHandlerThatFinishedWhenTheConnectionWasReplacedIsRedoneByTheKeeperAndShowsOnce(t *testing.T) {
+func TestAHandlerThatFinishedWhenTheConnectionWasReplacedIsHandedToTheKeeperAndShowsOnce(t *testing.T) {
 	t.Parallel()
 	handlerFinishedDuringTheOutage(t, true)
 }
@@ -128,25 +110,8 @@ func TestAHandlerThatFinishedWhenTheConnectionWasReplacedIsRedoneByTheKeeperAndS
 func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
 	ackWaitPastTheRun(t)
-	seedDeployedIssues(t, ctx, pool)
-	merged, err := time.Parse(time.RFC3339, handlerFinishedMerged)
-	if err != nil {
-		t.Fatalf("parse the merge time: %v", err)
-	}
-	seedDeployRun(t, ctx, pool, 9777, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
-	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
-		t.Fatalf("record the deploy of run 9777: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select 'acme/widgets', $1, $2, id from deploys where run_id = 9777`, handlerFinishedNumber, fmt.Sprintf("abc%d", handlerFinishedNumber)); err != nil {
-		t.Fatalf("attribute acme/widgets#%d: %v", handlerFinishedNumber, err)
-	}
-	deployed := deployedIssue
-	if err := UpsertPullRequestHead(ctx, pool, nil, attributedHeadRow(handlerFinishedNumber, &deployed, sourceTitleBody)); err != nil {
-		t.Fatalf("store acme/widgets#%d as opened: %v", handlerFinishedNumber, err)
-	}
+	issue := seedHeadIssue(t, ctx, pool, handlerFinishedNumber)
 
 	_, uri := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
@@ -154,14 +119,14 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	holderClient := reconnectTestClient(t, proxy.URL(), envoybustest.WithPromptReconnect())
 	keeperClient := reconnectTestClient(t, uri)
 
-	holderFetches, releaseHolder, holderGitHub := writingGitHub(t, true)
-	keeperFetches, _, keeperGitHub := writingGitHub(t, false)
+	holderFetches, releaseHolder, holderGitHub := writingGitHub(t, true, issue)
+	keeperFetches, _, keeperGitHub := writingGitHub(t, false, issue)
 	holderLeases := &cuttableLeases{pool: deliveryTestLeases(t, pool)}
-	holder := newIntake(tuningFor(t), holderClient, pool, holderLeases, holderGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	holder := newIntake(tuningFor(t), holderClient, pool, holderLeases, holderGitHub, events.NewBroker(), NewAttributor())
 	holderClock := fakeIntakeClock()
 	holder.holdClock = holderClock
 	holderTried := firstTryEnded(holder)
-	keeper := newIntake(tuningFor(t), keeperClient, pool, deliveryTestLeases(t, pool), keeperGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	keeper := newIntake(tuningFor(t), keeperClient, pool, deliveryTestLeases(t, pool), keeperGitHub, events.NewBroker(), NewAttributor())
 
 	runIntake(t, holder)
 	waitFor(t, func() bool {
@@ -178,74 +143,58 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	keeperTries.standBy(t, "the keeper, while the holder held the durable", 0)
 	t.Cleanup(releaseHolder)
 
-	publishPullRequestEnvelope(t, keeperClient, "acme", "widgets", handlerFinishedNumber, map[string]string{
-		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
-		"number": strconv.Itoa(handlerFinishedNumber), "author": "octocat",
-	})
+	answers := durableAnswers(t, keeperClient)
+	merged := mergedPullRequest(handlerFinishedNumber)
+	merged["merge_commit_sha"] = fmt.Sprintf("%040x", handlerFinishedNumber+1)
+	publishPullRequestEnvelope(t, keeperClient, "acme", "widgets", handlerFinishedNumber, merged)
 	waitFor(t, func() bool { return holderFetches.Load() >= 1 }, func() string {
-		return "the holder's handler never reached its fetch of the pull request"
+		return "the holder's handler never reached its fetch of the pull request's commits"
 	})
 
 	proxy.Cut()
 	holderLeases.cut.Store(true)
 	releaseHolder()
 	waitFor(t, func() bool {
-		return keyedRunnerIdle(holder) && storedPullRequests(t, ctx, pool, handlerFinishedNumber) == 1
+		return keyedRunnerIdle(holder) && headRows(t, ctx, pool, handlerFinishedNumber) == 1
 	}, func() string {
 		return fmt.Sprintf("the holder's handler never ended during the outage: acme/widgets#%d has %d row(s), want 1, and every handling of the holder's has ended, its acknowledgement or the hand-back a refused one makes answered = %t, want true",
-			handlerFinishedNumber, storedPullRequests(t, ctx, pool, handlerFinishedNumber), keyedRunnerIdle(holder))
+			handlerFinishedNumber, headRows(t, ctx, pool, handlerFinishedNumber), keyedRunnerIdle(holder))
 	})
+	if answered := answers(); len(answered) != 0 {
+		t.Fatalf("the durable was answered %q once the holder's handler ended, want nothing: the cut link carries no acknowledgement, so the message is the keeper's", answered)
+	}
 
 	lapseCutOffHold(t, pool, holderClient, holderClock, holder, false)
 	awaitDurableTakenOver(t, holder, keeper, keeperClient, keeperTries)
+	if answered := answersOnceAcknowledged(t, answers, 1); !slices.Equal(answered, []string{"+ACK"}) {
+		t.Fatalf("the durable was answered %q with the holder still cut off, want the keeper's one acknowledgement", answered)
+	}
 	if replaceConnection {
 		holderClient.Connection().Close()
 	}
 	holderLeases.cut.Store(false)
 	proxy.Restore()
 
-	waitFor(t, func() bool {
-		return keeperFetches.Load() >= 1 && deliveryAckPending(keeperClient) == 0
-	}, func() string {
-		return fmt.Sprintf("the process that keeps the durable fetched the pull request %d time(s) and the durable has %d message(s) outstanding, want the keeper's redo and nothing left outstanding (the holder fetched it %d time(s))",
-			keeperFetches.Load(), deliveryAckPending(keeperClient), holderFetches.Load())
-	})
 	awaitAcknowledged(t, keeperClient)
 	requireHolderHandlesNothingMore(t, pool, holder, keeper, keeperClient)
 
 	if holderHandled := holderFetches.Load(); holderHandled != 1 {
-		t.Errorf("the process cut off fetched the pull request %d time(s), want the one handling it finished during the outage", holderHandled)
+		t.Errorf("the process cut off fetched the pull request's commits %d time(s), want the one handling it finished during the outage", holderHandled)
 	}
-	if keeperHandled := keeperFetches.Load(); keeperHandled != 1 {
-		t.Errorf("the process that keeps the durable fetched the pull request %d time(s), want the one redo the take-over hands it: its acknowledgement was refused over the dead link, so the message is the next holder's",
-			keeperHandled)
+	if keeperHandled := keeperFetches.Load(); keeperHandled != 0 {
+		t.Errorf("the process that keeps the durable fetched the pull request's commits %d time(s), want none: the holder's handling had stored what the delivery writes", keeperHandled)
 	}
-	if rows := storedPullRequests(t, ctx, pool, handlerFinishedNumber); rows != 1 {
+	if rows := headRows(t, ctx, pool, handlerFinishedNumber); rows != 1 {
 		t.Errorf("acme/widgets#%d has %d rows after both processes handled it, want 1: every write of this handler is an upsert", handlerFinishedNumber, rows)
 	}
-	if deployed := deployedEvents(t, ctx, pool, deployedIssue); len(deployed) != 1 {
-		t.Errorf("%s carries %d issue.deployed events after the handling was redone, want 1: a person reads the deploy once however many processes handled its message",
-			deployedIssue, len(deployed))
+	var carried string
+	if err := pool.QueryRow(ctx, `select coalesce(string_agg(type, ', ' order by type), '') from events where issue_key = $1`, issue).Scan(&carried); err != nil {
+		t.Fatalf("read the events of %s: %v", issue, err)
 	}
-	var allEvents int
-	if err := pool.QueryRow(ctx, `select count(*) from events where issue_key = $1`, deployedIssue).Scan(&allEvents); err != nil {
-		t.Fatalf("count the events of %s: %v", deployedIssue, err)
+	if want := model.IssuePullRequestAttributionChanged.Type() + ", " + model.PullRequestFinalized.Type(); carried != want {
+		t.Errorf("%s carries the events %s after both processes handled the merge, want %s: a person reads the credit and the merge once each, however many processes handled its message",
+			issue, carried, want)
 	}
-	if allEvents != 1 {
-		t.Errorf("%s carries %d events after the handling was redone, want the one issue.deployed: nothing else reaches a person twice either", deployedIssue, allEvents)
-	}
-	if marker := deployedEventAt(t, ctx, pool, "acme/widgets", handlerFinishedNumber); marker == nil {
-		t.Errorf("acme/widgets#%d has no deployed_event_at, so the guard that writes the event once was never set", handlerFinishedNumber)
-	}
-}
-
-func storedPullRequests(t *testing.T, ctx context.Context, pool *store.Pool, number int) int {
-	t.Helper()
-	var rows int
-	if err := pool.QueryRow(ctx, `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = $1`, number).Scan(&rows); err != nil {
-		t.Fatalf("count the rows of acme/widgets#%d: %v", number, err)
-	}
-	return rows
 }
 
 func holderBackFromALostHold(t *testing.T, afterTakeOver func(*connectionEventProcesses)) {
@@ -344,15 +293,15 @@ func startConnectionEventProcesses(t *testing.T, holderFake holderGitHubFake) *c
 	keeperClient := reconnectTestClient(t, uri)
 
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	holderFetches, holderHeld, holderGitHub := holderFakeGitHub(t, holderFake)
 	keeperFetches, keeperGitHub := countingGitHub(t)
 	holderLeases := &cuttableLeases{pool: deliveryTestLeases(t, pool)}
-	holder := newIntake(tuningFor(t), holderClient, pool, holderLeases, holderGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	holder := newIntake(tuningFor(t), holderClient, pool, holderLeases, holderGitHub, events.NewBroker(), NewAttributor())
 	holderClock := fakeIntakeClock()
 	holder.holdClock = holderClock
 	holderTried := firstTryEnded(holder)
-	keeper := newIntake(tuningFor(t), keeperClient, pool, deliveryTestLeases(t, pool), keeperGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	keeper := newIntake(tuningFor(t), keeperClient, pool, deliveryTestLeases(t, pool), keeperGitHub, events.NewBroker(), NewAttributor())
 
 	runIntake(t, holder)
 	waitFor(t, func() bool {
@@ -544,7 +493,7 @@ func countingGitHub(t *testing.T) (*atomic.Int64, *githubapp.Client) {
 	t.Helper()
 	fetches := &atomic.Int64{}
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fetches.Add(1)
 		w.WriteHeader(http.StatusNotFound)
 	})

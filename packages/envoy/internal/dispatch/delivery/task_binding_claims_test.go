@@ -47,7 +47,6 @@ func TestAPullRequestIsClaimedByTheIssueWhosePlanBindsIt(t *testing.T) {
 				issue = hiddenIssue
 			}
 			rig.storeRead(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
-			rig.recordRun(t, unreadRemovalNumber)
 			rig.requireHidden(t, "before a plan binds it", false)
 
 			for _, step := range []struct {
@@ -135,7 +134,6 @@ func TestACitationClaimsEveryIssueThatLinksIt(t *testing.T) {
 				rig.link(t, rig.own, firstSourceURL(unreadRemovalNumber))
 			}
 			rig.storeRead(t, pull)
-			rig.recordRun(t, unreadRemovalNumber)
 			rig.requireHidden(t, "while no issue links what it cites", false)
 
 			rig.link(t, hiddenIssue, cited)

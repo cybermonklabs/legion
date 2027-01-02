@@ -55,7 +55,7 @@ func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
 	tuningFor(t).checked.Store(&checked)
 	holdClock := fakeIntakeClock()
 	start := holdClock.Now()
-	intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 	intake.holdClock = holdClock
 	startIntake(t, intake)
 	bound := awaitPushBound(t, natsClient, "", "the intake never bound its durable")
@@ -186,7 +186,7 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			fault.AfterCommit = func() { committed.Store(true) }
 			faulty := storetest.Reopened(t, &store.Store{Pool: pool}, fault.Configure).Pool
 			intakeOn := func(leases DurableLeases, holdClock *clocktest.Fake) *Intake {
-				intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{leases}, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+				intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{leases}, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 				intake.holdClock = holdClock
 				return intake
 			}
@@ -283,7 +283,7 @@ func TestAFoundDurablesPriorFloorOwesACompleteReadBeforeItsTokenWrite(t *testing
 					t.Fatalf("publish before the intake's first start: %v", err)
 				}
 			}
-			first := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), r.github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			first := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), r.github, events.NewBroker(), NewAttributor())
 			first.windowRepos, first.holdClock = []string{"acme/widgets"}, fakeIntakeClock()
 			tried := firstTryEnded(first)
 			stop := runIntake(t, first)
@@ -367,7 +367,7 @@ func TestAFoundDurablesPriorFloorOwesACompleteReadBeforeItsTokenWrite(t *testing
 
 			fault := commitfaulttest.New()
 			faulty := storetest.Reopened(t, &store.Store{Pool: pool}, fault.Configure).Pool
-			holder := newIntake(tuningFor(t), intakeTestClient(t), pool, dayLongHoldRows{deliveryTestLeases(t, faulty)}, r.github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			holder := newIntake(tuningFor(t), intakeTestClient(t), pool, dayLongHoldRows{deliveryTestLeases(t, faulty)}, r.github, events.NewBroker(), NewAttributor())
 			holder.windowRepos = []string{"acme/widgets"}
 			holdClock := fakeIntakeClock()
 			holder.holdClock = holdClock
@@ -468,7 +468,7 @@ func TestADurableDeletedAfterItsHolderEndedIsCreatedAgainAtTheRecordedFloor(t *t
 	natsClient := intakeTestClient(t)
 	leases := dayLongHoldRows{deliveryTestLeases(t, pool)}
 	run := func(holdClock *clocktest.Fake) (stop func()) {
-		intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+		intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 		intake.holdClock = holdClock
 		return runIntake(t, intake)
 	}

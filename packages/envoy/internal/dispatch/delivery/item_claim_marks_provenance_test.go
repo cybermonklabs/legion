@@ -302,7 +302,10 @@ func TestAHeadWriteSettlesItsItemOnlyUnderTheItemsOwnKey(t *testing.T) {
 		t.Run(tc.repo, func(t *testing.T) {
 			t.Parallel()
 			rig := newItemProtectionRig(t)
-			if err := withPullRequestHeadLock(rig.ctx, rig.pool, tc.repo, 20, func(tx pgx.Tx) error {
+			if err := pgx.BeginFunc(rig.ctx, rig.pool, func(tx pgx.Tx) error {
+				if err := lockHeadLinkReadOf(rig.ctx, tx, tc.repo, 20); err != nil {
+					return err
+				}
 				_, err := tx.Exec(rig.ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
 					values ($1, 20, 'abcdef0123', 'secret-work', 'main', 'open', $2, 'branch')`, tc.repo, hiddenIssue)
 				return err
@@ -340,57 +343,43 @@ func TestAGitSpelledHeadWriteAndAHolderOfItsItemBothFinish(t *testing.T) {
 			return refuseObservedItemRead(ctx, pool, PullRequestKey{Repo: gadgetsRepo, Number: number}, time.Now())
 		}},
 	} {
-		for _, step := range []struct {
-			name  string
-			write func(ctx context.Context, tx pgx.Tx) error
-		}{
-			{"storing refused words", func(ctx context.Context, tx pgx.Tx) error {
-				return storeReadWords(ctx, tx, PullRequestHead{Repo: spelled, Number: number, itemWordsRefused: true})
-			}},
-			{"locking the rows of its delivery", func(ctx context.Context, tx pgx.Tx) error {
-				return lockPullRequestRows(ctx, tx, PullRequestKey{Repo: spelled, Number: number})
-			}},
-		} {
-			t.Run(step.name+" beside "+holder.name, func(t *testing.T) {
-				t.Parallel()
-				rig := newItemProtectionRig(t)
-				for _, repo := range []string{gadgetsRepo, spelled} {
-					claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
+		t.Run(holder.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			for _, repo := range []string{gadgetsRepo, spelled} {
+				claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
 						values ($1, $2, 'stored', 'work', 'main', 'open', $3, 'external_link')`, repo, number, rig.own)
-				}
-				claimMarkExec(t, rig.pool, `insert into delivery_pull_requests (repo, number, title, url, author) values ($1, $2, 'Work', $3, 'carol')`,
-					spelled, number, firstSourceURL(number))
-				rig.settle(t)
-				claimMarkExec(t, rig.pool, `insert into pull_request_item_claim_marks (repo, number, own_issue_keys) values ($1, $2, array[$3::text])`,
-					gadgetsRepo, number, hiddenIssue)
-				writer, err := rig.pool.Begin(rig.ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = writer.Rollback(context.Background()) }()
-				if err := lockHeadLinkReadOf(rig.ctx, writer, spelled, number); err != nil {
-					t.Fatal(err)
-				}
-				claimMarkExec(t, writer, `update pull_request_heads set head_sha = 'pushed' where repo = $1 and number = $2`, spelled, number)
-				held := make(chan error, 1)
-				go func() { held <- holder.hold(rig.ctx, rig.pool) }()
-				storetest.WaitForLockWaiters(t, writer, 1)
-				if err := step.write(rig.ctx, writer); err != nil {
-					t.Fatalf("beside %s: %v", holder.name, err)
-				}
-				if err := writer.Commit(rig.ctx); err != nil {
-					t.Fatal(err)
-				}
-				if err := testwait.Receive(t, holder.name+" after the head write", held); err != nil {
-					t.Fatal(err)
-				}
-				rig.settle(t)
-				var claimed int
-				if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_heads where number = $1 and $2 = any(item_claim_issue_keys)`,
-					number, hiddenIssue).Scan(&claimed); err != nil || claimed != 2 {
-					t.Errorf("%d heads hold the claim of the mark, %v, want both spellings", claimed, err)
-				}
-			})
-		}
+			}
+			rig.settle(t)
+			claimMarkExec(t, rig.pool, `insert into pull_request_item_claim_marks (repo, number, own_issue_keys) values ($1, $2, array[$3::text])`,
+				gadgetsRepo, number, hiddenIssue)
+			writer, err := rig.pool.Begin(rig.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = writer.Rollback(context.Background()) }()
+			if err := lockHeadLinkReadOf(rig.ctx, writer, spelled, number); err != nil {
+				t.Fatal(err)
+			}
+			claimMarkExec(t, writer, `update pull_request_heads set head_sha = 'pushed' where repo = $1 and number = $2`, spelled, number)
+			held := make(chan error, 1)
+			go func() { held <- holder.hold(rig.ctx, rig.pool) }()
+			storetest.WaitForLockWaiters(t, writer, 1)
+			if err := storeReadWords(rig.ctx, writer, PullRequestHead{Repo: spelled, Number: number, itemWordsRefused: true}); err != nil {
+				t.Fatalf("beside %s: %v", holder.name, err)
+			}
+			if err := writer.Commit(rig.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, holder.name+" after the head write", held); err != nil {
+				t.Fatal(err)
+			}
+			rig.settle(t)
+			var claimed int
+			if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_heads where number = $1 and $2 = any(item_claim_issue_keys)`,
+				number, hiddenIssue).Scan(&claimed); err != nil || claimed != 2 {
+				t.Errorf("%d heads hold the claim of the mark, %v, want both spellings", claimed, err)
+			}
+		})
 	}
 }

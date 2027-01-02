@@ -31,7 +31,6 @@ func TestACallbacksHandBackAsTheStopEndsLandsBeforeTheStandbyTakesOver(t *testin
 func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	client := intakeTestClient(t)
 	recorded := watchDurableEvents(t, natsURL)

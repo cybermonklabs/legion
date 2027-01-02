@@ -9,13 +9,11 @@ import (
 	"net/http"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -137,13 +135,8 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 				})
 			}
 			cited, saved := make(chan error, 1), make(chan error, 1)
-			merged := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 			go func() {
-				cited <- delivery.UpsertPullRequest(ctx, database.Pool, delivery.DeliveryPullRequest{
-					Repo: repo, Number: 7, Title: "Work", URL: "https://github.com/" + repo + "/pull/7", Author: "octocat",
-					CreatedAt: &merged, MergedAt: &merged,
-					Attribution: &delivery.AttributionInputs{CitedIssues: []string{second, first}, HeadRepo: &repo},
-				})
+				cited <- storeDeliveryOfAnEarlierServer(ctx, database, repo, 7, []string{}, []string{second, first})
 			}()
 			awaitWaiting(1)
 			go func() {

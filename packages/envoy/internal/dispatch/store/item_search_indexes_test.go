@@ -24,15 +24,6 @@ func TestAPullRequestIsFoundThroughTheSearchKeyIndexesByEachKeyThatItsRowNames(t
 			name: "pull_request_heads", index: "pull_request_heads_search_keys", required: "head_sha, state", values: "'abc', 'open'",
 			keys: []string{"item_claim_issue_keys", "commit_keys", "commit_trailer_keys"},
 		},
-		{
-			name: "delivery_pull_requests", index: "delivery_pull_requests_search_keys",
-			required: "title, url, author, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys",
-			values:   "'', '', '', '{}', '{}', '{}', '{}'",
-			keys: []string{
-				"item_claim_issue_keys", "attribution_title_keys", "attribution_branch_keys", "attribution_commit_keys",
-				"attribution_body_trailer_keys", "attribution_commit_trailer_keys", "attribution_title_only_keys",
-			},
-		},
 	} {
 		t.Run(table.name, func(t *testing.T) {
 			changeRow(t, database, fmt.Sprintf(`insert into %s (repo, number, %s) values ('acme/widgets', 1, %s)`, table.name, table.required, table.values))

@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,7 +61,6 @@ func awaitDurableAckLines(t *testing.T, lines *eventlinetest.Lines, durable stri
 func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
 	refuseBranchCommits(t, ctx, pool)
 	capHeadWriteDeliveriesAt(t, 2)
@@ -72,7 +69,7 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool),
-		newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+		newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 
 	kept := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9201, map[string]string{
@@ -135,10 +132,11 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 	for _, row := range []struct {
 		name            string
 		refuseFirstSave bool
+		wantSaved       int
 		want            []string
 	}{
-		{name: "kept at the cap", want: []string{"github nak 1", "github ack 2"}},
-		{name: "kept by a later delivery", refuseFirstSave: true, want: []string{"github nak 1", "github nak 2", "github ack 3"}},
+		{name: "kept at the cap", wantSaved: 1, want: []string{"github nak 1", "github ack 2"}},
+		{name: "applied by a later delivery", refuseFirstSave: true, want: []string{"github nak 1", "github nak 2", "github ack 3"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
@@ -170,12 +168,15 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 					t.Fatal("the refused owed write was acknowledged without a hand-back")
 				}
 			}
-			if saved := owedCount(t, m.ctx, m.pool); saved != 1 {
-				t.Fatalf("after the last delivery's deadline: %d saved envelopes, want one", saved)
+			if saved := owedCount(t, m.ctx, m.pool); saved != row.wantSaved {
+				t.Fatalf("after the last delivery's answer: %d saved envelopes, want %d", saved, row.wantSaved)
 			}
 			if row.refuseFirstSave {
-				if inserts, err := owedInserts(); err != nil || inserts != 2 {
-					t.Fatalf("after retrying retention: %d owed writes, %v; want one refused and one saved", inserts, err)
+				if inserts, err := owedInserts(); err != nil || inserts != 1 {
+					t.Fatalf("after the redelivery: %d owed writes, %v; want the refused one alone", inserts, err)
+				}
+				if heads := m.storedHeads(t); heads != 1 {
+					t.Errorf("after the redelivery: %d head rows, want the merge's one", heads)
 				}
 			}
 			merge := streamLastSeq(t, m.nats)
@@ -192,43 +193,29 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 	const malformedBody = `{"action":"closed","number":42,"repository":{"full_name":"acme/widgets"},"pull_request":{"number":42,"state":"closed","merged":true,"labels":"task"}}`
 	for _, row := range []struct {
-		name               string
-		windowRepo         string
-		maxDeliveries      uint64
-		githubBody         string
-		pullNotFound       bool
-		refuseEveryFact    bool
-		refuseFirstFact    bool
-		refuseEverySave    bool
-		refuseFirstSave    bool
-		refuseFirstGap     bool
-		wantSaved          int
-		wantRepairs        string
-		wantGaps           int
-		wantHeads          string
-		wantWindowWarnings int
-		want               []string
+		name            string
+		windowRepo      string
+		maxDeliveries   uint64
+		githubBody      string
+		refuseEveryFact bool
+		refuseFirstFact bool
+		refuseEverySave bool
+		refuseFirstSave bool
+		refuseFirstGap  bool
+		wantSaved       int
+		wantRepairs     string
+		wantGaps        int
+		wantHeads       string
+		want            []string
 	}{
 		{
-			name:               "a pull request that GitHub does not show with a refused window write below the cap",
-			windowRepo:         "acme/widgets",
-			maxDeliveries:      2,
-			pullNotFound:       true,
-			refuseEveryFact:    true,
-			wantSaved:          1,
-			wantRepairs:        "42 not_applied",
-			wantWindowWarnings: 1,
-			want:               []string{"github nak 1", "github give_up 2"},
-		},
-		{
-			name:            "a pull request that GitHub does not show with a refused window write at the cap",
+			name:            "a refused head write with a refused window write below the cap",
 			windowRepo:      "acme/widgets",
-			maxDeliveries:   1,
-			pullNotFound:    true,
+			maxDeliveries:   2,
 			refuseEveryFact: true,
 			wantSaved:       1,
 			wantRepairs:     "42 not_applied",
-			want:            []string{"github give_up 1"},
+			want:            []string{"github nak 1", "github give_up 2"},
 		},
 		{
 			name:            "window still fails and envelope saved at once",
@@ -272,7 +259,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 		{
 			name:            "malformed body whose park fails after its save is given up",
 			windowRepo:      "acme/widgets",
-			maxDeliveries:   2,
+			maxDeliveries:   1,
 			githubBody:      malformedBody,
 			refuseEverySave: true,
 			refuseFirstGap:  true,
@@ -293,8 +280,10 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 			logs := captureIntakeLogs(t)
 			pool, ctx := deliveryTestPool(t)
-			seedDeliverySettings(t, ctx, pool)
 			seedWindowRepository(t, ctx, pool)
+			if _, err := pool.Exec(ctx, `alter table pull_request_heads add constraint refuse_every_head check (false) not valid`); err != nil {
+				t.Fatalf("refuse every head row: %v", err)
+			}
 			if row.refuseEveryFact {
 				if _, err := pool.Exec(ctx, `alter table pull_request_window_facts add constraint refuse_every_fact check (false) not valid`); err != nil {
 					t.Fatalf("refuse every window fact: %v", err)
@@ -315,24 +304,12 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 			if row.refuseFirstSave {
 				owedInserts = refuseFirstInsert(t, ctx, pool, "delivery_owed_envelopes")
 			}
-			fake := newFakeGitHub(t)
-			answerGitHub(t, fake, nil)
-			var labeled atomic.Bool
-			var reads atomic.Int32
-			if row.pullNotFound {
-				fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
-					w.WriteHeader(http.StatusNotFound)
-					mustEncode(t, w, map[string]string{"message": "Not Found"})
-				})
-			} else {
-				answerUnlabeledMergedPull(t, fake, 42, &labeled, &reads)
-			}
 			natsClient := intakeTestClient(t)
 			redeliverHeadWritesSoon(t)
 			tuning := tuningFor(t)
 			tuning.headWriteMaxDeliveries = row.maxDeliveries
-			intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
-				events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
+				events.NewBroker(), NewAttributor())
 			intake.windowRepos = []string{row.windowRepo}
 			startIntake(t, intake)
 			awaitBoundDurable(t, natsClient)
@@ -380,33 +357,22 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 				want[i] = fmt.Sprintf("%d %s", merge.Sequence, answer)
 			}
 			awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
-			if row.pullNotFound {
-				head := readHead(t, ctx, pool, "acme/widgets", 42)
-				if head.State != "merged" || head.HeadSHA != "0000000000000000000000000000000000000042" {
-					t.Errorf("after the merge's last delivery: the head is %s at %s, want merged at 0000000000000000000000000000000000000042", head.State, head.HeadSHA)
-				}
-				if mergeOf42Stored(t, ctx, pool) {
-					t.Error("after GitHub answered the timeline pull read with 404, the merge has a timeline row; want none")
-				}
+			if row.refuseEveryFact && !row.refuseFirstSave {
 				handBacks := messagesOf(logs(), eventHandedBackLine)
-				if len(handBacks) != row.wantWindowWarnings {
-					t.Errorf("the window write logged %d hand-backs, want %d: %v", len(handBacks), row.wantWindowWarnings, handBacks)
+				if len(handBacks) != len(row.want)-1 {
+					t.Errorf("the merge logged %d hand-backs, want %d: %v", len(handBacks), len(row.want)-1, handBacks)
 				}
 				for _, record := range handBacks {
 					cause := fmt.Sprint(record["error"])
 					if record["level"] != "WARN" || record["subject"] != envelope.Topic ||
-						!strings.Contains(cause, "complete merged PR acme/widgets#42") ||
-						!strings.Contains(cause, "pull request not found or gone") || !strings.Contains(cause, "404") ||
-						!strings.Contains(cause, "refuse_every_fact") {
-						t.Errorf("the window hand-back diagnostic is %v; want a WARN for %s naming both the 404 and refused window fact", record, envelope.Topic)
+						!strings.Contains(cause, "refuse_every_head") || !strings.Contains(cause, "refuse_every_fact") {
+						t.Errorf("the hand-back diagnostic is %v; want a WARN for %s naming both the refused head row and the refused window fact", record, envelope.Topic)
 					}
 				}
 				processed := messagesOf(logs(), eventSavedLine)
 				if len(processed) != 1 || processed[0]["level"] != "INFO" || processed[0]["part"] != string(partPullRequest) || processed[0]["subject"] != envelope.Topic ||
-					!strings.Contains(fmt.Sprint(processed[0]["error"]), "complete merged PR acme/widgets#42") ||
-					!strings.Contains(fmt.Sprint(processed[0]["error"]), "pull request not found or gone") ||
-					!strings.Contains(fmt.Sprint(processed[0]["error"]), "404") {
-					t.Errorf("the final delivery's process diagnostic is %v; want one line that the pull request's part is kept for %s, naming the 404", processed, envelope.Topic)
+					!strings.Contains(fmt.Sprint(processed[0]["error"]), "refuse_every_head") {
+					t.Errorf("the final delivery's process diagnostic is %v; want one line that the pull request's part is kept for %s, naming the refused head row", processed, envelope.Topic)
 				}
 				parks := messagesOf(logs(), windowParkedLine)
 				if len(parks) != 1 || !strings.Contains(fmt.Sprint(parks[0]["error"]), "refuse_every_fact") {
@@ -432,7 +398,7 @@ func wantNothingParkedAtHandBacks(t *testing.T, ctx context.Context, pool *store
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParked(t *testing.T) {
+func TestAPullRequestEventWithAMalformedBodyStoresItsHeadBeforeItIsParked(t *testing.T) {
 	const (
 		number  = 42
 		headSHA = "4242424242424242424242424242424242424242"
@@ -467,29 +433,23 @@ func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParke
 			lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 			pool, ctx := deliveryTestPool(t)
 			key := seedHeadIssue(t, ctx, pool, 60)
-			seedDeliverySettings(t, ctx, pool)
-			old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			if _, err := pool.Exec(ctx, `update delivery_settings set last_event_at = $1 where singleton`, old); err != nil {
-				t.Fatalf("stamp an old last_event_at: %v", err)
-			}
 			row.refuse(t, ctx, pool)
 			redeliverHeadWritesSoon(t)
 			natsClient := intakeTestClient(t)
 			intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
-				events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+				events.NewBroker(), NewAttributor())
 			intake.windowRepos = []string{deliveryRepo}
 			startIntake(t, intake)
 			awaitBoundDurable(t, natsClient)
-			handBacks := countHandBacks(t, ctx, pool, intake, func(handBack int32) {
+			wantHeadStored := func(when string) {
 				var heads int
 				if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = $1 and number = $2 and head_sha = $3 and state = 'open'`,
 					deliveryRepo, number, headSHA).Scan(&heads); err != nil || heads != 1 {
-					t.Errorf("before hand-back %d: %d open head rows at %s, %v; want the one the event's own work stored", handBack, heads, headSHA, err)
+					t.Errorf("%s: %d open head rows at %s, %v; want the one the event's own work stored", when, heads, headSHA, err)
 				}
-				settings, err := GetSettings(ctx, pool)
-				if err != nil || settings.LastEventAt == nil || !settings.LastEventAt.Equal(old) {
-					t.Errorf("before hand-back %d: last_event_at is %v, %v; want it still %v", handBack, settings.LastEventAt, err, old)
-				}
+			}
+			handBacks := countHandBacks(t, ctx, pool, intake, func(handBack int32) {
+				wantHeadStored(fmt.Sprintf("before hand-back %d", handBack))
 			})
 			payload, err := json.Marshal(withTestIDs(openedForKey(number, key, headSHA), deliveryRepo, number))
 			if err != nil {
@@ -508,10 +468,7 @@ func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParke
 			if got := handBacks.Load(); got != row.handBacks {
 				t.Errorf("the event was handed back %d times, want %d", got, row.handBacks)
 			}
-			settings, err := GetSettings(ctx, pool)
-			if err != nil || settings.LastEventAt == nil || settings.LastEventAt.After(old) != row.parked {
-				t.Errorf("after the event: last_event_at is %v, %v; want it past %v: %t", settings.LastEventAt, err, old, row.parked)
-			}
+			wantHeadStored("after the event")
 			if gaps := windowGapsRecorded(t, ctx, pool); (gaps == 1) != row.parked {
 				t.Errorf("after the event: %d gaps recorded, want one: %t", gaps, row.parked)
 			}
@@ -560,7 +517,7 @@ func TestAMalformedWindowEventWritesAGiveUpLine(t *testing.T) {
 				redeliverHeadWritesSoon(t)
 				natsClient := intakeTestClient(t)
 				intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
-					events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+					events.NewBroker(), NewAttributor())
 				intake.windowRepos, intake.outcomes = []string{"acme/widgets"}, NewEventOutcomes(metrics.New())
 				startIntake(t, intake)
 				awaitBoundDurable(t, natsClient)
@@ -596,7 +553,7 @@ func TestAMalformedSettlementIsParkedOnlyOnceItsMarkIsStored(t *testing.T) {
 	redeliverHeadWritesSoon(t)
 	natsClient := intakeTestClient(t)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
-		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+		events.NewBroker(), NewAttributor())
 	intake.windowRepos = []string{marksRepo}
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
@@ -662,7 +619,7 @@ func TestAnEventThatDoesNotDecodeWritesAGiveUpLine(t *testing.T) {
 				redeliverHeadWritesSoon(t)
 				natsClient := intakeTestClient(t)
 				intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
-					events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+					events.NewBroker(), NewAttributor())
 				intake.windowRepos = []string{row.windowRepo}
 				startIntake(t, intake)
 				awaitBoundDurable(t, natsClient)

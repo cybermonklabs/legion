@@ -218,17 +218,11 @@ const itemBranchQuery = `
 	with ` + itemRepositoryNames + `, heading (repo, number) as (
 		select regexp_replace(lower(h.repo), '\.git$', ''), h.number from pull_request_heads h
 		where h.head_ref = $2 and (lower(h.read_via) = any(array(select name from names))
-			or (lower(h.repo) = any(array(select name from names)) and h.read_via is null and pull_request_head_in_repo(h.repo, h.number)
-				and not exists (select from delivery_pull_requests d
-					where lower(d.repo) = lower(h.repo) and d.number = h.number
-						and lower(d.attribution_head_repo) <> all(array(select name from names)))))
+			or (lower(h.repo) = any(array(select name from names)) and h.read_via is null and pull_request_head_in_repo(h.repo, h.number)))
 		union
 		select ih.repo, ih.number from ` + itemHeadRecords + ` ih
 		where ih.head_ref = $2 and (ih.read_via = any(array(select name from names))
-			or (ih.repo = any(array(select name from names)) and ih.read_via = '' and pull_request_head_in_repo(ih.repo, ih.number)
-				and not exists (select from delivery_pull_requests d
-					where lower(d.repo) = ih.repo and d.number = ih.number
-						and lower(d.attribution_head_repo) <> all(array(select name from names)))))
+			or (ih.repo = any(array(select name from names)) and ih.read_via = '' and pull_request_head_in_repo(ih.repo, ih.number)))
 	)
 	select repo, number from heading`
 
@@ -247,7 +241,7 @@ func readItemUses(ctx context.Context, q store.Queryer, pulls []PullRequestKey, 
 		args = append(args, evidence)
 		relations = itemAnswerReadRelations + ", "
 		claimQuery = itemAnswerClaimQuery
-		observed = pullRequestItemObserved("c.repo", "c.number", "item_effective_heads", "item_effective_deliveries")
+		observed = pullRequestItemObserved("c.repo", "c.number", "item_effective_heads")
 	}
 	projectParam := fmt.Sprintf("$%d::text[]", len(args)+1)
 	everyParam := fmt.Sprintf("$%d::boolean", len(args)+2)

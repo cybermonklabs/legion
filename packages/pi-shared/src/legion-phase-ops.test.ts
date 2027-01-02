@@ -2665,8 +2665,8 @@ const openCheck = {
   looks: 2,
   lookOpen: true,
   lastWake: {
-    kind: "issue.deployed",
-    detail: "run 38230245571 completed 2026-09-22T09:10:44Z",
+    kind: "check wake",
+    detail: "the implementer's own wake",
     at: "2026-09-22T09:10:51Z",
   },
   nextWakeAt: "2026-10-06T08:40:12Z",

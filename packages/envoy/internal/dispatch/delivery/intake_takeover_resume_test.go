@@ -54,8 +54,7 @@ func resumeFirstCreate(t *testing.T, observer *envoybustest.Client, resuming fun
 func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testing.T) {
 	t.Parallel()
 	ackWaitPastTheRun(t)
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	var resuming atomic.Bool

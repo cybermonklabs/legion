@@ -128,7 +128,7 @@ func TestARulesetDeliveryOfTheReleaseBeforeWakesItsRepository(t *testing.T) {
 			if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-old"}) {
 				t.Fatalf("setup: #7's facts hold the rules %v, want [ci-old]", required)
 			}
-			_, failures := readinessIntake(t, r).route(t.Context(), nil, releaseBeforeRulesetDelivery(t, "policy-delivery", row.omitted))
+			failures := readinessIntake(t, r).route(t.Context(), releaseBeforeRulesetDelivery(t, "policy-delivery", row.omitted))
 			want := []string{fmt.Sprintf("acme/widgets:%d", mergewindow.RulesetWakeFenceID)}
 			fences, required := policyFenceRows(t, r), readinessRequired(t, r)
 			if err := joined(failures); err != nil || !slices.Equal(fences, want) || len(required) != 0 {
@@ -195,7 +195,7 @@ func TestARulesetWakeJournalsOneEntryPerDelivery(t *testing.T) {
 	if !ok {
 		t.Fatal("setup: the second ruleset delivery made no readiness envelope")
 	}
-	if _, failures := readinessIntake(t, r).route(ctx, nil, &other); joined(failures) != nil {
+	if failures := readinessIntake(t, r).route(ctx, &other); joined(failures) != nil {
 		t.Fatal(joined(failures))
 	}
 	if n, first := entries("another-ruleset-delivery"), entries(delivery); n != 1 || first != 1 {

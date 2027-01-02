@@ -248,9 +248,9 @@ func itemAnswerRelations() string {
         row_number() over item as step, lead(a.place, 1, 0::bigint) over item as next_place
     from jsonb_array_elements($3::jsonb) with ordinality as a(value, place)
     window item as (partition by lower(a.value->'head'->>'repo'), (a.value->'head'->>'number')::integer order by a.place)
-), item_laid (repo, number, next_place, found, held, evidence, followed) as (
+), item_laid (repo, number, next_place, found, held, evidence) as (
     select coalesce(h.repo, a.head->>'repo'), (a.head->>'number')::integer, a.place, h.repo is not null,
-        to_jsonb(h), null::jsonb, '[]'::jsonb
+        to_jsonb(h), null::jsonb
     from item_answer_steps a
     left join lateral (
         select stored.* from public.pull_request_heads stored
@@ -268,9 +268,7 @@ func itemAnswerRelations() string {
                         'commit_keys', to_jsonb(coalesce(stored.commit_keys, '{}'::text[]) || coalesce(excluded.commit_keys, '{}'::text[])),
                         'commit_trailer_keys', to_jsonb(coalesce(stored.commit_trailer_keys, '{}'::text[]) || coalesce(excluded.commit_trailer_keys, '{}'::text[]))) else '{}'::jsonb end
             else laid.held end,
-        case when (not laid.found or (` + guard + `)) and not step.stamp then step.evidence else laid.evidence end,
-        case when (not laid.found or (` + guard + `)) and not step.stamp and excluded.attribution_complete
-            then laid.followed || jsonb_build_array(excluded.issue_key) else laid.followed end
+        case when (not laid.found or (` + guard + `)) and not step.stamp then step.evidence else laid.evidence end
     from item_laid laid
     join item_answer_steps step on step.place = laid.next_place
     cross join lateral jsonb_to_record(laid.held) as stored(` + itemHeadRecordColumns + `)
@@ -284,17 +282,6 @@ func itemAnswerRelations() string {
     union all
     select h.* from item_final_answers a
     cross join lateral jsonb_populate_record(null::public.pull_request_heads, a.held) h
-), item_effective_deliveries as materialized (
-    select d.repo, d.number, d.title,
-        case when jsonb_array_length(a.followed) > 0 then a.followed ->> -1 else d.issue_key end as issue_key,
-        d.url, d.attribution_title_keys, d.attribution_cited_issues, d.attribution_branch_keys,
-        d.attribution_commit_keys, d.attribution_body_trailer_keys, d.attribution_commit_trailer_keys,
-        d.attribution_title_only_keys, d.attribution_head_repo,
-        d.attribution_inputs_stale or exists (
-            select from jsonb_array_elements_text(a.followed) f(issue_key) where f.issue_key is distinct from d.issue_key
-        ) as attribution_inputs_stale
-    from public.delivery_pull_requests d join item_requested p on lower(d.repo) = p.repo and d.number = p.number
-    left join item_final_answers a on a.repo = d.repo and a.number = d.number
 ), item_effective_saved as materialized (
     select i.repo, i.number, i.item_claims_gone_since,
         case when a.evidence is not null
@@ -331,8 +318,7 @@ func itemAnswerRelations() string {
 
 func itemAnswerClaimSources(repo, number string) itemClaimSources {
 	return itemClaimSources{
-		repo: repo, number: number, heads: "item_effective_heads", deliveries: "item_effective_deliveries",
-		saved: "item_effective_saved", words: "item_answer_words",
+		repo: repo, number: number, heads: "item_effective_heads", saved: "item_effective_saved", words: "item_answer_words",
 	}
 }
 
@@ -340,3 +326,10 @@ var (
 	itemAnswerReadRelations = itemAnswerRelations()
 	itemAnswerClaimQuery    = "(" + pullRequestItemClaimsQuery(itemAnswerClaimSources("p.repo", "p.number")) + ")"
 )
+
+func nonNil(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
+}

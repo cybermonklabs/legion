@@ -56,7 +56,7 @@ func TestLegacyOpeningPullRejectsRepositoryProofFromAReplacedPull(t *testing.T) 
 			if tc.claim {
 				attributor = attributor.WithMergeBotClaims([]string{repo})
 			}
-			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), broker, nil, attributor)
+			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), broker, attributor)
 			originalRepoID, originalPullID := testRepositoryID(repo), testPullRequestID(repo, tc.number)
 			replacementRepoID, replacementPullID := originalRepoID+1, originalPullID+1
 			route := func(received time.Time, repositoryID, pullID int64, deleted bool) {
@@ -79,7 +79,7 @@ func TestLegacyOpeningPullRejectsRepositoryProofFromAReplacedPull(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, failures := intake.route(ctx, nil, &contracts.Envelope{
+				failures := intake.route(ctx, &contracts.Envelope{
 					SourceEventID: uuid.NewString(),
 					Topic:         contracts.GithubSubject("acme", "widgets", fmt.Sprintf("pr.%d", tc.number)),
 					Payload:       string(body),

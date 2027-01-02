@@ -44,8 +44,8 @@ func TestARevokedGitHubAuthorizationEndsEachConnectionOfItsUserAndKeepsItsAccoun
 	if len(envelopes) != 1 {
 		t.Fatalf("the revocation normalized to %d envelopes, want 1", len(envelopes))
 	}
-	if handled, err := in.route(ctx, nil, &envelopes[0]); handled || err != nil {
-		t.Fatalf("route the revocation: handled=%t error=%v", handled, err)
+	if err := in.route(ctx, &envelopes[0]); err != nil {
+		t.Fatalf("route the revocation: error=%v", err)
 	}
 
 	got := githubtest.StoredLinks(t, pool)

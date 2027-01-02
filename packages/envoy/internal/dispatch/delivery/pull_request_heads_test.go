@@ -32,7 +32,7 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 
 // recordPullRequestHead records payload as the listener's envelope, with GitHub's ids where the
 // payload names none (withTestIDs).
-func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) error {
 	return in.pullRequestWriter().recordPullRequestHead(ctx, withTestIDs(payload, payload["repo"], number), number)
 }
 
@@ -682,8 +682,8 @@ func TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T)
 	})
 	client := fake.newTestClient()
 
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
-	if _, err := intake.recordPullRequestHead(ctx, map[string]string{
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), NewAttributor())
+	if err := intake.recordPullRequestHead(ctx, map[string]string{
 		"kind": "pr", "action": "opened", "merged": "false", "repo": "acme/gadgets", "number": "21",
 		"title": title, "body": "", "head_ref": "legion/work", "head_repo": "acme/gadgets",
 		"head_sha": sha, "base_ref": "main", "url": "https://github.com/acme/gadgets/pull/21",
@@ -958,7 +958,7 @@ func TestAForkPullRequestEnvelopeIsNoBasisForAResult(t *testing.T) {
 		t.Error("an envelope whose head is not this repository's paged its commit messages; it attributes nobody whatever they say")
 		mustEncode(t, w, []any{})
 	})
-	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, NewAttributor())
 	envelope := func(number int, fields map[string]string) map[string]string {
 		payload := map[string]string{
 			"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": strconv.Itoa(number),
@@ -972,10 +972,10 @@ func TestAForkPullRequestEnvelopeIsNoBasisForAResult(t *testing.T) {
 		}
 		return payload
 	}
-	if _, err := intake.recordPullRequestHead(ctx, envelope(22, map[string]string{"head_repo": "stranger/widgets"}), 22); err != nil {
+	if err := intake.recordPullRequestHead(ctx, envelope(22, map[string]string{"head_repo": "stranger/widgets"}), 22); err != nil {
 		t.Fatalf("record the fork's head: %v", err)
 	}
-	if _, err := intake.recordPullRequestHead(ctx, envelope(23, nil), 23); err != nil {
+	if err := intake.recordPullRequestHead(ctx, envelope(23, nil), 23); err != nil {
 		t.Fatalf("record the head of an envelope naming no head repository: %v", err)
 	}
 
@@ -995,7 +995,7 @@ func TestAForkPullRequestEnvelopeIsNoBasisForAResult(t *testing.T) {
 		t.Fatalf("HeadAttributedTo(HEAD-5) = %v, %v; want false", attributed, err)
 	}
 
-	if _, err := intake.recordPullRequestHead(ctx, envelope(24, map[string]string{"head_repo": "Acme/Widgets"}), 24); err != nil {
+	if err := intake.recordPullRequestHead(ctx, envelope(24, map[string]string{"head_repo": "Acme/Widgets"}), 24); err != nil {
 		t.Fatalf("record the head of a branch of this repository: %v", err)
 	}
 	own := readHead(t, ctx, pool, "acme/widgets", 24)
@@ -1012,7 +1012,7 @@ func TestTheIntakeStoresWhereAClaimsHeadBranchIs(t *testing.T) {
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
-	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor().WithMergeBotClaims([]string{"acme/widgets"}))
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, NewAttributor().WithMergeBotClaims([]string{"acme/widgets"}))
 	for number, headRepo := range map[int]string{22: "stranger/widgets", 23: "", 24: "Acme/Widgets"} {
 		payload := map[string]string{
 			"kind": "pr", "action": "opened", "state": "open", "repo": "acme/widgets", "number": strconv.Itoa(number),
@@ -1024,7 +1024,7 @@ func TestTheIntakeStoresWhereAClaimsHeadBranchIs(t *testing.T) {
 		if headRepo != "" {
 			payload["head_repo"] = headRepo
 		}
-		if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+		if err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
 			t.Fatalf("record #%d: %v", number, err)
 		}
 	}
@@ -1116,7 +1116,6 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 func TestAnUnreadableRepositoryStampsThePullRequestHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/hidden/installation", func(w http.ResponseWriter, _ *http.Request) {
@@ -1159,7 +1158,6 @@ func TestAnUnreadableRepositoryStampsThePullRequestHead(t *testing.T) {
 func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
 	issue := seedHeadIssue(t, ctx, pool, 7)
 
 	const mergedHead = "cccccccccccccccccccccccccccccccccccccccc"
@@ -1207,15 +1205,14 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	})
 	client := fake.newTestClient()
 
-	intake := newIntake(tuningFor(t), nil, pool, nil, client, nil, nil, NewAttributor())
-	wrote, err := intake.handlePullRequestEnvelope(ctx, &settings, map[string]string{
+	intake := newIntake(tuningFor(t), nil, pool, nil, client, nil, NewAttributor())
+	if err := intake.handlePullRequestEnvelope(ctx, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "61",
 		"title": "HEAD-7 the work", "body": "", "head_ref": "legion/HEAD-7", "head_sha": mergedHead,
 		"base_ref": "main", "author": "stranger", "updated_at": "2026-02-06T00:00:00Z",
 		"url": "https://github.com/acme/widgets/pull/61",
-	})
-	if err != nil || wrote {
-		t.Fatalf("handle the merge envelope = %v, %v; want it to write the head row alone", wrote, err)
+	}); err != nil {
+		t.Fatalf("handle the merge envelope: %v", err)
 	}
 	stored := readHead(t, ctx, pool, "acme/widgets", 61)
 	if stored.State != "merged" || stored.HeadSHA != mergedHead {
@@ -1454,7 +1451,7 @@ func TestALegacyMergeEnvelopeLeavesAnIdentityRefreshDue(t *testing.T) {
 			}
 
 			fake := newFakeGitHub(t)
-			intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+			intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, NewAttributor())
 			updated := at.Format(time.RFC3339Nano)
 			payload := map[string]string{
 				"kind": "pr", "action": "closed", "merged": "true", "repo": repo, "number": "71",
@@ -1463,7 +1460,7 @@ func TestALegacyMergeEnvelopeLeavesAnIdentityRefreshDue(t *testing.T) {
 				// A legacy envelope names no GitHub ids; withTestIDs fills none for a payload naming them.
 				"pull_repository_id": "0", "pull_request_id": "0",
 			}
-			if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+			if err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
 				t.Fatal(err)
 			}
 			read := readHead(t, ctx, pool, repo, number)
@@ -1517,7 +1514,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 		t.Errorf("#%s's commit messages were paged; its head branch attributes it, and an envelope naming no head repository attributes nobody whatever they say", r.PathValue("number"))
 		mustEncode(t, w, []any{})
 	})
-	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, NewAttributor())
 	envelope := func(action, merged, headSHA, updatedAt string, fields map[string]string) map[string]string {
 		payload := map[string]string{
 			"kind": "pr", "action": action, "merged": merged, "repo": "acme/widgets", "number": "71",
@@ -1530,7 +1527,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 		return payload
 	}
 
-	if _, err := intake.recordPullRequestHead(ctx, envelope("opened", "false", openHead,
+	if err := intake.recordPullRequestHead(ctx, envelope("opened", "false", openHead,
 		"2026-02-07T00:00:00Z", map[string]string{"head_repo": "acme/widgets", "pull_repository_id": "31", "pull_request_id": "7171"}), 71); err != nil {
 		t.Fatalf("record the opened head: %v", err)
 	}
@@ -1543,7 +1540,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	}
 	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 71, 31, 7171)
 
-	if _, err := intake.recordPullRequestHead(ctx, envelope("closed", "true", mergedHead,
+	if err := intake.recordPullRequestHead(ctx, envelope("closed", "true", mergedHead,
 		"2026-02-08T00:00:00Z", map[string]string{"pull_request_id": "7171"}), 71); err != nil {
 		t.Fatalf("record the merged head of an envelope naming no head repository: %v", err)
 	}
@@ -2166,23 +2163,6 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 	if err != nil || written != 1 {
 		t.Fatalf("read through %s at %s = %d, %v; want one row written and no error", gadgetsRepo, head, written, err)
 	}
-
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: gadgetsRepo, Number: 525, Title: issue + ": the stored work",
-		URL: "https://github.com/" + gadgetsRepo + "/pull/525", Author: "octocat",
-		CreatedAt: &merged, MergedAt: &merged,
-		Attribution: ownHead(gadgetsRepo, AttributionInputs{TitleKeys: []string{issue}}),
-	}); err != nil {
-		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
-	}
-	seedHeadRowIDs(t, ctx, pool, gadgetsRepo, 525, "")
-	if _, err := attributor.AttributePullRequests(ctx, pool, nil, 100); err != nil {
-		t.Fatalf("attribute the stored pull requests: %v", err)
-	}
-	if got := storedIssueKey(t, ctx, pool, gadgetsRepo, 525); got != issue {
-		t.Fatalf("the issue of %s#525 = %s, want %s", gadgetsRepo, got, issue)
-	}
 }
 
 func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) {
@@ -2465,7 +2445,6 @@ func TestAMergeWhoseBranchSeedCannotBeWrittenStoresNoHead(t *testing.T) {
 func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
 	refuseBranchCommits(t, ctx, pool)
 	capHeadWriteDeliveriesAt(t, 2)
@@ -2474,7 +2453,7 @@ func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool),
-		newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+		newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 

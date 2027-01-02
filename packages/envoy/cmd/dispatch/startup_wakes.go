@@ -44,7 +44,7 @@ func (state *startupState) configureWakes() {
 		}
 		return nil
 	}
-	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
+	var embeddingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = wakeFor(jobEmbeddingQueue, embedqueue.WakeChannel)
@@ -61,9 +61,6 @@ func (state *startupState) configureWakes() {
 	var schemaWake <-chan struct{}
 	if runner.allows(jobSchemaInstaller) {
 		schemaWake = schemanodes.RegisterWake(listenerHub)
-	}
-	if natsClient != nil && state.deliveryGitHubReader() != nil {
-		settingsWake = wakeFor(jobDeliveryIntakes, delivery.SettingsChannel)
 	}
 	if natsClient != nil {
 		legionSettingsWake = wakeFor(jobLegionIntake, legion.SettingsChannel)
@@ -129,7 +126,6 @@ func (state *startupState) configureWakes() {
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,
-		settings:               settingsWake,
 		legionSettings:         legionSettingsWake,
 		gitHubReads:            gitHubReadsWake,
 		gitHubAuthority:        gitHubAuthorityWake,

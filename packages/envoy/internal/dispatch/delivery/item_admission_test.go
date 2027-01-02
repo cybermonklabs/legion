@@ -60,7 +60,7 @@ func seedAdmissionItems(t *testing.T, rig *itemProtectionRig) {
 		if number == 907 {
 			pull.commits = []string{"feat: work\n\nDispatch: HIDE-1"}
 		}
-		storeFirstSourceDelivery(t, rig.ctx, rig.pool, number, pull, &rig.own)
+		storeFirstSourceDelivery(t, rig.pool, number, pull, &rig.own)
 		source := "external_link"
 		if number == 901 {
 			source = "branch"

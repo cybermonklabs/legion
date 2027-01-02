@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "legionbench",
     srcs = [
-        "delivery.go",
         "infra.go",
         "legionbench.go",
         "standin.go",
@@ -14,9 +13,6 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
-        "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/delivery/linearhistory",
-        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legionseed",
         "//packages/envoy/internal/dispatch/model",

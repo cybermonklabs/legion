@@ -28,7 +28,6 @@ var statementOrders = map[string][]string{
 	"ci_workflow_jobs":                    {"job_id"},
 	"ci_workflow_runs":                    {"run_id, run_attempt"},
 	"comments":                            {"id", "created_at, id"},
-	"delivery_pull_requests":              {`repo collate "c", number`},
 	"document_block_versions":             {"artifact_id"},
 	"document_blocks":                     {"artifact_id, block_id"},
 	"embeddings":                          {"kind, id"},

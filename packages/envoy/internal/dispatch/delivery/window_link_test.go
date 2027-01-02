@@ -642,10 +642,10 @@ func TestACloseBeforeAnUnlinksMarkCommitsEndsOnTheIssueThatDecidesThen(t *testin
 			pull["state"], pull["updated_at"] = "closed", "2026-12-01T00:05:00Z"
 			closed := envelopePayload(t, map[string]any{"action": "closed", "repository": map[string]any{"full_name": gadgetsRepo}, "pull_request": pull})
 			eventPool, eventPID := windowChecksConnection(t, pool, nil)
-			intake := newIntake(tuningFor(t), nil, eventPool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
+			intake := newIntake(tuningFor(t), nil, eventPool, deliveryTestLeases(t, pool), client, events.NewBroker(), NewAttributor())
 			done := make(chan error, 1)
 			go func() {
-				_, err := intake.recordPullRequestHead(ctx, closed, number)
+				err := intake.recordPullRequestHead(ctx, closed, number)
 				done <- err
 			}()
 			if err, early := storetest.WaitForQueuedBehind(t, mark, eventPID, done); early {
