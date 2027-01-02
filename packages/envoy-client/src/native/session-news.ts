@@ -158,7 +158,7 @@ export function isGapBeingSaved({ news }: NewsQueue, { gap_id }: SessionGapId): 
 export const endsMark = ({ gap, listAskIsOver }: SessionNews): boolean =>
   listAskIsOver === true || gap?.followsSlept === true;
 
-export const removedBy = ({ takenOff }: Pick<SessionNews, "takenOff">): ReadonlySet<string> =>
+export const removedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>
   new Set(
     takenOff.filter(({ reason }) => reason !== "changed_elsewhere").map(({ topic }) => topic)
   );
@@ -188,10 +188,7 @@ export function wordsAfter(
 export const isMarkedAfter = (stands: boolean, news: SessionNews): boolean =>
   news.listWasAsked ?? (stands && !endsMark(news));
 
-export function afterSave(
-  before: SavedList | undefined,
-  news: Pick<SessionNews, "followsGone" | "list" | "takenOff">
-): SavedList | undefined {
+export function afterSave(before: SavedList | undefined, news: SessionNews): SavedList | undefined {
   const saved = news.list ?? before;
   const removed = removedBy(news);
   return saved && withTopics(saved, (topic) => !news.followsGone && !removed.has(topic));
