@@ -388,15 +388,23 @@ function asNewAs(at: string | null, other: string | null): boolean {
   return at !== null && compareTimestamps(at, other) >= 0;
 }
 
-function firstWaitingQuestion(tree: AssembledTree, reader: string | undefined): string | undefined {
+function firstWaitingQuestion(
+  tree: AssembledTree,
+  reader: string | undefined,
+  askedBack: ReadonlySet<string>
+): string | undefined {
   return tree.order.find((id) => {
     const row = tree.rows.get(id);
-    return row?.kind === "question" && waitsOnReader(row, false, reader);
+    return row?.kind === "question" && waitsOnReader(row, false, reader, askedBack);
   });
 }
 
-export function hereOf(tree: AssembledTree, reader: string | undefined): string | undefined {
-  const waiting = firstWaitingQuestion(tree, reader);
+export function hereOf(
+  tree: AssembledTree,
+  reader: string | undefined,
+  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+): string | undefined {
+  const waiting = firstWaitingQuestion(tree, reader, askedBack);
   if (waiting !== undefined) return waiting;
   let newest: string | undefined;
   let newestAt: string | null = null;
@@ -411,6 +419,10 @@ export function hereOf(tree: AssembledTree, reader: string | undefined): string 
   return newest;
 }
 
-export function landingOf(tree: AssembledTree, reader: string | undefined): string | undefined {
-  return firstWaitingQuestion(tree, reader) ?? tree.order[0];
+export function landingOf(
+  tree: AssembledTree,
+  reader: string | undefined,
+  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+): string | undefined {
+  return firstWaitingQuestion(tree, reader, askedBack) ?? tree.order[0];
 }

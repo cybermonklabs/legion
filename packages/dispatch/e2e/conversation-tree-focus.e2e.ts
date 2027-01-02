@@ -200,8 +200,8 @@ test("tree-focus-held-chord: a held Conversation chord yields after the reader m
   }
 });
 
-// SLOW(>=2s): forty posts and two questions written, then four page loads at two sizes.
-test("tree-focus-landing: Conversation opens on the first open question that waits on the reader in the tree's order, whole in the window at 1440 and 390 px, not on the one under the reader's own post; with none waiting, on the first row, unscrolled", async ({
+// SLOW(>=2s): forty posts and two questions written, then six page loads at two sizes.
+test("tree-focus-landing: Conversation opens on the first open question that waits on the reader in the tree's order, whole in the window at 1440 and 390 px, not on the one under the reader's own post; with that one asked back, on the next that waits on the reader; with none waiting, on the first row, unscrolled", async ({
   page,
 }) => {
   const key = await newIssue("Where Conversation opens");
@@ -236,6 +236,22 @@ test("tree-focus-landing: Conversation opens on the first open question that wai
         await top.evaluate((element) => element.getBoundingClientRect().bottom <= 0),
         "the seed put the question on the first screen"
       ).toBe(true);
+    });
+  }
+  await comment(key, `dispatch://${key}/ask/${waiting}`, "Which two do you mean?", "alice");
+  for (const size of [DESK, PHONE]) {
+    await test.step(`${size.width} px, the first question asked back`, async () => {
+      await page.setViewportSize(size);
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      await expect
+        .poll(() => focusedRow(page), {
+          message: "Conversation opened on a question that waits on its asker",
+        })
+        .toBe(`ask/${near}`);
+      await expect(
+        rowOf(page, `ask/${near}`),
+        "the question that waits on the reader carries no ring"
+      ).toHaveAttribute("data-tree-here", "");
     });
   }
   await answerAsk(waiting, { expected_edited_at: null, selected: ["Left"] });

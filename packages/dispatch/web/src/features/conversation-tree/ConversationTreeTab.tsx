@@ -287,7 +287,7 @@ function ReadersTree({
     () => treeMap(tree, maySettle, reader, askedBack),
     [askedBack, maySettle, reader, tree]
   );
-  const { here, marks } = useTreePoint(tree, itemOf, lines.live, reader);
+  const { here, marks } = useTreePoint(tree, itemOf, lines.live, reader, askedBack);
 
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
@@ -471,7 +471,7 @@ function ReadersTree({
         ? undefined
         : target !== null && tree.rows.has(target)
           ? target
-          : landingOf(tree, reader);
+          : landingOf(tree, reader, askedBack);
     if (id === undefined) {
       stopWatching.current();
       return;
@@ -482,6 +482,7 @@ function ReadersTree({
       if (!readerMoved.current) focusRow(id, scroll && !theReaderCameBack());
     });
   }, [
+    askedBack,
     first,
     focusRow,
     lines,
