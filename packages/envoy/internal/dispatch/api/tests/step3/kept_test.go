@@ -2,6 +2,8 @@ package step3_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,6 +28,8 @@ func (run step3Run) unit() step3Unit {
 // step3KeptTables lie beside the other forms' tables, since those are dropped before a build.
 const step3KeptTables = `create schema if not exists kept;
 	create table if not exists kept.draws (run text primary key, sum text not null);
+	create table if not exists kept.now (run text primary key, at timestamptz not null, cold boolean not null, together int not null, turn int not null, one int not null, form text not null, why text not null default 'the program ended before the run did');
+	create table if not exists kept.stops (place bigint generated always as identity primary key, run text not null, line text not null);
 	create table if not exists kept.runs (place bigint generated always as identity primary key, run text not null, line text not null, whole boolean not null default true)`
 
 func step3Line(run step3Run) string {
@@ -67,6 +71,10 @@ func (b *step3Bench) goOn(name, sum string, batches [][]step3Search) {
 		b.t.Fatalf("the run %q began with another draw, %s, and this is %s", name, before, sum)
 	}
 	b.kept, b.done = name, map[step3Unit]bool{}
+	for _, why := range step3List[string](b, "why the run is not over", `select why from kept.now where run = $1`, name) {
+		b.stop(why)
+	}
+	b.stops()
 	want := map[int]int{}
 	for _, searches := range batches {
 		if len(searches) > 0 {
@@ -102,6 +110,50 @@ func (b *step3Bench) goOn(name, sum string, batches [][]step3Search) {
 		b.exec("mark the runs of units that broke off", `update kept.runs set whole = false where run = $1 and line = any($2)`, name, half)
 	}
 	b.t.Logf("the run %q: %d runs of %d whole units are there already, and %d runs of units that broke off don't count", name, len(b.runs), len(b.done), len(half))
+}
+
+// running notes what is asked next, so that a run that breaks off names it.
+func (b *step3Bench) running(unit step3Unit, form step3Form) {
+	b.t.Helper()
+	if b.kept != "" {
+		b.exec("note what is asked next", `insert into kept.now (run, at, cold, together, turn, one, form) values ($1, clock_timestamp(), $2, $3, $4, $5, $6)
+			on conflict (run) do update set at = excluded.at, cold = excluded.cold, together = excluded.together, turn = excluded.turn, one = excluded.one, form = excluded.form`, b.kept, unit.cold, unit.together, unit.turn, unit.of, form.name)
+	}
+}
+
+// stop adds a line for a break: when, cold or not, how many at a time, the round, the search or group, the form, and the cause.
+func (b *step3Bench) stop(cause string) {
+	b.t.Helper()
+	if b.kept != "" {
+		b.exec("note a break", `insert into kept.stops (run, line) select $1, format('%s,%s,%s,%s,%s,%s,%s', to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), cold, together, turn, one, form, replace($2, ',', ';')) from kept.now where run = $1`, b.kept, cause)
+	}
+}
+
+// over says that the run has all its units. After a round that stopped it hasn't, and its next start asks what is missing.
+func (b *step3Bench) over() {
+	b.t.Helper()
+	switch {
+	case b.kept == "":
+	case len(b.stopped) == 0:
+		b.exec("the run is over", `delete from kept.now where run = $1`, b.kept)
+	default:
+		b.exec("the run is not over", `update kept.now set why = 'started again for what a stopped round left' where run = $1`, b.kept)
+	}
+}
+
+// stops writes the list of breaks beside the runs. Without a break the file is empty.
+func (b *step3Bench) stops() {
+	b.t.Helper()
+	if b.kept == "" {
+		return
+	}
+	text := ""
+	for _, line := range step3List[string](b, "the breaks", `select line from kept.stops where run = $1 order by place`, b.kept) {
+		text += line + "\n"
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(b.out.Name()), "stops.csv"), []byte(text), 0o600); err != nil {
+		b.t.Fatal(step3Told(err))
+	}
 }
 
 // left says that a way of running still lacks a round of one of these searches or groups.
@@ -148,7 +200,8 @@ const step3BreakRecords = step3KeptTables + `; create table kept.records as sele
 const step3BreakTables = `delete from public.search_records where id not in (select id from kept.records);
 	create table kept.cut as select place from kept.runs where split_part(line, ',', 5) = 'true' and split_part(line, ',', 6) = '8' and split_part(line, ',', 7) = '1' order by place offset 4 limit 1;
 	create table kept.before as select place, line from kept.runs;
-	delete from kept.runs where place > (select place from kept.cut) or place = (select min(place) from kept.before)`
+	delete from kept.runs where place > (select place from kept.cut) or place = (select min(place) from kept.before);
+	insert into kept.now (run, at, cold, together, turn, one, form) select run, now(), true, 8, 1, split_part(line, ',', 13)::int, 'today' from kept.runs where place = (select place from kept.cut)`
 
 // step3Broken counts what the second start has to leave alone, mark and ask again. The marked ones are the other run of the
 // first pair and five runs of a group.
@@ -157,7 +210,8 @@ const step3Broken = `select (select count(*) from kept.before, kept.cut where be
 	count(*) filter (where not whole),
 	(select count(*) from kept.before where split_part(line, ',', 7)::int < 50),
 	count(*) filter (where whole and turn < 50),
-	count(distinct (split_part(line, ',', 1), split_part(line, ',', 4), split_part(line, ',', 5), split_part(line, ',', 6), turn)) filter (where whole and turn < 50)
+	count(distinct (split_part(line, ',', 1), split_part(line, ',', 4), split_part(line, ',', 5), split_part(line, ',', 6), turn)) filter (where whole and turn < 50),
+	(select count(*) from kept.stops where line like '%,true,8,1,%,today,the program ended before the run did') * 100 + (select count(*) from kept.stops) * 10 + (select count(*) from kept.now)
 	from (select line, whole, split_part(line, ',', 7)::int as turn from kept.runs) r`
 
 func step3On(t *testing.T, address, sql string) {
@@ -179,12 +233,12 @@ func step3Mended(t *testing.T, address string) {
 		t.Fatal(step3Told(err))
 	}
 	defer conn.Close(t.Context())
-	var old, same, half, before, after, apart int
-	if err := conn.QueryRow(t.Context(), step3Broken).Scan(&old, &same, &half, &before, &after, &apart); err != nil {
+	var old, same, half, before, after, apart, stops int
+	if err := conn.QueryRow(t.Context(), step3Broken).Scan(&old, &same, &half, &before, &after, &apart, &stops); err != nil {
 		t.Fatal(step3Told(err))
 	}
-	t.Logf("after a break: %d of %d runs of whole units stand as they were, %d don't count any more; %d runs in the end, %d before the break, %d of them apart", same, old, half, after, before, apart)
-	if old <= 0 || same != old || half != 6 || after != before || apart != after {
-		t.Error("a run that goes on after a break must keep each whole pair and group, ask each other one again as a whole, and ask nothing twice")
+	t.Logf("after a break: %d of %d runs of whole units stand as they were, %d don't count any more; %d runs in the end, %d before the break, %d of them apart; breaks %d, want 110", same, old, half, after, before, apart, stops)
+	if old <= 0 || same != old || half != 6 || after != before || apart != after || stops != 110 {
+		t.Error("a run that goes on after a break must keep each whole pair and group, ask each other one again as a whole, ask nothing twice, and name the break")
 	}
 }

@@ -393,6 +393,7 @@ func (b *step3Bench) keep(run step3Run) {
 	b.runs = append(b.runs, run)
 	if run.crashed {
 		b.stopped = append(b.stopped, fmt.Sprintf("the server's code, at search %d of %s, failed in production %t, in %s", run.n, run.row, run.failed, run.form))
+		b.stop(fmt.Sprintf("the server's code stopped at search %d", run.n))
 	}
 	line := step3Line(run)
 	fmt.Fprintln(b.out, line)
@@ -476,6 +477,7 @@ func (search step3Search) in(form step3Form) string {
 func (b *step3Bench) cold(search step3Search, form step3Form, turn int) (read int64) {
 	b.t.Helper()
 	b.at = search.in(form)
+	b.running(step3Unit{true, 1, turn, search.n}, form)
 	b.empty()
 	before := b.held()
 	searchkit.UseStep3Form(form.form)
@@ -596,6 +598,7 @@ func (b *step3Bench) alone(searches []step3Search, round int) {
 		}
 		for _, form := range step3Ordered(search, round) {
 			b.at = search.in(form)
+			b.running(step3Unit{false, 1, round, search.n}, form)
 			searchkit.UseStep3Form(form.form)
 			if run := b.ask(search, form); round >= 0 {
 				run.turn = round
@@ -710,6 +713,7 @@ func (b *step3Bench) again(searches []step3Search, together int, cold bool) {
 func (b *step3Bench) together(searches []step3Search, form step3Form, round, group, workersAtOnce int, cold bool) time.Duration {
 	b.t.Helper()
 	b.at = fmt.Sprintf("group %d with all rows, in %s", group, form.name)
+	b.running(step3Unit{cold, workersAtOnce, round, group}, form)
 	if cold {
 		b.empty()
 	}
@@ -2315,6 +2319,8 @@ func step3Measure(t *testing.T) (address string) {
 		b.save()
 		if !whole {
 			b.stopped = append(b.stopped, name+", at "+b.at)
+			b.stop("a round stopped: " + name)
+			b.stops()
 		}
 		t.Logf("after %s, %.0f s; stopped so far: %q", name, time.Since(started).Seconds(), b.stopped)
 	}
@@ -2452,6 +2458,7 @@ func step3Measure(t *testing.T) (address string) {
 		round(of+"eight at a time, warm, asked again", func() { b.again(searches, 8, false) })
 		b.asRecorded(searches)
 	}
+	b.over()
 	b.others()
 	standing()
 	if all := slices.Concat(batches...); len(all) > 0 {
