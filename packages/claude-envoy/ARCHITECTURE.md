@@ -19,7 +19,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   While a message waits for that, the server reads its own session every 250 ms.
   After those 10 s the message waits for the mod's next connection or the next of the reads every 5 s.
   A mod that is gone for two looks in a row is given up, and each message that it took and did not answer goes back; a command or a side question ends without an answer.
-  Each question of the mod to its server has 10 s for an answer, and the poll that waits for the server's requests has 15 s, since the server holds it for up to 5 s (`exchange` in `hooks/mod.ts`).
+  Each question of the mod to its server has 10 s for an answer, and the poll that waits for the server's requests also has 10 s, since the server holds it for up to 5 s (`exchange` in `hooks/mod.ts`).
   Events without an answer go again under the same number, and the server takes a number of one mod once (`takenBatches` in `src/mod-link.ts`).
   It answers a repeat as taken before it asks whether it still serves that mod, since a refused batch goes again under a new number.
   One batch is out at a time, also when the mod looks for its server again, since the server drops a number below the last one that it took.

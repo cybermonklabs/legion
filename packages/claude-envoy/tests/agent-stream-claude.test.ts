@@ -1634,6 +1634,22 @@ test("a command typed at the terminal shows although its origin is the run's own
   ])
 })
 
+test("a /clear from Dispatch knows its own line, which comes in the new session", async () => {
+  const session = modSession({
+    commandOutputMs: 1,
+    link: { connected: () => true, request: async () => ({ text: "" }) as never },
+    sessionId: () => "session-a",
+    warn: () => undefined,
+  })
+  const ran = session.runCommand("clear", "")
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  session.observe({ kind: "session-end", reason: "clear" })
+  session.observe({ kind: "session-id", sessionId: "session-b" })
+  session.observe(commandEcho("clear", "", "row-clear", { kind: "engine" }))
+  await ran
+  expect(session.runsCommandRow("row-clear")).toBe(true)
+})
+
 test.each(["ordinary", "recovered"] as const)(
   "a %s command hides its early or late echo without hiding terminal commands",
   async (kind) => {

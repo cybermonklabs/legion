@@ -36,7 +36,7 @@ export const MOD_NUMBER_HEADER = "x-claude-envoy-number"
 
 export const MOD_ANSWER_MS = 10_000
 
-export const MOD_POLL_ANSWER_MS = MOD_POLL_HOLD_MS + MOD_ANSWER_MS
+export const MOD_POLL_ANSWER_MS = MOD_POLL_HOLD_MS * 2
 
 export const MOD_EVENT_QUEUE_MAX = 2_048
 
@@ -428,6 +428,8 @@ export function quotedMessages(prompt: string): readonly QuotedMessage[] {
 
 export const WITHDRAWABLE_MESSAGE_LIMIT = 100
 export const HOST_STOPPED = "the session was stopped and nobody has sent input since"
+
+export const SESSION_LEFT = "Claude Code went on to another session before it ran"
 export const RECOVERY_MARKER_PREFIX = "claude-envoy-recovery-"
 const RECOVERY_MARKER = new RegExp(
   `^${RECOVERY_MARKER_PREFIX}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
@@ -571,6 +573,7 @@ export type ModRequest = {
     readonly id: string
     readonly call: N
     readonly args: ModCallArguments[N]
+    readonly sessionId?: string
   }
 }[ModCallName]
 

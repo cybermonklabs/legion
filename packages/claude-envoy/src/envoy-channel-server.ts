@@ -6624,6 +6624,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       : undefined
   const claude: ModSession = modSession({
     sessionId: () => identity.id,
+    followsSessionId: configuredValue(overrideSessionId) === undefined,
     ...(paneInput === undefined ? {} : { pane: paneInput }),
     link: {
       request: (call, args, requestOptions) => {
