@@ -139,7 +139,7 @@ func countAfterPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters,
 }
 
 func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine) (*int64, error) {
-	if callerScreens(tx) {
+	if callerScreens(tx) && parameters.Versions != nil {
 		return countCallerMatches(ctx, tx, parameters, engine)
 	}
 	scan, reset := parameters.countScan()
