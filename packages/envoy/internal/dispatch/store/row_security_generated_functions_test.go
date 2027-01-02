@@ -282,6 +282,9 @@ func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, value
 
 func generatedStatements(t *testing.T) []string {
 	t.Helper()
+	held := func(name string) func() (string, error) {
+		return func() (string, error) { return heldMigration(t, "migrations/"+name+".up.sql"), nil }
+	}
 	var texts []string
 	for _, render := range []func() (string, error){
 		RowSecurityContentSQL,
@@ -305,17 +308,17 @@ func generatedStatements(t *testing.T) []string {
 		checkInRowSecuritySQL,
 		RowSecurityCheckInEventsSQL,
 		RowSecurityInsertPassSQL,
-		RowSecurityDirectPostStampsSQL,
-		RowSecurityDirectPostLookupsSQL,
-		RowSecurityClosedRowsSQL,
-		RowSecurityReplyPreviewsSQL,
+		held("20270101140020_direct_post_stamps"),
+		held("20270101140050_direct_post_lookups"),
+		held("20270101160000_going_rows_closed"),
+		held(replyPreviewKeysMigration),
 		func() (string, error) {
 			stamp, asks, artifacts, err := RowSecurityAgreementsSQL()
 			return stamp + asks + artifacts, err
 		},
 		RowSecurityMilestoneEventsSQL,
-		RowSecurityCommentActTablesSQL,
-		RowSecurityNodeCarriesSQL,
+		held("20270102002800_comment_act_tables"),
+		held(nodeCarryKeysMigration),
 	} {
 		text, err := render()
 		if err != nil {
