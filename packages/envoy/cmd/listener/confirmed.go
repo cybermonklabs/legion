@@ -191,8 +191,12 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 	}
 	if recipient != s.holder {
 		readCtx, cancel := clock.WithShownTimeout(s.d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
-		named, namedErr := sessionShown(readCtx, s.d, s.scope, s.private, recipient)
+		named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
 		cancel()
+		if namedErr == nil && named {
+			hidden, hideErr := s.private.hidesSession(s.d.sessions, s.d.known, recipient)
+			named = hideErr == nil && !hidden
+		}
 		line := "listener read no stored copy of a role forward to an earlier holder the private rule may hide; its answer names no holder"
 		if s.scope != nil {
 			line = "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder"
@@ -401,17 +405,10 @@ func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold
 }
 
 func sessionShown(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
-	if _, err := d.sessions.Get(id); err != nil && (scope != nil || hold.mayHide()) {
-		entry, err := leaderHolderSessions{d.sessions, d.clk()}.Holder(ctx, id)
-		if errors.Is(err, nats.ErrKeyNotFound) {
-			entry, err = d.recipientOf(ctx, id, session.SessionEntry{}, err).entry, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if entry.SessionID != "" {
-			hidden, err := hold.hidesHolder(d.sessions, d.known, id, entry)
-			return err == nil && !hidden && scope.shows(entry), err
+	if registered, _ := d.sessions.Lookup(id); registered.SessionID == "" && (scope != nil || hold.mayHide()) {
+		if listed := d.recipientOf(ctx, id, registered, nats.ErrKeyNotFound).entry; listed.SessionID != "" {
+			hidden, err := hold.hidesHolder(d.sessions, d.known, id, listed)
+			return err == nil && !hidden && scope.shows(listed), err
 		}
 	}
 	named, err := scope.namesHolderConfirmed(ctx, d.sessions, id)
