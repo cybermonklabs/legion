@@ -96,6 +96,13 @@ var (
 	errKeptRoleMessageUnreported    = errors.New("Envoy sent no report of the copy it kept for the role")
 )
 
+type keptCopyDeadline struct {
+	message keptRoleMessage
+}
+
+func (e *keptCopyDeadline) Error() string { return errKeptRoleMessageUnreported.Error() }
+func (e *keptCopyDeadline) Unwrap() error { return errKeptRoleMessageUnreported }
+
 type pastItsHour struct{ after string }
 
 func (e pastItsHour) Error() string { return "the hour after " + e.after + " has passed" }
@@ -377,24 +384,76 @@ func (r *outbox) keptCopyReported(ctx context.Context, row record.OutboxRow, m k
 		if err != nil {
 			return nil, err
 		}
-		ended := &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageDropped,
-			why: fmt.Sprintf("Envoy kept it for the next session of %s and dropped it: %s", m.who, kept.Dropped)}
-		switch {
-		case undecided:
-			ended.doubt = keptRoleMessageUndecided
-		case !strings.HasPrefix(kept.Dropped, keptCopyNoHolder) || !strings.HasSuffix(kept.Dropped, " ended"):
-			ended.doubt = "the cause Envoy gave is not that it found no live session that holds the role"
-		}
-		return ended, nil
+		return keptCopyDropped(m, kept.Dropped, undecided), nil
 	case kept.Taken:
 		r.log.Info(m.kept, m.fields...)
 		return nil, nil
 	case !r.now().Before(kept.Until):
-		return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageUnreported,
-			why: fmt.Sprintf("Envoy kept it for the next session of %s, and the daemon waited for Envoy's report of that copy until %s",
-				m.who, kept.Until.UTC().Format(time.RFC3339)),
-			doubt: "Envoy sent neither a take receipt nor a dead letter for that copy"}, nil
+		return nil, &keptCopyDeadline{message: m}
 	}
-	return nil, wait.Until(kept.Until, fmt.Sprintf("%s is kept for its %s's next holder, and its row waits for the listener's report of that copy until %s",
-		m.subject, m.role, kept.Until.UTC().Format(time.RFC3339)))
+	return nil, keptCopyWait(m, kept.Until)
+}
+
+func keptCopyWait(m keptRoleMessage, deadline time.Time) error {
+	return wait.Until(deadline, fmt.Sprintf("%s is kept for its %s's next holder, and its row waits for the listener's report of that copy until %s",
+		m.subject, m.role, deadline.UTC().Format(time.RFC3339)))
+}
+
+func keptCopyDropped(m keptRoleMessage, dropped string, undecided bool) *keptRoleMessageUndelivered {
+	ended := &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageDropped,
+		why: fmt.Sprintf("Envoy kept it for the next session of %s and dropped it: %s", m.who, dropped)}
+	switch {
+	case undecided:
+		ended.doubt = keptRoleMessageUndecided
+	case !strings.HasPrefix(dropped, keptCopyNoHolder) || !strings.HasSuffix(dropped, " ended"):
+		ended.doubt = "the cause Envoy gave is not that it found no live session that holds the role"
+	}
+	return ended
+}
+
+func (r *outbox) finishKeptCopyDeadline(ctx context.Context, row record.OutboxRow, m keptRoleMessage) error {
+	return r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
+		kept, err := record.LockLeasedKeptCopy(ctx, tx, row)
+		if errors.Is(err, record.ErrOutboxLeaseLost) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var ended *keptRoleMessageUndelivered
+		switch {
+		case kept.Taken:
+			return r.finishRefusedRow(ctx, tx, row, func() { r.log.Info(m.kept, m.fields...) })
+		case kept.Dropped != "":
+			undecided, err := r.records.UndecidedBefore(ctx, tx, row.ID)
+			if err != nil {
+				return err
+			}
+			ended = keptCopyDropped(m, kept.Dropped, undecided)
+		case r.now().Before(kept.Until):
+			_, err := r.records.RetryLeasedOutbox(ctx, tx, row.ID, row.LeaseToken, kept.Until, keptCopyWait(m, kept.Until).Error(), nil)
+			return err
+		default:
+			ended = &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageUnreported,
+				why: fmt.Sprintf("Envoy kept it for the next session of %s, and the daemon waited for Envoy's report of that copy until %s",
+					m.who, kept.Until.UTC().Format(time.RFC3339)),
+				doubt: "the daemon received neither a take receipt nor a dead letter before the deadline"}
+		}
+		var told func()
+		switch row.Kind {
+		case record.OutboxKindHookPrompt:
+			payload, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				return err
+			}
+			if err := r.recordHookPromptUndelivered(ctx, tx, row, payload.(record.HookPrompt), ended); err != nil {
+				return err
+			}
+		case record.OutboxKindPhaseEnded:
+			told = func() { r.logUndelivered("outbox phase-ended message", ended, m.fields) }
+		case record.OutboxKindCapPrompt:
+			told = func() { r.logUndelivered("outbox cap prompt", ended, m.fields) }
+		}
+		return r.finishRefusedRow(ctx, tx, row, told)
+	})
 }

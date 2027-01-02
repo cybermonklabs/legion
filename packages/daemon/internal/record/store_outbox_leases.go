@@ -415,14 +415,29 @@ func HoldKeptCopy(ctx context.Context, tx pgx.Tx, row OutboxRow, until time.Time
 
 // KeptCopyOf reads what HoldKeptCopy and EndKeptCopy recorded on a row.
 func KeptCopyOf(ctx context.Context, tx pgx.Tx, id int64) (KeptCopy, error) {
-	var until, dropped *string
-	var taken bool
-	err := tx.QueryRow(ctx, `select first_publish->>'kept_until', first_publish->>'dropped', coalesce(first_publish ? 'taken', false)
-		from outbox where id = $1`, id).Scan(&until, &dropped, &taken)
+	kept, err := readKeptCopy(tx.QueryRow(ctx, keptCopySQL, id), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return KeptCopy{}, nil
 	}
-	if err != nil {
+	return kept, err
+}
+
+// LockLeasedKeptCopy reads the report while holding the row against EndKeptCopy until the transaction ends.
+func LockLeasedKeptCopy(ctx context.Context, tx pgx.Tx, row OutboxRow) (KeptCopy, error) {
+	kept, err := readKeptCopy(tx.QueryRow(ctx, keptCopySQL+` and `+heldUnder("$2")+` for no key update`, row.ID, row.LeaseToken), row.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return KeptCopy{}, fmt.Errorf("lock the kept copy of outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return kept, err
+}
+
+const keptCopySQL = `select first_publish->>'kept_until', first_publish->>'dropped', coalesce(first_publish ? 'taken', false)
+	from outbox where id = $1`
+
+func readKeptCopy(row pgx.Row, id int64) (KeptCopy, error) {
+	var until, dropped *string
+	var taken bool
+	if err := row.Scan(&until, &dropped, &taken); err != nil {
 		return KeptCopy{}, fmt.Errorf("read the kept copy of outbox row %d: %w", id, err)
 	}
 	kept := KeptCopy{Taken: taken}
@@ -430,6 +445,7 @@ func KeptCopyOf(ctx context.Context, tx pgx.Tx, id int64) (KeptCopy, error) {
 		kept.Dropped = *dropped
 	}
 	if until != nil {
+		var err error
 		if kept.Until, err = time.Parse(time.RFC3339Nano, *until); err != nil {
 			return KeptCopy{}, fmt.Errorf("read the kept copy of outbox row %d: %w", id, err)
 		}
@@ -437,13 +453,11 @@ func KeptCopyOf(ctx context.Context, tx pgx.Tx, id int64) (KeptCopy, error) {
 	return kept, nil
 }
 
-// EndKeptCopy records the listener's report of the copy that a row's first publish under key keeps, dropped where the
-// listener dropped it and taken where a session took it, and makes the row due by now. The report counts also where the
-// row's hold (HoldKeptCopy) is not written yet, since the listener can report before the sender records its answer. It
-// keeps the lease that held the row when the report came, so only the retry of that lease keeps the due time
-// (RetryOutbox). It names the row's issue and kind where it recorded the report, and nothing where no row holds that
-// key, where a report came first, or where the row recorded that its message reached a holder with no copy kept.
-func EndKeptCopy(ctx context.Context, tx pgx.Tx, id int64, key, dropped string, now time.Time) (string, OutboxKind, error) {
+// EndKeptCopy records the first report for the row's persisted send key and makes the row due at receivedAt.
+// A report counts before the hold is written if the listener's answer is still unrecorded. Once the hold
+// exists, receivedAt must precede its deadline. The saved lease preserves the report's due time on that
+// lease's retry. It returns the row's issue and kind only when it records the report.
+func EndKeptCopy(ctx context.Context, tx pgx.Tx, id int64, key, dropped string, receivedAt time.Time) (string, OutboxKind, error) {
 	word := map[string]any{"taken": true}
 	if dropped != "" {
 		word = map[string]any{"dropped": dropped}
@@ -456,7 +470,9 @@ func EndKeptCopy(ctx context.Context, tx pgx.Tx, id int64, key, dropped string, 
 	err = tx.QueryRow(ctx, `update outbox set first_publish = first_publish || $3::jsonb || jsonb_build_object('reported_under', lease_token),
 		next_at = least(next_at, $4)
 		where id = $1 and first_publish->>'dedupe_key' = $2 and not first_publish ?| array['dropped', 'taken']
-		and (first_publish ? 'kept_until' or not first_publish ? 'notice_recorded') returning issue, kind`, id, key, string(encoded), now).Scan(&issue, &kind)
+		and case when first_publish ? 'kept_until' then $4::timestamptz < (first_publish->>'kept_until')::timestamptz
+			else not first_publish ? 'notice_recorded' end
+		returning issue, kind`, id, key, string(encoded), receivedAt).Scan(&issue, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}

@@ -11,9 +11,10 @@ body: |-
   listener bearer: the comment on the issue for a hook prompt, and the log line for a phase-ended
   message and a kept prompt to a task agent. Where Envoy's cause is not that no live session held
   the role, the ending says that the daemon does not know whether the message was delivered, and
-  why. A take receipt ends the row as delivered. No report by the end of the wait ends the row with
-  no word whether it was delivered, since Envoy sets no end to its report; an Envoy listener before
-  `legion-envoy-v40.56.0` sends no report, so each such message ends that way. Such a row does not
+  why. A take receipt ends the row as delivered. Reports count if the daemon starts processing
+  them before the deadline and records them before the row ends. A row that ends without a
+  report gives no word whether the message was delivered. A listener before
+  `legion-envoy-v40.56.0` routes neither outcome to the project's report subject. Such a row does not
   keep the issue's pod from its idle release. A daemon on a project-scoped grant (a `daemon/-/-`
   broker entry) needs a NATS auth service on the Envoy release that lists the new consumer before it
   runs, or it does not start; the all-project grant already allows the consumer. A static user whose

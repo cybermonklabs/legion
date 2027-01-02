@@ -955,7 +955,7 @@ No other sender gets a receipt.
 A daemon's dead letter has a key beginning `envoy.dead-letter.`, while its receipt has one beginning `envoy.receipt.`.
 Both carry the key the daemon gave the message in `source_dedupe_key`.
 The daemon reads both with `legion-go-<project>-reports`: a dead letter of a kept hook prompt, phase-ended message or task agent's prompt ends that message's outbox row undelivered, and a receipt ends it delivered.
-The listener sets no end to either report, so a row that gets neither in 2 hours 5 minutes from the listener's answer ends with no word whether its message was delivered, and a report after that changes nothing.
+The listener can send either outcome after [the daemon's report deadline](#the-daemons-kept-role-messages).
 Other senders' kept dead letters carry a random event id and a minted `publish.<random id>` key, recorded before the first send and reused on a repeat.
 A copy that Dispatch answers for sends neither.
 A role publish that sent a forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx` refusal or a `504`, which say that nothing was stored.
@@ -1635,8 +1635,9 @@ acknowledges the notice either way, so the next one goes on.
 When the listener keeps a hook prompt, a phase-ended message or a kept prompt to a task agent that the daemon sent under its own broker identity, the daemon retains the outbox row for the listener's report.
 A take receipt ends the row as delivered.
 A dead letter ends it with the listener's reason.
-After 2 hours and 5 minutes from the listener's answer, the daemon can end a row that still has no report.
-The listener may report later, and a report received after the daemon ends the row changes nothing.
+The daemon accepts a report for an open row if it starts processing the report before the deadline, 2 hours and 5 minutes from the listener's answer.
+At the deadline, the transaction that ends the row checks for a recorded report before deciding how the row ends.
+The listener may report later, and the daemon ignores reports it starts processing at or after the deadline.
 If no report settled the row, an issue comment for a hook prompt says the daemon does not know whether a session received it.
 For a phase-ended message or a prompt to a task agent, the daemon records the outcome in its log.
 Waiting for a report does not hold the issue's pod open.

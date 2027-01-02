@@ -81,8 +81,9 @@ func (r *outbox) settleKeptCopy(ctx context.Context, ended intake.KeptCopyEnded,
 	if !ok {
 		return nil
 	}
+	receivedAt := r.now().UTC()
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		issue, kind, err := record.EndKeptCopy(ctx, tx, id, ended.Key, ended.Dropped, r.now().UTC())
+		issue, kind, err := record.EndKeptCopy(ctx, tx, id, ended.Key, ended.Dropped, receivedAt)
 		if err != nil || issue == "" {
 			return err
 		}
