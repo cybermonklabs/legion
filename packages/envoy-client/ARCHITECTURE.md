@@ -32,6 +32,8 @@ This package has no `AGENTS.md`.
   Mail to the own address of a session that this one did not replace waits for that session, on every host and in both forms of the address (`isOtherSessionsSubject`).
   It shows nowhere here, and Dispatch is not asked for it.
   Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record, also after a restart.
+  Where a gap shows that the record of the session was lost, the host saves that loss first, as a record of its own.
+  The empty list that a first start saves is no answer where Envoy knew a list from before that start: the host says "not known" until the agent is told that the list was lost.
   An append that got no answer is looked for in the store by its record id before it is tried again, since what reads `view.records` in an older build applies the second copy too and could so follow an ended topic again.
   A record that its schema refuses never goes to the store: the call that wanted it fails, and a message that needs it is refused for good, so neither holds back other mail.
   That holds for a result of the harness too.
@@ -47,10 +49,14 @@ This package has no `AGENTS.md`.
   Where the relay gives the work up, the copy is put off, and when it comes again the record decides.
   A person's message that waits in the program from the path before is taken over before Dispatch is asked (`takeOver`), since its line can be written while Dispatch answers.
   It can then still wait for an earlier message here, and a Stop or a move back in that time asks the program for it as well.
-  As the path goes back to the relay, the native host lets a Stop that is under way end, gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
+
+- As the path goes back to the relay, the native host lets a Stop that is under way end, gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
   The relay's copy of such a message waits for that end (`untilEnded` of the session's transport) and then reads the record, and no other message waits.
   A Stop on the relay therefore asks that host too (`stopUnfinished`), and the waiting copy counts as withdrawn only where the record says so.
   It also ends each saved card of a person that has not shown yet (`openSavedCards`).
+  Where such a card is a command, its sender gets one answer: that it did not run, or the word of the Stop, whichever comes first.
+  If the conversation shows the card already, its sender hears that the command did not run also after such a Stop.
+  A saved card that waits in the program from the native path is taken back where the relay's token no longer holds its project.
   The next native path and the end of the session close that host first, and then the record decides as after a restart.
   A harness takes up an attempt that this session accepted before only where the host says so: the records hold no end, no Stop and no line of it, and no other copy of it is open.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
@@ -91,7 +97,10 @@ This package has no `AGENTS.md`.
   Envoy can tell one loss twice, in a page and with a list.
   The second line is left out where the first one covers its time (`tellsLoss`) and the agent surely has not read that one (`isUnread` of the harness).
   Where the page's line still waits for the agent, the list's line is saved as owed all the same, and the record of the page's line ends both (`linesToCome`): a program that stops before that tells the loss at its next start.
-  If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
+
+- If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
+  Without a name, a gap `lost` of the session's own mailbox shows the same where Envoy knew a list of the session before the start that found no record (`isRecordNew`): the host keeps that word (`knewList`), so a kill between the word and the gap hides nothing.
+  A program that already ran the relay counts as one with a record, since the relay writes the same one.
   Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
   A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
   After a role that this session held is lost without a name, nobody may hold it, and the library claims nothing by itself.
