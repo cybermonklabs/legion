@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
@@ -36,16 +37,17 @@ func SameBefore(a, b Observation) bool {
 }
 
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
-// own earlier rows wrote is no change to it. What else the row's change does (Also) is compared only
+// own earlier rows wrote is no change to it, under each name its record holds a member by, whichever
+// route of catalogue wrote it (wroteBefore). What else the row's change does (Also) is compared only
 // where no earlier row of its plan landed, since such a row may change it.
-func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {
+func SameSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation, plan Plan, landings []Landing) bool {
 	if row.Also != now.Also && !slices.ContainsFunc(landings, func(landing Landing) bool {
 		return landing.Plan == plan.Number && landing.Row < row.Number
 	}) {
 		return false
 	}
 	if IsCall(row.Tool) && !row.Kept() {
-		return sameCallSinceShown(row, now, plan, landings)
+		return sameCallSinceShown(catalogue, row, now, plan, landings)
 	}
 	shown := row.Observation
 	if SameBefore(shown, now) {
@@ -74,6 +76,11 @@ func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) boo
 			case field == "status" && now.Claim == nil:
 				shown.Claim = nil
 			}
+		}
+	}
+	for field, value := range wroteBefore(catalogue, row, plan, landings) {
+		if _, holds := before[field]; holds {
+			before[field] = value
 		}
 	}
 	if row.Class == goingtools.Claim {
