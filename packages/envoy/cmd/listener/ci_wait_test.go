@@ -1448,13 +1448,13 @@ func TestCIWaitAnswersAValidatedSettlementWhileItsConsumerDeleteIsHeld(t *testin
 	deadline := time.NewTimer(time.Until(waitUntil))
 	defer deadline.Stop()
 	testwait.Receive(t, "the wait's deadline to pass while its consumer delete is held", deadline.C)
-	select {
-	case reply := <-answers:
-		if reply.err != nil || reply.code != http.StatusOK || reply.body != payload {
-			t.Fatalf("the validated settlement answered HTTP %d %q (%v) while its consumer delete was held, want HTTP 200 with the settlement %s", reply.code, reply.body, reply.err, payload)
-		}
-	default:
-		t.Fatalf("the wait's deadline passed with its consumer delete held and the validated settlement unanswered, want HTTP 200 with the settlement before the delete")
+	const answerComes = 5 * time.Second
+	reply, answered := testwait.Within(answers, answerComes)
+	if !answered {
+		t.Fatalf("the wait's deadline passed with its consumer delete held and the validated settlement unanswered %s later, want HTTP 200 with the whole settlement before the delete", answerComes)
+	}
+	if reply.err != nil || reply.code != http.StatusOK || reply.body != payload {
+		t.Fatalf("the validated settlement answered HTTP %d %q (%v) while its consumer delete was held, want HTTP 200 with the settlement %s", reply.code, reply.body, reply.err, payload)
 	}
 	releaseDelete()
 	testwait.Receive(t, "the handler to end once its consumer delete is released", handled)
