@@ -238,7 +238,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		mux.HandleFunc(route.pattern, route.handler)
 	}
 	if opts.WorkerStream != nil {
-		mux.Handle("GET "+transport.Path, opts.WorkerStream)
+		mux.Handle("GET "+transport.Path, http.NotFoundHandler()) // control: the API server serves no worker stream
 	}
 	if opts.OperatorRequests != nil {
 		mux.Handle("POST "+actorrequests.Path, opts.OperatorRequests)
