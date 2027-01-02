@@ -9,7 +9,10 @@ go_library(
         "nohooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/safedeletehooks",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = ["//packages/envoy/clock"],
 )
 

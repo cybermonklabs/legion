@@ -4,5 +4,8 @@ go_library(
     name = "refusalform",
     srcs = ["refusalform.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/refusalform",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
