@@ -38,7 +38,7 @@ type eligibilityAuditTx struct {
 func (tx eligibilityAuditTx) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx eligibilityAuditTx) audit(sql string) {
-	for _, legacy := range []string{"pull_request_reviews", "approval_check_name", "merge_window_code_owners", "pull_request_window_files"} {
+	for _, legacy := range []string{"pull_request_reviews", "approval_check_name", "merge_window_code_owners"} {
 		if strings.Contains(sql, legacy) {
 			*tx.queries = append(*tx.queries, legacy)
 		}
@@ -90,7 +90,6 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 		`select count(*) from pull_request_reviews where repo=$1`,
 		`select count(approval_check_name) from pull_request_window_facts where repo=$1`,
 		`select count(*) from merge_window_code_owners where repo=$1`,
-		`select count(*) from pull_request_window_files where repo=$1`,
 	} {
 		var rows int
 		if err := tx.QueryRow(ctx, query, repo).Scan(&rows); err != nil {
@@ -101,7 +100,7 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, legacy := range []string{"pull_request_reviews", "approval_check_name", "merge_window_code_owners", "pull_request_window_files"} {
+	for _, legacy := range []string{"pull_request_reviews", "approval_check_name", "merge_window_code_owners"} {
 		if !slices.Contains(audit.legacy, legacy) {
 			t.Fatalf("legacy control did not detect %s: %v", legacy, audit.legacy)
 		}
@@ -127,7 +126,7 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 		}
 	})
 	t.Run("no_owner_lookup", func(t *testing.T) {
-		if slices.Contains(audit.legacy, "merge_window_code_owners") || slices.Contains(audit.legacy, "pull_request_window_files") ||
+		if slices.Contains(audit.legacy, "merge_window_code_owners") ||
 			strings.Contains(graphql, "root:object(") || strings.Contains(rest, "/files") || strings.Contains(rest, "CODEOWNERS") {
 			t.Fatalf("admission looked up code owners: SQL=%v REST=%s GraphQL=%s", audit.legacy, rest, graphql)
 		}
@@ -167,11 +166,6 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 		if _, err := r.pool.Exec(ctx, `
 			insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
 			values ($1, 'base', '.github/CODEOWNERS', '', 'unread', $2)`, repo, now); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := r.pool.Exec(ctx, `
-			insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
-			values ($1, 7, 'head-7', 'main', '{docs/x.md}', '', $2)`, repo, now); err != nil {
 			t.Fatal(err)
 		}
 		if got := windowConflictRecord(t, ctx, r.pool, repo, 7); got != mergewindow.MergeableConflicting {

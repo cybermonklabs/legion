@@ -2708,6 +2708,7 @@ Once a new version has migrated, an image rollback runs against the migrated dat
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
 Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the rollback floor: an older build reads or writes columns of `events` that this version has removed.
+A build before `legion-envoy-v97.0.0`, the first release that holds cybermonklabs/legion#21194 (`3424422048b9`), also reads `pull_request_window_files` when it records a base move of the merge window, and `20270101170710_drop_pull_request_window_files` drops that table, so such a build records no base move once it has run.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some

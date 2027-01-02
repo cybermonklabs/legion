@@ -21,6 +21,7 @@ An open page shows a change made by the parent status repair in `migrate` within
 
 Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the deployment's rollback floor; fix forward instead.
 An older build reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
+A build before `legion-envoy-v97.0.0`, the first release that holds cybermonklabs/legion#21194 (`3424422048b9`), also reads `pull_request_window_files`, which this version's migrations drop, when it records a base move of the merge window.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
 
