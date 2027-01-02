@@ -175,7 +175,7 @@ func (w EnvoyLoginWorkload) Env(natsURLs, nativeURLs []string, settings map[stri
 		return nil, err
 	}
 	names := slices.Sorted(maps.Keys(settings))
-	if err := CheckEnvoyLoginSettings(names); err != nil {
+	if err := w.CheckSettings(names); err != nil {
 		return nil, err
 	}
 	for _, name := range names {
@@ -231,12 +231,14 @@ func (w EnvoyLoginWorkload) Env(natsURLs, nativeURLs []string, settings map[stri
 	return env, nil
 }
 
-// CheckEnvoyLoginSettings refuses names that Env refuses, for a setup that knows the names of its
-// settings before their values.
-func CheckEnvoyLoginSettings(names []string) error {
-	known := settingnames.All()
+// CheckSettings refuses names that Env refuses, for a setup that knows the names of its settings before
+// their values. It takes the settings of the platform that HubTokens does not name, so that the services of
+// both platforms can sign in to one hub.
+func (w EnvoyLoginWorkload) CheckSettings(names []string) error {
+	known, inputs := settingnames.All(), maps.Clone(envoyLoginWritten)
+	maps.Copy(inputs, w.config.HubTokens.inputs())
 	for _, name := range names {
-		input, written := envoyLoginWritten[name]
+		input, written := inputs[name]
 		switch {
 		case bus.HoldsSeed(name):
 			return InputErrorf("settings", "%w", SeedRefusal("a name in settings"))
@@ -261,11 +263,8 @@ func CheckEnvoyLoginSettings(names []string) error {
 }
 
 var envoyLoginWritten = map[string]string{
-	"BROKER_AWS_OIDC_ISSUER":          "awsOidcIssuer, and only on AWS",
 	"BROKER_NATIVE_NATS_URLS":         "nativeNatsUrls",
-	"BROKER_NATS_AWS_AUDIENCE":        "natsAudience, and only on AWS",
 	"BROKER_NATS_ISSUER_SEED_FILE":    envoyLoginFromTheSecret,
-	"BROKER_NATS_K8S_AUDIENCE":        "natsAudience, and only on Kubernetes",
 	"BROKER_NATS_LOGIN_DATABASE_URL":  "the address of the login's database",
 	"BROKER_NATS_SEED_FILE":           envoyLoginFromTheSecret,
 	"BROKER_NATS_URLS":                "natsUrls",
@@ -315,6 +314,13 @@ func (t EnvoyLoginHubTokens) settings() []EnvoyLoginSetting {
 		}
 	}
 	return []EnvoyLoginSetting{{Name: "BROKER_NATS_K8S_AUDIENCE", Value: t.audience()}}
+}
+
+func (t EnvoyLoginHubTokens) inputs() map[string]string {
+	if t.AWS != nil {
+		return map[string]string{"BROKER_NATS_AWS_AUDIENCE": "natsAudience", "BROKER_AWS_OIDC_ISSUER": "awsOidcIssuer"}
+	}
+	return map[string]string{"BROKER_NATS_K8S_AUDIENCE": "natsAudience"}
 }
 
 func (t EnvoyLoginHubTokens) check() error {
