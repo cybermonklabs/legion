@@ -228,10 +228,19 @@ func TestAPriorityWriteWaitsForAControllersProjectWithoutItsPriority(t *testing.
 			apitest.RequireTaken(t, "create an issue that serves the priority", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 				map[string]any{"project": "TEAM", "title": "An issue", "advances": []string{"board"}}, "alice"), http.StatusCreated)
 			since := newestEventID(t, database)
-			holder := holdFeedRow(t, database, "TEAM")
+			elsewhere := storetest.SecondProcess(t, database)
+			holder := holdFeedRow(t, elsewhere, "TEAM")
 
+			before := apitest.Acquires(database)
 			answered := apitest.ServeRequest(t, handler, write.method, "/api/v2/priorities/board", write.body, "alice")
-			awaitWaiting(t, database, write.name+" to wait for the project", 1)
+			testwait.Until(t, write.name+" to wait for the project", func() (string, bool) {
+				atLock, err := storetest.CountLockWaits(t.Context(), elsewhere, "%")
+				if err != nil {
+					t.Fatalf("count the waits at a lock: %v", err)
+				}
+				taken := apitest.Acquires(database) - before
+				return fmt.Sprintf("%d wait at a lock, and the server took a connection %d times", atLock, taken), atLock > 0 || taken >= 20
+			})
 			if _, err := holder.Exec(testwait.Context(t), `select 1 from priority_nodes where id = 'board' for update`); err != nil {
 				t.Fatalf("the holder of the project takes the priority, which the waiting write must not keep: %v", err)
 			}
