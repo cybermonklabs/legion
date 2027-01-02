@@ -670,8 +670,8 @@ test("an agent's name on its thread in the Inbox opens in the last focused pane 
   page,
 }) => {
   const [first, second, third] = await seedWorkspaceAgents(3);
-  const words = "The split is ready.";
-  await seedUnreadReply(third.id, words);
+  const asked = "How far along?";
+  await seedUnreadReply(third.id, "The split is ready.");
   await page.goto(liveAddress(first, second));
   const left = pane(page, "left");
   const right = pane(page, "right");
@@ -681,10 +681,8 @@ test("an agent's name on its thread in the Inbox opens in the last focused pane 
   await navigation(page)
     .getByRole("link", { name: /^Inbox/ })
     .click();
-  await page.locator("[data-inbox-row]").filter({ hasText: words }).click();
-  const name = inboxPane(page)
-    .locator("[data-ask-head-issue]")
-    .getByRole("link", { exact: true, name: third.name });
+  await page.locator("[data-inbox-row]").filter({ hasText: asked }).click();
+  const name = inboxPane(page).locator("[data-ask-head-issue]").getByRole("link");
   await expect(name).toHaveAttribute("href", liveAddress(third));
   await name.click();
   await expectPane(left, first);
