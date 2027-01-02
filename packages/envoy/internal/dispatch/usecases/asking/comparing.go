@@ -33,8 +33,8 @@ func (a *Asks) Compare(
 		if err != nil {
 			return compare.Verdict{}, err
 		}
-		if len(ancestors) > 0 {
-			parent = &ancestors[0]
+		if above := ancestors.ForMembership(); len(above) > 0 {
+			parent = &above[0]
 		}
 	}
 	return comparisons.Compare(ctx, lifetime, compare.New{

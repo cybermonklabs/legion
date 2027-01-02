@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var RoutePostV1CommentsIdResolve = core.DeclareRoute(core.RouteDecl{
@@ -14,6 +15,7 @@ var RoutePostV1CommentsIdResolve = core.DeclareRoute(core.RouteDecl{
 	Pattern:     "/api/v1/comments/{id}/resolve",
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
+	OwnerRules:  []store.OwnerRule{store.OwnerWalksIssueTree},
 	Description: "Resolve a comment thread.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).resolveComment(arg0, arg1)

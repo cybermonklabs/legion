@@ -57,9 +57,9 @@ func issueComponentsEqual(left, right model.IssueComponents) bool {
 		core.StringPointersEqual(left.InheritedFrom, right.InheritedFrom)
 }
 
-func IssueAncestors(ctx context.Context, q core.Queryer, issue model.Issue) ([]string, error) {
+func IssueAncestors(ctx context.Context, q core.Queryer, issue model.Issue) (refs.Ancestors, error) {
 	if issue.Parent == nil {
-		return []string{}, nil
+		return refs.Ancestors{}, nil
 	}
 	return refs.IssueAncestors(ctx, q, issue.Key)
 }
@@ -71,7 +71,7 @@ func NewIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 	}
 	payload := model.NewIssueEventPayload(issue, changes)
 	payload.Changed = changed
-	payload.Ancestors = ancestors
+	payload.Ancestors = ancestors.ForEvent()
 	return payload, nil
 }
 

@@ -246,10 +246,11 @@ func (s *Server) JudgeStatusChangePlan(
 	}
 	var reopens []core.StatusChangeEntry
 	if rule := s.Deps.ParentStatusRule; named.ClosedAt != nil && change.Status != "done" && rule.On() && !resumed.Holds(named.Key) {
-		var above []string
-		if above, err = refs.IssueAncestors(ctx, q, named.Key); err != nil {
+		ancestors, err := refs.IssueAncestors(ctx, q, named.Key)
+		if err != nil {
 			return StatusChangePlan{}, err
 		}
+		above := ancestors.ForStatusRule()
 		if err = rule.RequireChildReopenAuthority(ctx, q, writer, named, above); err != nil {
 			return StatusChangePlan{}, err
 		}

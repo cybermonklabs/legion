@@ -56,7 +56,7 @@ func issueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed fun
 	if issue.Claim == nil {
 		return model.IssueClaimEventPayload{}, fmt.Errorf("issue %s holds no claim", key)
 	}
-	return model.IssueClaimed.Payload(issuekit.ClaimEvent(model.IssueClaimed, key, issue.Claim.Actor, issue, nil, "claimed", ancestors))
+	return model.IssueClaimed.Payload(issuekit.ClaimEvent(model.IssueClaimed, key, issue.Claim.Actor, issue, nil, "claimed", ancestors.ForEvent()))
 }
 
 func seededIssue(ctx context.Context, tx pgx.Tx, key string) (model.Issue, error) {
