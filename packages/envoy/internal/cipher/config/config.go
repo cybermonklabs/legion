@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -3675,6 +3676,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
+	if cfg.NATS.StreamsOperatorMade, err = natsSwitch(getenv, natsStreamsOperatorMadeSetting); err != nil {
+		return Config{}, err
+	}
 	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
@@ -3690,13 +3694,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	var natsServices []identity.NATSService
-	if cfg.NATS.Enabled() {
-		for _, entry := range cfg.NATS.Services {
-			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
-		}
-	}
-	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
+	shared := identity.Shared{Callers: callerKinds, NATSServices: cfg.NATS.platformServices(), ProfilesFile: cfg.ProfilesFile}
 	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
 		return Config{}, err
 	}
@@ -3747,19 +3745,14 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_SIGNIN_SESSION_SECONDS", &sessionSeconds, 86400, 1, 86400},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", &cfg.ResultGrantTestSeconds, 0, 1, 900},
 		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 64},
-		{"BROKER_NATS_PATH_POOL_SIZE", &cfg.NATS.PathPoolSize, 8, 1, 64},
 	}
 	for _, i := range ints {
-		raw := getenv(i.name)
-		if raw == "" {
-			*i.dst = i.def
-			continue
+		if *i.dst, err = settingsfields.WholeNumber(getenv, i.name, i.def, i.min, i.max); err != nil {
+			return Config{}, err
 		}
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < i.min || n > i.max {
-			return Config{}, fmt.Errorf("%s must be a whole number between %d and %d, got %q", i.name, i.min, i.max, raw)
-		}
-		*i.dst = n
+	}
+	if cfg.NATS.PathPoolSize, err = settingsfields.NATSPathPoolSize(getenv); err != nil {
+		return Config{}, err
 	}
 	if raw := getenv("BROKER_TEST_SECOND"); raw != "" {
 		if cfg.kubernetesServiceHost != "" {

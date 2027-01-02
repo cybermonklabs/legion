@@ -300,12 +300,14 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	return settings, nil
 }
 
+const (
+	natsHoldReadSetting            = "BROKER_NATS_HOLD_READ"
+	natsStreamsOperatorMadeSetting = "BROKER_NATS_STREAMS_OPERATOR_MADE"
+)
+
 func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	var err error
-	if settings.HoldRead, err = natsSwitch(getenv, "BROKER_NATS_HOLD_READ"); err != nil {
-		return err
-	}
-	if settings.StreamsOperatorMade, err = natsSwitch(getenv, "BROKER_NATS_STREAMS_OPERATOR_MADE"); err != nil {
+	if settings.HoldRead, err = natsSwitch(getenv, natsHoldReadSetting); err != nil {
 		return err
 	}
 	keys, err := signedrecord.ParsePublicKeys("BROKER_NATS_HOLD_SIGNING_KEYS", getenv("BROKER_NATS_HOLD_SIGNING_KEYS"))
@@ -367,6 +369,18 @@ func natsSwitch(getenv func(string) string, setting string) (bool, error) {
 	default:
 		return false, fmt.Errorf("%s must be true or false, got %q", setting, value)
 	}
+}
+
+// platformServices are the entries of a hub's login, whose platforms have to be able to prove an account to it.
+func (n NATSCallout) platformServices() []identity.NATSService {
+	if !n.Enabled() {
+		return nil
+	}
+	var services []identity.NATSService
+	for _, entry := range n.Services {
+		services = append(services, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
+	}
+	return services
 }
 
 func (n NATSCallout) edgeEntries() []NATSService {

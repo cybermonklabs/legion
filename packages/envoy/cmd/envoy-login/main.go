@@ -1,5 +1,5 @@
-// Command envoy-login is the login of the NATS hub as a program of its own (internal/envoylogin). This release has its
-// command migrate alone.
+// Command envoy-login is the login of the NATS hub as a program of its own (internal/envoylogin). This release judges
+// beside the broker and answers nobody. Its command migrate makes the login's tables.
 package main
 
 import (
@@ -46,8 +46,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return 2
 	}
 	if flags.NArg() == 0 {
-		logger.Error("envoy-login: this release has the command " + migrateCommand + " alone, and none was given")
-		return 1
+		return login(ctx, getenv, logger)
 	}
 	if flags.NArg() > 1 || flags.Arg(0) != migrateCommand {
 		logger.Error("envoy-login: this release has the command "+migrateCommand+" alone, which takes no argument", "arguments", flags.Args())
@@ -60,10 +59,27 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	return 0
 }
 
-func usage(w io.Writer) {
-	fmt.Fprintf(w, `usage: %s %s
+func login(ctx context.Context, getenv func(string) string, logger *slog.Logger) int {
+	settings, err := envoylogin.Load(getenv)
+	if err != nil {
+		logger.Error("envoy-login: its settings are refused", "error", err)
+		return 1
+	}
+	if err := envoylogin.Run(ctx, settings, logger); err != nil {
+		logger.Error("envoy-login: it cannot go on", "error", err)
+		return 1
+	}
+	return 0
+}
 
-Make the tables of the NATS login that are missing in the database of %s, and print that database's id.
+func usage(w io.Writer) {
+	fmt.Fprintf(w, `usage: %[1]s
+       %[1]s %[2]s
+
+Without a command it decides each sign-in at the NATS hub beside the broker, logs what it would have answered, and answers nobody.
+The section on envoy-login in the broker's guide (docs/site/src/content/docs/broker/operate.md) lists its settings.
+
+With %[2]s it makes the tables of the NATS login that are missing in the database of %[3]s, and prints that database's id.
 A database that a later release has changed stays as it is, and the command ends with 1 where a table of this release is missing.
 `, name, migrateCommand, config.NATSLoginDatabaseVariable)
 }

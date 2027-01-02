@@ -17,7 +17,7 @@ func TestTheProgramEndsWithACodeAndOneLineThatSaysWhy(t *testing.T) {
 		code int
 		says string
 	}{
-		"no command":            {nil, 1, "the command migrate alone"},
+		"no settings":           {nil, 1, "ENVOY_LOGIN_MODE"},
 		"an unknown command":    {[]string{"judge"}, 2, "the command migrate alone"},
 		"an argument too many":  {[]string{"migrate", "now"}, 2, "takes no argument"},
 		"an unknown flag":       {[]string{"--port=1"}, 2, "flag provided but not defined"},

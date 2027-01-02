@@ -2,12 +2,19 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "envoylogin",
-    srcs = ["migrate.go"],
+    srcs = [
+        "migrate.go",
+        "program.go",
+        "settings.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/envoylogin",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/natslogin",
+        "//packages/envoy/internal/metrics",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
 
