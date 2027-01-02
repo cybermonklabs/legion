@@ -1659,7 +1659,7 @@ func TestOutsideTaskGrantRecoveryRequiresSourceApproval(t *testing.T) {
 	source := testserver.NewTaskWorkflowRig(t)
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	source.SetPlan(t, apitest.GraphTask("work"))
-	apitest.PublishGatedSteps(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, source.Database, core.LegionProjectOfForTest(source.Issue.Key), []string{model.GatedStepSpec})
 	apitest.WantStatus(t, "record the original source's required design", source.Call(t, http.MethodPatch, "", source.Daemon, map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": source.Issue.Document, "holds": true}},
 	}), http.StatusOK)

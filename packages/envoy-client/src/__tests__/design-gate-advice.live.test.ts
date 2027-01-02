@@ -79,9 +79,8 @@ describe.skipIf(!dispatchStackEnabled)(
       stack = await startDispatchStack({ work: directories.stack, env: daemons.env });
       for (const key of [PROJECT, FIRST_TREE, SECOND_TREE]) {
         await asPerson("POST", "/api/v2/projects", { key, name: `${key} project` });
-        await asMachine("PUT", `/api/v1/projects/${key}/gated-steps`, {
+        await daemons.request(stack.url, key, "PUT", `/api/v1/projects/${key}/gated-steps`, {
           steps: ["criteria", "spec"],
-          actor: { kind: "session", id: SESSION },
         });
       }
     }, 600_000);

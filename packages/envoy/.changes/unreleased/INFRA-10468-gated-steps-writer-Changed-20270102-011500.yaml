@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Only a project's Legion daemon writes the project's gated steps: the design steps that a person approves
+  before work starts. `PUT /api/v1/projects/{key}/gated-steps` and a `PATCH /api/v2/projects/{key}` that
+  gives `gated_steps` a list refuse every other caller, with `403 STEP_WRITER` where no other rule refuses
+  it first, and write nothing, no other member of the same patch either, also where the project holds that
+  list already. A repeat under the same `Idempotency-Key` is judged by the same rule, and this refusal is not
+  kept under the key, here and for the design gates of an issue. The daemon proves itself with its own
+  broker token, which names the project and holds `legion-status`. A daemon that has only the shared agent
+  token publishes no gated steps.
+
+  `gated_steps: null` still names nothing. A project that does not exist, or that the caller does not see,
+  is still `404 PROJECT_NOT_FOUND`. A new project still starts with the steps that a new project has.
+time: 2027-01-02T01:15:00Z
+custom:
+  Issue: INFRA-10468

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -118,13 +119,14 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 
 func refuseDesignGateWriter(ctx context.Context, q core.Queryer, writer core.IssueWriter, key string) error {
 	defer core.AuthTimeOf(ctx).Span()()
-	var project string
-	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+	project, err := issues.ProjectOf(ctx, q, key)
+	if err != nil {
 		return core.IssueNotFoundOf(err, key)
 	}
 	if writer.ProvesProjectDaemon(project) {
 		return nil
 	}
+	core.DropKeyedAnswer(ctx)
 	return core.Errorf(apicode.StepWriter,
 		"only the Legion daemon of project %s writes the design gates of %s and whether they are open: session %s, on its own broker token that names the project and holds %s",
 		project, key, core.LegionDaemonSessionPrefix+project, model.ScopeLegionStatus)
@@ -136,7 +138,7 @@ func (s *Server) repeatsDesignGates(w http.ResponseWriter, r *http.Request) bool
 		err = refuseDesignGateWriter(r.Context(), s.Deps.Store.Pool, writer, r.PathValue("key"))
 	}
 	if err != nil {
-		s.WriteHandlerError(&core.ReplayedRefusal{ResponseWriter: w}, r, err)
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	return true

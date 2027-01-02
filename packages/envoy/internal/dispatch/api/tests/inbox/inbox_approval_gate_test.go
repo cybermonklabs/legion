@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -157,10 +158,10 @@ func requireSeededGate(t *testing.T, surface string, seeded gateSeeded, gate jso
 	}
 }
 
-func createGateProjects(t *testing.T, handler http.Handler) {
+func createGateProjects(t *testing.T, handler http.Handler, database *store.Store) {
 	t.Helper()
 	apitest.CreateReferenceAPIProject(t, handler, "GATE")
-	apitest.PublishGatedSteps(t, handler, "GATE", []string{model.GatedStepSpec, model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, database, "GATE", []string{model.GatedStepSpec, model.GatedStepCriteria})
 	apitest.CreateReferenceAPIProject(t, handler, "FREE")
 }
 
@@ -172,7 +173,7 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 	counter := &testserver.RoundTrips{}
 	options, database := testserver.TracedIssueReadOptions(t, counter)
 	handler, _, _ := testserver.NewTestServer(t, options)
-	createGateProjects(t, handler)
+	createGateProjects(t, handler, database)
 
 	seeded := map[string]gateSeeded{}
 	kindOf := map[string]string{}
@@ -300,7 +301,7 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 func TestTheInboxGateReadsOneReviewPerDocumentWithHistory(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	createGateProjects(t, handler)
+	createGateProjects(t, handler, database)
 	seeded := seedGateIssue(t, handler, gateSeed{
 		project: "GATE", gated: true, spec: "draft", verification: "draft",
 	}, "Two gate documents with review histories")
@@ -434,8 +435,8 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 
 func TestAnIssueUnderAnIssueOfAnotherProjectIsARootOfItsOwnProjectsGate(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	createGateProjects(t, handler)
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	createGateProjects(t, handler, database)
 	elsewhere := seedGateIssue(t, handler, gateSeed{project: "FREE", spec: "approved"}, "A parent in another project")
 	own := seedGateIssue(t, handler, gateSeed{project: "GATE", gated: true, spec: "approved", verification: "approved"}, "A parent in its own project")
 	cases := []gateSeeded{
@@ -598,7 +599,7 @@ func TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep(t *testing.T) {
 
 func TestWorkflowSnapshotShowsTheCurrentRequiredApprovalGate(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler, database := testserver.NewTestHandlerWithStore(t)
 	const project = "WFGATE"
 	apitest.CreateReferenceAPIProject(t, handler, project)
 	root := seedGateIssue(t, handler, gateSeed{project: project, spec: "draft"}, "Workflow gate root").issue
@@ -634,7 +635,7 @@ func TestWorkflowSnapshotShowsTheCurrentRequiredApprovalGate(t *testing.T) {
 		t.Fatalf("the informational spec became a gate: %+v", before)
 	}
 
-	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, database, project, []string{model.GatedStepCriteria})
 	missing := readApproval(root.Key)
 	if !missing.Required || missing.Approved || len(missing.Cited) != 0 || missing.Revision <= before.Revision {
 		t.Fatalf("the new gate without a Verification document = %+v, before %+v", missing, before)

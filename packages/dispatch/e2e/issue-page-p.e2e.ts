@@ -19,10 +19,10 @@ import {
   patchIssue,
   requestApproval,
   reviewArtifact,
-  setGatedSteps,
 } from "./api";
 import { setDefaultFont } from "./default-font";
 import type { PageReading } from "./editor";
+import { setGatedSteps } from "./fake-broker-helpers";
 import { listOf, pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {

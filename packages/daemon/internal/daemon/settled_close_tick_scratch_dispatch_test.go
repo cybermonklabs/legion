@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -33,15 +32,16 @@ func TestAControllerTickRetriesASettledCloseWithoutAnIssueEvent(t *testing.T) {
 	const project, pending = "LEGION", "CLOSE_CHECK_PENDING"
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	client := settledCloseWorkflow{dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))}
 	setGates := func(steps ...string) {
 		t.Helper()
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+project,
-			map[string]any{"gated_steps": append([]string{}, steps...)}, nil)
+		if err := client.PutGatedSteps(ctx, project, steps); err != nil {
+			t.Fatalf("publish the gated steps %v of %s: %v", steps, project, err)
+		}
 	}
 	issue := createScratchDispatchIssue(t, board.base, "legion")
 	setGates()
 
-	client := settledCloseWorkflow{dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))}
 	closes := scratchCloses(t, board.base)
 	var requests []dispatch.CloseRequest
 	st := openOutboxStore(t, isolatedOutboxPool(t))

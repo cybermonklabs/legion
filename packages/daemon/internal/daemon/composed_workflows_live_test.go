@@ -40,9 +40,6 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		}
 		cases = "readers"
 	}
-	if os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE") == "" {
-		t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"))
-	}
 	available := map[string]func(*testing.T){
 		"readers":                       composedReaders,
 		"child-wait-defaults":           func(t *testing.T) { composedChildWaitDefaults(t, true) },

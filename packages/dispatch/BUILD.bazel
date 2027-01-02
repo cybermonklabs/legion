@@ -1221,6 +1221,8 @@ filegroup(
         "e2e/expect-timeout.ts",
         "e2e/fake-broker-account-token",
         "e2e/fake-broker-helpers.ts",
+        "e2e/fake-broker-proof.ts",
+        "e2e/fake-broker-token.ts",
         "e2e/fake-embedder-helpers.ts",
         "e2e/fake-envoy.ts",
         "e2e/fake-envoy-publish.ts",
