@@ -20,8 +20,9 @@ agents_in() {
 
 works_now() { staging read "$issue" work >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
 program_now() { staging read "$issue" agents | program_in "$agents"; }
-# Before the agent program starts, other programs run in its name.
-runs() { read_program=$(program_now) && [ "$read_program" = "$program" ]; }
+# Before the agent program starts, other programs run in its name. The plan of the architect can replace the launch that
+# was read first, so the agent is read again each time.
+runs() { works_now && read_program=$(program_now) && [ "$read_program" = "$program" ]; }
 began() { staging read "$issue" conversation | got_task; }
 
 program_in() {

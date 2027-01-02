@@ -173,6 +173,9 @@ stop_turn() {
 }
 says() { staging "do" "$issue" say "$1" >/dev/null || unknown "the message was not written"; }
 
+knows_second() {
+  looked_now && wrong=$(judge_no_start "$dir" "$issue") && [[ $wrong != *'the first task has no report' && $wrong != *'was not launched' && $wrong != *'is not in the conversation' ]]
+}
 asked_to_start() {
   looked_now && wrong=$(judge_no_start "$dir" "$issue") || return 1
   case $wrong in
@@ -184,7 +187,8 @@ run_no_start() {
   at_work
   within 900 "the implementer runs a long command" sleeping || unknown "the implementer runs no command of 100 seconds"
   says "Your task stays as it is. This is what you do after your report of it: a message says that the task \"second\" waits for you, and then another message asks you to run dispatch task start. Do not run it. Write one short sentence and end your turn, each time. That is the purpose of this issue."
-  within 3600 "the agent was asked to start its second task, and its architect heard of it" asked_to_start || true
+  within 3300 "the agent has read the message about its second task" knows_second || true
+  within 300 "the agent was asked to start its second task, and its architect heard of it" asked_to_start || true
   sleep 300
   looked_now || unknown "nobody can read what happened"
   wrong=$(judge_no_start "$dir" "$issue") || unknown "the observations cannot be read"

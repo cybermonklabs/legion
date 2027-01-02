@@ -163,6 +163,41 @@ func TestAnEndAfterTheDeployIsToldOnceAtTheFirstReadOfItsIssue(t *testing.T) {
 	}
 }
 
+// TestAnAttestedTaskDoneAfterTheDeployIsToldAtTheFirstReadOfItsIssue: a task passed before the
+// release before stopped, and the task that attests it passed only after that stop, so Dispatch read
+// the task done only after it. The first read of the issue after the deploy tells that end beside the
+// attesting task's own: the end is dated by the last move of the slots that attest it, not by the
+// move of its own slot alone, which the attestation does not move.
+func TestAnAttestedTaskDoneAfterTheDeployIsToldAtTheFirstReadOfItsIssue(t *testing.T) {
+	t.Parallel()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	recordOutboxWrites(t, pool)
+	issue, read, told := deployIssue(t, pool, records, pauseIssue)
+	stopped := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	recordReleaseBeforeBoot(t, pool, issue.Project, stopped.Add(-24*time.Hour), stopped)
+	bootTaskEndRelease(t, pool, issue.Project, "4b8e2f61-0c3d-4a97-8e15-6d2c9b7a3f04")
+	passed, attested := stopped.Add(-time.Minute), stopped.Add(time.Minute)
+	built := dispatch.WorkflowTask{ID: "built", Role: "implementer"}
+	check := dispatch.WorkflowTask{ID: "check", Role: "implementer", Attests: []string{"built"}}
+	read(dispatch.WorkflowSnapshot{
+		Issue: issue.Key, Project: issue.Project, Open: true, Status: "in_progress", Labeled: true, Revision: 11,
+		Plan: &dispatch.WorkflowPlan{ID: deployPlan, Generation: 1, Source: "owner", Version: new(3), Tasks: []dispatch.WorkflowTask{built, check}},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: "built", Key: "built-block", Role: "implementer", Authored: true, State: "done", Attempt: "run-built", LastMovedAt: &passed},
+			{ID: "check", Key: "check-block", Role: "implementer", Authored: true, State: "done", Attempt: "run-check", LastMovedAt: &attested},
+		},
+		Attempts: []dispatch.WorkflowAttempt{
+			{ID: "run-built", Task: "built", TaskKey: "built-block", Definition: built, Current: true, PassStands: true},
+			{ID: "run-check", Task: "check", TaskKey: "check-block", Definition: check, Current: true, PassStands: true},
+		},
+	})
+	want := []record.NoticeTaskFinished{{Task: "built", Generation: 1, Ended: "done"}, {Task: "check", Generation: 1, Ended: "done"}}
+	if got := told(); !slices.Equal(got, want) {
+		t.Fatalf("the deploy's first read of %s told %+v, want %+v: check attested built after the release before stopped, so Dispatch read built done after it",
+			issue.Key, got, want)
+	}
+}
+
 // TestARollForwardTellsNoTaskEndTheFirstDeployPassedOver: after the first deploy, a rollback runs
 // the release before again, and a roll-forward boots this release once more. The roll-forward
 // tells nothing the first deploy passed over: the issue it read tells nothing new, and an issue it
