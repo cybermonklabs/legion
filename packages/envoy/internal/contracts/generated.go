@@ -557,6 +557,7 @@ var DispatchEventTypes = []string{
 	"github_repository.invalidated",
 	"handoff.recorded",
 	"issue.claim_plan_changed",
+	"issue.claim_step_changed",
 	"issue.claimed",
 	"issue.closed",
 	"issue.created",

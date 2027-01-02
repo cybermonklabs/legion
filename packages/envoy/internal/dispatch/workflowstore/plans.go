@@ -42,16 +42,24 @@ const claimPlanKind = graphstore.KindClaimPlan
 
 // ClaimPlan records proposed work without assigning a run generation or a document.
 type ClaimPlan struct {
-	ID      string     `json:"id"`
-	Version int        `json:"version"`
-	Tasks   []PlanTask `json:"tasks"`
+	ID         string                                   `json:"id"`
+	Version    int                                      `json:"version"`
+	Tasks      []PlanTask                               `json:"tasks"`
+	StepStates map[string]map[int]model.ClaimStepTiming `json:"step_states,omitempty"`
 }
 
 // ReadClaimPlan reads the proposal, not the plan selected for execution.
 func ReadClaimPlan(ctx context.Context, q store.Queryer, issue string) (*ClaimPlan, error) {
+	return readClaimPlan(ctx, q, issue, false)
+}
+
+func readClaimPlan(ctx context.Context, q store.Queryer, issue string, lock bool) (*ClaimPlan, error) {
+	query := `select attributes->'` + claimPlanKind + `' from workflow_nodes where kind = '` + claimPlanKind + `' and id = $1`
+	if lock {
+		query += ` for update`
+	}
 	var raw []byte
-	err := q.QueryRow(ctx, `select attributes->'`+claimPlanKind+`'
-		from workflow_nodes where kind = '`+claimPlanKind+`' and id = $1`, issue).Scan(&raw)
+	err := q.QueryRow(ctx, query, issue).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -79,15 +87,29 @@ func PutClaimPlan(ctx context.Context, tx pgx.Tx, issue string, previous int, pl
 	if len(plan.Tasks) == 0 {
 		return ClaimPlan{}, refusal(ErrPlanInput, "a claim plan has at least one task")
 	}
-	if err := validatePositionalPlanTasks(plan.Tasks); err != nil {
+	if err := validatePositionalPlanTasks(plan.Tasks, true); err != nil {
 		return ClaimPlan{}, err
 	}
 	if err := validateClaimPlanNeeds(plan.Tasks); err != nil {
 		return ClaimPlan{}, err
 	}
+	plan.StepStates = nil
+	if previous > 0 {
+		held, err := readClaimPlan(ctx, tx, issue, true)
+		if err != nil {
+			return ClaimPlan{}, err
+		}
+		if held != nil {
+			plan.StepStates = held.retainStepStates(plan.Tasks)
+		}
+	}
+	return plan, writeClaimPlan(ctx, tx, issue, previous, plan, actor, at)
+}
+
+func writeClaimPlan(ctx context.Context, tx pgx.Tx, issue string, previous int, plan ClaimPlan, actor model.Actor, at time.Time) error {
 	data, err := json.Marshal(plan)
 	if err != nil {
-		return ClaimPlan{}, err
+		return err
 	}
 	_, _, err = putNode(ctx, tx, nodeWrite{
 		kind: claimPlanKind, id: issue, issue: issue, makes: true, actor: actor, at: at,
@@ -113,7 +135,7 @@ func PutClaimPlan(ctx context.Context, tx pgx.Tx, issue string, previous int, pl
 			return []string{claimPlanKind}, nil
 		},
 	})
-	return plan, err
+	return err
 }
 
 func validateClaimPlanNeeds(tasks []PlanTask) error {
@@ -358,7 +380,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		}
 		return id, append(stated, tasks), nil
 	}
-	if err := validatePositionalPlanTasks(write.Tasks); err != nil {
+	if err := validatePositionalPlanTasks(write.Tasks, false); err != nil {
 		return "", nil, err
 	}
 	tasks, err := planTasksAttribute(id, write.Tasks)
@@ -368,7 +390,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	return id, append(stated, tasks), nil
 }
 
-func validatePositionalPlanTasks(tasks []PlanTask) error {
+func validatePositionalPlanTasks(tasks []PlanTask, allowBareTask bool) error {
 	named := map[string]bool{}
 	for _, task := range tasks {
 		if !taskForm.MatchString(task.ID) {
@@ -378,7 +400,7 @@ func validatePositionalPlanTasks(tasks []PlanTask) error {
 			return refusal(ErrPlanInput, "task %s is named twice: a task's id is unique in its plan", task.ID)
 		}
 		named[task.ID] = true
-		if len(task.Steps) == 0 {
+		if len(task.Steps) == 0 && !allowBareTask {
 			return refusal(ErrPlanInput, "steps of task %s are empty: a task has at least one step", task.ID)
 		}
 		for _, word := range task.Steps {

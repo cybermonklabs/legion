@@ -624,6 +624,19 @@ func milestoneTaskKeys(ctx context.Context, q store.Queryer, issue string) ([]st
 	if err != nil {
 		return nil, err
 	}
+	if plan == nil {
+		claim, err := workflowstore.ReadClaimPlan(ctx, q, issue)
+		if err != nil {
+			return nil, err
+		}
+		if claim != nil {
+			tasks := make([]string, 0, len(claim.Tasks))
+			for _, task := range claim.Tasks {
+				tasks = append(tasks, task.ID)
+			}
+			return tasks, nil
+		}
+	}
 	var selected string
 	if plan != nil && plan.Document != nil {
 		selected = plan.Document.ArtifactID

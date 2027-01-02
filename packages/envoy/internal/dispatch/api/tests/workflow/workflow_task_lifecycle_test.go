@@ -346,8 +346,9 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 		Progress *model.IssueProgress
 		Timeline *struct{ Tasks []struct{ Key string } }
 	}](t, apitest.WantStatus(t, "read the timeline and progress", rig.Serve(read), http.StatusOK))
-	if issue.Timeline == nil || len(issue.Timeline.Tasks) != 0 || issue.Progress == nil || issue.Progress.Tasks != nil {
-		t.Fatalf("a display-only claim plan changed timeline tasks or spec progress: %+v", issue)
+	if issue.Timeline == nil || len(issue.Timeline.Tasks) != 3 || issue.Progress == nil || issue.Progress.Tasks != nil ||
+		issue.Progress.ClaimSteps == nil || *issue.Progress.ClaimSteps != (model.ProgressCount{Total: 4}) {
+		t.Fatalf("expected the claim timeline and claim progress beside unchanged spec progress: %+v", issue)
 	}
 	apitest.WantStatus(t, "release the original claim", rig.Call(t, http.MethodDelete, "/claim", holder, map[string]any{}), http.StatusOK)
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder, body(2, design, prepare, join)), http.StatusForbidden, "STEP_WRITER", "ordinary claim")

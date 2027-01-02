@@ -183,6 +183,8 @@ function describe(
       return `closed the issue${closedAs(event.payload.close)}`;
     case "issue.claim_plan_changed":
       return "updated the claim plan";
+    case "issue.claim_step_changed":
+      return `recorded ${event.payload.step.name} as ${event.payload.step.state}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "claimed the issue"

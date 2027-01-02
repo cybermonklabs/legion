@@ -617,6 +617,7 @@ func readClaimPlanStepTasks(ctx context.Context, q store.Queryer, key string) ([
 	for _, task := range claim.Tasks {
 		planned := plannedStepTask(task, nil, nil)
 		planned.ClaimPlan = ref
+		planned.ClaimSteps = claim.StepsOf(task)
 		tasks = append(tasks, planned)
 	}
 	return tasks, nil
