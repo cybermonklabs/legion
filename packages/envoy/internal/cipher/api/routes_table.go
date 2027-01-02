@@ -1135,14 +1135,18 @@ func routes() []apiRoute {
 		// service_ended, with the broker tokens that were traded for it, and the hub's connections by them are
 		// cut within 10 seconds. The answer is 200 only when both databases have confirmed the end. Otherwise it
 		// is 503 DATABASE_UNAVAILABLE, which says what is not confirmed, and the operator sends the request
-		// again. The answer counts the machine logins and the enrollments that the request ended, and names the
-		// panes that an ended account registered, which go on. The other pods of the service go on. The same
+		// again. Each of these answers names in confirms the halves of the end that stand, broker and hub, and an
+		// empty list where neither does. The 200 counts the machine logins and the enrollments that the request
+		// ended, and names the panes that an ended account registered, which go on. The row of the cut is absent
+		// in an answer that does not confirm hub, and the two counts and the panes in one that does not confirm
+		// broker. The other pods of the service go on. The same
 		// request again answers the pod's first end, and ends an
 		// account's newer tokens too; both cut once more. A Kubernetes account is 400 kubernetes_account, since
 		// its good pods would stay out with the bad one until each has a new token. A body that names both or
 		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request. A
-		// broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
-		// operator sends the request again once it cuts them, for an account only within two hours.
+		// broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, whose
+		// confirms has broker alone, and the operator sends the request again once it cuts them, for an account
+		// only within two hours.
 		{http.MethodPost, natsEndsRoute, operatorAuth((*server).endNATSService)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id

@@ -62,6 +62,7 @@ go_library(
         "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/loginroutes",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/netaddr",
