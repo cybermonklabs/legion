@@ -5,12 +5,12 @@
 # must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_full_member_not_held/fresh
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -185,7 +185,7 @@
+@@ -237,7 +237,7 @@
  		c.storePerson(ctx, person, answer, c.kept.keeper.KeepPersonAnswer)
  		return
  	}
 -	go func() {
 +	func() {
  		defer c.kept.unstored.Release(1)
- 		c.storePerson(ctx, person, answer, c.kept.keepInTurn)
+ 		c.storePerson(oauthstore.WithSharedPool(ctx), person, answer, c.kept.keepInTurn)
  	}()

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -41,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -457,6 +459,45 @@ func TestHealthzFailsWhileDrainingAndNothingElseDoes(t *testing.T) {
 	}
 	if status, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil); status != http.StatusOK {
 		t.Fatalf("GET /v1/settings while draining = %d %s, want the 200 it always answers", status, body)
+	}
+}
+
+func TestAFailedPingOfTheMainListenerWritesOneLine(t *testing.T) {
+	// Not parallel: logtest.SetDefault
+	log := &logtest.Recorder{}
+	logtest.SetDefault(t, log)
+	var pings atomic.Int64
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.DatabasePing = func(context.Context) error {
+			pings.Add(1)
+			return errors.New("the database does not answer now")
+		}
+	})
+	const checks = 5
+	for i := range checks {
+		if status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil); status != http.StatusServiceUnavailable || decode[wireError](t, body).Code != "DATABASE_UNAVAILABLE" {
+			t.Fatalf("check %d of GET /healthz with the database failing = %d %s, want 503 DATABASE_UNAVAILABLE", i+1, status, body)
+		}
+	}
+	lines := 0
+	for _, line := range log.Records() {
+		if line.Message != "broker: ping Postgres failed" {
+			continue
+		}
+		lines++
+		var port string
+		line.Attrs(func(a slog.Attr) bool {
+			if a.Key == "port" {
+				port = a.Value.String()
+			}
+			return true
+		})
+		if line.Level != slog.LevelError || port != answer.PortMain {
+			t.Errorf("the line of a failed ping is at %v and names port %q, want ERROR and %q", line.Level, port, answer.PortMain)
+		}
+	}
+	if int64(lines) != pings.Load() || lines >= checks {
+		t.Errorf("%d checks with the database failing pinged it %d times and wrote %d lines, want a line for each ping and fewer pings than checks", checks, pings.Load(), lines)
 	}
 }
 
