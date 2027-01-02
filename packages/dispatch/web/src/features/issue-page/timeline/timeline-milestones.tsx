@@ -9,6 +9,7 @@ import { actorLabelText } from "../../refs/AgentName";
 import { authorText, pageChrome } from "../page-marks";
 import { iso } from "../plan-filter/GanttTimeMarks";
 import { MINUTE } from "../plan-filter/gantt-time";
+import { MilestoneDueControl } from "./milestone-due-control";
 import type { MilestoneStanding } from "./milestone-standing";
 import { childIssueHref, type Frame, RINGS, type RowParts, share } from "./TimelineRows";
 import { hoursWords, instant, type Span } from "./timeline-arithmetic";
@@ -137,7 +138,7 @@ function Details({ frame, item }: { frame: Frame; item: MilestoneItem }) {
   const state = standing.state;
   const setAt = instant(milestone.due_date_set_at);
   return (
-    <span className={FACTS} data-timeline-milestone-details="" {...pageChrome}>
+    <div className={FACTS} data-timeline-milestone-details="" {...pageChrome}>
       <span className="block">
         {TIMELINE_WORDS.milestone_tasks(standing.done, standing.found.length + standing.unseen)}
         {standing.unseen > 0 ? TIMELINE_WORDS.milestone_unseen(standing.unseen) : null}
@@ -171,6 +172,9 @@ function Details({ frame, item }: { frame: Frame; item: MilestoneItem }) {
           )}
         </span>
       )}
+      {frame.closed ? null : (
+        <MilestoneDueControl issueKey={frame.issueKey} milestone={milestone} />
+      )}
       {milestone.due_date_by === null || setAt === undefined ? null : (
         <span className="block">
           {TIMELINE_WORDS.milestone_set_by(actorLabelText(milestone.due_date_by), frame.day(setAt))}
@@ -187,7 +191,7 @@ function Details({ frame, item }: { frame: Frame; item: MilestoneItem }) {
           ) : null}
         </span>
       )}
-    </span>
+    </div>
   );
 }
 

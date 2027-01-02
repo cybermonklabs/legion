@@ -5,12 +5,13 @@ import { type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { api } from "../../../api/client";
+import { api, type WriteRequest } from "../../../api/client";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
 import { statusText } from "../../project/board-model";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
+import { writesOf } from "../../writes/useWrites";
 import { Timeline } from "./Timeline";
 import {
   TIMELINE_KEY,
@@ -56,10 +57,15 @@ function milestone(extra: Partial<MilestoneRead> = {}): MilestoneRead {
   } as MilestoneRead;
 }
 
-function renderWith(read: IssueTimeline, milestones: readonly MilestoneRead[] | undefined) {
+function renderWith(
+  read: IssueTimeline,
+  milestones: readonly MilestoneRead[] | undefined,
+  seed?: (client: QueryClient) => void
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
+  seed?.(client);
   client.setQueryData(issueTimelineQuery(TIMELINE_KEY).queryKey, read);
   if (milestones !== undefined) {
     client.setQueryData(issueMilestonesQuery(TIMELINE_KEY).queryKey, [...milestones]);
@@ -429,4 +435,112 @@ test("the issue's finish is the latest expected day of its milestones that are n
       milestone({ expected_at: at(72), id: "m2", order: 1, tasks: ["b"] }),
     ])
   ).toBe(`Expected to finish about ${day(TIMELINE_NOW + 72 * HOUR)}.`);
+});
+
+const LEAD = { id: "lead@example.test", kind: "user" } as const;
+
+async function openMilestone(view: RenderResult, user: ReturnType<typeof userEvent.setup>) {
+  const group = view.container.querySelector<HTMLElement>('[data-timeline-task="milestone:m1"]');
+  const button = group?.querySelector<HTMLElement>("[data-timeline-milestone-name] button");
+  if (group === null || group === undefined || button === null || button === undefined) {
+    throw new Error("no milestone row");
+  }
+  await user.click(button);
+  await waitFor(() => expect(group.getAttribute("aria-expanded")).toBe("true"));
+  return group;
+}
+
+test("on an open issue, an opened milestone offers a due-day box named for it: Enter sends the new day as its due_date, the clear sends null, the row shows each at once, and a press in the box keeps the row open", async () => {
+  const user = userEvent.setup();
+  let client: QueryClient | undefined;
+  const sent: { body: unknown; method: string; path: string }[] = [];
+  const answers: ReturnType<typeof Promise.withResolvers<unknown>>[] = [];
+  const send = spyOn(api, "send").mockImplementation(((request: WriteRequest) => {
+    sent.push({ body: request.body, method: request.method, path: request.path });
+    const answer = Promise.withResolvers<unknown>();
+    answers.push(answer);
+    return answer.promise;
+  }) as typeof api.send);
+  const view = renderWith(
+    timelineRead(TASKS),
+    [
+      milestone({
+        due_date: "2026-11-23",
+        due_date_by: LEAD,
+        due_date_set_at: iso(-24),
+        tasks: ["b"],
+      }),
+    ],
+    (made) => {
+      client = made;
+      made.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "lead@example.test" });
+    }
+  );
+  const facts = () => view.container.querySelector("[data-timeline-milestone-facts]")?.textContent;
+  try {
+    const group = await openMilestone(view, user);
+    const box = view.getByLabelText("Due day of First part") as HTMLInputElement;
+    expect(box.value).toBe("2026-11-23");
+    expect(
+      view.container.querySelector("[data-timeline-milestone-details]")?.textContent
+    ).toContain("Due day set by ");
+    await user.click(box);
+    expect(group.getAttribute("aria-expanded")).toBe("true");
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("2026-12-10");
+    expect(sent).toEqual([]);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      body: { milestones: { m1: { due_date: "2026-12-10" } } },
+      method: "PATCH",
+      path: `/api/v2/issues/${TIMELINE_KEY}`,
+    });
+    await waitFor(() =>
+      expect(facts()).toBe(`Due ${day(Date.parse("2026-12-10T12:00:00"))}. No estimate.`)
+    );
+    answers[0]?.resolve({
+      milestones: [
+        milestone({
+          due_date: "2026-12-10",
+          due_date_by: LEAD,
+          due_date_set_at: iso(0),
+          tasks: ["b"],
+        }),
+      ],
+      milestones_change: {},
+    });
+    await waitFor(() => expect(writesOf(client as QueryClient).rows()).toEqual([]));
+    await user.click(view.getByRole("button", { name: "Clear the due day of First part" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.body).toEqual({ milestones: { m1: { due_date: null } } });
+    await waitFor(() => expect(facts()).toBe("No due day. No estimate."));
+    expect(group.getAttribute("aria-expanded")).toBe("true");
+  } finally {
+    view.unmount();
+    if (client !== undefined) writesOf(client).clear();
+    send.mockRestore();
+  }
+});
+
+test("on a closed issue, an opened milestone offers no due-day box and still says who set its due day", async () => {
+  const user = userEvent.setup();
+  const view = renderWith(timelineRead(TASKS, { closed_at: iso(-2) }), [
+    milestone({
+      due_date: "2026-11-23",
+      due_date_by: LEAD,
+      due_date_set_at: iso(-24),
+      tasks: ["b"],
+    }),
+  ]);
+  try {
+    await openMilestone(view, user);
+    expect(view.queryByLabelText("Due day of First part")).toBeNull();
+    expect(view.queryByRole("button", { name: "Clear the due day of First part" })).toBeNull();
+    expect(
+      view.container.querySelector("[data-timeline-milestone-details]")?.textContent
+    ).toContain("Due day set by ");
+  } finally {
+    view.unmount();
+  }
 });

@@ -229,7 +229,7 @@ function pressesRow(target: EventTarget | null, before: string | undefined): boo
   const selection = window.getSelection();
   return (
     target instanceof Element &&
-    target.closest("a, button") === null &&
+    target.closest("a, button, input, [data-plan-control]") === null &&
     (selection?.type !== "Range" || selection.toString() === before)
   );
 }
