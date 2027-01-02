@@ -113,6 +113,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:aws:EventStore",
 		"envoy-infra:aws:Fanout",
 		"envoy-infra:aws:NatsService",
+		"envoy-infra:aws:ReadService",
 		"envoy-infra:aws:RoleService",
 		"envoy-infra:aws:SecretsBroker",
 		"envoy-infra:aws:WebhookIntake",
