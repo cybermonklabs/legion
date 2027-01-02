@@ -1,0 +1,40 @@
+feat(proof-editor): the rules for an edit of a table's rows and columns in the editor's code (INFRA-8402)
+
+Dispatch's server has its own copy in Go of the rules for an agent's edit, and the two copies can answer differently. The editor's code now answers the first two operations: a request holds the blocks and the changes, the answer holds the changed blocks with their Markdown, or the refusal in Go's words. The code keeps nothing between two calls, makes no block id, and names what a request lacks.
+
+The recorded edits of editcompare run against it, from the whole document, from the blocks that an edit names and from parts of its tables. ruled.json lists the operations that have a rule.
+
+Omp-Session: 01a2d58a-7b71-7e36-b3dc-69edff5327cc
+Legion-Role: implementer
+=====
+feat(dispatch): the server can have the editor's code apply an agent's edit (INFRA-8402)
+
+With a codec that has rules for an edit, applyOps hands the document and the changes to those rules, checks the answer strictly, and runs its own guards and the rules of open questions on the steps. Production's codec has no such rules while DISPATCH_EDITOR_CODE is off, so nothing changes there.
+
+editcompare now answers each generated and recorded edit twice, by the Go copy and by the editor's code in Bun, and compares blocks, marks, counts, refusals and text. edits_v8 does the same in V8 by hand.
+
+Omp-Session: 01a2d58a-7b71-7e36-b3dc-69edff5327cc
+Legion-Role: implementer
+=====
+feat(proof-editor): finding a quote, deleting and retyping by the editor's code (INFRA-8402)
+
+A quote is looked for as written, then with spaces and quotation marks made alike, then as Markdown, as the Go copy does. A delete by quote is refused where it would cut bold or a link, and a delete keeps the blocks that an earlier change of the same edit wrote.
+
+The shared rules for a block reference take Go's words for an ask in a project document, for a finding of a lens and for a value of two references.
+
+Omp-Session: 01a2d58a-7b71-7e36-b3dc-69edff5327cc
+Legion-Role: implementer
+=====
+feat(proof-editor): inserting and moving blocks by the editor's code (INFRA-8402)
+
+New text is read once for the whole edit, and what it lacks is asked for in one answer. An insert or a move that would leave a document that reads back otherwise is refused with the reason in Go's words, and one that does not fit brings its answers for the two other places.
+
+Omp-Session: 01a2d58a-7b71-7e36-b3dc-69edff5327cc
+Legion-Role: implementer
+=====
+feat(proof-editor): replacing text by the editor's code (INFRA-8402)
+
+Covers words in a line, words with marks, code, blocks in place of a quote with the two halves of its paragraph, and a marker that changes a heading, a box or an item. Every operation of an agent's edit has a rule now.
+
+Omp-Session: 01a2d58a-7b71-7e36-b3dc-69edff5327cc
+Legion-Role: implementer
