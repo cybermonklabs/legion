@@ -380,6 +380,7 @@ func TestSuppliedPlanRelayVerifiesTheArchitectOfTheParkedChildsTree(t *testing.T
 				apitest.WantStatus(t, "publish the architect of "+rig.Issue.Key, rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
 					map[string]any{"holders": []map[string]any{{"role": "architect", "session": session}}}), http.StatusOK)
 			}
+			startRelayIssue(t, parent)
 			publish(parent, parentArchitect)
 			if tc.childHolder != "" {
 				publish(child, tc.childHolder)

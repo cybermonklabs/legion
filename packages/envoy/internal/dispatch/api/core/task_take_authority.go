@@ -92,9 +92,9 @@ var planAncestrySQL = `with recursive tree as (
 	)`
 
 // PlanAuthorityIssues answers issue and each issue above it in its project, nearest first: the
-// issues whose architects nearestPlanArchitect reads while no team holds the plan task of issue.
-// A write of an issue's role holders holds the issue's owner lock, so a plan write that holds the
-// owner locks of these issues reads their architects as they stay until it commits.
+// issues whose architects and running states nearestPlanArchitect reads while no team holds the plan
+// task of issue. A write of an issue's role holders, status or labels holds the issue's owner lock, so
+// a plan write that holds the owner locks of these issues reads them as they stay until it commits.
 func PlanAuthorityIssues(ctx context.Context, q Queryer, issue string) ([]string, error) {
 	var keys []string
 	err := q.QueryRow(ctx, planAncestrySQL+` select coalesce(array_agg(key order by depth), '{}') from tree`, issue).Scan(&keys)
@@ -106,9 +106,9 @@ var nearestPlanArchitectSQL = planAncestrySQL + `
 		select session, daemon_proven from issue_role_session_holders
 		where issue_key = c.key and role = 'architect'
 		order by works_step desc, recorded_at desc, session collate "C" desc limit 1
-	) holder where holder.daemon_proven and (c.depth > 0 or exists (
+	) holder where holder.daemon_proven and exists (
 		select 1 from issues i where i.key = c.key and i.closed_at is null and i.status = any($2::text[])
-			and exists (select 1 from unnest(i.labels) label where lower(label) = 'legion')))
+			and exists (select 1 from unnest(i.labels) label where lower(label) = 'legion'))
 	order by c.depth limit 1`
 
 func nearestPlanArchitect(ctx context.Context, q Queryer, issue string) (session, of string, err error) {
