@@ -32,7 +32,7 @@ Rollout: in any order. Two builds side by side differ only in how long such an e
 
 ## Verification
 
-- `bazel test` on the build cluster at `aad91d2ee896`: 36 of 36 tests passed. At `afb1359b1eb815595c22ff70bea0cb9086bd22c8`, which adds two test cases and one sentence of `docs/architecture.md`: @LAST@
+- `bazel test` on the build cluster at `aad91d2ee896`: 36 of 36 tests passed. At `afb1359b1eb815595c22ff70bea0cb9086bd22c8`, which adds two test cases and one sentence of `docs/architecture.md`: 34 of 34 passed. `listener_docs_test`, which reads the changed `docs/architecture.md`: @DOCS@. `changelog_fragments_test` was not run again: that difference has no fragment.
 - Controls, there too. With `&& !target.away.left` taken out of `send_target.go`, `TestADirectMessageReachesASessionOnTheNewPath` fails for the three ended sessions whose program still answers the probe. With `|| ended && !entry.PathEnded()` taken out of `session_move.go`, it fails for the session that was marked as served elsewhere before its end. With `|| entry.PathEnded()` taken out of `StateOf`, it fails too.
 - With the route's case turned back, `TestTheSuccessorsRouteGoesByTheRecordOfAMoveBeforeTheList` fails.
 - With `ElsewhereAdmission` left out of `MarkPathEnded`, `TestASessionWhosePathHasEndedIsGoneUntilItsNextRegistration` fails at its last case.
