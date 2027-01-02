@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,6 +153,8 @@ type tupleStores [2]*tupleStore
 
 func openTupleStores(t *testing.T) tupleStores {
 	t.Helper()
+	reportTimes(t)
+	defer timed(t, "open")()
 	build := openPreviousBuild(t)
 	current := twoBuildCurrentBeside(t, build)
 	open, closed := uniqueProjectKey(t, "TUP"), uniqueProjectKey(t, "TUQ")
@@ -197,7 +200,7 @@ func (s tupleStores) writeDocuments(t *testing.T, more func(*tupleStore)) {
 func (s tupleStores) step(t *testing.T, what string, write func(*tupleStore)) {
 	t.Helper()
 	for _, held := range s {
-		write(held)
+		func() { defer timed(t, "write")(); write(held) }()
 	}
 	s.compare(t, what)
 }
@@ -205,7 +208,7 @@ func (s tupleStores) step(t *testing.T, what string, write func(*tupleStore)) {
 func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleStore)) {
 	t.Helper()
 	for _, held := range s {
-		write(held)
+		func() { defer timed(t, "write")(); write(held) }()
 	}
 	for _, held := range s {
 		held.settle(t)
@@ -217,14 +220,15 @@ func (s tupleStores) compare(t *testing.T, what string) {
 	t.Helper()
 	var answers [2][]string
 	for index, held := range s {
-		held.endStep(t)
-		answers[index] = held.answers(t, len(held.cuts)-2)
+		func() { defer timed(t, "endStep")(); held.endStep(t) }()
+		func() { defer timed(t, "answers")(); answers[index] = held.answers(t, len(held.cuts)-2) }()
 	}
 	requireTheSameLines(t, "after the step "+what, s, answers)
 }
 
 func (s tupleStores) requireOnePast(t *testing.T) {
 	t.Helper()
+	defer timed(t, "past")()
 	var past [2][]string
 	for index, held := range s {
 		for cut := range held.cuts {
@@ -232,6 +236,28 @@ func (s tupleStores) requireOnePast(t *testing.T) {
 		}
 	}
 	requireTheSameLines(t, "at the end of each step, read after the last", s, past)
+}
+
+var tupleTimes sync.Map
+
+func timed(t *testing.T, what string) func() {
+	began := time.Now()
+	return func() {
+		root, _, _ := strings.Cut(t.Name(), "/")
+		held, _ := tupleTimes.LoadOrStore(root+" "+what, new(atomic.Int64))
+		held.(*atomic.Int64).Add(int64(time.Since(began)))
+	}
+}
+
+func reportTimes(t *testing.T) {
+	t.Cleanup(func() {
+		tupleTimes.Range(func(key, held any) bool {
+			if what, found := strings.CutPrefix(key.(string), t.Name()+" "); found {
+				t.Errorf("TIMES %s %s", what, time.Duration(held.(*atomic.Int64).Load()).Round(time.Millisecond))
+			}
+			return true
+		})
+	})
 }
 
 type tupleStore struct {
@@ -291,6 +317,7 @@ func (s *tupleStore) document(t *testing.T, name string) tupleDocument {
 
 func (s *tupleStore) settle(t *testing.T) {
 	t.Helper()
+	defer timed(t, "settle")()
 	for _, document := range s.documents {
 		waitForSettlementOwed(t, s.builds.database, document.id, false)
 	}
