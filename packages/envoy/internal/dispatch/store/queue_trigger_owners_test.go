@@ -155,27 +155,34 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 	seedQueueRows(t, database)
 	for _, test := range append(slices.Clone(queueWrites), movedAskThread) {
 		t.Run(test.name, func(t *testing.T) {
-			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
-				closeQueueTables(t, tx)
-				queueRequest(t, tx)
-				queueExec(t, tx, test.write)
+			requireQueuedAsOwner(t, database, test, func(tx pgx.Tx) string { return queueRows(t, tx) }, func(tx pgx.Tx) {
 				if visible := queueRows(t, tx); visible != "" {
 					t.Errorf("the request reads %q itself, want nothing", visible)
 				}
-				queueExec(t, tx, "reset role")
-				if stored := queueRows(t, tx); stored != storedByTheSet(test.stored, test.bridged) {
-					t.Errorf("the write stores %q, want %q", stored, storedByTheSet(test.stored, test.bridged))
-				}
-			})
-			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
-				closeQueueTables(t, tx)
-				queueExec(t, tx, "alter function public."+test.function+" security invoker")
-				queueRequest(t, tx)
-				_, err := tx.Exec(t.Context(), queueSQL(test.write))
-				wantInsufficientPrivilege(t, "the write while "+test.function+" has the rights of its caller", err)
 			})
 		})
 	}
+}
+
+func requireQueuedAsOwner(t *testing.T, database *Store, test queueWrite, stored func(pgx.Tx) string, asRequest func(pgx.Tx)) {
+	t.Helper()
+	inQueueTx(t, database, test.before, func(tx pgx.Tx) {
+		closeQueueTables(t, tx)
+		queueRequest(t, tx)
+		queueExec(t, tx, test.write)
+		asRequest(tx)
+		queueExec(t, tx, "reset role")
+		if got, want := stored(tx), storedByTheSet(test.stored, test.bridged); got != want {
+			t.Errorf("the write stores %q, want %q", got, want)
+		}
+	})
+	inQueueTx(t, database, test.before, func(tx pgx.Tx) {
+		closeQueueTables(t, tx)
+		queueExec(t, tx, "alter function public."+test.function+" security invoker")
+		queueRequest(t, tx)
+		_, err := tx.Exec(t.Context(), queueSQL(test.write))
+		wantInsufficientPrivilege(t, "the write while "+test.function+" has the rights of its caller", err)
+	})
 }
 
 func TestNoLoginCallsTheQueueFunctionsItself(t *testing.T) {

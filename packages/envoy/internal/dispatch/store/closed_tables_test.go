@@ -204,24 +204,14 @@ func TestAProjectsPartOfTheMeaningVectorsStandsOpenAsTheirTableDoes(t *testing.T
 	}
 }
 
-// TestBothRolesOfARequestUseTheQueuesThatHandlersName sends what the check for near copies reads and what the delete of a
-// document takes away.
+// TestBothRolesOfARequestUseTheQueuesThatHandlersName sends what the delete of a document takes away.
 func TestBothRolesOfARequestUseTheQueuesThatHandlersName(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	changeRow(t, database, `delete from search_items_queue`)
-	changeRow(t, database, `insert into search_items_queue (kind, item_id) values ('issue', 'QUEUED-1')`)
 	for _, role := range []string{RequestRole, OpenRole} {
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(t.Context(), `set local role `+role); err != nil {
 				return err
-			}
-			var queued bool
-			if err := tx.QueryRow(t.Context(), `select exists (select 1 from search_items_queue q where q.kind = 'issue' and q.item_id = 'QUEUED-1')`).Scan(&queued); err != nil {
-				return err
-			}
-			if !queued {
-				t.Errorf("%s does not see the queued issue", role)
 			}
 			_, err := tx.Exec(t.Context(), `delete from public.artifact_version_pass_owed where artifact_id = $1`, "5c000000-0000-4000-8000-000000000001")
 			return err
