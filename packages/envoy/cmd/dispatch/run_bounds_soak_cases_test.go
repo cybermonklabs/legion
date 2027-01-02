@@ -138,6 +138,7 @@ func (d *soakDriver) drive(ctx context.Context, ahead, plans int) error {
 		case <-ctx.Done():
 			return fmt.Errorf("the soak's runs did not end in time: %d of %d plans queued, %d runs not ended: %s", queued, plans, len(d.runs), d.left())
 		case <-ticker.C:
+		case <-d.s.model.arrived:
 		}
 	}
 }
