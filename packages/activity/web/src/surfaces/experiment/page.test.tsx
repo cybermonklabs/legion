@@ -21,9 +21,10 @@ import { withBoxWidth } from "../../../test/layout";
 import { subscribeWarming, warmingNotice } from "../../api";
 import { scrollLine } from "../../table-scroll";
 import { comparisonPath } from "./compare";
-import type { ExperimentItem } from "./item-query";
+import { type ExperimentItem, experimentItemQuery } from "./item-query";
 import {
   ago,
+  window as answerWindow,
   countFell,
   experimentId,
   fixture,
@@ -1184,6 +1185,81 @@ test("the role drill-down of a label scope opens the Timeline by the experiment 
     ]);
   }
 });
+
+const labelRef = `${project}/${label}`;
+const shorter = { from: "2026-12-21T00:00:00.000Z", to: answerWindow.to };
+
+test.each([
+  {
+    change: "another experiment",
+    next: {
+      scope: { kind: "experiments", ids: ["wren-two"] },
+      window: answerWindow,
+    } satisfies Selection,
+    answer: () => ({ ...fixture(), experiment: "wren-two", label: null }),
+    asked: {
+      experiment: "wren-two",
+      from: answerWindow.from,
+      to: answerWindow.to,
+      compare_from: "2026-12-13T00:00:00.000Z",
+      compare_to: answerWindow.from,
+    },
+  },
+  {
+    change: "another window",
+    next: { scope: { kind: "label", project, label }, window: shorter } satisfies Selection,
+    answer: () => ({ ...fixture(), window: shorter }),
+    asked: {
+      experiment: labelRef,
+      from: shorter.from,
+      to: shorter.to,
+      compare_from: "2026-12-15T00:00:00.000Z",
+      compare_to: shorter.from,
+    },
+  },
+])(
+  "the comparison starts over for $change when the new answer is cached",
+  async ({ next, answer, asked }) => {
+    using served = serve(() => Response.json(fixture()));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(experimentItemQuery(next).queryKey, experimentItemSchema.parse(answer()));
+    const panels = (selection: Selection) =>
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(ExperimentPanels, {
+          selection,
+          setSelection: () => {},
+          onWindowRead: () => {},
+          queryParameters: new URLSearchParams(),
+          setQueryParameters: () => {},
+          ask: () => {},
+        })
+      );
+    const view = render(panels({ scope: { kind: "label", project, label }, window: answerWindow }));
+    const page = within(view.container);
+    await waitFor(() => expect(served.compared).toHaveLength(1));
+    fireEvent.change(page.getByLabelText(/Compared experiment/), {
+      target: { value: "WREN/experiment:wren-nine" },
+    });
+    fireEvent.click(page.getByRole("button", { name: "Compare" }));
+    await waitFor(() => expect(served.compared).toHaveLength(2));
+    view.rerender(panels(next));
+    try {
+      await waitFor(() =>
+        expect(Object.fromEntries(served.compared.at(-1)?.searchParams ?? [])).toEqual(asked)
+      );
+      expect(page.getByLabelText<HTMLInputElement>(/Compared experiment/).value).toBe("");
+      expect(served.asked.map(({ pathname }) => pathname)).toEqual([
+        "/api/v2/projects/WREN/activity/experiments/experiment%3Awren-one",
+      ]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("a project's label is read from the v2 label route, and a rolling window is sent as exact bounds ending at the clock", async () => {
   const clock = spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-27T09:09:00.123Z"));

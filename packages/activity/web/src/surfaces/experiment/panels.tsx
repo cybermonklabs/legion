@@ -800,7 +800,12 @@ export function ExperimentPage({
         ))}
       </section>
 
-      <ComparePanel experiment={compareRef} window={window} className={panel} />
+      <ComparePanel
+        key={JSON.stringify([compareRef, window.from, window.to])}
+        experiment={compareRef}
+        window={window}
+        className={panel}
+      />
 
       <section
         className={`text-xs ${textSecondaryOnSurface}`}
