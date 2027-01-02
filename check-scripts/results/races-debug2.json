@@ -1,0 +1,13 @@
+{
+ "board": {
+  "whileHeld": [
+   "cards"
+  ],
+  "after": [
+   "says not found"
+  ],
+  "last": "says not found",
+  "heldProjectReads": 2,
+  "heading": "Pinned agents"
+ }
+}

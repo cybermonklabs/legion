@@ -1,0 +1,69 @@
+{
+ "requests": [
+  "/api/v2/issues?pinned=true&sort=created&limit=250",
+  "/api/v2/issues?open=true&sort=status&limit=50",
+  "/api/v2/issues?pinned=true&sort=created&limit=250",
+  "/api/v2/issues?open=true&sort=status&limit=50",
+  "/api/v2/issues?pinned=true&sort=created&limit=250",
+  "/api/v2/issues?open=true&sort=status&limit=50",
+  "/api/v2/issues?pinned=true&sort=created&limit=250",
+  "/api/v2/issues?open=true&sort=status&limit=50",
+  "/api/v2/issues?pinned=true&sort=created&limit=250",
+  "/api/v2/issues?open=true&sort=status&limit=50",
+  "/api/v2/issues?open=true&sort=status&limit=50&q=index+work+backlog+filled+1387",
+  "/api/v2/issues?open=true&sort=status&limit=50&q=CORE-2196",
+  "/api/v2/issues?limit=50&open=true&sort=status&page_token=CUT",
+  "/api/v2/issues?limit=50&open=true&sort=status&page_token=CUT",
+  "/api/v2/issues?limit=50&open=true&sort=status&page_token=CUT",
+  "/api/v2/issues?limit=50&open=true&sort=status&page_token=CUT",
+  "/api/v2/issues?open=true&sort=status&limit=50&q=CORE-1376",
+  "/api/v2/issues?open=true&sort=status&limit=250",
+  "/api/v2/issues?key=CORE-1376&open=true&sort=status&limit=1"
+ ],
+ "optionsAtOpen": 51,
+ "openMs": [
+  196,
+  165,
+  154,
+  168,
+  226
+ ],
+ "openMedian": 168,
+ "typed title": {
+  "typed": "index work backlog filled 1387",
+  "key": "CORE-1387",
+  "after": {
+   "button": "Issue: CORE-1387",
+   "text": "Issue: CORE-1387",
+   "labels": []
+  }
+ },
+ "typed key": {
+  "key": "CORE-2196",
+  "after": {
+   "button": "Issue: CORE-2196",
+   "text": "Issue: CORE-2196",
+   "labels": []
+  }
+ },
+ "scroll": [
+  52,
+  102,
+  152,
+  202,
+  252
+ ],
+ "closed elsewhere": {
+  "key": "CORE-1376",
+  "after": {
+   "button": "Issue: CORE-1376",
+   "text": "Issue: CORE-1376 (closed)",
+   "labels": [
+    "CORE-1376 (closed)"
+   ]
+  }
+ },
+ "routes": [
+  "/api/v2/issues"
+ ]
+}

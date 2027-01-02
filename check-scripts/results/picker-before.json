@@ -1,0 +1,26 @@
+{
+ "requests": [
+  "/api/v1/issues?pinned=true",
+  "/api/v1/issues?open=true",
+  "/api/v1/issues?pinned=true",
+  "/api/v1/issues?open=true",
+  "/api/v1/issues?pinned=true",
+  "/api/v1/issues?open=true",
+  "/api/v1/issues?pinned=true",
+  "/api/v1/issues?open=true",
+  "/api/v1/issues?pinned=true",
+  "/api/v1/issues?open=true"
+ ],
+ "optionsAtOpen": 3302,
+ "openMs": [
+  2202,
+  1857,
+  1630,
+  1560,
+  1452
+ ],
+ "openMedian": 1630,
+ "routes": [
+  "/api/v1/issues"
+ ]
+}

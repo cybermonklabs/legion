@@ -1,0 +1,24 @@
+{
+ "move": {
+  "moved": "CORE-96",
+  "heldRequests": 1,
+  "inTable": true,
+  "rows": 2300,
+  "total": 2300,
+  "lastAnswers": [
+   "?project=CORE&open=true&limit=0&sort=created -> 0/2300",
+   "?project=CORE&open=true&sort=created&limit=250 -> 250/2300",
+   "?limit=250&open=true&project=CORE&sort=created&page_token=CUT -> 250/2300",
+   "?project=CORE&open=true&sort=-created&limit=250 -> 250/2300",
+   "?limit=250&open=true&project=CORE&sort=created&page_token=CUT -> 250/2300",
+   "?limit=250&open=true&project=CORE&sort=-created&page_token=CUT -> 250/2300",
+   "?limit=250&open=true&project=CORE&sort=created&page_token=CUT -> 250/2300",
+   "?limit=250&open=true&project=CORE&sort=-created&page_token=CUT -> 250/2300",
+   "?limit=250&open=true&project=CORE&sort=-created&page_token=CUT -> 250/2300",
+   "?limit=250&open=true&project=CORE&sort=created&page_token=CUT -> 250/2300",
+   "?limit=250&open=true&project=CORE&sort=-created&page_token=CUT -> 250/2300",
+   "?project=CORE&open=true&limit=0&sort=created -> 0/2300"
+  ],
+  "requests": 30
+ }
+}

@@ -1,0 +1,84 @@
+import { writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { launch, signedIn, tableKeys } from "./lib.ts";
+const [base, dbUrl, out, which = "both"] = process.argv.slice(2);
+const sql = (text: string) => execFileSync("psql", [dbUrl!, "-Atqc", text], { encoding: "utf8" }).trim();
+const browser = await launch();
+const writer = await signedIn(browser, base!, "bob@example.com");
+const headers = { origin: base!, "content-type": "application/json" };
+const result: any = {};
+const cutStream = async (page: any) => {
+  await page.addInitScript(() => {
+    (window as any).EventSource = class { constructor() { setTimeout(() => this.onerror?.(new Event("error")), 0); } onerror: any; close() {} addEventListener() {} removeEventListener() {} };
+    for (const name of ["SharedWorker", "BroadcastChannel"]) Reflect.deleteProperty(window, name);
+  });
+  await page.route((url: URL) => /\/(events|stream|live)(\/|$|\?)/.test(url.pathname), (route: any) => route.abort());
+  await page.routeWebSocket(/.*/, (socket: any) => socket.close());
+};
+if (which !== "board") {
+  const reader = await signedIn(browser, base!);
+  const page = await reader.newPage();
+  await cutStream(page);
+  const held = Promise.withResolvers<void>();
+  const answeredKeys = new Set<string>();
+  const answers: string[] = [];
+  const asked: string[] = [];
+  let holding = 0;
+  page.on("response", async (response) => {
+    const url = new URL(response.url());
+    if (url.pathname !== "/api/v2/issues") return;
+    const body = await response.json().catch(() => undefined);
+    for (const row of body?.items ?? []) answeredKeys.add(row.key);
+    answers.push(`${url.search} -> ${body?.items?.length}/${body?.total}`);
+  });
+  page.on("request", (request) => { const url = new URL(request.url()); if (url.pathname === "/api/v2/issues") asked.push(url.search); });
+  await page.route((url: URL) => url.pathname === "/api/v2/issues" && url.searchParams.getAll("status").join() === "testing", async (route) => { holding += 1; if (holding === 1) await held.promise; await route.continue(); });
+  await page.goto("/projects/CORE/issues?size=9007199254740991&sort=");
+  await page.waitForTimeout(6_000);
+  const testing = (await (await writer.request.get(`${base}/api/v2/issues?project=CORE&status=testing&sort=-created&limit=250`)).json()).items as { key: string }[];
+  const moved = testing.find(({ key }) => !answeredKeys.has(key));
+  if (!moved) throw new Error("every issue of the held status was already answered");
+  const change = await writer.request.patch(`${base}/api/v1/issues/${moved.key}`, { data: { status: "retro" }, headers });
+  if (!change.ok()) throw new Error(`move ${change.status()} ${await change.text()}`);
+  const heldRequests = holding;
+  held.resolve();
+  await page.waitForFunction(() => /\b\d[\d,]* of \d[\d,]* issues?\b/.test(document.body.innerText) && !/Loading the rest/.test(document.body.innerText), undefined, { timeout: 60_000 }).catch(() => undefined);
+  await page.waitForTimeout(1_000);
+  const keys = await tableKeys(page);
+  const total = (await (await writer.request.get(`${base}/api/v2/issues?project=CORE&open=true&limit=0`)).json()).total;
+  result.move = { moved: moved.key, heldRequests, inTable: keys.includes(moved.key), rows: keys.length, total, lastAnswers: answers.slice(-12), requests: asked.length };
+  await reader.close();
+}
+if (which !== "move") {
+  const key = "GONE";
+  const login = "cara@example.com";
+  await writer.request.post(`${base}/api/v1/projects`, { data: { key, name: "Gone" }, headers });
+  for (let n = 0; n < 6; n += 1) await writer.request.post(`${base}/api/v1/issues`, { data: { project: key, title: `Going ${n}` }, headers });
+  sql(`update projects set visibility = 'private' where key = '${key}'`);
+  const owner = await writer.request.put(`${base}/api/v2/projects/${key}/access/persons/${encodeURIComponent(login)}`, { headers });
+  if (!owner.ok()) throw new Error(`access ${owner.status()} ${await owner.text()}`);
+  const reader = await signedIn(browser, base!, login);
+  await reader.addInitScript((login) => { for (const name of [login, login.split("@")[0]]) localStorage.setItem(`dispatch.project.issue-view:${name}`, "board"); }, login);
+  const page = await reader.newPage();
+  const told: string[] = [];
+  const note = (text: string) => { if (told.at(-1) !== text) told.push(text); };
+  await page.goto(`/projects/${key}/issues`);
+  await page.locator("[data-board-card]").first().waitFor({ timeout: 20_000 });
+  const held = Promise.withResolvers<void>();
+  const projects: string[] = [];
+  await page.route((url: URL) => /^\/api\/v\d\/projects$/.test(url.pathname), async (route) => { projects.push(route.request().url()); await held.promise; await route.continue(); });
+  const look = setInterval(() => void page.evaluate(() => (/No issues in this project/.test(document.body.innerText) ? "says empty" : /Page not found|not found/i.test(document.body.innerText) ? "says not found" : document.querySelector("[data-board-card]") ? "cards" : "other")).then(note, () => undefined), 50);
+  const gone = await writer.request.delete(`${base}/api/v2/projects/${key}/access/persons/${encodeURIComponent(login)}`, { headers });
+  if (!gone.ok()) throw new Error(`take access ${gone.status()}`);
+  await page.waitForTimeout(4_000);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForTimeout(4_000);
+  const whileHeld = [...told];
+  held.resolve();
+  await page.waitForTimeout(4_000);
+  clearInterval(look);
+  result.board = { whileHeld, after: told.slice(whileHeld.length), last: told.at(-1), heldProjectReads: projects.length, heading: await page.getByRole("heading").first().textContent().catch(() => undefined) };
+}
+writeFileSync(out!, JSON.stringify(result, null, 1));
+console.log(JSON.stringify(result, null, 1));
+await browser.close();
