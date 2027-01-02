@@ -761,7 +761,7 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 		}
 		t.Cleanup(sessions.StopWatch)
 		waitForSessions(t, sessions)
-		agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+		agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 		if err != nil {
 			t.Fatalf("open the %s's legion agent registry: %v", name, err)
 		}
@@ -3095,7 +3095,7 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	if err := sessions.Put("ses_live", session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
 		t.Fatalf("register ses_live: %v", err)
 	}
-	legionAgents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	legionAgents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open legion agent registry: %v", err)
 	}
