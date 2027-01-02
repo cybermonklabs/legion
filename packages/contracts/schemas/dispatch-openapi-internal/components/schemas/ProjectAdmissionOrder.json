@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "order": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "readAt": {
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "setting": {
+      "enum": [
+        "priority_first",
+        "board_rank_alone"
+      ],
+      "type": "string"
+    },
+    "unread": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ProjectAdmissionUnread"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "order",
+    "readAt",
+    "unread"
+  ],
+  "type": "object"
+}
