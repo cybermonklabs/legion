@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/session"
@@ -191,6 +192,14 @@ func TestWhoReplacedASessionIsJoinedFromTheListenersRecordsAndTheRoleServicesLin
 	rig.deps.sides.service = edge
 	names("at a listener of some projects alone", second)
 	rig.deps.sides.service = service
+
+	const onThePath, heir = "ses_sides_began_on_the_new_path", "ses_sides_heir_of_it"
+	replacedAtTheService("INFRA.fifth", onThePath, heir)
+	rights, verified := listRights(t, oauthwire.Introspection{Person: sidesPerson, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{"INFRA"}})
+	newListLane(t, rig.url, rig.harness.client.JS()).stores(t, onThePath, ownList(rights))
+	if _, got, err := successorsForDispatch(testwait.Context(t), rig.deps, rig.harness.config.logger, listenerwire.SessionsSuccessorsRequest{RequestID: "request-3", SessionID: onThePath}); err != nil || !slices.Equal(got.Successors, []string{heir}) || got.Principal != verified {
+		t.Errorf("for a session that has a list and never registered with a listener: %+v (%v), want %s for %s", got, err, heir, verified)
+	}
 
 	rig.stopService(t)
 	saysThatItDoesNotKnow("while the role service does not answer")
