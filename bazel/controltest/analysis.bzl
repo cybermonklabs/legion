@@ -5,20 +5,22 @@ builds no other library again. The dependency fixture is a third-party package b
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("@rules_go//go:def.bzl", "GoArchive")
 load("@rules_go//go/private/rules:transition.bzl", "same_mode_but_tags")
+load("//bazel:case_rules.bzl", "analysis_case_rule", "case_end")
+load("//bazel/sh:command_result.bzl", "COMMAND_RESULT_ATTRS")
 
 def _metadata_mismatch_impl(ctx):
     env = analysistest.begin(ctx)
     asserts.expect_failure(env, "env differs from")
-    return analysistest.end(env)
+    return case_end(env)
 
-metadata_mismatch_test = analysistest.make(_metadata_mismatch_impl, expect_failure = True)
+metadata_mismatch_test = analysis_case_rule(_metadata_mismatch_impl, expect_failure = True)
 
 def _shadowed_override_impl(ctx):
     env = analysistest.begin(ctx)
     asserts.expect_failure(env, "which its service runner sets again")
-    return analysistest.end(env)
+    return case_end(env)
 
-shadowed_override_test = analysistest.make(_shadowed_override_impl, expect_failure = True)
+shadowed_override_test = analysis_case_rule(_shadowed_override_impl, expect_failure = True)
 
 _BUILDS = ["untagged", "testhooks", "pgquery_cgo", "race", "race_testhooks"]
 
@@ -37,11 +39,11 @@ def _third_party_builds_impl(ctx):
     asserts.equals(env, archives["race"], archives["race_testhooks"])
     asserts.false(env, archives["untagged"] == archives["pgquery_cgo"], "pgquery_cgo reaches the dependency")
     asserts.false(env, archives["untagged"] == archives["race"], "race reaches the dependency")
-    return unittest.end(env)
+    return case_end(env)
 
 third_party_builds_test = unittest.make(
     _third_party_builds_impl,
-    attrs = {build: attr.label(mandatory = True, providers = [GoArchive]) for build in _BUILDS},
+    attrs = {build: attr.label(mandatory = True, providers = [GoArchive]) for build in _BUILDS} | COMMAND_RESULT_ATTRS,
 )
 
 _COMMAND = "//bazel/controltest/fixture/cmd/answer:answer_lib"
@@ -90,7 +92,7 @@ def _control_builds_impl(ctx):
         controls["command"]["answer_lib"] == controls["same_command"]["answer_lib"],
         "two controls of one command share its archive",
     )
-    return unittest.end(env)
+    return case_end(env)
 
 control_builds_test = unittest.make(
     _control_builds_impl,
@@ -98,7 +100,7 @@ control_builds_test = unittest.make(
         "without_control": attr.label(default = _COMMAND, providers = [GoArchive]),
         "controls": attr.label(default = _COMMAND, providers = [GoArchive], cfg = _controls_transition),
         "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
-    },
+    } | COMMAND_RESULT_ATTRS,
 )
 
 def _archive_mode_impl(ctx):
@@ -110,6 +112,6 @@ def _archive_mode_impl(ctx):
         ({"tags": ["race"], "pure": True}, False),
     ]:
         asserts.equals(env, accepted, same_mode_but_tags(struct(**(mode | change)), struct(**mode)), str(change))
-    return unittest.end(env)
+    return case_end(env)
 
-archive_mode_test = unittest.make(_archive_mode_impl)
+archive_mode_test = unittest.make(_archive_mode_impl, attrs = COMMAND_RESULT_ATTRS)

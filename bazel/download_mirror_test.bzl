@@ -1,7 +1,8 @@
 """Tests of the URLs that bazel/dispatch_release_sources.bzl gives a download, with a mirror and without one."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
-load("//bazel/sh:command_result.bzl", "command_rule_test")
+load("//bazel/sh:command_result.bzl", "COMMAND_RESULT_ATTRS")
+load(":case_rules.bzl", "analysis_case_rule", "case_end")
 load(":download_mirror.bzl", "mirror_base", "mirrored_urls")
 
 _NAME = "LEGION_DOWNLOAD_MIRROR_PREFIX"
@@ -24,9 +25,9 @@ def _mirrored_urls_test_impl(ctx):
         "http://%s.example/a-b/c_d.e~f/" % ("a" * 63),
     ]:
         asserts.equals(env, base, mirror_base(_NAME, base), "the base %s" % base)
-    return unittest.end(env)
+    return case_end(env)
 
-mirrored_urls_test = unittest.make(_mirrored_urls_test_impl)
+mirrored_urls_test = unittest.make(_mirrored_urls_test_impl, attrs = COMMAND_RESULT_ATTRS)
 
 def _mirror_base_subject_impl(ctx):
     mirror_base(_NAME, ctx.attr.value)
@@ -37,15 +38,13 @@ _mirror_base_subject = rule(implementation = _mirror_base_subject_impl, attrs = 
 def _refusal_test_impl(ctx):
     env = analysistest.begin(ctx)
     asserts.expect_failure(env, "%s=%r: give a mirror's base URL" % (_NAME, ctx.attr.value))
-    return analysistest.end(env)
+    return case_end(env)
 
-_refusal_test = analysistest.make(_refusal_test_impl, expect_failure = True, attrs = {"value": attr.string()})
+_refusal_test = analysis_case_rule(_refusal_test_impl, expect_failure = True, attrs = {"value": attr.string()})
 
 def mirror_base_refusal_tests(name, values, **kwargs):
     """For each case of `values`, a test `<name>_<case>_test` that mirror_base refuses its value."""
-
-    # The analysis test's script writes no report, so command_rule_test runs it and writes a command report.
     for case, value in values.items():
         subject = "%s_%s_subject" % (name, case)
         _mirror_base_subject(name = subject, value = value, tags = ["manual"])
-        command_rule_test(_refusal_test, name = "%s_%s_test" % (name, case), target_under_test = ":" + subject, value = value, **kwargs)
+        _refusal_test(name = "%s_%s_test" % (name, case), target_under_test = ":" + subject, value = value, **kwargs)
