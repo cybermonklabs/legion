@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -288,18 +288,12 @@ func TestPriorityPatchExpected(t *testing.T) {
 	})
 
 	t.Run("two writes from one value do not both land", func(t *testing.T) {
+		apitest.CreateTestProject(t, handler, "CORE")
+		apitest.PublishControllers(t, database, "CORE")
+		apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Daemon work", "advances": []string{id}}, "alice")
 		from := apitest.ReadTestPriority(t, handler, id).Title
 		acts, events := len(readPriorityHistory(t, handler, id)), priorityUpdates(t)
-		holder, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the transaction that holds the row: %v", err)
-		}
-		release := sync.OnceFunc(func() { _ = holder.Rollback(ctx) })
-		if _, err := holder.Exec(ctx, `select 1 from priority_nodes where kind = $1 and id = $2 for update`,
-			prioritystore.KindPriority, id); err != nil {
-			release()
-			t.Fatalf("hold the priority's row: %v", err)
-		}
+		release := storetest.HoldInTurn(t, database, store.ProjectOwner("CORE"))
 		titles := []string{"Ship it from Alice", "Ship it from Bob"}
 		logins := []string{"alice", "bob"}
 		responses := make([]*httptest.ResponseRecorder, len(titles))
@@ -314,11 +308,8 @@ func TestPriorityPatchExpected(t *testing.T) {
 					map[string]any{"title": title, "expected": map[string]any{"title": from}}, logins[index])
 			})
 		}
-		testwait.Until(t, fmt.Sprintf("the %d writes to wait on the priority's row (the count of backends waiting on a lock with a statement of priority_nodes)", len(titles)), func() (int, bool) {
-			waiting, err := storetest.CountLockWaits(ctx, database, "%priority_nodes%")
-			if err != nil {
-				t.Fatalf("read the writes waiting on the row: %v", err)
-			}
+		testwait.Until(t, fmt.Sprintf("the %d writes to wait for their turn in memory (the writers in memory last read)", len(titles)), func() (int, bool) {
+			waiting := database.Pool.WritersInMemoryForTest()
 			return waiting, waiting == len(titles)
 		})
 		release()
