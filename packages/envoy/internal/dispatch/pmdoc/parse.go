@@ -27,6 +27,7 @@ type markdownReader struct {
 	stored      bool
 	written     bool
 	definitions *linkDefinitions
+	outside     *outsideFootnotes
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -418,7 +419,7 @@ func parseMarkdownSource(
 	if err := browserListSpacing(root, source); err != nil {
 		return nil, err
 	}
-	doc, err = convert(root, source, at.line, footnoteLabels(root))
+	doc, err = convert(root, source, at.line, reader.outside.with(footnoteLabels(root)))
 	if err != nil {
 		return nil, err
 	}

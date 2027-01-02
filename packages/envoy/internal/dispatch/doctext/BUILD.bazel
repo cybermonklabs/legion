@@ -24,11 +24,11 @@ go_test(
     name = "doctext_test",
     size = "small",
     timeout = "short",
+    srcs = [
         "gocopy_test.go",
         "same_document_test.go",
         "splice_test.go",
     ],
-    srcs = [
     data = [
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_errors_any_md",  # keep

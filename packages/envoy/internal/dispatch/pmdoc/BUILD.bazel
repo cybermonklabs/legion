@@ -131,6 +131,7 @@ go_library(
         "node.go",
         "nohooks.go",
         "other_list_marker.go",
+        "outside_footnotes.go",
         "own_place.go",
         "panic.go",
         "parse.go",
