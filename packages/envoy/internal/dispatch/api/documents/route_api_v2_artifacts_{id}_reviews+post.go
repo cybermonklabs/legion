@@ -8,12 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
 		Description: "Approve or request changes on a document, state: approved or changes_requested " +
 			"(the person and approve scopes); changes_requested needs a reason (400 REASON_REQUIRED), and any other " +
 			"state, or a version that is an integer below 1, is 400 INVALID_REVIEW (a version that is no integer 400 " +

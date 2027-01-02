@@ -227,6 +227,10 @@ func (w *walkWitness) Query(ctx context.Context, sql string, args ...any) (pgx.R
 	return w.Queryer.Query(ctx, sql, args...)
 }
 
+func (w *walkWitness) WithOwnerReads(ctx context.Context, rule store.OwnerRule, fn func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, w.Queryer, rule, func(store.Queryer) error { return fn(w) })
+}
+
 func (w *walkWitness) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	w.noteRead(args)
 	return w.Queryer.QueryRow(ctx, sql, args...)

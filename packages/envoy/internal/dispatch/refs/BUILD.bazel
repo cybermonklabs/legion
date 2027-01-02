@@ -25,6 +25,7 @@ COUNT_DELETED_DOCUMENT = [
 go_library(
     name = "refs",
     srcs = [
+        "ancestors.go",
         "ask_block_nodes.go",
         "ask_blocks.go",
         "backlink_counts.go",

@@ -455,10 +455,11 @@ func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []core.StatusChang
 	chains := make(map[string][]string, len(steps))
 	var blockers []string
 	for _, step := range steps {
-		chain, err := refs.IssueAncestors(ctx, tx, step.Key)
+		above, err := refs.IssueAncestors(ctx, tx, step.Key)
 		if err != nil {
 			return nil, nil, err
 		}
+		chain := above.ForLocks()
 		chains[step.Key] = chain
 		keys = append(keys, chain...)
 		if step.Reparent {

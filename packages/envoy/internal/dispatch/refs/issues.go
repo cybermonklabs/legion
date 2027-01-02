@@ -18,17 +18,6 @@ const IssueDepthCap = 32
 
 var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 
-func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
-	ancestors := []string{}
-	if key == "" {
-		return ancestors, nil
-	}
-	if err := q.QueryRow(ctx, issueAncestorsStatement, key).Scan(&ancestors); err != nil {
-		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
-	}
-	return ancestors, nil
-}
-
 var issueAncestorsStatement = `select ` + IssueAncestorsTerm(`(select parent_key from issues where key = $1)`)
 
 func IssueAncestorsTerm(parent string) string {
@@ -126,6 +115,8 @@ func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key
 	return descendants, nil
 }
 
+// IssueDescendant is an issue below another one. The reads of them run as the tables' owner, so that a write locks and judges
+// the whole tree: one that the reader does not see is among them, and an answer leaves it out.
 type IssueDescendant struct {
 	Key    string
 	Parent string
@@ -206,15 +197,17 @@ func readIssueDescendantRows(ctx context.Context, q store.Queryer, key, statemen
 	if key == "" {
 		return []IssueDescendant{}, nil
 	}
-	rows, err := q.Query(ctx, statement, key)
-	if err != nil {
-		return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
-	}
-	descendants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
-	if err != nil {
-		return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
-	}
-	return descendants, nil
+	return readAsOwner(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) ([]IssueDescendant, error) {
+		rows, err := q.Query(ctx, statement, key)
+		if err != nil {
+			return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
+		}
+		descendants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
+		if err != nil {
+			return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
+		}
+		return descendants, nil
+	})
 }
 
 const (

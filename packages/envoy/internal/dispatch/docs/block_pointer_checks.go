@@ -80,7 +80,7 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 			return "", nil, err
 		}
 		caller, _ := ctx.Value(pointerCallerKey{}).(pointerCaller)
-		readable, err := refs.ReadableIssues(ctx, tx, caller.actor, ancestors)
+		readable, err := refs.ReadableIssues(ctx, tx, caller.actor, ancestors.ForMembership())
 		if err != nil {
 			return "", nil, err
 		}
