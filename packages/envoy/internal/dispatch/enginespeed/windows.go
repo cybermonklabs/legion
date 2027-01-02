@@ -738,7 +738,17 @@ func (f *finder) seatOf(change oneChange) (*window, string) {
 			place = moveSeat(place, f.given.text)
 		}
 	}
+	if !betweenBlanks(f.given.text, place) {
+		return nil, "no_place"
+	}
 	return &window{p: p, inner: span{0, len(p.flat)}, written: place, starts: true, ends: true, nested: true, whole: true, changes: []oneChange{change}}, ""
+}
+
+// betweenBlanks says whether a place in a text begins and ends at a blank or at the end of a line. The
+// engine does not see a backslash before it.
+func betweenBlanks(text string, at span) bool {
+	return (at.from == 0 || text[at.from-1] == ' ' || text[at.from-1] == '\n') &&
+		(at.to == len(text) || text[at.to] == ' ' || text[at.to] == '\n')
 }
 
 // stretchOf gives the stretch of a long paragraph that holds a change.
