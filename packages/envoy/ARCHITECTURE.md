@@ -1209,8 +1209,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The clause names no column, no index and no constraint, so servers of two releases can write while one unique index takes over from another.
   A write that names one fails on each database that does not have it.
   The copy of the priorities and the workflow records (`store_copy.go`), and the triggers that repeat each later write of their old tables, name `seq`, the primary key, on purpose.
-  A clause with no column would also pass over a fact that meets `graph_tuples_repeat_key`, and the copy would lose that fact unseen.
-  `ChangeNode` has no conflict clause: the facts of a work record carry event 0, which that index leaves out.
+  The facts of a work record carry event 0, which `graph_tuples_repeat_key` leaves out, so none of them meets it.
+  If one did, this clause would fail the write, and a clause with no column would pass over the fact.
+  `ChangeNode` has no conflict clause for the same reason.
   The trigger on `comment_thread_follows` adds rows as well.
   It has no conflict clause, and first looks whether the link stands.
 
