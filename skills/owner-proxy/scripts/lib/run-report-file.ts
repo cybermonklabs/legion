@@ -117,6 +117,12 @@ export async function readReportRows(file: FileHandle, journal = "report checkpo
   return rows;
 }
 
+export const dispatchCreateStore = {
+  reportPath: runReportPath,
+  withFile: withRunReport,
+  readRows: readReportRows,
+};
+
 export async function readRunReportRows(file: FileHandle): Promise<Record<string, unknown>[]> {
   const contents = await file.readFile();
   const rows: Record<string, unknown>[] = [];

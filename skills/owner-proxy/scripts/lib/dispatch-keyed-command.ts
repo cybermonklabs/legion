@@ -1,0 +1,302 @@
+import { lstatSync, readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
+import { artifactPostDestination } from "./dispatch-artifact-route.ts";
+import { dispatchOwnSessionEnv } from "./dispatch-key-credential.ts";
+import { asObject } from "./json.ts";
+
+export interface DispatchRefusal {
+  destination: string;
+  reason: string;
+}
+
+export class DispatchDestinationRefused extends Error {
+  constructor(readonly refusal: DispatchRefusal) {
+    super(refusal.reason);
+  }
+}
+
+type Environment = Readonly<Record<string, string | undefined>>;
+
+export interface KeyedProcessOptions {
+  timeoutMs: number;
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+  stdin?: string;
+}
+
+export interface KeyedCommandResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  dispatchRefusal?: DispatchRefusal;
+}
+
+export interface KeyedRuntimeDependencies {
+  collectProcess(command: string[], options: KeyedProcessOptions): Promise<KeyedCommandResult>;
+  withVisibleWrite<T>(destination: string, run: () => Promise<T>, env: Environment): Promise<T>;
+  checkDeadline(): void;
+  remainingMs(): number;
+}
+
+interface KeyedLaunchOptions extends KeyedProcessOptions {
+  beforeSpawn?(): Promise<void>;
+}
+
+export interface KeyedCommandRuntime
+  extends Pick<KeyedRuntimeDependencies, "checkDeadline" | "remainingMs"> {
+  capture(cmd: string[], options: KeyedLaunchOptions): Promise<KeyedCommandResult>;
+}
+
+export interface KeyedCaptureOptions extends KeyedLaunchOptions {
+  runtime: KeyedCommandRuntime;
+}
+
+const issueKey = /^[A-Z][A-Z0-9]*-\d+$/;
+const objectId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const commentTargets = ["issue", "artifact", "agent", "reply_to", "ask"] as const;
+const proxyWorker = fileURLToPath(new URL("./dispatch-keyed-post.ts", import.meta.url));
+const artifactWorker = fileURLToPath(new URL("./dispatch-keyed-artifact.ts", import.meta.url));
+
+export function finalDispatchCommentDestination(
+  path: string | undefined,
+  body: string | undefined
+) {
+  if (path !== "/api/v2/comments" || body === undefined) return;
+  let target: Record<string, unknown> | null;
+  try {
+    target = asObject(JSON.parse(body));
+  } catch {
+    return;
+  }
+  const selected = commentTargets.filter((field) => target?.[field] !== undefined);
+  const [field] = selected;
+  if (!field || selected.length !== 1) return;
+  const value = target?.[field];
+  if (typeof value !== "string") return;
+  if (field === "issue") return issueKey.test(value) ? `dispatch://${value}` : undefined;
+  if (field === "agent" && value.trim()) return `dispatch://agent/${encodeURIComponent(value)}`;
+  if (objectId.test(value))
+    return `dispatch://${field === "reply_to" ? "comment" : field}/${value}`;
+}
+
+export function legacyDispatchCommentDestination(path: string) {
+  const match = /^\/api\/v[12]\/(issues|artifacts)\/([^/?]+)\/comments$/.exec(path);
+  if (match?.[1] === "issues" && issueKey.test(match[2])) return `dispatch://${match[2]}`;
+  if (match?.[1] === "artifacts" && objectId.test(match[2]))
+    return `dispatch://artifact/${match[2]}`;
+}
+
+type Admission = { destination?: string };
+
+function proxyAdmission(cmd: readonly string[], stdin?: string): Admission | undefined {
+  const [
+    bin,
+    command,
+    flag,
+    socket,
+    separator,
+    runtime,
+    worker,
+    childSocket,
+    timeout,
+    mode,
+    path,
+    key,
+    login,
+  ] = cmd;
+  if (
+    bin !== "dispatch" ||
+    command !== "proxy" ||
+    flag !== "--socket" ||
+    !socket ||
+    !isAbsolute(socket) ||
+    separator !== "--" ||
+    runtime !== process.execPath ||
+    worker !== proxyWorker ||
+    childSocket !== socket ||
+    !timeout
+  )
+    return;
+  if (mode === "login" && cmd.length === 10 && stdin === undefined) return {};
+  if (mode !== "post" || cmd.length !== 13 || !path || !key || !login || stdin === undefined)
+    return;
+  const destination =
+    finalDispatchCommentDestination(path, stdin) ?? legacyDispatchCommentDestination(path);
+  if (destination) return { destination };
+}
+
+function artifactAdmission(
+  cmd: readonly string[],
+  env: Environment,
+  stdin?: string
+): Admission | undefined {
+  const [
+    bin,
+    grant,
+    reasonFlag,
+    reason,
+    ttlFlag,
+    ttl,
+    waitFlag,
+    wait,
+    separator,
+    runtime,
+    worker,
+    origin,
+    owner,
+    path,
+    key,
+    mode,
+    login,
+  ] = cmd;
+  const alias = env.OWNER_PROXY_DISPATCH_GRANT_ALIAS;
+  if (
+    bin !== "agent-secrets" ||
+    !alias ||
+    !/^[A-Z][A-Z0-9_]*$/.test(alias) ||
+    grant !== `${alias}=DISPATCH_TOKEN` ||
+    reasonFlag !== "--reason" ||
+    !reason ||
+    ttlFlag !== "--ttl" ||
+    !ttl ||
+    waitFlag !== "--wait" ||
+    wait !== "0s" ||
+    separator !== "--" ||
+    runtime !== process.execPath ||
+    worker !== artifactWorker ||
+    !origin ||
+    origin !== env.DISPATCH_URL ||
+    !owner
+  )
+    return;
+  if (cmd.length === 14 && path === "login" && stdin === undefined) return {};
+  if (cmd.length !== 17 || !path || !key || !login || stdin === undefined) return;
+  const ledger = mode === "ledger" || mode === "legacy-ledger";
+  const legacy = mode === "legacy" || mode === "legacy-ledger";
+  if (!ledger && !legacy && mode !== "visible") return;
+  const destination = artifactPostDestination(path, stdin, ledger, legacy);
+  if (destination) return ledger ? {} : { destination };
+}
+
+function sessionArtifactAdmission(
+  cmd: readonly string[],
+  env: Environment,
+  stdin?: string
+): Admission | undefined {
+  const [bin, command, scope, target, nameFlag, name, pathFlag, path, ...rest] = cmd;
+  if (
+    bin !== "dispatch" ||
+    command !== "artifact" ||
+    stdin !== undefined ||
+    env.DISPATCH_TOKEN_BROKER !== "1" ||
+    (scope !== "--issue" && scope !== "--project") ||
+    !(scope === "--issue" ? issueKey : /^[A-Z][A-Z0-9]*$/).test(target ?? "") ||
+    nameFlag !== "--name" ||
+    !name ||
+    !/^[^/\\\p{Cc}]+\.(?:md|markdown)$/iu.test(name) ||
+    pathFlag !== "--path" ||
+    !path ||
+    !isAbsolute(path) ||
+    basename(path) !== "content.md" ||
+    !basename(dirname(path)).startsWith("op-artifact-")
+  )
+    return;
+  const parent = lstatSync(dirname(path));
+  const file = lstatSync(path);
+  const uid = process.getuid?.();
+  if (
+    !parent.isDirectory() ||
+    parent.uid !== uid ||
+    (parent.mode & 0o777) !== 0o700 ||
+    !file.isFile() ||
+    file.uid !== uid ||
+    file.nlink !== 1 ||
+    (file.mode & 0o777) !== 0o600 ||
+    file.size > 1024 * 1024
+  )
+    return;
+  const flags = rest[0] === "--summary" && rest[1] !== undefined ? rest.slice(2) : rest;
+  if (flags.length) {
+    const [force, tokenFlag, token] = flags;
+    if (flags.length !== 3 || force !== "--force" || tokenFlag !== "--precondition-json" || !token)
+      return;
+    const precondition = asObject(JSON.parse(token));
+    if (
+      !precondition ||
+      Object.keys(precondition).length !== 1 ||
+      typeof precondition.document !== "string" ||
+      !precondition.document
+    )
+      return;
+  }
+  if (env.OWNER_PROXY_SESSION_ARTIFACT_LEDGER === "1") {
+    const day = /^owner-proxy-record-(\d{4}-\d\d-\d\d)\.md$/.exec(name)?.[1];
+    if (
+      scope === "--project" &&
+      !rest.length &&
+      day &&
+      readFileSync(path, "utf8") === `# Owner proxy record ${day}\n`
+    )
+      return {};
+    return;
+  }
+  return { destination: `dispatch://${target}` };
+}
+
+export function createDispatchKeyedRuntime({
+  collectProcess,
+  withVisibleWrite,
+  checkDeadline,
+  remainingMs,
+}: KeyedRuntimeDependencies): KeyedCommandRuntime {
+  return {
+    checkDeadline,
+    remainingMs,
+    async capture(cmd, { beforeSpawn, ...configured }) {
+      checkDeadline();
+      const env =
+        cmd[0] === "dispatch"
+          ? dispatchOwnSessionEnv(configured.env)
+          : { ...(configured.env ?? process.env) };
+      try {
+        const admission =
+          proxyAdmission(cmd, configured.stdin) ??
+          artifactAdmission(cmd, env, configured.stdin) ??
+          sessionArtifactAdmission(cmd, env, configured.stdin);
+        if (!admission) throw new Error("Unsupported Dispatch keyed command");
+        const spawn = async () => {
+          checkDeadline();
+          await beforeSpawn?.();
+          checkDeadline();
+          const timeoutMs = Math.ceil(Math.min(configured.timeoutMs, remainingMs()));
+          if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
+            throw new Error("Invalid Dispatch keyed command timeout");
+          return collectProcess(cmd, { ...configured, env, timeoutMs });
+        };
+        const result = admission.destination
+          ? await withVisibleWrite(admission.destination, spawn, env)
+          : await spawn();
+        checkDeadline();
+        return result;
+      } catch (error) {
+        checkDeadline();
+        return {
+          code: 77,
+          stdout: "",
+          stderr: String(error),
+          timedOut: false,
+          ...(error instanceof DispatchDestinationRefused && { dispatchRefusal: error.refusal }),
+        };
+      }
+    },
+  };
+}
+
+export function captureCommand(
+  cmd: string[],
+  { runtime, ...options }: KeyedCaptureOptions
+): Promise<KeyedCommandResult> {
+  return runtime.capture(cmd, options);
+}

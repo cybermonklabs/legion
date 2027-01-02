@@ -7,6 +7,7 @@ import { asObject, field, listField, stringField } from "./json.ts";
 import { assertFailureReportDestination, REPORT_ISSUE } from "./report-destination.ts";
 import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
 import { queueFailureForWake } from "./report-wake-queue.ts";
+import { dispatchCreateStore } from "./run-report-file.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 export const REPORT_DOCUMENT_VERSION = 1;
@@ -104,7 +105,8 @@ async function ensureReportDocument(
         }
         return id;
       },
-    }
+    },
+    dispatchCreateStore
   );
   const target = `${destination}/artifact/${slug}`;
   if (result.status === "unknown") {
@@ -127,7 +129,8 @@ export async function reconcilePriorReportDocuments(
   if (!issue) throw new Error("A full-list document requires a Dispatch issue");
   for (const { issue: previous, key, name, content } of await priorReportArtifactAttempts(
     issue,
-    entryName
+    entryName,
+    dispatchCreateStore
   )) {
     try {
       await ensureReportDocument(

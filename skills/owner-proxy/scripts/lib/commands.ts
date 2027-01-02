@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
 import { type CommandResult, collectProcess, type ProcessOptions } from "./command-process.ts";
+export { dispatchCreateKey } from "./dispatch-create-journal.ts";
+import { createDispatchKeyedRuntime } from "./dispatch-keyed-command.ts";
 import {
   checkProcessCommand,
   DispatchDestinationRefused,
@@ -20,16 +21,19 @@ export {
 } from "./command-answers.ts";
 export type { CommandResult } from "./command-process.ts";
 
+export const dispatchKeyedRuntime = createDispatchKeyedRuntime({
+  collectProcess,
+  withVisibleWrite: withVisibleDispatchWrite,
+  checkDeadline: checkWakeDeadline,
+  remainingMs: remainingWakeMs,
+});
+
 interface CaptureOptions extends ProcessOptions {
   beforeSpawn?(): Promise<void>;
 }
 
 export function captureCommand(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
   return captureProcess(cmd, options);
-}
-
-export function dispatchCreateKey(...identity: string[]): string {
-  return `owner-proxy:${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`;
 }
 
 function keyedCreateCommand(path: string, key: string, keyedOutcome?: boolean): string[] {

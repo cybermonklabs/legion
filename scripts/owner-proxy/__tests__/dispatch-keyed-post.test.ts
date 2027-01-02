@@ -3,10 +3,12 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { dispatchKeyedRuntime } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import {
   classifyDispatchKeyedPost,
   type DispatchKeyedPost,
   proxyDispatchKeyedPost,
+  readDispatchProxyLogin,
 } from "../../../skills/owner-proxy/scripts/lib/dispatch-keyed-post.ts";
 import { DispatchDestinationRefused } from "../../../skills/owner-proxy/scripts/lib/dispatch-visible-write.ts";
 
@@ -15,6 +17,14 @@ const artifacts = "/api/v2/artifacts?issue=LAB-4";
 const legacy = "/api/v1/issues/LAB-4/comments";
 const key = "owner-proxy:saved-7";
 const raw = '{ "issue":"LAB-4", "body": "Saved text" }\n';
+const identity = {
+  kind: "agent",
+  person: "owner@example.test",
+  session: "socket-session",
+  service: null,
+};
+const credential =
+  '{"kind":"agent","person":"owner@example.test","session":"socket-session","service":null}';
 const origin = "http://127.0.0.1:43111";
 const workerSource = new URL(
   "../../../skills/owner-proxy/scripts/lib/dispatch-keyed-post.ts",
@@ -22,11 +32,12 @@ const workerSource = new URL(
 ).pathname;
 
 const proxy = `import { appendFile, chmod, readFile, writeFile } from "node:fs/promises";
-const [command, flag, socket, separator, runtime, worker, socketAgain, path, key, timeout, ...extra] = process.argv.slice(2);
+const [command, flag, socket, separator, runtime, worker, socketAgain, timeout, mode, ...args] = process.argv.slice(2);
 if (command !== "proxy" || flag !== "--socket" || separator !== "--" || socketAgain !== socket ||
-    runtime !== process.execPath || worker !== process.env.FIXTURE_WORKER || extra.length ||
-    process.env.DISPATCH_PROXY_SOCKET || process.env.DISPATCH_URL !== ${JSON.stringify(origin)} ||
-    process.env.DISPATCH_TOKEN_BROKER !== "1") process.exit(90);
+    runtime !== process.execPath || worker !== process.env.FIXTURE_WORKER ||
+    (mode === "login" ? args.length !== 0 : mode !== "post" || args.length !== 3) ||
+    process.env.DISPATCH_TOKEN || process.env.DISPATCH_BROKER_TOKEN_FILE || process.env.DISPATCH_PROXY_SOCKET ||
+    process.env.DISPATCH_URL !== ${JSON.stringify(origin)} || process.env.DISPATCH_TOKEN_BROKER !== "1") process.exit(90);
 await writeFile(process.env.FIXTURE_SOCKET_LOG, socket);
 const status = Number(process.env.FIXTURE_STATUS);
 const server = Bun.serve({
@@ -41,6 +52,7 @@ const server = Bun.serve({
       authorization: request.headers.get("Authorization"), hooks,
     }) + "\\n");
     if (process.env.FIXTURE_MODE === "stall") return await new Promise(() => {});
+    if (request.method === "GET" && url.pathname === "/api/v2/me") return Response.json(${JSON.stringify(identity)});
     if (status === 302) return new Response("redirect", { status, headers: { Location: "http://unwanted.example" } });
     return Response.json(JSON.parse(process.env.FIXTURE_REPLY), { status });
   },
@@ -48,7 +60,7 @@ const server = Bun.serve({
 await chmod(socket, 0o600);
 if (process.env.FIXTURE_MODE === "lost") server.stop(true);
 try {
-  const child = Bun.spawn([runtime, worker, socketAgain, path, key, timeout], {
+  const child = Bun.spawn([runtime, worker, socketAgain, timeout, mode, ...args], {
     env: { ...process.env, DISPATCH_PROXY_SOCKET: socket },
     stdin: "inherit", stdout: "inherit", stderr: "inherit",
   });
@@ -68,6 +80,7 @@ interface FixtureOptions {
 
 interface Fixture {
   post: DispatchKeyedPost;
+  readLogin(): Promise<string>;
   hooks: string;
   socketLog: string;
   requests: string;
@@ -87,7 +100,8 @@ async function fixture(options: FixtureOptions, check: (fixture: Fixture) => Pro
       '#!/bin/sh\nexec "$FIXTURE_BUN" "$FIXTURE_PROXY" "$@"\n',
       { mode: 0o700 }
     );
-    const post = proxyDispatchKeyedPost({
+    const proxyOptions = {
+      runtime: dispatchKeyedRuntime,
       timeoutMs: options.mode === "stall" ? 1_500 : 4_000,
       cwd: directory,
       legacyPaths: options.legacyPaths,
@@ -96,6 +110,8 @@ async function fixture(options: FixtureOptions, check: (fixture: Fixture) => Pro
         PATH: `${directory}:${process.env.PATH}`,
         DISPATCH_URL: origin,
         DISPATCH_PROXY_SOCKET: "/untrusted/ambient.sock",
+        DISPATCH_TOKEN: "ambient-fixture-token",
+        DISPATCH_BROKER_TOKEN_FILE: "/untrusted/ambient-token",
         OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: attestation,
         FIXTURE_BUN: process.execPath,
         FIXTURE_WORKER: workerSource,
@@ -107,8 +123,16 @@ async function fixture(options: FixtureOptions, check: (fixture: Fixture) => Pro
         FIXTURE_SOCKET_LOG: socketLog,
         FIXTURE_REQUEST_LOG: requests,
       },
+    };
+    const send = proxyDispatchKeyedPost(proxyOptions);
+    const post: DispatchKeyedPost = (request) => send({ login: credential, ...request });
+    await check({
+      post,
+      readLogin: () => readDispatchProxyLogin(proxyOptions),
+      hooks,
+      socketLog,
+      requests,
     });
-    await check({ post, hooks, socketLog, requests });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -121,12 +145,15 @@ async function expectCleanSocket(socketLog: string) {
 }
 
 test("a keyed comment sends the exact saved JSON and key once after both hooks", async () => {
-  await fixture({}, async ({ post, hooks, socketLog, requests }) => {
+  await fixture({}, async ({ post, readLogin, hooks, socketLog, requests }) => {
+    const login = await readLogin();
+    expect(login).toBe(credential);
     expect(
       await post({
         path: comments,
         key,
         body: raw,
+        login,
         beforeSpawn: () => appendFile(hooks, "request\n"),
       })
     ).toEqual({ status: 201, body: { id: "saved-comment" } });
@@ -135,6 +162,15 @@ test("a keyed comment sends the exact saved JSON and key once after both hooks",
       .split("\n")
       .map((line) => JSON.parse(line));
     expect(sent).toEqual([
+      { method: "GET", path: "/api/v2/me", key: null, body: "", authorization: null, hooks: "" },
+      {
+        method: "GET",
+        path: "/api/v2/me",
+        key: null,
+        body: "",
+        authorization: null,
+        hooks: "factory\nrequest\n",
+      },
       {
         method: "POST",
         path: comments,
@@ -157,7 +193,8 @@ test.each([
   await fixture({}, async ({ post, requests }) => {
     const body = { [field]: target, body: "Saved" };
     expect(await post({ path: comments, key, body })).toMatchObject({ status: 201 });
-    expect(JSON.parse(await readFile(requests, "utf8"))).toMatchObject({
+    const postLine = (await readFile(requests, "utf8")).trimEnd().split("\n").at(-1);
+    expect(JSON.parse(postLine ?? "null")).toMatchObject({
       method: "POST",
       path: comments,
       key,
@@ -180,21 +217,16 @@ test.each([
         code,
         body,
       });
-      expect((await readFile(requests, "utf8")).trimEnd().split("\n")).toHaveLength(1);
+      expect((await readFile(requests, "utf8")).trimEnd().split("\n")).toHaveLength(2);
     });
   }
 );
 
-test("the final issue artifact route is passed once through the proxy socket", async () => {
-  await fixture({}, async ({ post, requests }) => {
+test("the comment proxy refuses document uploads before opening a socket", async () => {
+  await fixture({}, async ({ post, socketLog }) => {
     const body = { name: "Report.md", content: "# Report\n" };
-    expect(await post({ path: artifacts, key, body })).toMatchObject({ status: 201 });
-    expect(JSON.parse(await readFile(requests, "utf8"))).toMatchObject({
-      method: "POST",
-      path: artifacts,
-      key,
-      body: JSON.stringify(body),
-    });
+    await expect(post({ path: artifacts, key, body })).rejects.toThrow("Unsupported");
+    expect(existsSync(socketLog)).toBe(false);
   });
 });
 
@@ -204,7 +236,7 @@ test("a socket HTTP redirect is returned without following it", async () => {
       status: 302,
       body: "redirect",
     });
-    expect((await readFile(requests, "utf8")).trimEnd().split("\n")).toHaveLength(1);
+    expect((await readFile(requests, "utf8")).trimEnd().split("\n")).toHaveLength(2);
   });
 });
 
@@ -258,6 +290,16 @@ test.each(["lost", "stall"] as const)("a %s socket throws and is cleaned up", as
   });
 });
 
+test("the comment proxy checks the saved credential before sending the key", async () => {
+  await fixture({}, async ({ post, requests }) => {
+    const login =
+      '{"kind":"agent","person":"owner@example.test","session":"different-session","service":null}';
+    await expect(post({ path: comments, key, body: raw, login })).rejects.toThrow();
+    const sent = (await readFile(requests, "utf8")).trimEnd().split("\n");
+    expect(sent.map((line) => JSON.parse(line).path)).toEqual(["/api/v2/me"]);
+  });
+});
+
 test.each([
   [410, "API_ROUTE_ENDED", "route_ended"],
   [410, "API_V1_ENDED", "route_ended"],
@@ -274,12 +316,16 @@ test.each([
   [405, "PROXY_METHOD_REFUSED", "unknown"],
 ] as const)("HTTP %i %s yields %s", (status, code, kind) => {
   const answer = { status, code, body: { code } };
-  expect(classifyDispatchKeyedPost(answer)).toEqual({ ...answer, kind });
+  const outcome = classifyDispatchKeyedPost(answer);
+  expect(outcome.kind).toBe(kind);
+  expect(outcome.status).toBe(status);
+  expect(outcome.code).toBe(code);
+  expect(outcome.body).toEqual(answer.body);
 });
 
 test("a held key after a definite earlier refusal requires history for the receipt", () => {
   const first = { status: 403, code: "OAUTH_SCOPE_REQUIRED", body: {} };
-  const repeat = { status: 422, code: "KEY_REUSED", body: {} };
+  const repeat = { status: 422, code: "KEY_REUSED", body: {} } as const;
   expect(classifyDispatchKeyedPost(first).kind).toBe("refused");
   expect(classifyDispatchKeyedPost(repeat)).toEqual({ ...repeat, kind: "key_held" });
 });

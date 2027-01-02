@@ -1,7 +1,13 @@
 import { basename } from "node:path";
-import { asObject } from "./json.ts";
+import {
+  DispatchDestinationRefused,
+  finalDispatchCommentDestination,
+  legacyDispatchCommentDestination,
+} from "./dispatch-keyed-command.ts";
 import { assertReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
+
+export { DispatchDestinationRefused, type DispatchRefusal } from "./dispatch-keyed-command.ts";
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -80,16 +86,7 @@ export function checkProcessCommand(cmd: readonly string[]): void {
   throw new Error(`Unsupported owner proxy subprocess: ${executable}`);
 }
 
-export interface DispatchRefusal {
-  destination: string;
-  reason: string;
-}
-
 const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
-const ASK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const keyedProxyWorker = new URL("./dispatch-keyed-post.ts", import.meta.url).pathname;
-const COMMENT_TARGETS = ["issue", "artifact", "agent", "reply_to", "ask"] as const;
-const LEGACY_COMMENT_PATH = /^\/api\/v[12]\/(issues|artifacts)\/([^/?]+)\/comments$/;
 const LEGACY_ARTIFACT_PATH = /^\/api\/v[12]\/(issues|projects)\/([^/?]+)\/artifacts$/;
 
 export function finalCreateDestination(
@@ -102,47 +99,16 @@ export function finalCreateDestination(
     const issue = params.get("issue");
     if (params.size === 1 && issue && ISSUE_KEY.test(issue)) return `dispatch://${issue}`;
   }
-  if (route !== "/api/v2/comments" || query !== undefined || body === undefined) return;
-  let target: Record<string, unknown> | null;
-  try {
-    target = asObject(JSON.parse(body));
-  } catch {
-    return;
-  }
-  const named = COMMENT_TARGETS.filter((field) => target?.[field] !== undefined);
-  const [field] = named;
-  if (!field || named.length !== 1) return;
-  const value = target?.[field];
-  if (typeof value !== "string") return;
-  if (field === "issue") return ISSUE_KEY.test(value) ? `dispatch://${value}` : undefined;
-  if (field === "agent" && value.trim()) return `dispatch://agent/${encodeURIComponent(value)}`;
-  if (ASK_ID.test(value)) return `dispatch://${field === "reply_to" ? "comment" : field}/${value}`;
+  return finalDispatchCommentDestination(path, body);
 }
 
 export function legacyCreateDestination(path: string): string | undefined {
-  const comment = LEGACY_COMMENT_PATH.exec(path);
-  if (comment?.[1] === "issues" && ISSUE_KEY.test(comment[2])) return `dispatch://${comment[2]}`;
-  if (comment && comment[1] !== "issues" && ASK_ID.test(comment[2]))
-    return `dispatch://${comment[1].slice(0, -1)}/${comment[2]}`;
+  const comment = legacyDispatchCommentDestination(path);
+  if (comment) return comment;
   const artifact = LEGACY_ARTIFACT_PATH.exec(path);
   if (artifact?.[1] === "issues" && ISSUE_KEY.test(artifact[2])) return `dispatch://${artifact[2]}`;
   if (artifact?.[1] === "projects" && /^[A-Z][A-Z0-9]*$/.test(artifact[2]))
     return `dispatch://${artifact[2]}`;
-}
-
-function keyedProxyDestination(args: readonly string[], stdin?: string): string | undefined {
-  const [flag, socket, separator, , , childSocket, path] = args;
-  if (
-    args.length !== 9 ||
-    flag !== "--socket" ||
-    !socket ||
-    separator !== "--" ||
-    childSocket !== socket ||
-    !path ||
-    !knownWorker(args.slice(3), [keyedProxyWorker])
-  )
-    return;
-  return finalCreateDestination(path, stdin) ?? legacyCreateDestination(path);
 }
 
 export function dispatchVisibleDestination(
@@ -155,7 +121,7 @@ export function dispatchVisibleDestination(
   if (basename(command[0] ?? "") !== "dispatch") return;
   const [, subcommand, ...args] = command;
   if (subcommand && nonInboxCommands.has(subcommand)) return;
-  if (subcommand === "proxy") return keyedProxyDestination(args, stdin) ?? "dispatch proxy";
+  if (subcommand === "proxy") return "dispatch proxy";
   if (
     subcommand === "api" &&
     args.some((argument) => argument === "--method-file" || argument.startsWith("--method-file="))
@@ -179,12 +145,6 @@ export function dispatchVisibleDestination(
     path?.split("?", 1)[0] ??
     `dispatch ${subcommand ?? "command"}`
   );
-}
-
-export class DispatchDestinationRefused extends Error {
-  constructor(readonly refusal: DispatchRefusal) {
-    super(refusal.reason);
-  }
 }
 
 export async function refuseDispatchDestination(

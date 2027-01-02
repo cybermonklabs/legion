@@ -154,14 +154,20 @@ test("a restarted report comment keeps the original body, key, and session", asy
   const result = await probe(`
 ${fileSetup}
 import { dispatchCreateAttempt } from ${JSON.stringify(join(lib, "dispatch-create-attempt.ts"))};
+import { dispatchCreateStore } from ${JSON.stringify(join(lib, "run-report-file.ts"))};
 const route = "/api/v1/issues/FIXTURE-9/comments";
-const original = { body: "Review this wake failure." };
-const first = await dispatchCreateAttempt(route, "fixture-comment", original);
-await first.beforeSpawn();
+const identity = { origin: process.env.DISPATCH_URL, path: route, key: "fixture-comment" };
+const rows = [
+  { ...identity, type: "dispatch_create_attempt", session: process.env.OMP_SESSION_ID,
+    body: { body: "Review this wake failure." } },
+  { ...identity, type: "dispatch_create_started", at: Date.now() },
+];
+await writeFile(path + ".dispatch-creates.jsonl",
+  rows.map((row) => JSON.stringify(row) + "\\n").join(""), { mode: 0o600 });
 process.env.OMP_SESSION_ID = "00000000-0000-4000-8000-000000000002";
-const replay = await dispatchCreateAttempt(route, first.key, {
+const replay = await dispatchCreateAttempt(route, identity.key, {
   body: "Changed configuration.",
-});
+}, undefined, undefined, undefined, dispatchCreateStore);
 console.log(JSON.stringify({ body: replay.body, key: replay.key, actor: replay.actor }));
 `);
   expect(result).toEqual({

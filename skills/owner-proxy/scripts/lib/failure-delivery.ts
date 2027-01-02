@@ -10,6 +10,7 @@ import { matchesDispatchCreateActor } from "./dispatch-create-outcome.ts";
 import type { ReportDelivery } from "./failure-report.ts";
 import { field, stringField } from "./json.ts";
 import { assertReportDestination, REPORT_ISSUE } from "./report-destination.ts";
+import { dispatchCreateStore } from "./run-report-file.ts";
 
 export class DispatchCreateUnknown extends Error {
   override name = "DispatchCreateUnknown";
@@ -50,7 +51,7 @@ export async function savedFailurePost(
   const issue = destination ? REPORT_ISSUE.exec(destination)?.[1] : undefined;
   if (!issue || !key) return;
   const path = `/api/v1/issues/${issue}/${resource}`;
-  const attempts = await savedDispatchCreateAttempts(path);
+  const attempts = await savedDispatchCreateAttempts(path, undefined, dispatchCreateStore);
   const latest = savedDispatchCreateKeys(path, key, attempts).at(-1) ?? key;
   const saved = attempts?.get(latest);
   if (saved?.firstPostAt === undefined) {
@@ -176,7 +177,8 @@ export async function sendFailureWithDestination(
       replacementEndpoint: writeEndpoint,
       prepareInitial: prepareBody && prepare,
       prepareReplacement: prepareBody && prepare,
-    }
+    },
+    dispatchCreateStore
   );
   const detail = "detail" in result ? `: ${result.detail}` : "";
   const error = `Dispatch failure report has no confirmed receipt${detail}`;

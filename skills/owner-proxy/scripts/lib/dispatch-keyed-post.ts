@@ -2,15 +2,21 @@ import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { captureCommand } from "./commands.ts";
 import {
+  dispatchKeyCredentialFingerprint,
+  dispatchKeyCredentialPath,
+  dispatchOwnSessionEnv,
+  isolatedReportOrigin,
+  requireDispatchKeySession,
+} from "./dispatch-key-credential.ts";
+import {
+  captureCommand,
   DispatchDestinationRefused,
-  finalCreateDestination,
-  legacyCreateDestination,
-} from "./dispatch-visible-write.ts";
+  finalDispatchCommentDestination,
+  type KeyedCaptureOptions,
+  legacyDispatchCommentDestination,
+} from "./dispatch-keyed-command.ts";
 import { asObject, stringField } from "./json.ts";
-import { isolatedReportOrigin } from "./report-destination.ts";
-import { checkWakeDeadline, remainingWakeMs } from "./wake-deadline.ts";
 
 export interface DispatchKeyedPostRequest {
   path: string;
@@ -90,8 +96,7 @@ export type DispatchKeyedPost = (
   request: DispatchKeyedPostRequest
 ) => Promise<DispatchKeyedPostAnswer>;
 
-export interface ProxyDispatchKeyedPostOptions
-  extends Omit<Parameters<typeof captureCommand>[1], "stdin"> {
+export interface ProxyDispatchKeyedPostOptions extends Omit<KeyedCaptureOptions, "stdin"> {
   legacyPaths?: readonly string[];
 }
 
@@ -108,22 +113,19 @@ function parseJson(text: string): unknown {
 }
 
 export function validateDispatchIdempotencyKey(key: string): void {
-  if (!idempotencyKey.test(key)) throw new Error("Invalid Dispatch Idempotency-Key");
+  if (!idempotencyKey.test(key) || key.trim() !== key)
+    throw new Error("Invalid Dispatch Idempotency-Key");
 }
 
 function validatePost(path: string, key: string, body: string, allowLegacy: boolean) {
   validateDispatchIdempotencyKey(key);
   if (!asObject(parseJson(body))) throw new Error("Dispatch keyed POST requires a JSON object");
   const target = URL.parse(path, localOrigin);
-  const destination = finalCreateDestination(path, body);
-  const final =
-    destination !== undefined &&
-    (path === "/api/v2/comments" ||
-      path === `/api/v2/artifacts?issue=${destination.slice("dispatch://".length)}`);
   if (
     target?.href === `${localOrigin}${path}` &&
     !target.hash &&
-    (final || (allowLegacy && legacyCreateDestination(path)))
+    (finalDispatchCommentDestination(path, body) ||
+      (allowLegacy && legacyDispatchCommentDestination(path)))
   )
     return target;
   throw new Error("Unsupported Dispatch keyed POST route or destination");
@@ -151,87 +153,108 @@ export function decodeDispatchKeyedPostAnswer(text: string): DispatchKeyedPostAn
   };
 }
 
+async function runProxy(
+  options: KeyedCaptureOptions,
+  args: ["login"] | [mode: "post", path: string, key: string, login: string],
+  legacyPath?: string
+) {
+  options.runtime.checkDeadline();
+  const timeout = Math.ceil(Math.min(options.timeoutMs, options.runtime.remainingMs()));
+  if (!Number.isSafeInteger(timeout) || timeout <= 0)
+    throw new Error("Invalid Dispatch keyed proxy timeout");
+  const directory = await mkdtemp(join(tmpdir(), "op-post-"));
+  try {
+    const socket = join(directory, "dispatch.sock");
+    if (Buffer.byteLength(socket) > 107)
+      throw new Error("Dispatch proxy socket path exceeds 107 bytes");
+    const env = dispatchOwnSessionEnv(options.env);
+    env.OWNER_PROXY_KEYED_POST_LEGACY_PATH = legacyPath;
+    const result = await captureCommand(
+      [
+        "dispatch",
+        "proxy",
+        "--socket",
+        socket,
+        "--",
+        process.execPath,
+        workerPath,
+        socket,
+        String(timeout),
+        ...args,
+      ],
+      { ...options, env, timeoutMs: timeout }
+    );
+    if (result.dispatchRefusal) throw new DispatchDestinationRefused(result.dispatchRefusal);
+    if (result.timedOut) throw new Error("Dispatch keyed proxy timed out without an HTTP reply");
+    return result;
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+export async function readDispatchProxyLogin({
+  beforeSpawn: _beforeSpawn,
+  ...options
+}: ProxyDispatchKeyedPostOptions): Promise<string> {
+  const result = await runProxy(options, ["login"]);
+  const login = parseJson(result.stdout);
+  if (result.code !== 0 || typeof login !== "string" || !login)
+    throw new Error("Dispatch proxy did not attest its credential");
+  return login;
+}
+
+export async function verifyDispatchProxySession(
+  options: ProxyDispatchKeyedPostOptions,
+  expectedSession: string
+): Promise<void> {
+  requireDispatchKeySession(await readDispatchProxyLogin(options), expectedSession);
+}
+
 export function proxyDispatchKeyedPost({
   legacyPaths = [],
   beforeSpawn,
   ...options
 }: ProxyDispatchKeyedPostOptions): DispatchKeyedPost {
   const allowedLegacy = new Set(legacyPaths);
-  return async ({ path, key, body, beforeSpawn: recordStart }) => {
-    checkWakeDeadline();
+  return async ({ path, key, body, login, beforeSpawn: recordStart }) => {
+    if (!login) throw new Error("Dispatch keyed POST requires a saved credential identity");
     const stdin = typeof body === "string" ? body : JSON.stringify(body);
     const legacy = allowedLegacy.has(path);
     validatePost(path, key, stdin, legacy);
-    const timeout = Math.ceil(Math.min(options.timeoutMs, remainingWakeMs()));
-    if (!Number.isSafeInteger(timeout) || timeout <= 0)
-      throw new Error("Invalid Dispatch keyed POST timeout");
-    const directory = await mkdtemp(join(tmpdir(), "op-post-"));
-    try {
-      const socket = join(directory, "dispatch.sock");
-      if (Buffer.byteLength(socket) > 107)
-        throw new Error("Dispatch proxy socket path exceeds 107 bytes");
-      const env: NodeJS.ProcessEnv = {
-        ...(options.env ?? process.env),
-        DISPATCH_TOKEN_BROKER: "1",
-        OWNER_PROXY_KEYED_POST_LEGACY_PATH: legacy ? path : undefined,
-      };
-      delete env.DISPATCH_PROXY_SOCKET;
-      const result = await captureCommand(
-        [
-          "dispatch",
-          "proxy",
-          "--socket",
-          socket,
-          "--",
-          process.execPath,
-          workerPath,
-          socket,
-          path,
-          key,
-          String(timeout),
-        ],
-        {
-          ...options,
-          env,
-          stdin,
-          beforeSpawn: recordStart
-            ? async () => {
-                await beforeSpawn?.();
-                await recordStart();
-              }
-            : beforeSpawn,
+    const prepare = recordStart
+      ? async () => {
+          await beforeSpawn?.();
+          await recordStart();
         }
-      );
-      if (result.dispatchRefusal) throw new DispatchDestinationRefused(result.dispatchRefusal);
-      const answer = decodeDispatchKeyedPostAnswer(result.stdout);
-      if (answer) return answer;
-      if (result.timedOut) throw new Error("Dispatch keyed POST timed out without an HTTP reply");
-      throw new Error(`Dispatch keyed POST had no HTTP reply (exit ${result.code})`);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+      : beforeSpawn;
+    const result = await runProxy(
+      { ...options, stdin, beforeSpawn: prepare },
+      ["post", path, key, login],
+      legacy ? path : undefined
+    );
+    const answer = decodeDispatchKeyedPostAnswer(result.stdout);
+    if (result.code === 0 && answer) return answer;
+    throw new Error(`Dispatch keyed POST had no HTTP reply (exit ${result.code})`);
   };
 }
 
-async function socketPost(
-  socket: string,
-  path: string,
-  key: string,
-  timeout: number,
-  body: string
-): Promise<DispatchKeyedPostAnswer> {
-  const target = validatePost(
-    path,
-    key,
-    body,
-    process.env.OWNER_PROXY_KEYED_POST_LEGACY_PATH === path
-  );
+async function verifySocket(socket: string, readingLogin: boolean) {
+  const origin = process.env.DISPATCH_URL && URL.parse(process.env.DISPATCH_URL);
+  const readingHttps =
+    readingLogin &&
+    origin &&
+    origin.protocol === "https:" &&
+    !origin.username &&
+    !origin.password &&
+    origin.pathname === "/" &&
+    !origin.search &&
+    !origin.hash;
   if (
-    !isolatedReportOrigin() ||
+    (!readingHttps && !isolatedReportOrigin()) ||
     !isAbsolute(socket) ||
     socket !== process.env.DISPATCH_PROXY_SOCKET
   )
-    throw new Error("Dispatch keyed POST requires its attested proxy socket");
+    throw new Error("Dispatch keyed process requires its attested proxy socket");
   const [parent, file] = await Promise.all([lstat(dirname(socket)), lstat(socket)]);
   const uid = process.getuid?.();
   if (
@@ -243,6 +266,38 @@ async function socketPost(
     (file.mode & 0o777) !== 0o600
   )
     throw new Error("Dispatch keyed POST requires a private proxy socket");
+}
+
+async function socketLogin(socket: string, signal: AbortSignal): Promise<string> {
+  const response = await fetch(new URL(dispatchKeyCredentialPath, localOrigin), {
+    unix: socket,
+    headers: { Accept: "application/json" },
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok) throw new Error("Dispatch did not attest the proxy credential");
+  const identity: unknown = await response.json();
+  if (stringField(identity, "kind") !== "agent" || !stringField(identity, "session"))
+    throw new Error("Dispatch proxy did not attest its session");
+  return dispatchKeyCredentialFingerprint(identity);
+}
+
+async function socketPost(
+  socket: string,
+  signal: AbortSignal,
+  path: string,
+  key: string,
+  login: string,
+  body: string
+): Promise<DispatchKeyedPostAnswer> {
+  const target = validatePost(
+    path,
+    key,
+    body,
+    process.env.OWNER_PROXY_KEYED_POST_LEGACY_PATH === path
+  );
+  if ((await socketLogin(socket, signal)) !== login)
+    throw new Error("Dispatch proxy credential differs from the saved identity");
   const response = await fetch(target, {
     unix: socket,
     method: "POST",
@@ -253,23 +308,37 @@ async function socketPost(
     },
     body,
     redirect: "manual",
-    signal: AbortSignal.timeout(timeout),
+    signal,
   });
   const raw = await response.text().catch(() => "");
   const parsed = parseJson(raw);
   const reply = parsed === undefined ? raw || null : parsed;
   const code = stringField(reply, "code");
-  return { status: response.status, ...(code && { code }), body: reply };
+  const replayed = response.headers.get("Idempotency-Replayed");
+  return {
+    status: response.status,
+    ...(code && { code }),
+    body: reply,
+    ...(replayed && { headers: { "idempotency-replayed": replayed } }),
+  };
 }
 
 if (import.meta.main) {
   try {
-    const [, , socket, path, key, timeoutArgument] = process.argv;
+    const [, , socket, timeoutArgument, mode, path, key, login, ...extra] = process.argv;
     const timeout = Number(timeoutArgument);
-    if (!socket || !path || !key || !Number.isSafeInteger(timeout) || timeout <= 0)
-      throw new Error("Dispatch keyed POST worker requires a socket, route, key and timeout");
-    const answer = await socketPost(socket, path, key, timeout, await Bun.stdin.text());
-    process.stdout.write(`${JSON.stringify(answer)}\n`);
+    if (!socket || extra.length || !Number.isSafeInteger(timeout) || timeout <= 0)
+      throw new Error("Invalid Dispatch keyed proxy worker arguments");
+    await verifySocket(socket, mode === "login");
+    const signal = AbortSignal.timeout(timeout);
+    if (mode === "login" && path === undefined) {
+      process.stdout.write(`${JSON.stringify(await socketLogin(socket, signal))}\n`);
+    } else if (mode === "post" && path && key && login) {
+      const answer = await socketPost(socket, signal, path, key, login, await Bun.stdin.text());
+      process.stdout.write(`${JSON.stringify(answer)}\n`);
+    } else {
+      throw new Error("Invalid Dispatch keyed proxy operation");
+    }
   } catch {
     process.exitCode = 1;
   }

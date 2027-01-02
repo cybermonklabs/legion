@@ -16,6 +16,7 @@ import {
   recordName,
   recordSlug,
 } from "./record-doc.ts";
+import { dispatchCreateStore } from "./run-report-file.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 
 export type DayCreateResult =
@@ -136,7 +137,8 @@ export async function createProjectDay(
           timeoutMs: ledgerCommandTimeoutMs,
           beforeSpawn: attempt.beforeSpawn,
         }),
-    }
+    },
+    dispatchCreateStore
   );
   if (result.status === "unknown") throw dayCreateProblem(project, day, result.committed);
   if (result.status === "pending") return { status: "uncertain", detail: result.detail };
@@ -147,7 +149,7 @@ export async function* unconfirmedProjectDayCreates(ref: string) {
   const project = /^dispatch:\/\/([A-Z][A-Z0-9]*)$/.exec(ref)?.[1];
   if (!project) return;
   const path = createPath(project);
-  for (const attempt of await pendingDispatchCreates(path)) {
+  for (const attempt of await pendingDispatchCreates(path, dispatchCreateStore)) {
     checkWakeDeadline();
     if (attempt.firstPostAt > Date.now()) continue;
     const day = dayOfDocument(stringField(attempt.body, "name"));
@@ -162,7 +164,8 @@ export async function* unconfirmedProjectDayCreates(ref: string) {
       path,
       attempt.logicalKey,
       { name: recordName(day), content: dayHeading(day) },
-      { readReceipt: ({ actor }) => readProjectDayReceipt(project, day, actor.id) }
+      { readReceipt: ({ actor }) => readProjectDayReceipt(project, day, actor.id) },
+      dispatchCreateStore
     ).catch((error: unknown) => {
       if (!(error instanceof DispatchCreateRefused)) throw error;
     });

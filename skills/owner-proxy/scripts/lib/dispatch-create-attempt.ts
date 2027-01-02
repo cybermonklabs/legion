@@ -1,18 +1,33 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import type { CommandResult } from "./commands.ts";
 import {
+  appendDispatchCreateHandoff,
+  assertHandoffScope,
   attemptsByKey,
   type CreateBody,
   type CreateObservation,
+  type DispatchCreateStore,
   createBodyKind,
+  finalCreateScope,
+  isDispatchCreateLogin,
+  isDispatchCreatePath,
+  isFinalCreatePath,
+  isPreviousCreatePath,
+  matchesRetiredCreateRoute,
   priorReportArtifactCreates,
+  readDispatchCreatePaths,
   replacementDispatchCreateKey,
   savedDispatchCreateKeys,
+  scopedDispatchCreateHistory,
 } from "./dispatch-create-journal.ts";
-import { DispatchCreateRefused, decodeDispatchCreateOutcome } from "./dispatch-create-outcome.ts";
-import { stringField } from "./json.ts";
-import { runReportPath, withRunReport } from "./run-report-file.ts";
+import {
+  DispatchCreateRefused,
+  decodeDispatchCreateOutcome,
+  type LegacyDispatchCreateResult,
+} from "./dispatch-create-outcome.ts";
+import type { DispatchKeyedPostAnswer } from "./dispatch-keyed-post.ts";
+import { asObject, stringField } from "./json.ts";
+export type { DispatchCreateStore } from "./dispatch-create-journal.ts";
 
 // Dispatch retains request keys for at least 24 hours. Stop replays one hour earlier.
 const keyRetentionMs = 24 * 60 * 60_000;
@@ -42,37 +57,70 @@ export interface PendingDispatchCreate {
 export function withDispatchCreateLock<T>(
   path: string,
   key: string,
-  run: () => Promise<T>
+  run: () => Promise<T>,
+  store: DispatchCreateStore
 ): Promise<T> {
   const identity = JSON.stringify([process.env.DISPATCH_URL ?? "", path, key]);
   const digest = createHash("sha256").update(identity).digest("hex");
-  return withRunReport(false, run, `${runReportPath()}.dispatch-create-locks/${digest}`);
+  return store.withFile(false, run, `${store.reportPath()}.dispatch-create-locks/${digest}`);
 }
 
-function createJournalPath() {
-  return `${runReportPath()}.dispatch-creates.jsonl`;
+function createJournalPath(store: DispatchCreateStore) {
+  return `${store.reportPath()}.dispatch-creates.jsonl`;
 }
 
-export async function savedDispatchCreateAttempts(path: string) {
-  const journal = createJournalPath();
+export interface DispatchCreateLookup {
+  logicalKey: string;
+  previousPaths: readonly string[];
+}
+
+function cutoverPaths(path: string, previousPaths: readonly string[]): string[] {
+  if (!isFinalCreatePath(path) || previousPaths.some((route) => !isPreviousCreatePath(route))) {
+    throw new Error("Invalid Dispatch create cutover paths");
+  }
+  return [...new Set(previousPaths)];
+}
+
+export async function savedDispatchCreateAttempts(
+  path: string,
+  lookup: DispatchCreateLookup | undefined,
+  store: DispatchCreateStore
+) {
+  const previousPaths = lookup && cutoverPaths(path, lookup.previousPaths);
+  const journal = createJournalPath(store);
   if (!existsSync(journal)) return;
   const origin = process.env.DISPATCH_URL ?? "";
-  return withRunReport(true, (file) => attemptsByKey(file, origin, path), journal);
-}
-
-export async function priorReportArtifactAttempts(issue: string, entryName: string) {
-  const journal = createJournalPath();
-  if (!existsSync(journal)) return [];
-  const origin = process.env.DISPATCH_URL ?? "";
-  return withRunReport(
+  return store.withFile(
     true,
-    (file) => priorReportArtifactCreates(file, origin, issue, entryName),
+    async (file) => {
+      if (!lookup || !previousPaths) return attemptsByKey(file, origin, path, store);
+      const paths = await readDispatchCreatePaths(file, origin, store);
+      return scopedDispatchCreateHistory(paths, path, lookup.logicalKey, previousPaths);
+    },
     journal
   );
 }
 
-export async function pendingDispatchCreates(path: string): Promise<PendingDispatchCreate[]> {
-  const attempts = await savedDispatchCreateAttempts(path);
+export async function priorReportArtifactAttempts(
+  issue: string,
+  entryName: string,
+  store: DispatchCreateStore
+) {
+  const journal = createJournalPath(store);
+  if (!existsSync(journal)) return [];
+  const origin = process.env.DISPATCH_URL ?? "";
+  return store.withFile(
+    true,
+    (file) => priorReportArtifactCreates(file, origin, issue, entryName, store),
+    journal
+  );
+}
+
+export async function pendingDispatchCreates(
+  path: string,
+  store: DispatchCreateStore
+): Promise<PendingDispatchCreate[]> {
+  const attempts = await savedDispatchCreateAttempts(path, undefined, store);
   if (!attempts) return [];
   const replacements = new Set(
     [...attempts.keys()].map((key) => replacementDispatchCreateKey(path, key))
@@ -84,7 +132,13 @@ export async function pendingDispatchCreates(path: string): Promise<PendingDispa
     let key = keys.at(-1) ?? logicalKey;
     if (attempts.get(key)?.firstPostAt === undefined) key = keys.at(-2) ?? key;
     const state = attempts.get(key);
-    if (!state?.request || state.firstPostAt === undefined || state.refusal || state.confirmed)
+    if (
+      !state?.request ||
+      state.firstPostAt === undefined ||
+      state.refusal ||
+      state.confirmed ||
+      state.handoffTo
+    )
       continue;
     pending.push({
       logicalKey,
@@ -100,6 +154,8 @@ export interface DispatchCreateAttempt {
   endpoint: string;
   body: Record<string, unknown>;
   actor: { kind: "session"; id: string };
+  login?: string;
+  keyHeld: boolean;
   started: boolean;
   replayable: boolean;
   expired: boolean;
@@ -109,6 +165,7 @@ export interface DispatchCreateAttempt {
   beforeSpawn(): Promise<void>;
   recordRefusal(code: string): Promise<void>;
   recordCommitted(): Promise<void>;
+  recordKeyHeld(): Promise<void>;
   recordConfirmed(): Promise<void>;
   recordUnknown(): Promise<void>;
 }
@@ -118,41 +175,83 @@ export async function dispatchCreateAttempt(
   key: string,
   proposed: CreateBody,
   endpoint = path,
-  refreshUnstartedComment = false
+  _refreshUnstartedComment = false,
+  credential: string | { login: string | undefined; keyed: false } | undefined,
+  store: DispatchCreateStore
 ): Promise<DispatchCreateAttempt> {
+  if (!isDispatchCreatePath(path) || !key) throw new Error("Invalid Dispatch create path or key");
   const origin = process.env.DISPATCH_URL ?? "";
-  const journal = createJournalPath();
+  const journal = createJournalPath(store);
   const identity = { origin, path, key };
+  const final = isFinalCreatePath(path);
+  const unkeyed = typeof credential === "object";
+  const login = unkeyed ? credential.login : credential;
+  if (
+    unkeyed &&
+    (!final || !path.startsWith("/api/v2/artifacts?") || createBodyKind(proposed) !== "artifact")
+  ) {
+    throw new Error("Only a final artifact upload can omit the Dispatch request key");
+  }
+  if (login !== undefined && !isDispatchCreateLogin(login)) {
+    throw new Error("A verified Dispatch create login is required");
+  }
+  if (final && endpoint !== path) throw new Error("Invalid final Dispatch create endpoint");
+  if (final) finalCreateScope(path, proposed);
   async function read() {
-    return withRunReport(
+    return store.withFile(
       true,
       async (file) => {
-        const state = (await attemptsByKey(file, origin, path)).get(key);
-        const session = state?.request?.session ?? proxySession();
-        const replan =
-          refreshUnstartedComment &&
-          state?.firstPostAt === undefined &&
-          state?.request &&
-          "body" in proposed &&
-          typeof state.request.body.body === "string" &&
-          state.request.body.body !== proposed.body;
-        const body: Record<string, unknown> = replan
-          ? proposed
-          : (state?.request?.body ?? proposed);
+        const state = (await attemptsByKey(file, origin, path, store)).get(key);
+        if (state?.handoffTo) throw new Error("The Dispatch create moved to a final route");
+        if (login !== undefined && state?.login !== undefined && login !== state.login) {
+          throw new Error("The Dispatch create login differs from the saved login");
+        }
+        if (!final && state?.firstPostAt === undefined && !state?.confirmed)
+          throw new Error("A new Dispatch create requires its final path");
+        if (state?.request && (state.request.keyed === false) !== unkeyed)
+          throw new Error("The Dispatch create changed its request key mode");
+        const body: Record<string, unknown> = state?.request?.body ?? proposed;
+        const actor = asObject(body.actor);
+        const namedSession = actor?.kind === "session" ? stringField(actor, "id") : "";
+        const session = state?.request?.session ?? (namedSession || proxySession());
+        if (actor?.kind === "session" && namedSession !== session)
+          throw new Error("The Dispatch create body names a different writer session");
+        const requestKey = state?.request
+          ? state.request.requestKey
+          : final && !unkeyed
+            ? randomUUID()
+            : undefined;
         const expected = createBodyKind(proposed);
         if (!expected || createBodyKind(body) !== expected) {
           throw new Error("Invalid saved Dispatch create request");
         }
-        if (!state?.request || replan) {
-          const type = replan ? "dispatch_create_replanned" : "dispatch_create_attempt";
-          await file.writeFile(`${JSON.stringify({ type, ...identity, session, body })}\n`);
+        if (
+          final &&
+          !state?.handoffFrom &&
+          finalCreateScope(path, body) !== finalCreateScope(path, proposed)
+        ) {
+          throw new Error("The Dispatch create destination differs from the saved request");
+        }
+        if (!state?.request) {
+          const record = {
+            type: "dispatch_create_attempt",
+            ...identity,
+            session,
+            requestKey,
+            keyed: unkeyed ? false : undefined,
+            body,
+          };
+          await file.writeFile(`${JSON.stringify(record)}\n`);
           await file.sync();
         }
         return {
           session,
+          requestKey: requestKey ?? key,
           body,
           firstPostAt: state?.firstPostAt,
           endpoint: state?.firstPostAt === undefined ? endpoint : (state.endpoint ?? path),
+          login: state?.firstPostAt === undefined ? login : state.login,
+          keyHeld: state?.keyHeld ?? false,
           refusal: state?.refusal,
           committed: state?.committed ?? false,
           confirmed: state?.confirmed ?? false,
@@ -162,14 +261,16 @@ export async function dispatchCreateAttempt(
     );
   }
   async function recordOutcome(record: CreateObservation): Promise<void> {
-    await withRunReport(
+    await store.withFile(
       true,
       async (file) => {
-        const state = (await attemptsByKey(file, origin, path)).get(key);
+        const state = (await attemptsByKey(file, origin, path, store)).get(key);
+        if (state?.handoffTo) throw new Error("The Dispatch create moved to a final route");
         if (state?.confirmed) return;
         if (record.type !== "dispatch_create_confirmed" && (state?.refusal || state?.committed))
           return;
         if (record.type === "dispatch_create_unknown" && state?.unknown) return;
+        if (record.type === "dispatch_create_key_held" && state?.keyHeld) return;
         if (
           !state?.request ||
           (record.type !== "dispatch_create_confirmed" && state.firstPostAt === undefined)
@@ -182,11 +283,14 @@ export async function dispatchCreateAttempt(
     );
   }
   const saved = await read();
+  const savedBody = JSON.stringify(saved.body);
   return {
-    key,
+    key: saved.requestKey,
     endpoint: saved.endpoint,
     body: saved.body,
     actor: { kind: "session" as const, id: saved.session },
+    login: saved.login,
+    keyHeld: saved.keyHeld,
     started: saved.firstPostAt !== undefined,
     replayable: isDispatchCreateReplayable(saved.firstPostAt),
     expired: saved.firstPostAt !== undefined && Date.now() - saved.firstPostAt >= keyRetentionMs,
@@ -194,28 +298,46 @@ export async function dispatchCreateAttempt(
     committed: saved.committed,
     confirmed: saved.confirmed,
     async beforeSpawn() {
-      await withRunReport(
+      if (final && !isDispatchCreateLogin(login))
+        throw new Error("A verified Dispatch create login is required");
+      await store.withFile(
         true,
         async (file) => {
-          const state = (await attemptsByKey(file, origin, path)).get(key);
+          const state = (await attemptsByKey(file, origin, path, store)).get(key);
+          if (state?.handoffTo) throw new Error("The Dispatch create moved to a final route");
           if (state?.confirmed) throw new Error("The Dispatch create was already confirmed");
           if (state?.committed)
             throw new Error("Dispatch already committed the create without a receipt");
+          if (state?.keyHeld) throw new Error("The held Dispatch create key requires history");
           if (state?.refusal) throw new DispatchCreateRefused(state.refusal);
           if (!state?.request) throw new Error("Missing saved Dispatch create request");
+          if (
+            final &&
+            (JSON.stringify(state.request.body) !== savedBody ||
+              JSON.stringify(saved.body) !== savedBody ||
+              (state.request.requestKey ?? key) !== saved.requestKey ||
+              state.request.session !== saved.session)
+          ) {
+            throw new Error("The saved Dispatch create changed before its POST");
+          }
           if (state.firstPostAt !== undefined) {
+            if (state.login !== login)
+              throw new Error("The Dispatch create login cannot be proved for replay");
             if ((state.endpoint ?? path) !== saved.endpoint) {
               throw new Error("The Dispatch create endpoint changed before its replay");
             }
-            if (!isDispatchCreateReplayable(state.firstPostAt)) {
+            if (!unkeyed && !isDispatchCreateReplayable(state.firstPostAt)) {
               throw new Error("The Dispatch create replay window has expired");
             }
           } else {
+            if (!final) throw new Error("A new Dispatch create requires its final path");
             const record = {
               type: "dispatch_create_started",
               ...identity,
               at: Date.now(),
-              ...(saved.endpoint !== path && { endpoint: saved.endpoint }),
+              ...(login || saved.endpoint !== path ? { endpoint: saved.endpoint } : {}),
+              ...(login && { login }),
+              ...(unkeyed && { keyed: false }),
             };
             await file.writeFile(`${JSON.stringify(record)}\n`);
             await file.sync();
@@ -226,14 +348,24 @@ export async function dispatchCreateAttempt(
     },
     recordRefusal: (code: string) => recordOutcome({ type: "dispatch_create_refused", code }),
     recordCommitted: () => recordOutcome({ type: "dispatch_create_committed" }),
+    recordKeyHeld: () =>
+      recordOutcome({ type: "dispatch_create_key_held", status: 422, code: "KEY_REUSED" }),
     recordConfirmed: () => recordOutcome({ type: "dispatch_create_confirmed" }),
     recordUnknown: () => recordOutcome({ type: "dispatch_create_unknown" }),
   };
 }
 
-interface DispatchCreateRecovery {
+export interface DispatchCreateRecovery {
+  login?: string;
+  keyed?: false;
+  verifySession?(session: string): Promise<void>;
+  postUnkeyedArtifact?(
+    attempt: Omit<DispatchCreateAttempt, "key">
+  ): Promise<{ kind: "readback_required" }>;
   readReceipt(attempt: DispatchCreateAttempt): Promise<string | null>;
-  post?(attempt: DispatchCreateAttempt): Promise<CommandResult>;
+  post?(
+    attempt: DispatchCreateAttempt
+  ): Promise<LegacyDispatchCreateResult | DispatchKeyedPostAnswer>;
   directReceipt?(receipt: unknown, attempt: DispatchCreateAttempt): string;
   readConfirmed?: boolean;
   initialEndpoint?: string;
@@ -242,6 +374,10 @@ interface DispatchCreateRecovery {
   reserveReplacement?(): boolean;
   replacementEndpoint?: string;
   prepareReplacement?(endpoint: string): Promise<CreateBody>;
+  cutover?: {
+    previousPaths: readonly string[];
+    finalBody(attempt: DispatchCreateAttempt): CreateBody;
+  };
 }
 
 type RecoveredCreate =
@@ -250,24 +386,48 @@ type RecoveredCreate =
   | { status: "unknown"; committed: boolean; detail: string; endpoint: string }
   | { status: "pending"; detail: string };
 
-export function recoverDispatchCreate(
+export async function recoverDispatchCreate(
   path: string,
   logicalKey: string,
   body: CreateBody,
-  recovery: DispatchCreateRecovery
+  recovery: DispatchCreateRecovery,
+  store: DispatchCreateStore
 ): Promise<RecoveredCreate> {
+  if (!isDispatchCreatePath(path) || !logicalKey)
+    throw new Error("Invalid Dispatch create path or key");
+  const { cutover, post, login, postUnkeyedArtifact, verifySession } = recovery;
+  const unkeyed = recovery.keyed === false;
+  if ((unkeyed && post) || (!unkeyed && postUnkeyedArtifact)) {
+    throw new Error("The Dispatch create transport does not match its request key mode");
+  }
+  const credential = unkeyed ? { login, keyed: false as const } : login;
+  const hasTransport = post !== undefined || postUnkeyedArtifact !== undefined;
+  const final = isFinalCreatePath(path);
+  if (final && hasTransport && !isDispatchCreateLogin(login))
+    throw new Error("A verified Dispatch create login is required");
+  if (final && hasTransport && !verifySession)
+    throw new Error("Dispatch writer session verification is required");
+  const previousPaths = cutover ? cutoverPaths(path, cutover.previousPaths) : [];
+  if (final && (recovery.initialEndpoint || recovery.replacementEndpoint)) {
+    throw new Error("Invalid override of the final Dispatch create path");
+  }
+  const origin = process.env.DISPATCH_URL ?? "";
+
   async function load(
     key: string,
     request = body,
     endpoint?: string,
-    refreshUnstartedComment = false
+    refreshUnstartedComment = false,
+    requestPath = path
   ) {
     const attempt = await dispatchCreateAttempt(
-      path,
+      requestPath,
       key,
       request,
       endpoint,
-      refreshUnstartedComment
+      refreshUnstartedComment,
+      credential,
+      store
     );
     if (
       "name" in body &&
@@ -280,7 +440,8 @@ export function recoverDispatchCreate(
 
   async function readReceipt(
     attempt: DispatchCreateAttempt,
-    detail = "The saved receipt could not be read"
+    detail = "The saved receipt could not be read",
+    allowSameKeyReplay = false
   ) {
     const receipt = await recovery.readReceipt(attempt);
     if (receipt) {
@@ -288,6 +449,8 @@ export function recoverDispatchCreate(
       return { status: "sent", receipt, endpoint: attempt.endpoint } as const;
     }
     const committed = attempt.committed || attempt.confirmed;
+    if (receipt === null && !committed && allowSameKeyReplay)
+      return { status: "unreadable" } as const;
     if (committed || receipt === null) {
       if (!committed) await attempt.recordUnknown();
       return { status: "unknown", committed, detail, endpoint: attempt.endpoint } as const;
@@ -295,104 +458,189 @@ export function recoverDispatchCreate(
     return { status: "missing" } as const;
   }
 
-  return withDispatchCreateLock(path, logicalKey, async () => {
-    const { post } = recovery;
-    const saved = await savedDispatchCreateAttempts(path);
+  async function run(): Promise<RecoveredCreate> {
+    const saved = await savedDispatchCreateAttempts(
+      path,
+      cutover && { logicalKey, previousPaths },
+      store
+    );
     const keys = savedDispatchCreateKeys(path, logicalKey, saved);
     const latest = keys.at(-1) ?? logicalKey;
     // A replacement saved before a wake ran out of room must still check the old request.
     const previous = saved?.get(latest)?.firstPostAt === undefined ? keys.at(-2) : undefined;
     const resumeKey = previous ?? latest;
     const state = saved?.get(resumeKey);
-    const initial =
-      resumeKey === logicalKey && state?.firstPostAt === undefined && !state?.confirmed;
-    if (initial && recovery.reconcileOnly)
+    let requestPath = state?.path ?? path;
+    let routeHandedOff = state?.handoffFrom !== undefined;
+    const initial = state?.firstPostAt === undefined && !state?.confirmed;
+    if (initial && (!final || !hasTransport || recovery.reconcileOnly))
       return { status: "pending", detail: "The saved create has not started" };
-    const initialEndpoint = initial ? (recovery.initialEndpoint ?? path) : undefined;
-    const proposed =
-      post && initialEndpoint && recovery.prepareInitial
-        ? await recovery.prepareInitial(initialEndpoint)
-        : body;
-    let attempt = await load(
-      resumeKey,
-      proposed,
-      initialEndpoint,
-      initial && (recovery.initialEndpoint !== undefined || recovery.prepareInitial !== undefined)
-    );
-    let replacementReserved = false;
-    if (attempt.confirmed && !recovery.readConfirmed) return { status: "confirmed" };
-    if (attempt.started || attempt.confirmed) {
-      const found = await readReceipt(attempt);
-      if (found.status !== "missing") return found;
-      if (!post) return { status: "pending", detail: "The saved create is absent" };
-      if (attempt.expired) {
-        if (recovery.reconcileOnly) {
+    let attemptId = resumeKey;
+    let attempt = await load(resumeKey, body, undefined, false, requestPath);
+    for (;;) {
+      if (attempt.confirmed && !recovery.readConfirmed) return { status: "confirmed" };
+      if (attempt.started || attempt.confirmed) {
+        const allowSameKeyReplay =
+          final &&
+          hasTransport &&
+          !unkeyed &&
+          !attempt.keyHeld &&
+          attempt.replayable &&
+          attempt.login !== undefined &&
+          attempt.login === login;
+        const found = await readReceipt(attempt, undefined, allowSameKeyReplay);
+        if (found.status !== "missing" && found.status !== "unreadable") return found;
+        if (!hasTransport || (unkeyed && recovery.reconcileOnly))
+          return { status: "pending", detail: "The saved create is absent" };
+        if (
+          found.status === "missing" &&
+          !unkeyed &&
+          (attempt.expired || (attempt.keyHeld && routeHandedOff))
+        ) {
+          if (!final || recovery.reconcileOnly) {
+            await attempt.recordUnknown();
+            return {
+              status: "unknown",
+              committed: false,
+              detail: attempt.keyHeld
+                ? "The held Dispatch key requires history"
+                : "The Dispatch key has expired",
+              endpoint: attempt.endpoint,
+            };
+          }
+          const key = replacementDispatchCreateKey(path, attemptId);
+          const request =
+            requestPath !== path && cutover
+              ? cutover.finalBody(attempt)
+              : (attempt.body as CreateBody);
+          if (requestPath !== path)
+            assertHandoffScope(attempt.endpoint, attempt.body, path, request);
+          attempt = await load(key, request);
+          attemptId = key;
+          requestPath = path;
+          routeHandedOff = false;
+        } else if (attempt.keyHeld) {
+          return { status: "pending", detail: "Dispatch still holds the saved create key" };
+        } else if (final && attempt.login === undefined) {
           await attempt.recordUnknown();
           return {
             status: "unknown",
             committed: false,
-            detail: "The Dispatch key has expired",
+            detail: "The saved Dispatch create has no proved login",
             endpoint: attempt.endpoint,
           };
+        } else if (!unkeyed && !attempt.replayable) {
+          return {
+            status: "pending",
+            detail: "The Dispatch key is still within its retention period",
+          };
         }
-        const endpoint = recovery.replacementEndpoint ?? path;
-        const key = replacementDispatchCreateKey(path, attempt.key);
-        if (recovery.prepareReplacement && saved?.get(key)?.firstPostAt === undefined) {
-          if (recovery.reserveReplacement?.() === false)
-            return { status: "pending", detail: "The report resend is queued for a later wake" };
-          const request = await recovery.prepareReplacement(endpoint);
-          attempt = await load(key, request, endpoint, true);
-          replacementReserved = true;
-        } else {
-          const request = "body" in body ? { body: stringField(attempt.body, "body") } : body;
-          attempt = await load(key, request, endpoint);
+      }
+      if (!hasTransport) return { status: "pending", detail: "The saved create has not started" };
+      if (
+        attemptId !== logicalKey &&
+        !attempt.started &&
+        recovery.reserveReplacement?.() === false
+      ) {
+        return { status: "pending", detail: "The report resend is queued for a later wake" };
+      }
+
+      const send = async (current: DispatchCreateAttempt) => {
+        await verifySession?.(current.actor.id);
+        if (postUnkeyedArtifact) {
+          const { key: _key, ...artifact } = current;
+          await postUnkeyedArtifact(artifact);
+          return {
+            status: "uncertain",
+            detail: "The session artifact command requires history",
+          } as const;
         }
-      } else if (!attempt.replayable) {
-        return {
-          status: "pending",
-          detail: "The Dispatch key is still within its retention period",
-        };
+        if (!post) throw new Error("Missing Dispatch create transport");
+        const result = await post(current);
+        if ("dispatchRefusal" in result && result.dispatchRefusal)
+          throw new Error(result.dispatchRefusal.reason);
+        return decodeDispatchCreateOutcome(result);
+      };
+      let outcome = await send(attempt);
+      if (
+        outcome.status === "route_ended" &&
+        cutover &&
+        login &&
+        requestPath !== path &&
+        matchesRetiredCreateRoute(attempt.endpoint, outcome.code)
+      ) {
+        const finalBody = cutover.finalBody(attempt);
+        const handoff = {
+          type: "dispatch_create_handoff",
+          previousPath: requestPath,
+          previousEndpoint: attempt.endpoint,
+          status: outcome.httpStatus,
+          code: outcome.code,
+          login,
+          requestKey: attempt.key,
+          body: finalBody,
+        } as const;
+        await store.withFile(
+          true,
+          (file) =>
+            appendDispatchCreateHandoff(file, { origin, path, key: attemptId }, handoff, store),
+          createJournalPath(store)
+        );
+        requestPath = path;
+        routeHandedOff = true;
+        attempt = await load(attemptId, finalBody);
+        if (!attempt.replayable) continue;
+        outcome = await send(attempt);
       }
-    }
-    if (!post) return { status: "pending", detail: "The saved create has not started" };
-    if (
-      attempt.key !== logicalKey &&
-      !attempt.started &&
-      !replacementReserved &&
-      recovery.reserveReplacement?.() === false
-    ) {
-      return { status: "pending", detail: "The report resend is queued for a later wake" };
-    }
-
-    const result = await post(attempt);
-    if (result.dispatchRefusal) throw new Error(result.dispatchRefusal.reason);
-    const outcome = decodeDispatchCreateOutcome(result);
-    if (outcome.status === "refused") {
-      await attempt.recordRefusal(outcome.code);
-      throw new DispatchCreateRefused(outcome.code);
-    }
-    if (outcome.status === "in_flight")
-      return { status: "pending", detail: "Dispatch is still processing the create" };
-    if (
-      outcome.status === "created" ||
-      outcome.status === "replayed" ||
-      outcome.status === "committed_no_receipt"
-    ) {
-      await attempt.recordCommitted();
-      if ("receipt" in outcome) {
-        const receipt = recovery.directReceipt?.(outcome.receipt, attempt);
-        if (receipt) return { status: "sent", receipt, endpoint: attempt.endpoint };
+      if (outcome.status === "key_held" && (attempt.started || routeHandedOff)) {
+        await attempt.recordKeyHeld();
+        attempt = await load(attemptId, attempt.body as CreateBody, undefined, false, requestPath);
+        continue;
       }
-    }
+      if (
+        outcome.status === "refused" ||
+        outcome.status === "route_ended" ||
+        outcome.status === "key_held"
+      ) {
+        await attempt.recordRefusal(outcome.code);
+        throw new DispatchCreateRefused(outcome.code);
+      }
+      if (outcome.status === "in_flight")
+        return { status: "pending", detail: "Dispatch is still processing the create" };
+      if (
+        outcome.status === "created" ||
+        outcome.status === "replayed" ||
+        outcome.status === "committed_no_receipt"
+      ) {
+        await attempt.recordCommitted();
+        if ("receipt" in outcome) {
+          const receipt = recovery.directReceipt?.(outcome.receipt, attempt);
+          if (receipt) return { status: "sent", receipt, endpoint: attempt.endpoint };
+        }
+      }
 
-    const current = await load(attempt.key);
-    if (current.confirmed && !recovery.readConfirmed) return { status: "confirmed" };
-    const detail =
-      outcome.status === "uncertain" ? outcome.detail : "Dispatch returned no matching receipt";
-    if (current.started || current.confirmed) {
-      const found = await readReceipt(current, detail);
-      if (found.status !== "missing") return found;
+      const current = await load(
+        attemptId,
+        attempt.body as CreateBody,
+        undefined,
+        false,
+        requestPath
+      );
+      if (current.confirmed && !recovery.readConfirmed) return { status: "confirmed" };
+      const detail =
+        outcome.status === "uncertain" ? outcome.detail : "Dispatch returned no matching receipt";
+      if (current.started || current.confirmed) {
+        const found = await readReceipt(current, detail);
+        if (found.status === "sent" || found.status === "unknown") return found;
+      }
+      return { status: "pending", detail };
     }
-    return { status: "pending", detail };
-  });
+  }
+
+  const routes = [path, ...previousPaths].sort();
+  const locked = routes.reduceRight<() => Promise<RecoveredCreate>>(
+    (next, route) => () => withDispatchCreateLock(route, logicalKey, next, store),
+    run
+  );
+  return locked();
 }
