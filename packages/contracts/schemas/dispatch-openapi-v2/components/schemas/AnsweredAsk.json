@@ -1,0 +1,55 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "current": {
+      "type": "boolean"
+    },
+    "edited_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "owner": {
+      "$ref": "#/components/schemas/OpenAskOwner"
+    },
+    "question": {
+      "type": "string"
+    },
+    "question_tree": {
+      "format": "base64",
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
+      "type": "string"
+    },
+    "waiting_on_person": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "question",
+    "kind",
+    "state",
+    "edited_at",
+    "current",
+    "ref",
+    "owner"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,79 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "carries_version": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "content_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "content_sha256_source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "event_seq": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason_tree": {
+      "format": "base64",
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "review_id": {
+      "type": "string"
+    },
+    "slug": {
+      "type": "string"
+    },
+    "stands": {
+      "type": "boolean"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "review_id",
+    "event_seq",
+    "name",
+    "slug",
+    "project",
+    "ref",
+    "version",
+    "carries_version",
+    "content_sha256",
+    "content_sha256_source",
+    "reason",
+    "stands"
+  ],
+  "type": "object"
+}

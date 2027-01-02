@@ -1,0 +1,90 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "artifacts": {
+      "items": {
+        "$ref": "#/components/schemas/AnsweredArtifact"
+      },
+      "type": "array"
+    },
+    "ask": {
+      "$ref": "#/components/schemas/AnsweredAsk"
+    },
+    "ask_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "by_person": {
+      "type": "boolean"
+    },
+    "carried": {
+      "type": "boolean"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "parent_issue_key": {
+      "type": "string"
+    },
+    "selected": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "selected_trees": {
+      "items": {
+        "format": "base64",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "text": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "text_tree": {
+      "format": "base64",
+      "type": "string"
+    },
+    "type": {
+      "enum": [
+        "answer",
+        "review"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "kind",
+    "outcome",
+    "actor",
+    "by_person",
+    "carried",
+    "created_at",
+    "selected",
+    "text",
+    "ask_id",
+    "artifacts"
+  ],
+  "type": "object"
+}
