@@ -113,7 +113,10 @@ export function ChoiceRows({
   return (
     <Listbox
       {...list}
-      onBlur={drawn.onBlur}
+      onBlur={(event) => {
+        drawn.onBlur();
+        list.onBlur?.(event);
+      }}
       onFocus={(event) => {
         drawn.onFocus(event);
         list.onFocus?.(event);
