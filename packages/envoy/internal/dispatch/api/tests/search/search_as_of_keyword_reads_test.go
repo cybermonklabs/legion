@@ -22,6 +22,33 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+func armsOfTheDocuments(tree apitest.SearchPlanTree) map[int]struct{} {
+	arms := map[int]struct{}{}
+	for at, node := range tree.Nodes {
+		if node.Relation != "document_search" {
+			continue
+		}
+		from := at
+		tree.Above(at, func(above int) bool {
+			if tree.Nodes[above].SubplanName != "CTE hits" {
+				return false
+			}
+			from = tree.Nodes[above].Parent
+			return true
+		})
+		for arm, input := from, from; tree.Nodes[arm].Parent >= 0 && tree.Nodes[arm].SubplanName == ""; arm, input = tree.Nodes[arm].Parent, arm {
+			if parent := tree.Nodes[tree.Nodes[arm].Parent].Type; parent == "Append" || parent == "Merge Append" {
+				if tree.Nodes[arm].Type == "Subquery Scan" {
+					arm = input
+				}
+				arms[arm] = struct{}{}
+				break
+			}
+		}
+	}
+	return arms
+}
+
 // TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain: a search at a past time tests the project, the author
 // and the time of each document with its words before it reads a word of it. For that it goes once over the whole table
 // artifacts and once over the projects, whatever the number of documents. At the end it looks each document up as it
@@ -62,29 +89,7 @@ func TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain(t *testing.T)
 		t.Helper()
 		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers", label, 1, 2)
 		tree := apitest.NewSearchPlanTree(t, plan)
-		arms := map[int]struct{}{}
-		for at, node := range tree.Nodes {
-			if node.Relation != "document_search" {
-				continue
-			}
-			from := at
-			tree.Above(at, func(above int) bool {
-				if tree.Nodes[above].SubplanName != "CTE hits" {
-					return false
-				}
-				from = tree.Nodes[above].Parent
-				return true
-			})
-			for arm, input := from, from; tree.Nodes[arm].Parent >= 0 && tree.Nodes[arm].SubplanName == ""; arm, input = tree.Nodes[arm].Parent, arm {
-				if parent := tree.Nodes[tree.Nodes[arm].Parent].Type; parent == "Append" || parent == "Merge Append" {
-					if tree.Nodes[arm].Type == "Subquery Scan" {
-						arm = input
-					}
-					arms[arm] = struct{}{}
-					break
-				}
-			}
-		}
+		arms := armsOfTheDocuments(tree)
 		reads := documentReads{map[string]float64{}, map[string]float64{}, tree.Nodes[0].SharedHitBlocks + tree.Nodes[0].SharedReadBlocks}
 		for arm := range arms {
 			for _, at := range explaintest.Subtree(tree.Nodes, arm) {
