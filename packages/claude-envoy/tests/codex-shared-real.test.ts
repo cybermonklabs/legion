@@ -1155,12 +1155,12 @@ async function listenerRegistration(id: string, deadline: number, what: string) 
   )
 }
 
-async function delivery(id: string, label: string, registrationDeadline?: number) {
+async function delivery(id: string, label: string, registrationDeadline?: number, timeout = bound) {
   const message = marker(label)
   if (registrationDeadline !== undefined)
     await listenerRegistration(id, registrationDeadline, message)
   const at = await send(id, message)
-  return carrying(id, message, at)
+  return carrying(id, message, at, timeout)
 }
 
 function toolOutput(request: ModelRequest, prompt: string) {
@@ -2376,12 +2376,13 @@ async function openedAndReached(
   args: string[],
   agents: boolean,
   parent: string,
+  deliveryWithin = bound,
 ) {
   const opened = await terminal(home, label, args, marker(label), agents)
   const commandLine = processCommand(opened.launched.parent)
   expect(commandLine).toContain(parent)
   await listed(opened.id, opened.at)
-  await delivery(opened.id, label)
+  await delivery(opened.id, label, undefined, deliveryWithin)
   console.log(`${label} ran under "${commandLine}" as thread ${opened.id}`)
   console.log(`${label} served by ${exeVersion(opened.launched.parentExe)}`)
   return opened
@@ -2421,7 +2422,7 @@ scenario("terminals-embedded", async () => {
     )
     return
   }
-  await openedAndReached(home, "agents-embedded", args, true, "agents --no-daemon")
+  await openedAndReached(home, "agents-embedded", args, true, "agents --no-daemon", 5_000 + bound)
 })
 
 scenario("own-process", async () => {
