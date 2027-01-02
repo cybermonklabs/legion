@@ -4213,6 +4213,13 @@ test("an ask's head names its urgency only while the ask is open: an answered, d
           await expect(head.locator("[data-ask-head-urgency]"), `${at}: its urgency`).toHaveText(
             "High"
           );
+        } else if (state === "answered") {
+          await expect(
+            card.first().locator("[data-ask-result-headline]"),
+            `${at}: its answer`
+          ).toBeVisible();
+          await expect(head.locator("[data-ask-state]"), `${at}: no end word`).toHaveCount(0);
+          await expect(head.locator("[data-ask-head-urgency]"), `${at}: no urgency`).toHaveCount(0);
         } else {
           await expect(head.locator("[data-ask-state]"), `${at}: its state`).toBeVisible();
           await expect(head.locator("[data-ask-head-urgency]"), `${at}: no urgency`).toHaveCount(0);

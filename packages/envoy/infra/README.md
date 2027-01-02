@@ -85,6 +85,11 @@ The listener's one-off task creates missing copied buckets at the listener's rep
 The update fails before starting the listener if an existing bucket has a different replica count or configuration.
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
+For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
+The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.
+On a new hub the listener makes the log after this job, and fan-out makes no reader itself.
+So run the job again once the log stands, with `pulumi up --replace <urn>`.
+The `<urn>` is that of the command whose name ends in `-topology-apply`, which `pulumi stack --show-urns` shows.
 Set `topology.image` to a digest-pinned Envoy image that includes `envoy-infra`.
 Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.taskRoleArn`.
 Use the token option when both `authorization.callout` and `authorization.streamsOperatorMade` are set. Those settings remove stream creation from static users.
@@ -275,8 +280,13 @@ It makes a Deployment `<name>-fanout` with its ServiceAccount, and the objects t
 Do these steps in this order:
 
 1. Make the stores that the program reads and writes, since it creates none.
-   `envoy-infra topology apply` makes `envoy_private_projects`, `envoy_fanout` and `envoy_fanout_liveness`, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
-   Nothing in this release makes the mailboxes, `ENVOY_MAILBOXES`.
+   The listener makes the log, `ENVOY_NOTIFICATIONS`, and `envoy-infra topology apply` makes the others by its `--set`:
+
+   - `today`, the default, makes `envoy_private_projects` and [fan-out's readers of the log](docs/nats-hub.md#the-auth-service).
+   - `native` makes the mailboxes, `ENVOY_MAILBOXES`, and `envoy_fanout`, `envoy_fanout_liveness` and `envoy_session_records`.
+   - `one` makes all of these, for a deployment with a single set of NATS servers.
+
+   Before the log stands, a run makes no readers of it and ends well all the same, so run it again then.
    The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
 2. Add fan-out's namespace to `clientNamespaces` of the hub.
 3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.
@@ -367,6 +377,8 @@ envoy-infra fanout sign \
 
 Give one name for a server that stands alone, or all three names of a cluster.
 The name of a server is its `server_name`, which its monitoring port shows at `/varz`.
+For a hub without the auth service, give the seed file of a static user with an operator's rights with `--seed-file <file>` in place of `--token-file`.
+Where that user may take replies only below `_INBOX_envoy._operator`, give `--inbox-prefix _INBOX_envoy._operator` too.
 The server of `single-node.compose.yml` has the name `envoy-nats`.
 It checks no login, so any text in the file of `--token-file` is enough there.
 `--servers` goes with no flag for Kubernetes or for a second set of servers, and not with `--freeze-ends`.
@@ -380,8 +392,10 @@ Four things are different from a hub in Kubernetes:
 - The command writes no entry, so the parts below on entries do not apply.
   Where one server of three shows a wrong message and another the right one, it prints the name of the wrong one and leaves the note.
   Give that server an empty store, wait until it has the same messages as the others, and run the command again.
+  Where it prints no name, every server keeps its store, since one of them can hold the last copy.
 - Each run asks every server again, also one that showed a wrong message before.
   At the end of a run a server that showed everything right leads.
+  Where none did, or the run ended early, restart no server, and run the command again.
 
 ### What an answer means
 
@@ -399,7 +413,7 @@ The command reads the notes at one server, which can be behind the others: if th
 | --- | --- |
 | `removed` | Nothing. The slices go on within seconds |
 | `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
-| `stays: the noted messages are not at <server>` | That server lacks messages, and no longer leads. [Repair it](#repair-a-server-that-lacks-messages) |
+| `stays: the noted messages are not at <server>` | That server lacks messages. [Repair it](#repair-a-server-that-lacks-messages) only where the command names it, by its entry or by a line that says `repair its store`. Otherwise every server keeps its disk, since this one can hold the last copy of another message |
 | `stays: nothing is known of <server>` | Bring the server back, and run the command again |
 | `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
 | `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
@@ -407,7 +421,7 @@ The command reads the notes at one server, which can be behind the others: if th
 | `stays: another line says what kept the run from its end` | Put right what that line names, and run the command again |
 | `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
 | `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
-| `every note stays` | The command could not check any note, and the line says why. Put that right, and run the command again |
+| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers`. Put that right, and run the command again |
 | `every note of these servers stays` | The same, for the notes of one set of servers |
 
 ### Repair a server that lacks messages
@@ -432,6 +446,9 @@ So the way out is yours:
 
 The command names no server where none is known to be better than the others.
 That is so where no server shows the right message, and where each one that answers lacks a message that another has.
+It also names none that can hold the last copy of another note's message.
+That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note.
+Repair no server then: every one keeps its disk until the command names it.
 Its own entry stays then.
 
 ### The command's own entry
