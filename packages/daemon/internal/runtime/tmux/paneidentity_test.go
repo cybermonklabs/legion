@@ -606,7 +606,6 @@ func TestALauncherPaneSignsInWithAKeyOfItsLaunchUnderTheConversationOfItsAgent(t
 			restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) {
 				o.StateDir, o.Launchers[runtime.BackendClaude] = f.stateDir, NewClaudeLauncher(testClaude)
 			})
-			paneStillRuns(restarted)
 			known := runtime.Known{Claim: spec.Claim, Locator: &loc, Backend: spec.Backend, Generation: 3}
 			if err := restarted.ReconcileOrphans(ctx, []runtime.Known{known}, 0); err != nil {
 				t.Fatal(err)
@@ -933,7 +932,6 @@ func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
 	}
 	launched := registered[0]
 	restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.StateDir = first.stateDir })
-	paneStillRuns(restarted)
 	known := runtime.Known{Claim: spec.Claim, Locator: &loc}
 
 	if err := restarted.ReconcileOrphans(context.Background(), []runtime.Known{known}, 0); err != nil {
@@ -966,7 +964,6 @@ func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
 		t.Fatalf("Spawn: %v", err)
 	}
 	restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.StateDir = first.stateDir })
-	paneStillRuns(restarted)
 	if err := restarted.ReconcileOrphans(context.Background(), []runtime.Known{{Claim: spec.Claim, Locator: &loc}}, 0); err != nil {
 		t.Fatalf("ReconcileOrphans: %v", err)
 	}
