@@ -66,6 +66,14 @@ and no user name or password in the `--nats` URL, which the NATS client would pr
 the command refuses a second identity with exit 2 and reads no token.
 It also refuses with exit 2 a `--token-file` that names no regular file, such as a named pipe, whose read can wait without end,
 and it checks the form of the `--nats` URL before it reads a token.
+The first login presents the token that this check read.
+A later login reads the token again; where that read fails, or the file is then no regular file,
+the command sends the hub no login at all, not one with an empty password, and tries again at the next reconnect.
+The token goes to the hub as the NATS password.
+Over `nats://` it crosses the network in clear text,
+so give a `tls://` URL where the hub serves TLS,
+or keep the path on a network that no one else reads, such as the pod network of one cluster or a tailnet.
+Whoever reads the token can sign in as the buckets service until the token expires.
 
 ```sh
 envoy-infra buckets create --nats nats://<hub>:4222 --replicas 3 --token-file /run/envoy/nats-token

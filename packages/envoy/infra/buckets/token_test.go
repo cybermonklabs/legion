@@ -290,6 +290,25 @@ func (p *countingProxy) relay(t *testing.T, client net.Conn, address string) {
 	}
 }
 
+func TestAConnectErrorNamesTheHubWithoutTheURLsPathOrQuery(t *testing.T) {
+	t.Parallel()
+	host := strings.TrimPrefix(heldListener(t), "nats://")
+	secret := "query-secret-" + rand.Text()
+	file := filepath.Join(t.TempDir(), "token")
+	writeToken(t, file, "buckets-token-"+rand.Text())
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	run, client := noProof(t)
+	var stdout, stderr strings.Builder
+	code := command(ctx, clock.Real(), noCredential, []string{"create", "--nats", "ws://" + host + "/hub/" + secret + "?auth=" + secret, "--token-file", file, "--bucket", bus.KnownSessionBucket}, &stdout, &stderr, run, client)
+	if strings.Contains(stderr.String(), secret) || strings.Contains(stdout.String(), secret) {
+		t.Fatal("the connect error holds the --nats URL's path or query (output not shown)")
+	}
+	if code != 1 || !strings.Contains(stderr.String(), "envoy-infra buckets: connect to ws://"+host+": ") {
+		t.Fatalf("create against a hub that never answers = %d, want 1 and an error that names ws://%s alone\nstdout: %s\nstderr: %s", code, host, stdout.String(), stderr.String())
+	}
+}
+
 func heldListener(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
