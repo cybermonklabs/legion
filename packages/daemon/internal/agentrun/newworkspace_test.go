@@ -11,6 +11,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // onANewDisk is an agent that worked before its disk was lost. Its conversation goes on, and its journal is gone.
@@ -64,6 +65,71 @@ func TestTheNextPromptSaysOnceThatTheWorkspaceIsNew(t *testing.T) {
 		wantPrompts(t, r, "Earlier work.", "Do it.", "Go on.", "And this.")
 		wantNewWorkspace(t, r, made, false, true, false, false)
 	})
+}
+
+func TestTheNextPromptSaysOnceThatThePodWasFull(t *testing.T) {
+	t.Parallel()
+	const memory, disk = "Your pod ran out of memory and was ended.", "Your pod used too much of its own disk and was ended."
+	for name, tc := range map[string]struct {
+		what, says, advice string
+		cut, newDisk       bool
+	}{
+		"memory, in a turn":                     {what: shimwire.PodFilledMemory, says: memory, advice: "in CI or where your deployment's instructions say.", cut: true},
+		"memory, in a turn, with the disk gone": {what: shimwire.PodFilledMemory, says: memory, advice: "in CI or where your deployment's instructions say.", cut: true, newDisk: true},
+		"memory, between two turns":             {what: shimwire.PodFilledMemory, says: memory, advice: "in CI or where your deployment's instructions say."},
+		"disk":                                  {what: shimwire.PodFilledDisk, says: disk, advice: "Keep large files under $TMPDIR, on the issue's volume."},
+		"what a later daemon may name":          {what: "sockets"},
+		"no full pod":                           {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				if tc.cut {
+					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+						turn.Show()
+						turn.Call("make test")
+						return turn.Hold()
+					}
+				}
+				r.launch()
+				r.turn("m0", "Earlier work.")
+				pass(time.Second)
+				r.crash()
+				r.agent.Play = nil
+				if tc.newDisk {
+					if err := errors.Join(os.RemoveAll(r.settings.Journal), os.RemoveAll(r.settings.Saved)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.settings.PodFilled, r.settings.CutTurn = shimwire.LauncherPodFilled{At: time.Now().UTC(), What: tc.what}, tc.cut
+				pass(time.Minute)
+				r.launch()
+				pass(time.Hour)
+				if got := len(r.prompts()); got != 1 && !tc.cut {
+					t.Fatalf("the program got %d prompts before the next message, want 1: the note starts no turn of its own", got)
+				}
+				r.turn("m1", "Go on.")
+				pass(time.Hour)
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				r.launch()
+				r.turn("m2", "And this.")
+				pass(time.Hour)
+				prompts := r.prompts()
+				for i, prompt := range prompts {
+					want := i == 1 && tc.says != ""
+					if got := strings.HasPrefix(prompt, tc.says) && strings.Contains(prompt, tc.advice) && tc.says != ""; got != want {
+						t.Errorf("prompt %d of %d says that the pod was full: %t, want %t: %q", i+1, len(prompts), got, want, prompt)
+					}
+				}
+				if all := strings.Join(prompts, "\n"); strings.Count(all, "Your pod ") != min(1, len(tc.says)) || !strings.Contains(all, "And this.") {
+					t.Errorf("the prompts are %q, want the full pod in one of them at most, and the last message", prompts)
+				}
+			})
+		})
+	}
 }
 
 func TestATurnThatWasCutOffTogetherWithItsDiskGoesOnOnce(t *testing.T) {

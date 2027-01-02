@@ -851,6 +851,7 @@ type SpawnSpec struct {
 
 	AgentProgram string
 	CutTurn      bool
+	PodFilled    shimwire.LauncherPodFilled
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64

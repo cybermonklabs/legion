@@ -394,12 +394,13 @@ func TestTheStartOfAnOhMyPiRunOfTheNewWayOrdersOhMyPiItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := ohMyPiAgentSpec(t)
+	spec.PodFilled = shimwire.LauncherPodFilled{At: time.Date(2026, 12, 29, 6, 50, 0, 0, time.UTC), What: shimwire.PodFilledDisk}
 	l := launchOf(t, r, spec)
 	start := launcherCommand(l, r)
 	want := shimwire.LauncherAgentOrder{
 		Program: shimwire.AgentProgramOhMyPi, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(spec.Role),
 		Directory: l.workspace, Executable: r.agent[0], Model: spec.OhMyPiModel(), RoleTextFile: systemPromptPath(spec.Generation),
-		SkillInstaller: skillInstaller, ProviderEnvDir: ProvidersDir, NewTries: launcherconn.AgentNewTries,
+		SkillInstaller: skillInstaller, ProviderEnvDir: ProvidersDir, NewTries: launcherconn.AgentNewTries, PodFilled: spec.PodFilled,
 	}
 	if start.Agent == nil || !reflect.DeepEqual(*start.Agent, want) {
 		t.Errorf("the order is\n%+v\nwant\n%+v", start.Agent, want)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func TestAnAgentRunRelaunchLeavesTheInterruptionToItsRunner(t *testing.T) {
@@ -73,6 +74,66 @@ func (h *harness) loses(when string) {
 	h.wantsCutTurn(when, true)
 	h.relaunched()
 	h.clock.Advance(time.Minute)
+}
+
+func TestTheNextStartOfAnAgentSaysThatItsPodWasFullUntilItFinishesATurn(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		cause runtime.DeathCauseKind
+		role  claim.Role
+		fresh bool
+		want  string
+	}{
+		"over the memory limit":                     {cause: runtime.DeathMemoryLimit, want: shimwire.PodFilledMemory},
+		"evicted for memory":                        {cause: runtime.DeathMemoryRequest, want: shimwire.PodFilledMemory},
+		"over the disk limit":                       {cause: runtime.DeathDiskLimit, want: shimwire.PodFilledDisk},
+		"evicted for disk":                          {cause: runtime.DeathDiskRequest, want: shimwire.PodFilledDisk},
+		"another death":                             {},
+		"an architect, whose catch-up has it":       {cause: runtime.DeathMemoryLimit, role: claim.RoleArchitect},
+		"a fresh session, which lost no turn by it": {cause: runtime.DeathMemoryLimit, fresh: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := owesTurnHarness(t)
+			if tc.role != "" {
+				h.m.claim.Role = tc.role
+			}
+			wants := func(when string, want shimwire.LauncherPodFilled) {
+				t.Helper()
+				spec, err := h.m.spawnSpec(h.ctx, "boot", false, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if spec.PodFilled != want {
+					t.Errorf("%s the start says that the pod was full: %+v, want %+v", when, spec.PodFilled, want)
+				}
+			}
+			h.must(StreamTurnStart{Claim: testToken})
+			wants("in a turn", shimwire.LauncherPodFilled{})
+			h.clock.Advance(time.Minute)
+			died := h.clock.Now()
+			h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: died,
+				Cause: runtime.DeathCause{Kind: tc.cause, Limit: 8 << 30, Use: 9 << 30, Request: 4 << 30, Container: "roles"}}})
+			if tc.fresh {
+				h.m.forgetSession("an operator asked for it")
+			}
+			var want shimwire.LauncherPodFilled
+			if tc.want != "" {
+				want = shimwire.LauncherPodFilled{At: died, What: tc.want}
+			}
+			wants("after the end of the pod", want)
+			if tc.fresh {
+				return
+			}
+			h.relaunched()
+			h.clock.Advance(time.Minute)
+			wants("while the new process has begun no turn", want)
+			h.must(StreamTurnStart{Claim: testToken})
+			h.clock.Advance(time.Minute)
+			h.must(StreamTurnEnd{Claim: testToken})
+			wants("after the turn that heard of it", shimwire.LauncherPodFilled{})
+		})
+	}
 }
 
 func (h *harness) holdsATask() {

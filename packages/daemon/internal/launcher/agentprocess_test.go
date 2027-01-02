@@ -79,6 +79,7 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 	command := shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
 		Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleTextFile: filepath.Join(role, "role.md"),
 		CallLimits: shimwire.LauncherCallLimits{ToolSeconds: 120, WaitSeconds: 240, ModelSeconds: 480},
+		PodFilled:  shimwire.LauncherPodFilled{At: time.Date(2026, 12, 29, 6, 50, 0, 0, time.UTC), What: shimwire.PodFilledMemory},
 	}}
 	settings, program, err := m.agentSettings(command, []string{"XDG_STATE_HOME=" + state}, dir, "")
 	if err != nil {
@@ -86,6 +87,9 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 	}
 	if want := (agentrun.CallLimits{Tool: 2 * time.Minute, Wait: 4 * time.Minute, Model: 8 * time.Minute}); settings.Limits != want {
 		t.Errorf("the limits of the calls are %+v, want %+v", settings.Limits, want)
+	}
+	if settings.PodFilled != command.Agent.PodFilled {
+		t.Errorf("the runner hears of the full pod %+v, want %+v", settings.PodFilled, command.Agent.PodFilled)
 	}
 	if settings.Socket != filepath.Join(dir, agentSocketFile) {
 		t.Errorf("the runner listens at %s, want the launcher's own path %s", settings.Socket, filepath.Join(dir, agentSocketFile))

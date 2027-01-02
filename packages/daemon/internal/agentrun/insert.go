@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type item struct {
@@ -58,7 +59,35 @@ func (r *runner) newWorkspace() error {
 	made := r.settings.NewWorkspace.UTC().Format(time.RFC3339)
 	note := journal.Held{ID: "workspace:" + made, State: journal.HeldWorkspace, Name: NewWorkspaceNote + made +
 		". The files and commits that you had not pushed before are gone, whatever this conversation says of them. Look at what is there before you go on."}
-	if r.settings.NewWorkspace.IsZero() || r.saved[note.ID] {
+	if r.settings.NewWorkspace.IsZero() {
+		return nil
+	}
+	return r.note(note)
+}
+
+func (r *runner) podFilled() error {
+	filled := r.settings.PodFilled
+	note := journal.Held{ID: "pod-filled:" + filled.At.UTC().Format(time.RFC3339Nano), State: journal.HeldWorkspace}
+	switch filled.What {
+	case shimwire.PodFilledMemory:
+		note.Name = podOutOfMemory
+	case shimwire.PodFilledDisk:
+		note.Name = podOutOfDisk
+	default:
+		return nil
+	}
+	return r.note(note)
+}
+
+const (
+	podOutOfMemory = "Your pod ran out of memory and was ended. What filled it can be another role's work. " +
+		"Run a heavy build or a whole test suite in CI or where your deployment's instructions say."
+	podOutOfDisk = "Your pod used too much of its own disk and was ended. What filled it can be another role's work. " +
+		"Keep large files under $TMPDIR, on the issue's volume."
+)
+
+func (r *runner) note(note journal.Held) error {
+	if r.saved[note.ID] {
 		return nil
 	}
 	if known, _ := r.journal.Conversation(); known.ID != r.settings.Conversation {

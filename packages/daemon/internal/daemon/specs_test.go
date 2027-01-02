@@ -603,6 +603,27 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	}
 }
 
+func TestAFreshControllerHearsWhichSessionItReplaces(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(), appOwners: noAppOwners}
+	for session, want := range map[string]bool{"": true, "ses-now": false} {
+		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController,
+			Session: session, Abandoned: supervise.AbandonedSession{Session: "ses-before", Why: "it was too old"}})
+		if err != nil {
+			t.Fatalf("SpawnSpec: %v", err)
+		}
+		told := strings.Contains(spec.Prompt.Addressing, `"ses-before"`) && strings.Contains(spec.Prompt.Addressing, `"it was too old"`) &&
+			strings.Contains(spec.Prompt.Addressing, "Envoy messages to it may be lost")
+		if told != want {
+			t.Errorf("the controller that resumes %q hears of the session before it: %t, want %t: %q", session, told, want, spec.Prompt.Addressing)
+		}
+	}
+}
+
 func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())

@@ -6,7 +6,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type EndedWork struct {
@@ -62,6 +64,20 @@ func (e EndedWork) clone() EndedWork {
 
 func (e *EndedWork) retype(at time.Time, cause string, death runtime.DeathCauseKind) {
 	e.At, e.Cause, e.Death, e.Outlived = at, cause, death, false
+}
+
+func (c Claim) podFilled() shimwire.LauncherPodFilled {
+	ended := c.EndedWork
+	if c.Role == claim.RoleArchitect || c.Session == "" || !ended.At.After(c.SessionRun.TurnFinishedAt) {
+		return shimwire.LauncherPodFilled{}
+	}
+	switch ended.Death {
+	case runtime.DeathMemoryLimit, runtime.DeathMemoryRequest:
+		return shimwire.LauncherPodFilled{At: ended.At, What: shimwire.PodFilledMemory}
+	case runtime.DeathDiskLimit, runtime.DeathDiskRequest:
+		return shimwire.LauncherPodFilled{At: ended.At, What: shimwire.PodFilledDisk}
+	}
+	return shimwire.LauncherPodFilled{}
 }
 
 type ActivityReport struct {
