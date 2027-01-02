@@ -3,35 +3,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId } from "react";
 import { useLocation } from "react-router-dom";
 
+import { ShellMessagePage } from "./components/ShellMessagePage";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { PasskeySignIn } from "./features/signin/PasskeySignIn";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { writesOf } from "./features/writes/useWrites";
 import { addressPath, copyAddress } from "./lib/page-address";
-import {
-  canvasText,
-  card,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "./theme/shell-classes";
-
-export function ShellMessagePage({
-  children,
-  title,
-}: {
-  children?: ReactNode;
-  title: string;
-}): ReactNode {
-  return (
-    <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
-      <section className={`w-full max-w-md rounded-lg border p-8 ${card}`}>
-        <p className={`text-xs font-medium ${textMutedOnSurface}`}>Dispatch</p>
-        <h1 className="mt-2 text-xl font-semibold">{title}</h1>
-        {children}
-      </section>
-    </main>
-  );
-}
+import { textSecondaryOnSurface } from "./theme/shell-classes";
 
 export function SignInPage(): ReactNode {
   const notKeptWordsId = useId();

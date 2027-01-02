@@ -35,6 +35,7 @@ import { KeymapProvider } from "./components/KeymapProvider";
 import { MarkdownTableViewsProvider } from "./components/markdown-table-state";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
+import { ShellMessagePage } from "./components/ShellMessagePage";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -148,7 +149,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
 import { IssueFrameFallback, PageFallback, ShellSkeleton } from "./loading-frames";
-import { ConnectionErrorPage, ShellMessagePage, SignInPage } from "./message-pages";
+import { ConnectionErrorPage, SignInPage } from "./message-pages";
 import { routeAt } from "./route-loaders";
 import { DASHBOARD_ROUTES, ShellRoutes } from "./route-table";
 import { pagePaperBg } from "./theme/classes";

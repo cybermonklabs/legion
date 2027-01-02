@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event cannot submit twice in one turn before React renders the pending state.
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
@@ -64,8 +63,8 @@ test("sends the invited address once, then shows the link and discards it on clo
     const element = email.closest("form");
     if (!element) throw new Error("invitation has no form");
     act(() => {
-      fireEvent.submit(element);
-      fireEvent.submit(element);
+      element.requestSubmit();
+      element.requestSubmit();
     });
     await waitFor(() =>
       expect(requests).toEqual([{ address: "new@other.example", key: expect.any(String) }])

@@ -6,7 +6,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { ShellMessagePage } from "../../message-pages";
+import { ShellMessagePage } from "../../components/ShellMessagePage";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { CeremonyAlert } from "./CeremonyAlert";
@@ -23,9 +23,9 @@ export function Enroll(): ReactNode {
   const navigate = useNavigate();
   const client = useQueryClient();
   const guard = useSubmitGuard();
-  const [token, setToken] = useState(() => location.hash.slice(1));
+  const [link, setLink] = useState(() => ({ token: location.hash.slice(1) }));
+  const { token } = link;
   const [check, setCheck] = useState<Check>();
-  const [attempt, setAttempt] = useState(0);
   const [creating, setCreating] = useState(false);
   const [refusal, setRefusal] = useState<CeremonyRefusal>();
   const supported = passkeysSupported();
@@ -39,7 +39,8 @@ export function Enroll(): ReactNode {
   }, [location.hash, location.pathname, location.search]);
   useEffect(() => {
     if (location.hash === "") return;
-    setToken(location.hash.slice(1));
+    const next = location.hash.slice(1);
+    setLink((asked) => (asked.token === next ? asked : { token: next }));
     setCheck(undefined);
     setRefusal(undefined);
     navigate(
@@ -47,13 +48,12 @@ export function Enroll(): ReactNode {
       { replace: true, state: LINK_READ }
     );
   }, [location.hash, location.pathname, location.search, navigate]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is the trigger: a Retry asks for the link's options again
   useEffect(() => {
-    if (!supported || token === "") return;
+    if (!supported || link.token === "") return;
     let here = true;
     setCheck(undefined);
     void api
-      .passkeyEnrollmentOptions(token)
+      .passkeyEnrollmentOptions(link.token)
       .then(
         (options) => {
           if (here) setCheck({ email: options.email });
@@ -66,7 +66,7 @@ export function Enroll(): ReactNode {
     return () => {
       here = false;
     };
-  }, [token, supported, attempt, guard]);
+  }, [link, supported, guard]);
 
   const enroll = async () => {
     setCreating(true);
@@ -86,7 +86,7 @@ export function Enroll(): ReactNode {
     guard.guard(() => void enroll());
   };
   const retryCheck = () => {
-    guard.guard(() => setAttempt((value) => value + 1));
+    guard.guard(() => setLink((asked) => ({ token: asked.token })));
   };
   const body = (): ReactNode => {
     if (!supported)
