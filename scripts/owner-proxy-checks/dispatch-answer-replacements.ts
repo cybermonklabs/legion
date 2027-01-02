@@ -171,8 +171,7 @@ export async function readDispatchAnswerReplacement(
     (path, asOf) => client.get(path, asOf),
     { issue, ids: [original.event_id, replacement.event_id], limit: 2 }
   );
-  if (nextPage !== null)
-    throw new SourceError("Scoped Dispatch issue read returned another page");
+  if (nextPage !== null) throw new SourceError("Scoped Dispatch issue read returned another page");
   if (page.length === 0) throw new SourceError("Scoped Dispatch issue read returned no events");
   const byId = new Map<number, Row>();
   for (const row of page) {

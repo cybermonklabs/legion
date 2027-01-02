@@ -4,10 +4,12 @@ import {
   deploymentReviewEvidence,
   dispatchAnswerRequest,
   dispatchAnswerStatus,
+  dispatchAnswersRoute,
   dispatchArtifactReviewRoute,
   githubPendingDeploymentsRoute,
   githubReviewRoute,
   idempotencyKey,
+  isDispatchApprovalAnswer,
   judgeSessionId,
   projectReply,
   queryFor,
@@ -261,8 +263,7 @@ function serverFor(config: RequestConfig, fd: number) {
           );
         }
         const supportedPath = brokerApproval
-          ? route.path === "/api/v1/artifacts/{id}/versions/{version}/reviews" ||
-            route.path === dispatchArtifactReviewRoute
+          ? route.path === dispatchAnswersRoute || route.path === dispatchArtifactReviewRoute
           : brokerGitHub && githubWriteRoutes.includes(route.path);
         const perCall =
           supportedPath &&
@@ -302,6 +303,17 @@ function serverFor(config: RequestConfig, fd: number) {
         if (request.signal.aborted) {
           log("failed", { reason: "client-closed-before-forward", status: null });
           return errorResponse(400, "Recorder client disconnected");
+        }
+        if (
+          brokerApproval &&
+          route.path === dispatchAnswersRoute &&
+          !isDispatchApprovalAnswer(body)
+        ) {
+          log("failed", { reason: "approval-outcome-required", status: null });
+          return Response.json(
+            { error: "Recorder requires an approval or changes-requested outcome" },
+            { status: 502, headers: requestIdHeader }
+          );
         }
         const answerWriteStatus =
           service === "dispatch" ? dispatchAnswerStatus(route.path, request.method) : undefined;

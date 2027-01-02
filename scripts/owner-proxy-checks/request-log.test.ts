@@ -2141,30 +2141,39 @@ test("CLI distinguishes counts-only Inbox replies containing off-kind items", as
   }
 });
 
-test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty successes", async () => {
-  let confirmEmpty = false;
+test("CLI distinguishes waiting ask pages, event scopes, failed reads, and definite emptiness", async () => {
+  const empty = { items: [], count: 0, total: 0, limit: 200, offset: 0 };
   const dispatch = Bun.serve({
     ...loopback,
     fetch(request) {
       const url = new URL(request.url);
-      if (url.pathname === "/api/v1/inbox") {
-        const wanted = url.searchParams.get("kind");
-        if (wanted === "approval") {
-          return confirmEmpty && url.searchParams.get("confirm_empty") === "true"
-            ? Response.json({ status: "none_waiting" })
-            : Response.json([]);
+      if (url.pathname.startsWith("/api/v1/")) return new Response(null, { status: 410 });
+      if (url.pathname === "/api/v2/asks") {
+        if (url.searchParams.get("state") !== "open") return new Response(null, { status: 503 });
+        if (url.searchParams.get("project") === "SAMPLE") {
+          return Response.json({
+            ...empty,
+            items: [{ kind: "question", question: responsePayload }],
+            total: 1,
+            count: 1,
+          });
         }
-        if (wanted === "ask" && url.searchParams.getAll("exclude_project").length === 2) {
-          return Response.json([{ kind: "question", question: responsePayload }]);
-        }
-        return new Response(null, { status: 503 });
+        return Response.json(url.searchParams.get("offset") === "0" ? empty : []);
       }
-      const event = { id: 51, type: "ask.opened" };
-      return Response.json([
-        url.searchParams.get("view") === "ids"
-          ? { ...event, kind: "question", project: "SAMPLE" }
-          : { ...event, payload: { kind: "question", question: responsePayload } },
-      ]);
+      if (url.pathname === "/api/v2/events") {
+        return Response.json({
+          items: [
+            {
+              id: 51,
+              type: "ask.opened",
+              ...(url.searchParams.has("issue") && { project: "SAMPLE" }),
+              payload: { kind: "question", question: responsePayload },
+            },
+          ],
+          next: null,
+        });
+      }
+      return new Response(null, { status: 404 });
     },
   });
   const broker = Bun.serve({
@@ -2204,21 +2213,28 @@ test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty 
     });
     const { url } = run;
     const send = (path: string, init?: RequestInit) => through(url, keyA, path, init);
-    const off = await send(
-      `/dispatch/api/v1/inbox?assignee=me&kind=ask&project=SAMPLE&exclude_project=SECOND&exclude_project=THIRD&waiting_on=human&view=keys&exclude_question_prefix=${queryToken}&token=${queryToken}`
+    const first = await send(
+      `/dispatch/api/v2/asks?state=open&waiting_on=${queryToken}%40example.invalid&project=SAMPLE&limit=200&token=${queryToken}`
     );
-    expect(await off.json()).toEqual([{ kind: "question", question: responsePayload }]);
-    const approvalInbox = "/dispatch/api/v1/inbox?kind=approval&confirm_empty=true";
-    expect(await (await send(approvalInbox)).json()).toEqual([]);
-    confirmEmpty = true;
-    expect(await (await send(approvalInbox)).json()).toEqual({ status: "none_waiting" });
-    expect((await send("/dispatch/api/v1/inbox?kind=invalid")).status).toBe(503);
-    expect(await (await send("/dispatch/api/v1/events/log?after=50&view=ids")).json()).toEqual([
-      { id: 51, type: "ask.opened", kind: "question", project: "SAMPLE" },
-    ]);
-    expect(await (await send("/dispatch/api/v1/events/log?after=50")).json()).toEqual([
-      { id: 51, type: "ask.opened", payload: { kind: "question", question: responsePayload } },
-    ]);
+    expect(await first.json()).toMatchObject({
+      items: [{ kind: "question", question: responsePayload }],
+      total: 1,
+    });
+    const askList = "/dispatch/api/v2/asks?state=open&waiting_on=me&limit=200";
+    expect(await (await send(`${askList}&offset=0`)).json()).toEqual(empty);
+    expect(await (await send(`${askList}&offset=1`)).json()).toEqual([]);
+    expect((await send("/dispatch/api/v2/asks?state=invalid")).status).toBe(503);
+    expect((await send("/dispatch/api/v1/inbox?assignee=me")).status).toBe(410);
+    expect(
+      await (await send("/dispatch/api/v2/events?issue=SAMPLE-1&ids=51")).json()
+    ).toMatchObject({
+      items: [{ id: 51, type: "ask.opened", project: "SAMPLE" }],
+    });
+    expect(await (await send("/dispatch/api/v2/events?after=50")).json()).toMatchObject({
+      items: [
+        { id: 51, type: "ask.opened", payload: { kind: "question", question: responsePayload } },
+      ],
+    });
     expect((await send("/github/search/issues?q=fixture-free-form-search")).status).toBe(502);
     const grant = await send("/broker/v1/requests", { method: "POST", body: requestPayload });
     expect(grant.status).toBe(201);
@@ -2228,19 +2244,30 @@ test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty 
       body: requestPayload,
     });
     expect(await values.json()).toHaveProperty("access_token", "fixture-private-access-token");
-    expect(
-      (await through(run.url, "wrong-key", "/dispatch/api/v1/inbox?kind=question")).status
-    ).toBe(401);
+    expect((await through(run.url, "wrong-key", "/dispatch/api/v2/asks?state=open")).status).toBe(
+      401
+    );
     const evidence = await readFile(run.log, "utf8");
     const rows = evidence
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(rows.filter((row) => row.phase === "attempt")).toHaveLength(9);
+    expect(rows.filter((row) => row.phase === "attempt")).toHaveLength(10);
     expect(rows.filter((row) => row.phase === "response").map((row) => row.reply)).toEqual([
-      { schema: "inbox", count: 1, kinds: { question: 1, approval: 0, ask: 0, unknown: 0 } },
-      { schema: "inbox", count: 0, kinds: { question: 0, approval: 0, ask: 0, unknown: 0 } },
-      { schema: "inbox", count: 0, status: "none_waiting" },
+      {
+        schema: "asks",
+        count: 1,
+        total: 1,
+        kinds: { question: 1, approval: 0, ask: 0, decision: 0, unknown: 0 },
+      },
+      {
+        schema: "asks",
+        count: 0,
+        total: 0,
+        kinds: { question: 0, approval: 0, ask: 0, decision: 0, unknown: 0 },
+      },
+      { schema: "unexpected" },
+      { schema: "no-body" },
       { schema: "no-body" },
       {
         schema: "events",
@@ -2249,7 +2276,7 @@ test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty 
           {
             id: "51",
             type: "ask.opened",
-            shape: "ids-and-types",
+            shape: "full",
             kind: "question",
             project: "SAMPLE",
           },
@@ -2273,22 +2300,20 @@ test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty 
       rows.find((row) => row.phase === "attempt" && row.route === "/v1/grants/{id}/values")?.item
     ).toBe(grantId);
     expect(
-      rows.find((row) => row.phase === "attempt" && row.params.kind?.includes("ask"))?.params
-    ).toMatchObject({
-      assignee: ["me"],
-      kind: ["ask"],
+      rows.find((row) => row.phase === "attempt" && row.params.project?.includes("SAMPLE"))?.params
+    ).toEqual({
+      state: ["open"],
       project: ["SAMPLE"],
-      exclude_project: ["SECOND", "THIRD"],
-      waiting_on: ["human"],
-      view: ["keys"],
+      waiting_on: ["other"],
+      limit: ["200"],
     });
     expect(
-      rows
-        .filter((row) => row.phase === "response" && row.params.kind?.includes("approval"))
-        .map((row) => row.params.confirm_empty)
-    ).toEqual([["true"], ["true"]]);
+      rows.find(
+        (row) => row.phase === "response" && row.route === "/api/v2/events" && row.params.issue
+      )?.params
+    ).toEqual({ issue: ["SAMPLE-1"] });
     expect(
-      rows.find((row) => row.phase === "response" && row.params.kind?.includes("unknown"))?.status
+      rows.find((row) => row.phase === "response" && row.params.state?.includes("other"))?.status
     ).toBe(503);
     expect(rows.find((row) => row.phase === "failed")).toMatchObject({
       service: "github",
@@ -2546,18 +2571,13 @@ test("CLI redacts a configured upstream proxy password embedded in a notice key"
   }
 });
 
-test.each(["v1", "v2"] as const)(
+test.each(["answers", "artifact"] as const)(
   "CLI records %s broker approval only when the per-call proxy and CA reach the source",
-  async (version) => {
+  async (form) => {
     const origin = "https://dispatch.approval.test";
-    const path =
-      version === "v1"
-        ? `/api/v1/artifacts/${approvalId}/versions/3/reviews`
-        : `/api/v2/artifacts/${approvalId}/reviews`;
-    const route =
-      version === "v1"
-        ? "/api/v1/artifacts/{id}/versions/{version}/reviews"
-        : "/api/v2/artifacts/{id}/reviews";
+    const final = form === "answers";
+    const path = final ? "/api/v2/answers" : `/api/v2/artifacts/${approvalId}/reviews`;
+    const route = final ? "/api/v2/answers" : "/api/v2/artifacts/{id}/reviews";
     const placeholder = `agent-secrets-placeholder-approve-${"B".repeat(32)}`;
     const proxyPassword = "fixture-per-call-proxy-password";
     const proxyBasic = btoa(`agent:${proxyPassword}`);
@@ -2568,17 +2588,25 @@ test.each(["v1", "v2"] as const)(
       join(import.meta.dir, "fixtures", "approval-untrusted-cert.pem"),
       "utf8"
     );
-    const body = JSON.stringify({
-      state: "approved",
-      reason: requestPayload,
-      ...(version === "v2" && { version: 3 }),
-    });
+    const body = JSON.stringify(
+      final
+        ? {
+            ask: questionId,
+            expected_edited_at: null,
+            outcome: "approved",
+            artifacts: [{ id: approvalId, version: 3 }],
+            reason: requestPayload,
+          }
+        : { state: "approved", reason: requestPayload, version: 3 }
+    );
     const at = "2026-01-01T00:01:00.123456Z";
     const receipt = {
       id: brokerId,
-      artifact_id: approvalId,
+      ...(final
+        ? { artifacts: [{ id: approvalId, version: 3, review_id: grantId }] }
+        : { artifact_id: approvalId, state: "approved" }),
       ask_id: questionId,
-      state: "approved",
+      ...(final && { outcome: "approved" }),
       reason: responsePayload,
       kind: "person",
       version: 3,
@@ -2605,7 +2633,7 @@ test.each(["v1", "v2"] as const)(
         )
           return new Response(null, { status: 400 });
         accepted.push(sourceReceipt);
-        return Response.json(version === "v2" ? receipt : { state: "approved" }, {
+        return Response.json(receipt, {
           status: 201,
           headers: { "x-request-id": sourceReceipt },
         });
@@ -2669,6 +2697,34 @@ test.each(["v1", "v2"] as const)(
           accepted: 0,
           reason: "upstream-origin-mismatch",
         },
+        ...(final
+          ? [
+              {
+                proxy,
+                ca: matchingCA,
+                origin,
+                path: `/api/v1/artifacts/${approvalId}/versions/3/reviews`,
+                status: 502,
+                tunnels: 0,
+                accepted: 0,
+                reason: "approval-transport-required",
+              },
+              {
+                proxy,
+                ca: matchingCA,
+                origin,
+                body: JSON.stringify({
+                  ask: questionId,
+                  outcome: "answered",
+                  text: requestPayload,
+                }),
+                status: 502,
+                tunnels: 0,
+                accepted: 0,
+                reason: "approval-outcome-required",
+              },
+            ]
+          : []),
         {
           proxy,
           ca: mismatchedCA,
@@ -2694,7 +2750,7 @@ test.each(["v1", "v2"] as const)(
           key: keyA,
           origins: { dispatch: trial.origin },
         });
-        const response = await send(`${trial.origin}${path}`, {
+        const response = await send(`${trial.origin}${"path" in trial ? trial.path : path}`, {
           method: "POST",
           headers: {
             authorization: `DPoP ${placeholder}`,
@@ -2702,7 +2758,7 @@ test.each(["v1", "v2"] as const)(
           },
           proxy: trial.proxy,
           tls: { ca: trial.ca },
-          body,
+          body: "body" in trial ? trial.body : body,
           signal: AbortSignal.timeout(4000),
         });
         expect(response.status).toBe(trial.status);
@@ -2719,9 +2775,8 @@ test.each(["v1", "v2"] as const)(
         const phases = rows.filter((row) => row.id === id);
         expect(phases[0]).toMatchObject({
           phase: "attempt",
-          route,
-          item: approvalId,
-          ...(version === "v1" && { revision: "3" }),
+          route: "path" in trial ? "/api/v1/artifacts/{id}/versions/{version}/reviews" : route,
+          ...(!final || "path" in trial ? { item: approvalId } : {}),
           judge_session: firstJudge,
           transport: "broker-approval",
         });
@@ -2731,15 +2786,13 @@ test.each(["v1", "v2"] as const)(
             status: 201,
             upstreamRequestId: sourceReceipt,
           });
-          if (version === "v2") {
-            expect(phases.at(-1)?.reply).toEqual({
-              schema: "dispatch-answer",
-              item: questionId,
-              at,
-              artifact_id: approvalId,
-              event_ids: ["51", "52"],
-            });
-          }
+          expect(phases.at(-1)?.reply).toEqual({
+            schema: "dispatch-answer",
+            item: questionId,
+            at,
+            ...(!final && { artifact_id: approvalId }),
+            event_ids: ["51", "52"],
+          });
         } else {
           expect(phases.at(-1)).toMatchObject({
             phase: "failed",

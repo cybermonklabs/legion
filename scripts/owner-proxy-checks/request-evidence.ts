@@ -1,10 +1,10 @@
 import { IDEMPOTENCY_KEY_PATTERN } from "../../packages/contracts/src/dispatch-api-limits";
 import { ISSUE_KEY_PATTERN } from "../../packages/contracts/src/dispatch-block-ref";
-import { type Row, time } from "./record-model";
+import { dispatchAsks, dispatchIdentity, dispatchLog, type Row, time } from "./record-model";
 
 export type Service = "dispatch" | "github" | "broker";
 
-const dispatchAnswersRoute = "/api/v2/answers";
+export const dispatchAnswersRoute = "/api/v2/answers";
 const dispatchAskStateRoute = "/api/v2/asks/{id}/state";
 export const dispatchArtifactReviewRoute = "/api/v2/artifacts/{id}/reviews";
 const historicalDispatchAnswerRoute = "/api/v1/asks/{id}/answer";
@@ -169,6 +169,16 @@ export function dispatchAnswerStatus(route: unknown, method: unknown) {
     return 201;
 }
 
+export function isDispatchApprovalAnswer(body: ArrayBuffer | undefined): boolean {
+  if (!body?.byteLength) return false;
+  try {
+    const outcome = object(JSON.parse(new TextDecoder().decode(body)))?.outcome;
+    return outcome === "approved" || outcome === "changes_requested";
+  } catch {
+    return false;
+  }
+}
+
 export function dispatchAnswerRequest(
   route: Route,
   body: ArrayBuffer | undefined
@@ -245,7 +255,8 @@ export function dispatchAnswerRequestItem(request: Row, reply: Row) {
 }
 
 function kind(value: unknown) {
-  if (value === "approval" || value === "question" || value === "ask") return value;
+  if (value === "approval" || value === "question" || value === "ask" || value === "decision")
+    return value;
   return "unknown";
 }
 
@@ -278,6 +289,10 @@ const dispatchCredentialEndpoints = new Set([
   "/api/v1/credentials/capabilities",
   "/api/v1/me/agent-tokens",
   "/api/v1/me/github-account",
+  "/api/v2/me/credential-requests",
+  "/api/v2/me/grants",
+  "/api/v2/tokens",
+  "/api/v2/settings",
   "/api/v2/credential-requests",
   "/api/v2/credential-grants",
   "/api/v2/machine-logins",
@@ -294,6 +309,7 @@ const dispatchCredentialIdRoutes = [
   /^(\/api\/v1\/(?:credential-grants|machine-logins|signins))\/[^/]+(\/revoke)$/,
   /^(\/api\/v2\/credential-requests)\/[^/]+(\/state)$/,
   /^(\/api\/v2\/(?:credential-grants|machine-logins|me\/signins))\/[^/]+$/,
+  /^(\/api\/v2\/me\/(?:credential-requests|grants))\/[^/]+$/,
   /^(\/api\/v[12]\/me\/agent-tokens)\/[^/]+$/,
   /^(\/api\/v2\/(?:agent-tokens|tokens))\/[^/]+$/,
 ];
@@ -405,15 +421,11 @@ export function routeFor(
       };
     }
     if (
-      [
-        "/auth/whoami",
-        "/api/v1/inbox",
-        "/api/v1/events/log",
-        "/api/v2/events",
-        "/api/v1/projects",
-      ].includes(path)
+      ["/auth/whoami", dispatchAsks, dispatchIdentity, dispatchLog, "/api/v2/projects"].includes(
+        normalized
+      )
     )
-      return { path, queryProjection: "dispatch-filters" };
+      return { path: normalized, queryProjection: "dispatch-filters" };
     const event = /^\/api\/v2\/events\/([0-9]+)$/.exec(path);
     if (event)
       return {
@@ -508,6 +520,7 @@ export function queryFor(url: URL, names: EvidenceNames, route: Route) {
   if (route.queryProjection !== "dispatch-filters")
     return { params: query, redactedQueryCount: url.searchParams.size };
   const inboxV2 = route.path === dispatchInboxV2Route;
+  const waitingAsks = route.path === dispatchAsks;
   let redacted = 0;
   for (const [key, value] of url.searchParams) {
     let safe: string | undefined;
@@ -522,19 +535,29 @@ export function queryFor(url: URL, names: EvidenceNames, route: Route) {
         safe = value === "me" || value === "unassigned" ? value : "other";
         break;
       case "waiting_on":
-        safe = (inboxV2 ? ["me", "anyone"] : ["human", "agent"]).includes(value) ? value : "other";
+        safe = (inboxV2
+          ? ["me", "anyone"]
+          : waitingAsks
+            ? ["me", "none"]
+            : ["human", "agent"]
+        ).includes(value)
+          ? value
+          : "other";
         break;
       case "state":
         if (inboxV2) safe = ["inbox", "unread"].includes(value) ? value : "other";
+        if (waitingAsks)
+          safe = ["open", "answered", "resolved", "all"].includes(value) ? value : "other";
         break;
       case "shape":
         if (inboxV2) safe = ["list", "counts"].includes(value) ? value : "other";
         break;
       case "issue":
-        if (inboxV2) safe = ISSUE_KEY_PATTERN.test(value) ? value : "other";
+        if (inboxV2 || route.path === dispatchLog)
+          safe = ISSUE_KEY_PATTERN.test(value) ? value : "other";
         break;
       case "artifact":
-        if (inboxV2) safe = uuid.test(value) ? value : "other";
+        if (inboxV2 || route.path === dispatchLog) safe = uuid.test(value) ? value : "other";
         break;
       case "view":
         safe = ["ids", "keys", "full"].includes(value) ? value : "other";
@@ -607,13 +630,7 @@ export function recordsBody(
   if (service === "dispatch")
     return (
       status === answerWriteStatus ||
-      [
-        "/api/v1/inbox",
-        dispatchInboxV2Route,
-        "/api/v1/events/log",
-        "/api/v2/events",
-        "/api/v2/events/{id}",
-      ].includes(path)
+      [dispatchAsks, dispatchInboxV2Route, dispatchLog, "/api/v2/events/{id}"].includes(path)
     );
   if (service === "broker") return path === "/v1/requests" || path === "/v1/requests/{id}";
   return (
@@ -704,12 +721,17 @@ export function projectReply(
   }
   if (service === "dispatch" && path === dispatchInboxV2Route)
     return inboxV2Reply(root, inboxShape);
-  if (service === "dispatch" && path === "/api/v1/inbox" && root?.status === "none_waiting")
-    return { schema: "inbox", count: 0, status: "none_waiting" };
-  if (service === "dispatch" && path === "/api/v1/inbox" && items) {
-    const kinds = { question: 0, approval: 0, ask: 0, unknown: 0 };
-    for (const item of items) kinds[kind(object(item)?.kind)]++;
-    return { schema: "inbox", count: items.length, kinds };
+  if (service === "dispatch" && path === dispatchAsks) {
+    const total = safeCount(root?.total);
+    const asks = Array.isArray(root?.items)
+      ? root.items
+      : root?.items === null && total === 0
+        ? []
+        : undefined;
+    if (!asks || total === undefined || asks.length > total) return { schema: "unexpected" };
+    const kinds = { question: 0, approval: 0, ask: 0, decision: 0, unknown: 0 };
+    for (const item of asks) kinds[kind(object(item)?.kind)]++;
+    return { schema: "asks", count: asks.length, kinds, total };
   }
   if (service === "dispatch") {
     if (path === "/api/v2/events/{id}" && root)
