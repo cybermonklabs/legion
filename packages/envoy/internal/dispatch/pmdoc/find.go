@@ -158,6 +158,7 @@ type QuoteFinder struct {
 	err      error
 	text     flattenedText
 	textRead bool
+	words    [2]wordSigns
 	parts    *blockParts
 }
 

@@ -196,3 +196,37 @@ func TestTheFinderOfManyCommentsPassesOverTheDocumentOnce(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // it reads the process total of findWork, which a parallel test's quotes would add to.
+func TestACommentOnOneOfManySignsReadsTheirWordOnce(t *testing.T) {
+	paragraph := func(texts ...*Node) *Node {
+		block := &Node{Type: "paragraph", Children: texts}
+		block.SetID("p1")
+		return &Node{Type: "doc", Children: []*Node{block}}
+	}
+	comment := []Mark{{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}}}
+	for _, row := range []struct{ name, before, sign, after string }{
+		{"closing signs", "", ")", ""},
+		{"closing signs before a letter", "", ")", "x"},
+		{"opening signs", "", "(", ""},
+		{"opening signs behind a letter", "x", "(", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := func(signs int) uint64 {
+				half := strings.Repeat(row.sign, signs/2)
+				before := paragraph(&Node{Type: "text", Text: row.before + half}, &Node{Type: "text", Text: row.sign, Marks: comment}, &Node{Type: "text", Text: half + row.after + " end"})
+				after := paragraph(&Node{Type: "text", Text: row.before + half + row.sign + half + row.after + " other end"})
+				already := findWork.Load()
+				if kept := (PlaceKeeper{}).KeepPlaces(before, after); len(ListMarks(kept)) != 0 {
+					t.Fatalf("the comment on one of %d equal signs has a place after the edit", signs)
+				}
+				return findWork.Load() - already
+			}
+			few, many := read(2_000), read(4_000)
+			t.Logf("the search reads %d units for 2,000 signs and %d for 4,000", few, many)
+			if many > 3*few {
+				t.Errorf("the search reads %d units for 2,000 signs and %d for 4,000, want about twice as many", few, many)
+			}
+		})
+	}
+}

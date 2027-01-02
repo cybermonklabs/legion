@@ -2,10 +2,12 @@ package pmdoc
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 var placeMark = Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}}
@@ -663,5 +665,40 @@ func TestAPlaceOverTableCellsIsTheMarkedCells(t *testing.T) {
 				t.Errorf("the place names %d parts and %d beside it, want one for each of the %d marked texts", len(place.Parts), len(place.Beside), cells)
 			}
 		})
+	}
+}
+
+func TestTheEndsOfAWordAreWhereOnlySignsStandBeyond(t *testing.T) {
+	t.Parallel()
+	letters := []rune("ab(\")). …😀")
+	for seed := range uint64(300) {
+		draw := rand.New(rand.NewPCG(20270102, seed))
+		written := make([]rune, 1+draw.IntN(24))
+		for at := range written {
+			written[at] = letters[draw.IntN(len(letters))]
+		}
+		finder := NewQuoteFinder(&Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: string(written)}}}}})
+		units := finder.whole().units16()
+		onlySigns := func(units []uint16, signs []*unicode.RangeTable) bool {
+			return !slices.ContainsFunc(units, func(unit uint16) bool { return !unicode.In(rune(unit), signs...) })
+		}
+		isSpace := func(unit uint16) bool { return unicode.IsSpace(rune(unit)) }
+		for range 40 {
+			at := draw.IntN(len(units))
+			position, before, after := finder.text.positions[at], units[:at], units[at+1:]
+			for from := range before {
+				if isSpace(units[from]) {
+					before = units[from+1 : at]
+				}
+			}
+			if end := slices.IndexFunc(after, isSpace); end >= 0 {
+				after = after[:end]
+			}
+			starts, ends := isSpace(units[at]) || onlySigns(before, openingSigns), isSpace(units[at]) || onlySigns(after, closingSigns)
+			if finder.wordEnds(position, -1) != starts || finder.wordEnds(position+1, 1) != ends {
+				t.Fatalf("seed %d: in %q the unit %d begins a word: %t, and ends one: %t; want %t and %t",
+					seed, string(written), at, finder.wordEnds(position, -1), finder.wordEnds(position+1, 1), starts, ends)
+			}
+		}
 	}
 }

@@ -985,17 +985,43 @@ func (f *QuoteFinder) EndsBetweenWordsAs(at Range, other *QuoteFinder, like Rang
 }
 
 func (f *QuoteFinder) wordEnds(position, step int) bool {
-	units, signs := f.text.units16(), openingSigns
-	last, _ := slices.BinarySearch(f.text.positions, position)
+	units := f.text.units16()
+	at, _ := slices.BinarySearch(f.text.positions, position)
+	side := 0
 	if step > 0 {
-		last, signs = last-1, closingSigns
+		at, side = at-1, 1
 	}
-	for at := last; 0 <= at && at < len(units) && !unicode.IsSpace(rune(units[at])); at += step {
-		if at != last && !unicode.In(rune(units[at]), signs...) {
-			return false
-		}
+	if at < 0 || len(units) <= at || unicode.IsSpace(rune(units[at])) {
+		return true
 	}
-	return true
+	if word := f.words[side]; at < word.from || word.to <= at {
+		f.words[side] = signsOfWord(units, at)
+	}
+	if step > 0 {
+		return f.words[side].closes <= at+1
+	}
+	return at <= f.words[side].opens
+}
+
+type wordSigns struct{ from, opens, closes, to int }
+
+func signsOfWord(units []uint16, at int) wordSigns {
+	isSpace := func(unit uint16) bool { return unicode.IsSpace(rune(unit)) }
+	word := wordSigns{from: at, to: len(units)}
+	for word.from > 0 && !isSpace(units[word.from-1]) {
+		word.from--
+	}
+	if end := slices.IndexFunc(units[at:], isSpace); end >= 0 {
+		word.to = at + end
+	}
+	countFindWork(word.to - word.from)
+	for word.opens = word.from; word.opens < word.to && unicode.In(rune(units[word.opens]), openingSigns...); {
+		word.opens++
+	}
+	for word.closes = word.to; word.from < word.closes && unicode.In(rune(units[word.closes-1]), closingSigns...); {
+		word.closes--
+	}
+	return word
 }
 
 type placeText struct {
