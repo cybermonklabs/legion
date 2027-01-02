@@ -97,12 +97,19 @@ func (k *tokenKeys) of(token [sha256.Size]byte) (string, bool) {
 		return key, true
 	}
 	key, ok := k.older[token]
+	if ok {
+		k.put(token, key)
+	}
 	return key, ok
 }
 
 func (k *tokenKeys) remember(token [sha256.Size]byte, key string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.put(token, key)
+}
+
+func (k *tokenKeys) put(token [sha256.Size]byte, key string) {
 	if k.newer == nil || len(k.newer) >= k.capacity {
 		k.older, k.newer = k.newer, map[[sha256.Size]byte]string{}
 	}

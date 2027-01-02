@@ -137,17 +137,17 @@ func TestACopiedTokenDoesNotSayThatItsSessionIsServed(t *testing.T) {
 	}
 	refuse("another key, for a token that the verifier has not seen", thief.at(servingPath, firstToken), ciphertoken.ErrKeyMismatch)
 	refuse("another key once more", thief.at(servingPath, firstToken), ciphertoken.ErrKeyMismatch)
-	broker.requireAsked(t, "another key, two times, for a token that the verifier has not seen", askedKey)
+	broker.requireAsked(t, "another key, two times, for a token that the verifier has not seen", askedKey, askedKey)
 
 	used := caller.at(servingPath, firstToken)
 	if _, err := rig.verifier.VerifyHeld(t.Context(), used); err != nil {
 		t.Fatalf("VerifyHeld: %v", err)
 	}
-	broker.requireAsked(t, "the holder of the key", askedServing)
+	broker.requireAsked(t, "the holder of the key", askedKey, askedServing)
 	rig.clock.advance(7 * time.Second)
 	refuse("another key, for a token whose answer ran out", thief.at(servingPath, firstToken), ciphertoken.ErrKeyMismatch)
 	refuse("a proof that was used before", used, ciphertoken.ErrProofInvalid)
-	broker.requireAsked(t, "no proof of the key, for a token whose answer ran out")
+	broker.requireAsked(t, "no proof of the key, for a token whose answer ran out", askedKey)
 }
 
 func TestOnlyTheFirstUseOfATokenThatServesAsksTwice(t *testing.T) {
@@ -183,7 +183,7 @@ func TestATokensKeyIsForgottenOnlyAfterAsManyOthers(t *testing.T) {
 	for _, row := range []struct {
 		after int
 		asked []url.Values
-	}{{0, []url.Values{askedKey, askedServing}}, {capacity, []url.Values{askedServing}}, {2 * capacity, []url.Values{askedKey, askedServing}}} {
+	}{{0, []url.Values{askedKey, askedServing}}, {capacity, []url.Values{askedServing}}, {capacity, []url.Values{askedServing}}, {2 * capacity, []url.Values{askedKey, askedServing}}} {
 		for range row.after {
 			others++
 			use(fmt.Sprintf("another-token-%d", others))
@@ -196,14 +196,24 @@ func TestATokensKeyIsForgottenOnlyAfterAsManyOthers(t *testing.T) {
 
 func TestATokenThatMayNotServeStoresNoProofAfterItsFirstRefusal(t *testing.T) {
 	const ended = "a-token-that-has-ended"
+	own := func(caller *signer) *http.Request { return caller.at(servingPath, firstToken) }
 	for _, row := range []struct {
 		name    string
 		token   string
+		sent    func(*signer) *http.Request
+		first   error
 		refused error
 		asked   []url.Values
 	}{
-		{"it has ended", firstToken, ciphertoken.ErrNotActive, []url.Values{askedServing, askedKey, askedKey}},
-		{"its address asked too often", ended, ciphertoken.ErrRateLimited, nil},
+		{"it has ended", firstToken, own, ciphertoken.ErrNotActive, ciphertoken.ErrNotActive, []url.Values{askedServing, askedKey, askedKey}},
+		{"its address asked too often", ended, own, ciphertoken.ErrRateLimited, ciphertoken.ErrRateLimited, nil},
+		{"it has ended, and the proof is of another key", firstToken, func(*signer) *http.Request { return own(newSigner(t)) },
+			ciphertoken.ErrKeyMismatch, ciphertoken.ErrNotActive, []url.Values{askedKey, askedKey}},
+		{"it has ended, and the proof is of another token", firstToken, func(caller *signer) *http.Request {
+			signed := caller.at(servingPath, ended)
+			signed.Header.Set("Authorization", own(caller).Header.Get("Authorization"))
+			return signed
+		}, ciphertoken.ErrProofInvalid, ciphertoken.ErrNotActive, []url.Values{askedKey, askedKey}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			caller, stored := newSigner(t), 0
@@ -233,9 +243,9 @@ func TestATokenThatMayNotServeStoresNoProofAfterItsFirstRefusal(t *testing.T) {
 			}
 			broker.requireAskedAbout(t, "before the refusals", firstToken, askedKey, askedServing)
 			stored = 0
-			for range 3 {
-				if _, err := rig.verifier.VerifyHeld(t.Context(), caller.at(servingPath, firstToken)); !errors.Is(err, row.refused) {
-					t.Errorf("VerifyHeld = %v, want %v", err, row.refused)
+			for _, want := range []error{row.first, row.refused, row.refused} {
+				if _, err := rig.verifier.VerifyHeld(t.Context(), row.sent(caller)); !errors.Is(err, want) {
+					t.Errorf("VerifyHeld = %v, want %v", err, want)
 				}
 			}
 			if stored != 1 {

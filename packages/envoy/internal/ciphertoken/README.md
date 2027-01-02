@@ -44,7 +44,7 @@ It goes out only once the request's proof is checked: the broker stores the path
 The proof is checked against the key that the broker names for the token.
 For a token whose key it does not know, the verifier therefore asks for the key alone, with the token and no other field, checks the proof, and asks again with the word.
 It remembers the key, which the token keeps for good, so a later request whose answer ran out checks its proof first and asks once.
-It forgets the key where the question that decides fails: a token that has ended is then refused at the question for its key, and no proof of it is stored.
+It forgets the key where the proof or the question that decides fails: a token that has ended is then refused at the question for its key, and no proof of it is stored.
 A process starts without any key, and keeps one at least until `CacheCapacity` other tokens have asked since its last use.
 No request is decided on the first answer, and it leaves `envoy_projects` out: the broker then asks Dispatch about the person's projects for the second one, the answer that decides.
 An answer that names another key than the proof held is refused.

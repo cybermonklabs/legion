@@ -380,8 +380,9 @@ func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, e
 // asks Dispatch about the person's projects once for the answer that decides, and an answer from Dispatch
 // that it kept can count for less.
 //
-// The verifier forgets the key where the question that decides fails. A token that has ended would else
-// have a proof stored at each request, before its refusal.
+// The verifier forgets the key where the proof or the question that decides fails. A token that has ended
+// would else have a proof stored at each request, before its refusal: the check stores a proof before it
+// compares the proof's key and token.
 func (v *Verifier) verifyServing(ctx context.Context, r *http.Request) (Verified, error) {
 	token, ok := Presented(r)
 	if !ok {
@@ -395,18 +396,25 @@ func (v *Verifier) verifyServing(ctx context.Context, r *http.Request) (Verified
 			return Verified{}, err
 		}
 		key = named.answer.Thumbprint
+		v.keys.remember(hashed, key)
 	}
-	v.keys.remember(hashed, key)
+	verified, err := v.serveProved(ctx, r, key)
+	if err != nil {
+		v.keys.forget(hashed)
+	}
+	return verified, err
+}
+
+func (v *Verifier) serveProved(ctx context.Context, r *http.Request, key string) (Verified, error) {
 	if err := v.prove(ctx, r, key); err != nil {
 		return Verified{}, err
 	}
 	kept, caller, err := v.live(ctx, r, true, asksServing)
-	if err == nil && kept.answer.Thumbprint != key {
-		err = ErrKeyMismatch
-	}
 	if err != nil {
-		v.keys.forget(hashed)
 		return Verified{}, err
+	}
+	if kept.answer.Thumbprint != key {
+		return Verified{}, ErrKeyMismatch
 	}
 	caller.KeyThumbprint = key
 	return Verified{Caller: caller, kept: kept}, nil
