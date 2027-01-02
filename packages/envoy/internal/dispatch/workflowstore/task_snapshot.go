@@ -136,6 +136,8 @@ type taskPullState struct {
 	repositoryID, pullRequestID                     int64
 	stateAt                                         *time.Time
 	unownedJoin                                     bool
+	joinedRepository                                string
+	joinedPull                                      int
 	currentConflict                                 bool
 	reviewCheckPolicy                               *taskPullWindowReadiness
 	// latest marks the latest observation under its lowercased name, the one Pull returns.
@@ -185,6 +187,14 @@ func (w *TaskWorkflow) DeliveryMerge(pull *TaskPull) string {
 		return pull.Merge
 	}
 	return w.pullFacts(pull).joinedMerge
+}
+
+func (w *TaskWorkflow) CloseDeliveryPull(pull *TaskPull) (string, int) {
+	facts := w.pullFacts(pull)
+	if !pull.Protected && !facts.unownedJoin && facts.joinedMerge != "" && facts.joinedPull > 0 {
+		return facts.joinedRepository, facts.joinedPull
+	}
+	return pull.Repository, pull.Number
 }
 
 // AttemptDeliveryMerge returns the merge commit that delivered a delivered attempt's work into its

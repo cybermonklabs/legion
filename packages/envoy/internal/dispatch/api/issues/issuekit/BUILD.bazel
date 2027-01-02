@@ -19,6 +19,7 @@ go_library(
         "bridge_rest_testhooks.go",
         "bridge_shared_testhooks.go",
         "capability_judges_issues.go",
+        "check_delivery_subjects.go",
         "close_checks.go",
         "comment_queries.go",
         "decisions.go",

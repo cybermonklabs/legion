@@ -16,6 +16,7 @@ import {
   stringArg,
 } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
+import { jointPassInput } from "./joint-result";
 import { withWriteRecipients } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 
@@ -78,6 +79,12 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
             ...defined("excluded", optionalNumber(args, "excluded")),
             ...defined("request_id", optionalString(args, "request_id")),
             ...defined("ran", optionalBoolean(args, "ran")),
+            ...(await jointPassInput(
+              context,
+              optionalString(args, "joint_run"),
+              target.check,
+              target.commit
+            )),
           },
         }
       : {

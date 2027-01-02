@@ -31,6 +31,7 @@ export function dispatch_result() {
       "The check owner's issue receives the event and lists the result. " +
       "If either issue is closed, only after_merge and default_branch checks accept new results. " +
       "A pass cannot report failed, skipped or excluded cases. " +
+      "To state which protected deliveries a pass covers, give --joint-run-file with the approved versioned check reference, tested commit and claimed deliveries. In the Verification check, name each required case in a paragraph of the form `Joint delivery case owner/repo#123 package:Test/Subcase`. The command runs the approved Go cases from a clean checkout at that commit and records a pass only after those cases pass. " +
       "For a pass from a run of a check of any when, give --negative-control. Dispatch returns 400 NEGATIVE_CONTROL_REQUIRED if it is missing, empty or only whitespace. A fail can omit it. " +
       "Use the check's canonical reference if CHECK_AMBIGUOUS lists more than one document. " +
       "A versioned reference (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that version does not contain the check's current words. " +
@@ -118,6 +119,12 @@ export function dispatch_result() {
         .string()
         .describe(
           `What the command printed. For a project, the command keeps up to ${SPEC_CHECK_OBSERVED_MAX} characters. It marks any cut between the start and end. It replaces NUL characters with U+FFFD.`
+        )
+        .optional(),
+      joint_run: z
+        .string()
+        .describe(
+          "JSON with check, commit and deliveries. Each delivery has repository, pull_request and merge_commit. Write the file outside the clean checkout from which Dispatch will run the approved Go cases."
         )
         .optional(),
       negative_control: z

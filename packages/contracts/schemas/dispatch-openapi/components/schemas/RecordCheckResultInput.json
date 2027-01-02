@@ -10,11 +10,23 @@
         }
       ]
     },
+    "case_receipts": {
+      "items": {
+        "$ref": "#/components/schemas/CheckCaseReceipt"
+      },
+      "type": "array"
+    },
     "check": {
       "type": "string"
     },
     "commit": {
       "type": "string"
+    },
+    "deliveries": {
+      "items": {
+        "$ref": "#/components/schemas/CheckDeliverySubject"
+      },
+      "type": "array"
     },
     "excluded": {
       "type": "integer"

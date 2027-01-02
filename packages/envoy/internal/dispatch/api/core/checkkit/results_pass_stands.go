@@ -66,9 +66,10 @@ func authoredCheckDecision(ctx context.Context, q core.Queryer, issue, session s
 		return "", err
 	}
 	var exact []displaymodel.CheckResult
+	subject := displaymodel.CheckDeliverySubject{Repository: delivery.Repository, PullRequest: delivery.PullRequest, MergeCommit: delivery.Revision}
 	for _, result := range results[check.Block] {
 		if result.Session != session || result.CIAbsent || result.CommitSHA != delivery.Revision ||
-			result.IssueKey != issue || result.CheckIssueKey != check.Issue ||
+			result.IssueKey != issue || result.CheckIssueKey != check.Issue || !ResultNamesDelivery(result, subject) ||
 			result.CheckVersion != check.BlockVersion && result.CheckSHA256 != check.Words {
 			continue
 		}

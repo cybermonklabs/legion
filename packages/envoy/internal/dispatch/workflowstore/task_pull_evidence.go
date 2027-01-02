@@ -264,6 +264,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		var configured, baseCurrent, rulesRefCurrent, policyFenceCurrent, latestIdentity bool
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
 			&facts.joinedMerge, &facts.pendingJoiner, &facts.unownedJoin,
+			&facts.joinedRepository, &facts.joinedPull,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts,
 			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &rulesRefCurrent, &policyFenceCurrent, &latestIdentity,
@@ -331,7 +332,8 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 		var p TaskPull
 		var facts taskPullState
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&facts.joinedMerge, &facts.pendingJoiner, &facts.unownedJoin, &facts.joinedReceipts, &facts.landedReceipts,
+			&facts.joinedMerge, &facts.pendingJoiner, &facts.unownedJoin, &facts.joinedRepository, &facts.joinedPull,
+			&facts.joinedReceipts, &facts.landedReceipts,
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt); err != nil {
 			return err
 		}
@@ -566,6 +568,7 @@ const taskPullEvidenceQuery = `
 	       coalesce(case when ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
 	                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, ''),
 	       ` + taskPullUnownedJoin + `,
+	       coalesce(j.repo, ''), coalesce(j.number, 0),
 	       case when proof.own then h.repo else '' end,
 	       coalesce(s.original_author, ''), coalesce(s.original_branch, ''),
 	       case when pull_request_head_in_repo(h.repo, h.number) then coalesce(h.head_ref, '') else '' end,
@@ -646,6 +649,7 @@ const taskPullOtherObservationsQuery = `
 	       coalesce(case when ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
 	                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, ''),
 	       ` + taskPullUnownedJoin + `,
+	       coalesce(j.repo, ''), coalesce(j.number, 0),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null),
@@ -727,10 +731,16 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 // UndeliveredPositionalMerges reports selected tasks with a pull but no merge
 // at the head their current positional run passed.
 func (w *TaskWorkflow) UndeliveredPositionalMerges() []string {
+	missing, _ := w.PositionalCloseDeliveries()
+	return missing
+}
+
+func (w *TaskWorkflow) PositionalCloseDeliveries() ([]string, []*TaskPull) {
 	if w.Plan == nil || w.Plan.TaskForm() {
-		return nil
+		return nil, nil
 	}
 	var missing []string
+	var delivered []*TaskPull
 	for _, task := range w.Plan.Tasks {
 		var roles []string
 		for _, word := range task.Steps {
@@ -757,12 +767,13 @@ func (w *TaskWorkflow) UndeliveredPositionalMerges() []string {
 		pull := latest.PullRequest
 		if latest.MadeByDaemon() && passed && pull != nil {
 			if merged := w.Pull(pull.Repo, pull.Number); merged != nil && merged.Protected && strings.EqualFold(merged.Head, head) {
+				delivered = append(delivered, merged)
 				continue
 			}
 		}
 		missing = append(missing, task.ID)
 	}
-	return missing
+	return missing, delivered
 }
 
 // LegacyMergedPull is the pull assigned before import. Head is empty until the merge is verified.

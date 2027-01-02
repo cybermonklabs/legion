@@ -59,6 +59,7 @@ type checkResolution struct {
 	pinnedDocumentVersion int
 	commitRepo            *string
 	ciAbsent              bool
+	deliveryRead          *resultDeliveryRead
 }
 
 type ResolvedCheck struct {
@@ -336,7 +337,9 @@ func (s *Server) resolveResultRequestCommit(ctx context.Context, request *result
 		if accessErr := RefuseHiddenResultCheck(ctx, s.Deps.Store.Pool, request.callerProject, check.IssueKey, request.input.Check); accessErr != nil {
 			return checkResolution{}, accessErr
 		}
+		return checkResolution{}, err
 	}
+	resolved.deliveryRead, err = s.readResultDeliveryProof(ctx, request, resolved)
 	return resolved, err
 }
 
@@ -574,6 +577,9 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err := s.RefuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
 		return recordedCheckResult{}, err
 	}
+	if err := resolved.deliveryRead.confirm(ctx, tx, issueKey); err != nil {
+		return recordedCheckResult{}, err
+	}
 	role, err := legionkit.ReadIssueActorRole(ctx, tx, issueKey, actor)
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -595,6 +601,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Verdict: input.Verdict, Screenshots: checkkit.NonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
 		RequestID: input.RequestID, AttemptID: attemptID, Ran: input.Ran,
+		CaseReceipts: input.CaseReceipts,
 	}
 	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event(actor), actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,

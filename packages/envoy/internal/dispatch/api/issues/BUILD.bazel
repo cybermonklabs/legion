@@ -123,6 +123,7 @@ go_library(
         "results_carry.go",
         "results_ci_absence.go",
         "results_currency.go",
+        "results_delivery_receipts.go",
         "results_linked.go",
         "results_replay_access.go",
         "results_rows.go",

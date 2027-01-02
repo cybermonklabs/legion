@@ -50,22 +50,24 @@ const (
 const CheckResultReadingRunes = 80
 
 type CheckResultInput struct {
-	Actor           *model.Actor `json:"actor"`
-	Check           string       `json:"check" required:"true"`
-	Role            string       `json:"role"`
-	Surface         string       `json:"surface"`
-	Run             string       `json:"run"`
-	RunBranch       string       `json:"run_branch" description:"The branch of the recorded run. Supersession uses the run branch captured with the measurement."`
-	Observed        string       `json:"observed"`
-	Commit          string       `json:"commit" required:"true"`
-	NegativeControl string       `json:"negative_control"`
-	Verdict         string       `json:"verdict" required:"true"`
-	Failed          int          `json:"failed"`
-	Skipped         int          `json:"skipped"`
-	Excluded        int          `json:"excluded"`
-	Screenshots     []string     `json:"screenshots"`
-	RequestID       string       `json:"request_id"`
-	Ran             *bool        `json:"ran"`
+	Actor           *model.Actor                        `json:"actor"`
+	Check           string                              `json:"check" required:"true"`
+	Role            string                              `json:"role"`
+	Surface         string                              `json:"surface"`
+	Run             string                              `json:"run"`
+	RunBranch       string                              `json:"run_branch" description:"The branch of the recorded run. Supersession uses the run branch captured with the measurement."`
+	Observed        string                              `json:"observed"`
+	Commit          string                              `json:"commit" required:"true"`
+	NegativeControl string                              `json:"negative_control"`
+	Verdict         string                              `json:"verdict" required:"true"`
+	Failed          int                                 `json:"failed"`
+	Skipped         int                                 `json:"skipped"`
+	Excluded        int                                 `json:"excluded"`
+	Screenshots     []string                            `json:"screenshots"`
+	RequestID       string                              `json:"request_id"`
+	Ran             *bool                               `json:"ran"`
+	Deliveries      []displaymodel.CheckDeliverySubject `json:"deliveries,omitempty"`
+	CaseReceipts    []displaymodel.CheckCaseReceipt     `json:"case_receipts,omitempty"`
 }
 
 type ResultWrite struct {
@@ -393,7 +395,7 @@ func (input CheckResultInput) Refusal() error {
 			"a pass counts no failed, skipped or excluded case; this one counts %d failed, %d skipped and %d excluded",
 			input.Failed, input.Skipped, input.Excluded)
 	}
-	return nil
+	return input.refuseIncompleteDeliveryReceipts()
 }
 
 var VerificationDocumentQuery = `select ` + docs.ArtifactColumns +

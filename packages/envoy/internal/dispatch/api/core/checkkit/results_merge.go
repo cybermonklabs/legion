@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -457,6 +458,10 @@ func (c *ComparisonReader) mergeCommitOf(ctx context.Context, pull delivery.Merg
 
 func (c *ComparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
 	return c.holdOf(ctx, repo, commit, merge).Answer
+}
+
+func (c *ComparisonReader) BuildContainsDelivery(ctx context.Context, commit string, subject displaymodel.CheckDeliverySubject) bool {
+	return c.holds(ctx, subject.Repository, commit, subject.MergeCommit) == delivery.Holds
 }
 
 func (c *ComparisonReader) holdOf(ctx context.Context, repo, commit, merge string) core.HoldRead {

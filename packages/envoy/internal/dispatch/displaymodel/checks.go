@@ -93,6 +93,7 @@ type CheckResult struct {
 	RequestID       string                      `json:"request_id,omitempty"`
 	AttemptID       string                      `json:"attempt_id,omitempty"`
 	Ran             *bool                       `json:"ran,omitempty"`
+	CaseReceipts    []CheckCaseReceipt          `json:"case_receipts,omitempty"`
 	NotCounted      string                      `json:"not_counted,omitempty"`
 	CommitRepo      *string                     `json:"-"`
 	CheckSubject    string                      `json:"-"`
@@ -107,6 +108,19 @@ type CheckResult struct {
 	CIAbsent           bool  `json:"-"`
 	CISuperseded       int16 `json:"-"`
 	CISupersedingRunID int64 `json:"-"`
+}
+
+type CheckDeliverySubject struct {
+	Repository  string `json:"repository" required:"true"`
+	PullRequest int    `json:"pull_request" minimum:"1" required:"true"`
+	MergeCommit string `json:"merge_commit" required:"true"`
+}
+
+type CheckCaseReceipt struct {
+	Delivery CheckDeliverySubject `json:"delivery" required:"true"`
+	Case     string               `json:"case" required:"true"`
+	Commit   string               `json:"commit" required:"true"`
+	Verdict  string               `json:"verdict" enum:"pass,fail,skip" required:"true"`
 }
 
 // OrderTime is the insertion time. Historical visibility uses CreatedAt, shared with the event.
@@ -169,6 +183,7 @@ type CheckBlock struct {
 	Surface         string             `json:"surface"`
 	Run             string             `json:"run"`
 	NegativeControl string             `json:"negative_control"`
+	JointCases      []string           `json:"joint_cases,omitempty" description:"Required cases named by the check's Joint delivery case paragraphs."`
 	Serves          []string           `json:"serves,omitempty"`
 	Branches        []string           `json:"branches,omitempty"`
 	CICheck         string             `json:"ci_check,omitempty"`

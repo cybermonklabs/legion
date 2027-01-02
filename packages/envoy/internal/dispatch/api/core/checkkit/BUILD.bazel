@@ -25,6 +25,7 @@ go_library(
         "results_ci_attester.go",
         "results_comparison.go",
         "results_delivery_currency.go",
+        "results_delivery_receipts.go",
         "results_deploys.go",
         "results_head_bases.go",
         "results_linked.go",

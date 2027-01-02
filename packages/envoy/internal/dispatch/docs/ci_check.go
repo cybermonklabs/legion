@@ -45,10 +45,11 @@ type CheckAttributes struct {
 	CIRepo          string
 	Subject         string
 	Program         string
+	JointCases      string
 }
 
 func (check CheckAttributes) ruled() CheckAttributes {
-	check.Subject, check.Program = "", ""
+	check.Subject, check.Program, check.JointCases = "", "", ""
 	return check
 }
 
@@ -69,6 +70,7 @@ func CheckAttributesOfBlock(check displaymodel.CheckBlock) CheckAttributes {
 		CIRepo:          strings.TrimSpace(check.CIRepo),
 		Subject:         strings.TrimSpace(check.Subject),
 		Program:         strings.TrimSpace(check.Program),
+		JointCases:      strings.Join(check.JointCases, "\n"),
 	}
 }
 
@@ -172,6 +174,16 @@ func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
 	check.Program, _ = view.Program()
 	if branches, present := view.Branches(); present {
 		check.Branches = strings.Fields(branches)
+	}
+	for _, paragraph := range node.Children {
+		var words strings.Builder
+		pmdoc.Walk(paragraph, func(part *pmdoc.Node) bool {
+			words.WriteString(part.Text)
+			return true
+		})
+		if entry, ok := strings.CutPrefix(strings.TrimSpace(words.String()), "Joint delivery case "); ok {
+			check.JointCases = append(check.JointCases, entry)
+		}
 	}
 	if check.When == "" {
 		check.When = CheckWhenBeforeMerge

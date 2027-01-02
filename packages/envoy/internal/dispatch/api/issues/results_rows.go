@@ -20,9 +20,9 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 			check_sha256, role, surface, run, observed, commit_sha, negative_control,
 			failed, skipped, excluded, verdict, screenshots, session, actor, event_seq, commit_repo, check_subject, check_program,
 			carried_from, ci_absent, created_at, run_branch,
-			request_id, attempt_id, ran
+			request_id, attempt_id, ran, case_receipts
 		)
-		values ($1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+		values ($1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
 		returning recorded_at
 	`,
 		result.ID, result.IssueKey, result.CheckIssueKey, result.CheckArtifactID, result.CheckBlockID,
@@ -30,6 +30,6 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 		result.CommitSHA, result.NegativeControl, result.Failed, result.Skipped, result.Excluded,
 		result.Verdict, result.Screenshots, result.Session, actorJSON, result.EventSeq, result.CommitRepo, result.CheckSubject, result.CheckProgram,
 		result.CarriedFrom, result.CIAbsent, result.CreatedAt, result.RunBranch,
-		result.RequestID, result.AttemptID, result.Ran,
+		result.RequestID, result.AttemptID, result.Ran, result.CaseReceipts,
 	).Scan(&result.RecordedAt)
 }

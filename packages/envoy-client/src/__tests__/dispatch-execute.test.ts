@@ -10825,6 +10825,127 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test("dispatch_result publishes only after every joint delivery case passes", async () => {
+    const commit = "1".repeat(40);
+    const check = "dispatch://DSP-42/artifact/verification-md#b-k1@v1";
+    const packageName = "example.com/delivery";
+    const deliveries = [
+      { repository: "owner/repo", pull_request: 11, merge_commit: "2".repeat(40) },
+      { repository: "owner/repo", pull_request: 12, merge_commit: "3".repeat(40) },
+    ];
+    const cases = ["TestProtected/A", "TestProtected/B", "TestProtected/BEdge"];
+    const approved = [
+      `owner/repo#11 ${packageName}:${cases[0]}`,
+      `owner/repo#12 ${packageName}:${cases[1]}`,
+      `owner/repo#12 ${packageName}:${cases[2]}`,
+    ];
+    const sent: unknown[] = [];
+    const publish = (
+      executed: readonly string[],
+      separateRuns = false,
+      testedCheck = check,
+      claimed = deliveries,
+      checkedOut = commit,
+      changedCheckout = false
+    ) =>
+      executeDispatchTool({
+        tool: "dispatch_result",
+        args: {
+          issue: "DSP-42",
+          check,
+          verdict: "pass",
+          commit,
+          negative_control: "Remove the delivery marker and its case fails.",
+          joint_run: JSON.stringify({
+            check: testedCheck,
+            commit,
+            deliveries: claimed,
+          }),
+        },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        sessionId: "session-one",
+        exec: async (file, argv, options) => {
+          if (file === "git" && argv[0] === "rev-parse") {
+            return { stdout: checkedOut };
+          }
+          if (file === "git" && argv[0] === "status") {
+            return { stdout: changedCheckout ? " M case_test.go" : "" };
+          }
+          if (file !== "go") return repoExec("owner/repo")(file, argv, options);
+          expect(argv).toEqual([
+            "test",
+            "-json",
+            "-count=1",
+            "-run",
+            "^(TestProtected)$",
+            packageName,
+          ]);
+          const events = [
+            ...executed.flatMap((Test) => [
+              ...["run", "pass"].map((Action) => ({ Package: packageName, Test, Action })),
+              ...(separateRuns ? [{ Package: packageName, Action: "pass" }] : []),
+            ]),
+            ...(!separateRuns ? [{ Package: packageName, Action: "pass" }] : []),
+          ];
+          return { stdout: events.map((event) => JSON.stringify(event)).join("\n") };
+        },
+        fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          if (init?.method === "GET" || init?.method === undefined) {
+            return Response.json({
+              checks: [{ ref: check.replace("@v1", ""), joint_cases: approved }],
+            });
+          }
+          sent.push(JSON.parse(String(init?.body)));
+          return new Response(JSON.stringify({ code: "RESULT_INPUT", error: "captured result" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }) as typeof fetch,
+      });
+
+    await expect(publish(cases.slice(0, 1))).rejects.toThrow(cases[1]);
+    await expect(publish(cases.slice(1))).rejects.toThrow(cases[0]);
+    await expect(publish(cases.slice(0, 2))).rejects.toThrow(cases[2]);
+    await expect(publish(cases, true)).rejects.toThrow("events after the package finished");
+    await expect(publish(cases, false, check.replace("@v1", "@v2"))).rejects.toThrow(
+      "same pinned Verification check"
+    );
+    await expect(publish(cases, false, check, deliveries, "9".repeat(40))).rejects.toThrow(
+      "needs checkout"
+    );
+    await expect(publish(cases, false, check, deliveries, commit, true)).rejects.toThrow(
+      "needs a clean checkout"
+    );
+    expect(sent).toEqual([]);
+    await expect(publish(cases)).rejects.toThrow("captured result");
+    await expect(publish(cases.slice(1), false, check, deliveries.slice(1))).rejects.toThrow(
+      "captured result"
+    );
+    expect(sent).toEqual([
+      expect.objectContaining({
+        deliveries,
+        case_receipts: cases.map((name, index) => ({
+          delivery: deliveries[Math.min(index, 1)],
+          case: `${packageName}:${name}`,
+          commit,
+          verdict: "pass",
+        })),
+      }),
+      expect.objectContaining({
+        deliveries: deliveries.slice(1),
+        case_receipts: cases.slice(1).map((name) => ({
+          delivery: deliveries[1],
+          case: `${packageName}:${name}`,
+          commit,
+          verdict: "pass",
+        })),
+      }),
+    ]);
+  });
+
   test("a contended dispatch_result says the check moved and to run the command again", async () => {
     const refusal =
       "check k1 was reworded at each of 2 attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry";

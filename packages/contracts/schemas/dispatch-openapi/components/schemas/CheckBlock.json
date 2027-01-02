@@ -48,6 +48,13 @@
     "issue_key": {
       "type": "string"
     },
+    "joint_cases": {
+      "description": "Required cases named by the check's Joint delivery case paragraphs.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "negative_control": {
       "type": "string"
     },

@@ -10,6 +10,12 @@
       "description": "The earlier pull request head of a carried pass.",
       "type": "string"
     },
+    "case_receipts": {
+      "items": {
+        "$ref": "#/components/schemas/CheckCaseReceipt"
+      },
+      "type": "array"
+    },
     "check_artifact_id": {
       "type": "string"
     },

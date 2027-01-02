@@ -1,0 +1,5 @@
+kind: Fixed
+body: A check result can cover several protected deliveries after the runner records a passing case receipt for each and Dispatch verifies that the tested build contains each merge. A pass for one delivery leaves the others pending.
+time: 2027-01-02T06:40:52Z
+custom:
+  Issue: INFRA-3570

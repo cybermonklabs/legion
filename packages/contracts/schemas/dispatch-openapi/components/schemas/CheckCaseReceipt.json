@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "case": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "delivery": {
+      "$ref": "#/components/schemas/CheckDeliverySubject"
+    },
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail",
+        "skip"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "delivery",
+    "case",
+    "commit",
+    "verdict"
+  ],
+  "type": "object"
+}

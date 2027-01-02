@@ -1193,7 +1193,16 @@ function deployProblem(value: unknown): string | undefined {
 
 function resultProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
-  const { carried_from, project, reason, retract, verdict } = input;
+  const { carried_from, joint_run, project, reason, retract, verdict } = input;
+  if (
+    joint_run !== undefined &&
+    (project !== undefined ||
+      retract !== undefined ||
+      carried_from !== undefined ||
+      verdict !== "pass")
+  ) {
+    return "--joint-run goes with a fresh issue pass.";
+  }
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {

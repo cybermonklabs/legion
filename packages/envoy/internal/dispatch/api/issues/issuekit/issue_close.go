@@ -686,10 +686,17 @@ type closeCheckMerge struct {
 }
 
 func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow) []closeCheckMerge {
-	if !workflow.Plan.TaskForm() {
-		return nil
-	}
 	var merges []closeCheckMerge
+	if !workflow.Plan.TaskForm() {
+		_, deliveries := workflow.PositionalCloseDeliveries()
+		for _, pull := range deliveries {
+			merge := closeCheckMerge{repository: pull.Repository, branch: pull.Base, commit: pull.Merge, pull: pull.Number}
+			if !slices.Contains(merges, merge) {
+				merges = append(merges, merge)
+			}
+		}
+		return merges
+	}
 	seen := make(map[[2]string]bool)
 	for _, task := range workflow.Plan.Tasks {
 		if !workflow.SeparatelyMerges(task) {
@@ -710,7 +717,8 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow) []closeCheck
 		}
 		merge := closeCheckMerge{repository: workflow.TaskSourceRepository(task), commit: commit}
 		if pull != nil {
-			merge.repository, merge.branch, merge.pull = pull.Repository, pull.Base, pull.Number
+			merge.repository, merge.pull = workflow.CloseDeliveryPull(pull)
+			merge.branch = pull.Base
 		}
 		key := [2]string{strings.ToLower(merge.repository), commit}
 		if !seen[key] {
@@ -779,7 +787,8 @@ func authoredClosePassStands(workflow *workflowstore.TaskWorkflow, check display
 			result.CheckIssueKey != assigned.Issue || result.CommitSHA != delivery.Revision ||
 			result.CheckVersion != assigned.BlockVersion && result.CheckSHA256 != assigned.Words
 	})
-	return checkkit.ClosePassAtDelivery(check, delivery.Repository, "", delivery.Revision, nil).Answer == model.PassStandsYes
+	subject := displaymodel.CheckDeliverySubject{Repository: delivery.Repository, PullRequest: delivery.PullRequest, MergeCommit: delivery.Revision}
+	return checkkit.ClosePassAtDelivery(check, subject, "", nil, nil).Answer == model.PassStandsYes
 }
 
 func closeCheckVerdicts(read *verifiedCloseCheckRead, workflow *workflowstore.TaskWorkflow) (failed, pending closeCheckList) {
@@ -802,6 +811,7 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, workflow *workflowstore.Ta
 			if scope == "" && checkkit.ReadsTheLiveDeploy(check) {
 				scope = check.Repo
 			}
+			applicable := CheckDeliverySubjects(workflow, scope)
 			for _, merge := range merges {
 				if scope != "" && !strings.EqualFold(scope, merge.repository) {
 					continue
@@ -810,7 +820,8 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, workflow *workflowstore.Ta
 				subject := &IssueCloseCheckDelivery{
 					Check: check.BlockID, Repository: merge.repository, PullRequest: merge.pull, MergeCommit: merge.commit,
 				}
-				add(check, checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit, read.coverage), subject)
+				deliverySubject := displaymodel.CheckDeliverySubject{Repository: merge.repository, PullRequest: merge.pull, MergeCommit: merge.commit}
+				add(check, checkkit.ClosePassAtDelivery(check, deliverySubject, merge.branch, applicable, read.coverage), subject)
 			}
 		}
 		if compared {

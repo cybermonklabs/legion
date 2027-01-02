@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -46,27 +47,42 @@ func closeResultRepository(check displaymodel.CheckBlock, result displaymodel.Ch
 	return check.Repo
 }
 
-func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, merge string, holds map[[3]string]core.HoldRead) displaymodel.CheckPassStands {
-	covers := func(repo, commit string) bool {
-		return strings.EqualFold(repo, repository) && (commit == merge ||
-			holds[[3]string{strings.ToLower(repository), commit, merge}].Answer == delivery.Holds)
+func ClosePassAtDelivery(check displaymodel.CheckBlock, subject displaymodel.CheckDeliverySubject, branch string,
+	alternatives []displaymodel.CheckDeliverySubject, holds map[[3]string]core.HoldRead,
+) displaymodel.CheckPassStands {
+	covers := func(repo, commit string, part displaymodel.CheckDeliverySubject) bool {
+		return strings.EqualFold(repo, part.Repository) && (commit == part.MergeCommit ||
+			holds[[3]string{strings.ToLower(part.Repository), commit, part.MergeCommit}].Answer == delivery.Holds)
 	}
-	if ReadsTheLiveDeploy(check) {
-		if deploy := check.PassStands.Deploy; deploy != nil && covers(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit) {
-			return check.PassStands
-		}
+	live := ReadsTheLiveDeploy(check)
+	deploy := check.PassStands.Deploy
+	if live && (deploy == nil || !covers(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit, subject)) {
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
 	}
 	results := check.Results
 	check.Results = nil
 	for _, result := range results {
-		if StandingCommit(result) != "" && covers(closeResultRepository(check, result), result.CommitSHA) {
-			// The comparison here is against this delivery, which may precede the check's branch basis.
-			result.CommitStands = new(core.AtRecordedBase(repository, branch, merge))
-			check.Results = append(check.Results, result)
+		if live && result.CommitSHA != deploy.Commit {
+			continue
 		}
+		repo := closeResultRepository(check, result)
+		if StandingCommit(result) == "" || !covers(repo, result.CommitSHA, subject) || !ResultNamesDelivery(result, subject) {
+			continue
+		}
+		if result.Verdict == "pass" && len(result.CaseReceipts) == 0 && result.CommitSHA != subject.MergeCommit &&
+			slices.ContainsFunc(alternatives, func(other displaymodel.CheckDeliverySubject) bool {
+				return !SameCheckDelivery(other, subject) && covers(repo, result.CommitSHA, other)
+			}) {
+			continue
+		}
+		result.CommitStands = new(core.AtRecordedBase(subject.Repository, branch, subject.MergeCommit))
+		check.Results = append(check.Results, result)
 	}
-	return newestResultStands(check, comparison{})
+	stands := newestResultStands(check, comparison{})
+	if live {
+		stands.Deploy = deploy
+	}
+	return stands
 }
 
 // OpenCheckDefects returns the failing results of the issue's after_merge checks that Dispatch keeps
