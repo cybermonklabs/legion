@@ -12201,7 +12201,10 @@ function installSessionLifecycle(
       logger.warn(text);
       notify(context, text, "warning");
     };
-    if (needsOperatorNotice(error)) return warnOperator(line(messageFor(error)));
+    if (needsOperatorNotice(error)) {
+      warnOperator(line(messageFor(error)));
+      return;
+    }
     if (error instanceof RegistrationError && error.cause instanceof NoRelaySubjectError) {
       const pass = vars.passFailure;
       if (pass === undefined || pass.sessionID !== vars.sessionID) {
