@@ -80,13 +80,9 @@ func TestReconcileAwaitingMovesOnlyTheRootHoldingItsSlot(t *testing.T) {
 	for _, root := range []record.Issue{slotted, queued} {
 		seedIssue(t, pool, root)
 		seedArchitectWorking(t, pool, root)
+		seedRequestWithThePerson(t, pool, root.Key, "artifact-"+root.Key, 5)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			store := record.NewStore()
-			if err := store.PutRootAsk(context.Background(), tx, record.RootAsk{Issue: root.Key, Ask: "ask-" + root.Key,
-				Kind: record.AskQuestion, Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true}); err != nil {
-				return err
-			}
-			return store.Declare(context.Background(), tx, root.Key, handedBack)
+			return record.NewStore().Declare(context.Background(), tx, root.Key, handedBack)
 		})
 	}
 	seedSlot(t, pool, record.Slot{Issue: slottedKey, Index: 0, AdmittedAt: time.Date(2026, 9, 22, 22, 0, 0, 0, time.UTC)})
