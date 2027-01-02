@@ -200,6 +200,7 @@ type pauseRuntime struct {
 	clock     *waveClock
 	mu        sync.Mutex
 	runs      []waveLaunch
+	recorded  []time.Time
 	sandboxes map[string]bool
 	deleted   []string
 	stopGates map[claim.Token]*stopGate
@@ -263,6 +264,13 @@ func (r *pauseRuntime) record(token claim.Token, at time.Time, resumed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.runs = append(r.runs, waveLaunch{claim: token, at: at, resumed: resumed})
+	r.recorded = append(r.recorded, time.Now())
+}
+
+func (r *pauseRuntime) launchRecorded(index int) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.recorded[index]
 }
 
 func (r *pauseRuntime) launches() []waveLaunch {

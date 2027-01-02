@@ -606,6 +606,12 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 
 func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read func(api.State)) {
 	r.t.Helper()
+	turns, launchPolls := 0, 0
+	var pendingWait, clockAdvance, launchWork, launchObservation time.Duration
+	defer func() {
+		r.t.Logf("pause pacing turns: turns=%d launch polls=%d pending=%s clock=%s work=%s observation=%s",
+			turns, launchPolls, pendingWait, clockAdvance, launchWork, launchObservation)
+	}()
 	deadline := time.Now().Add(10 * time.Minute)
 	handled := 0
 	compared := read != nil
@@ -620,6 +626,7 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		if time.Now().After(deadline) {
 			r.t.Fatalf("%d of %d launches made in ten minutes of the wall clock", len(launched), want)
 		}
+		pendingStarted := time.Now()
 		waiting := testwait.Until(r.t, fmt.Sprintf("a launch the wake pacing holds, or %d launches since launch %d", want, since), func() ([]api.WakeWaiting, bool) {
 			var waiting []api.WakeWaiting
 			if read != nil {
@@ -635,15 +642,25 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 			}
 			return waiting, len(waiting) != 0 || len(r.rt.launches())-since >= want
 		})
+		pendingWait += time.Since(pendingStarted)
 		if len(waiting) == 0 {
 			continue
 		}
 		slices.SortStableFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
 		before := len(r.rt.launches())
+		advanceStarted := time.Now()
 		r.clock.advanceTo(waiting[0].DueAt)
+		waitStarted := time.Now()
+		clockAdvance += waitStarted.Sub(advanceStarted)
 		testwait.Eventually(r.t, fmt.Sprintf("the launch of %s at its turn, %s", waiting[0].Claim, waiting[0].DueAt), func() bool {
+			launchPolls++
 			return len(r.rt.launches()) > before
 		})
+		elapsed := time.Since(waitStarted)
+		work := max(0, r.rt.launchRecorded(before).Sub(waitStarted))
+		launchWork += work
+		launchObservation += elapsed - work
+		turns++
 	}
 }
 
