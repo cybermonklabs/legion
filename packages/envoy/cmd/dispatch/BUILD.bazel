@@ -1076,6 +1076,7 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        args = ["-test.parallel=4"],
         cases = ["TestSettingsReachTheirReaders"],
         rule = dict(
             name = "dispatch_settings_readers_test",
@@ -1083,7 +1084,7 @@ _DISPATCH_TEST_PARTS = [
             timeout = "short",
             of = "dispatch_test",
             deadline = 60,
-            services = ["postgres_dispatch"],
+            services = ["postgres_dispatch_large"],
             shared = True,
         ),
     ),
