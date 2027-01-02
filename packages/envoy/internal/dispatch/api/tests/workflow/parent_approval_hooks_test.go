@@ -32,8 +32,8 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 		version, links                    string
 		mapped                            map[string]string
 		parent                            string
-		none                              apicode.Code
-		saysNone                          []string
+		absent                            apicode.Code
+		saysAbsent                        []string
 	}
 	type damage func(t *testing.T, f *testserver.ParentApprovalFixture, issue, id string, document judged)
 	seed := func(what, query string) damage {
@@ -55,26 +55,27 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 		t.Helper()
 		apitest.StoreDeclaredVersion(t, f.Rig.Database, id, 1, apitest.DeclaredVariant{Name: "a version from a newer build", Unknown: true})
 	}
-	// A row with no code is one in which the issue has no such document.
-	rows := []struct {
-		name string
-		of   string
-		make damage
-		code apicode.Code
-		says []string
-	}{
-		{name: "it is deleted", of: "child", make: seed("a removed document", `
+	type refused struct {
+		name   string
+		of     string
+		make   damage
+		code   apicode.Code
+		says   []string
+		absent bool
+	}
+	rows := []refused{
+		{name: "it is deleted", of: "child", absent: true, make: seed("a removed document", `
 			insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
 			values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`)},
-		{name: "it is a file", of: "child", make: seed("a file in the document's place", `update artifacts set kind = 'file' where id = $1::uuid`)},
-		{name: "it is of another project", of: "child", make: seed("the document's project", `update artifacts set project_key = 'OTHER' where id = $1::uuid`)},
-		{"it has no stored version", "child", seed("a document with no version", `delete from artifact_versions where artifact_id = $1::uuid`),
-			apicode.NoVersion, []string{"has no stored version", "Write it, then review and approve the version that Dispatch stores."}},
-		{"it is at another version", "child", func(t *testing.T, f *testserver.ParentApprovalFixture, issue, _ string, document judged) {
+		{name: "it is a file", of: "child", absent: true, make: seed("a file in the document's place", `update artifacts set kind = 'file', is_primary = false, role = null where id = $1::uuid`)},
+		{name: "it is of another project", of: "child", absent: true, make: seed("the document's project", `update artifacts set project_key = 'OTHER' where id = $1::uuid`)},
+		{name: "it has no stored version", of: "child", make: seed("a document with no version", `delete from artifact_versions where artifact_id = $1::uuid`),
+			code: apicode.NoVersion, says: []string{"has no stored version", "Write it, then review and approve the version that Dispatch stores."}},
+		{name: "it is at another version", of: "child", make: func(t *testing.T, f *testserver.ParentApprovalFixture, issue, _ string, document judged) {
 			t.Helper()
 			apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+issue, document.name, "# Second\n\n"+document.text)
-		}, apicode.ReviewVersionMoved, []string{"is at version 2. Review that version first."}},
-		{"its version is damaged", "child", seed("a version stored as the change of a version that is gone", `
+		}, code: apicode.ReviewVersionMoved, says: []string{"is at version 2. Review that version first."}},
+		{name: "its version is damaged", of: "child", make: seed("a version stored as the change of a version that is gone", `
 			with form as (
 				insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
 				select id, 2, 2, '[]'::jsonb, sha256(''), 0 from artifact_versions where artifact_id = $1::uuid and number = 1
@@ -82,27 +83,27 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 					delta = excluded.delta, text_sha256 = excluded.text_sha256, text_length = excluded.text_length
 				returning version_id)
 			update artifact_versions v set markdown = null from form where v.id = form.version_id`),
-			apicode.DocumentUnloadable, []string{"version 1", unread, saveNew}},
-		{"its version has no text, no form and no file", "child", seed("a version of which nothing is left", `
+			code: apicode.DocumentUnloadable, says: []string{"version 1", unread, saveNew}},
+		{name: "its version has no text, no form and no file", of: "child", make: seed("a version of which nothing is left", `
 			with form as (delete from artifact_version_forms f using artifact_versions v
 				where v.artifact_id = $1::uuid and v.number = 1 and f.version_id = v.id)
 			update artifact_versions set markdown = null, content = null, sha256 = null where artifact_id = $1::uuid and number = 1`),
-			apicode.DocumentUnloadable, []string{"version 1", unread, saveNew}},
-		{"its version is a file", "child", seed("a version stored as a file", `
+			code: apicode.DocumentUnloadable, says: []string{"version 1", unread, saveNew}},
+		{name: "its version is a file", of: "child", make: seed("a version stored as a file", `
 			update artifact_versions set markdown = null, content = 'a', mime = 'text/plain', size = 1, sha256 = encode(sha256('a'), 'hex')
 			where artifact_id = $1::uuid and number = 1`),
-			apicode.NotDocument, []string{"version 1", "the stored version has no Markdown.", saveNew}},
-		{"its version is outside the schema", "child", deep, apicode.DocSchema, []string{"version 1", outside, saveNew}},
-		{"two of its blocks have one id", "child", twice, apicode.DocSchema, []string{"version 1", "needs a distinct block ID.", saveNew}},
-		{"one of its blocks has no id", "child", stored(func(document judged) string { return document.without }),
-			apicode.DocSchema, []string{"version 1", "needs a distinct block ID.", saveNew}},
-		{"a block of the other kind has no id", "child", stored(func(document judged) string { return document.text + "\n" + document.otherWithout }),
-			apicode.DocSchema, []string{"version 1", "needs a distinct block ID.", saveNew}},
-		{"its version comes from a newer build", "child", newer, apicode.DocNewerContent, []string{"version 1", later}},
-		{"its approved version is outside the schema", "approved child", deep, apicode.DocSchema, []string{"version 1", outside, askPerson}},
-		{"two blocks of its approved version have one id", "approved child", twice, apicode.DocSchema, []string{"version 1", "needs a distinct block ID.", askPerson}},
-		{"the parent's approved version comes from a newer build", "parent", newer, apicode.DocNewerContent, []string{"version 1", later}},
-		{"the parent's approved version is outside the schema", "parent", deep, apicode.DocSchema, []string{"version 1", outside, askPerson}},
+			code: apicode.NotDocument, says: []string{"version 1", "the stored version has no Markdown.", saveNew}},
+		{name: "its version is outside the schema", of: "child", make: deep, code: apicode.DocSchema, says: []string{"version 1", outside, saveNew}},
+		{name: "two of its blocks have one id", of: "child", make: twice, code: apicode.DocSchema, says: []string{"version 1", "needs a distinct block ID.", saveNew}},
+		{name: "one of its blocks has no id", of: "child", make: stored(func(document judged) string { return document.without }),
+			code: apicode.DocSchema, says: []string{"version 1", "needs a distinct block ID.", saveNew}},
+		{name: "a block of the other kind has no id", of: "child", make: stored(func(document judged) string { return document.text + "\n" + document.otherWithout }),
+			code: apicode.DocSchema, says: []string{"version 1", "needs a distinct block ID.", saveNew}},
+		{name: "its version comes from a newer build", of: "child", make: newer, code: apicode.DocNewerContent, says: []string{"version 1", later}},
+		{name: "its approved version is outside the schema", of: "approved child", make: deep, code: apicode.DocSchema, says: []string{"version 1", outside, askPerson}},
+		{name: "two blocks of its approved version have one id", of: "approved child", make: twice, code: apicode.DocSchema, says: []string{"version 1", "needs a distinct block ID.", askPerson}},
+		{name: "the parent's approved version comes from a newer build", of: "parent", make: newer, code: apicode.DocNewerContent, says: []string{"version 1", later}},
+		{name: "the parent's approved version is outside the schema", of: "parent", make: deep, code: apicode.DocSchema, says: []string{"version 1", outside, askPerson}},
 	}
 	for _, kind := range []string{"spec", "Verification"} {
 		t.Run(kind, func(t *testing.T) {
@@ -111,7 +112,7 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 			apitest.CreateTestProject(t, f.Rig.Handler, "OTHER")
 			requirement := fmt.Sprintf(":::requirement{#read-title}\nRead the title of an archive entry. [Parent requirement](%s)\n:::\n", f.ParentRequirementRef())
 			check := f.Check("carried", apitest.ParentApprovalReadCheck)
-			requirementWithout, checkWithout := strings.Replace(requirement, "{#read-title}", "", 1), strings.Replace(check, "#carried ", "", 1)
+			requirementWithout, checkWithout := strings.Replace(requirement, "#read-title", "", 1), strings.Replace(check, "#carried ", "", 1)
 			broken := judged{"spec.md", requirement, requirementWithout, checkWithout, "spec_version", "divides", map[string]string{"read-title": f.ParentRequirementRef()},
 				f.Parent.PrimaryArtifactID, apicode.ArtifactNotFound,
 				[]string{"has no spec document to review", "Write spec.md and review it first, or leave out spec_version."}}
@@ -121,43 +122,57 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 			if kind == "Verification" {
 				broken, beside = beside, broken
 			}
+			refuse := func(t *testing.T, row refused) {
+				t.Helper()
+				child := f.Child(t, f.ParentRequirementRef())
+				id, other := child.PrimaryArtifactID, f.Verification(t, child.Key, check).Artifact.ID
+				if kind == "Verification" {
+					id, other = other, id
+				}
+				testserver.AwaitSettled(t, f.Rig.Database, id, other)
+				damaged, version := id, 1
+				switch row.of {
+				case "parent":
+					damaged = broken.parent
+				case "approved child":
+					apitest.ReviewDocument(t, f.Rig.Handler, id, "alice", "approved", "")
+					version = apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, broken.name, "# Title\n\n"+broken.text).Version.Number
+				}
+				row.make(t, f, child.Key, damaged, broken)
+				code, says := row.code, append([]string{damaged}, row.says...)
+				if row.absent {
+					code, says = broken.absent, broken.saysAbsent
+				}
+				input := map[string]any{broken.version: version, broken.links: broken.mapped}
+				requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), code, says...)
+				input[beside.version], input[beside.links] = 1, beside.mapped
+				requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), code,
+					append(says, fmt.Sprintf("%s (document %s) is at version 1, and Dispatch can read that version.", beside.name, other))...)
+				apitest.ReviewDocument(t, f.Rig.Handler, other, "alice", "changes_requested", "Keep this change for a person to review.")
+				sentBack := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input)
+				if code, reason := testserver.RefusalOf(t, sentBack); code != apicode.ParentApprovalNeedsPerson.Name() || !strings.Contains(reason, other) {
+					t.Errorf("beside a document that a person sent back, the approval answered %d %s, want %s for that document", sentBack.Code, sentBack.Body, apicode.ParentApprovalNeedsPerson.Name())
+				}
+				var recorded int
+				if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
+					select count(*) from artifact_reviews where artifact_id in ($1::uuid, $2::uuid) and parent_issue_key is not null`, id, other).Scan(&recorded); err != nil || recorded != 0 {
+					t.Errorf("the refused approvals left %d reviews by the parent, %v", recorded, err)
+				}
+			}
+			t.Run("its own documents", func(t *testing.T) {
+				for _, row := range rows {
+					if row.of != "parent" {
+						t.Run(row.name, func(t *testing.T) {
+							t.Parallel()
+							refuse(t, row)
+						})
+					}
+				}
+			})
 			for _, row := range rows {
-				t.Run(row.name, func(t *testing.T) {
-					child := f.Child(t, f.ParentRequirementRef())
-					id, other := child.PrimaryArtifactID, f.Verification(t, child.Key, check).Artifact.ID
-					if kind == "Verification" {
-						id, other = other, id
-					}
-					testserver.AwaitSettled(t, f.Rig.Database, id, other)
-					damaged, version := id, 1
-					switch row.of {
-					case "parent":
-						damaged = broken.parent
-					case "approved child":
-						apitest.ReviewDocument(t, f.Rig.Handler, id, "alice", "approved", "")
-						version = apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, broken.name, "# Title\n\n"+broken.text).Version.Number
-					}
-					row.make(t, f, child.Key, damaged, broken)
-					code, says := row.code, append([]string{damaged}, row.says...)
-					if len(row.says) == 0 {
-						code, says = broken.none, broken.saysNone
-					}
-					input := map[string]any{broken.version: version, broken.links: broken.mapped}
-					requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), code, says...)
-					input[beside.version], input[beside.links] = 1, beside.mapped
-					requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), code,
-						append(says, fmt.Sprintf("%s (document %s) is at version 1, and Dispatch can read that version.", beside.name, other))...)
-					apitest.ReviewDocument(t, f.Rig.Handler, other, "alice", "changes_requested", "Keep this change for a person to review.")
-					sentBack := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input)
-					if code, reason := testserver.RefusalOf(t, sentBack); code != apicode.ParentApprovalNeedsPerson.Name() || !strings.Contains(reason, other) {
-						t.Errorf("beside a document that a person sent back, the approval answered %d %s, want %s for that document", sentBack.Code, sentBack.Body, apicode.ParentApprovalNeedsPerson.Name())
-					}
-					var recorded int
-					if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
-						select count(*) from artifact_reviews where artifact_id in ($1::uuid, $2::uuid) and parent_issue_key is not null`, id, other).Scan(&recorded); err != nil || recorded != 0 {
-						t.Errorf("the refused approvals left %d reviews by the parent, %v", recorded, err)
-					}
-				})
+				if row.of == "parent" {
+					t.Run(row.name, func(t *testing.T) { refuse(t, row) })
+				}
 			}
 		})
 	}

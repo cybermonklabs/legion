@@ -437,8 +437,6 @@ func TestRestoringApprovedTextDoesNotCarryAParentReview(t *testing.T) {
 
 const parentApprovalQueueNote = "Queue the pull request once the check passes.\n"
 
-// requireParentApprovalCarried asserts that the document reads approved at version, by the
-// parent's approval of approvedVersion carried to it, with no ask and no review asked of anyone.
 func requireParentApprovalCarried(t *testing.T, handler http.Handler, parent, artifactID string, approvedVersion, version int) {
 	t.Helper()
 	approval := apitest.ReadApproval(t, handler, artifactID).Approval
