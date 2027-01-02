@@ -1,7 +1,6 @@
 import { expect, it, onTestFinished, setSystemTime, spyOn } from "bun:test"
 import { once } from "node:events"
 import { appendFile, mkdir } from "node:fs/promises"
-import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -17,10 +16,8 @@ import {
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
-import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { errors } from "@nats-io/nats-core"
-import type { ModCallArguments, ModEvent } from "../hooks/mod-protocol"
+import type { ModCallArguments, ModCallResults, ModEvent } from "../hooks/mod-protocol"
 import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
 import {
   type ChannelNotifier,
@@ -31,7 +28,6 @@ import {
   startChannelSession,
   terminalNotifier,
 } from "../src/envoy-channel-server"
-import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { type ModSession, modSession } from "../src/mod-session"
 import { takeWithdrawn } from "../src/recorded-user-turns"
 import { readReplayState, replayStateFile } from "../src/replay-state"
@@ -66,12 +62,6 @@ import { readSessionNoticeSync } from "./read-session-notice"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
-const inboxPrefix = "claude-envoy-inbox"
-const inboxDirectory = temporaryDirectories(inboxPrefix, {
-  root: socketRoot("envoy-channel-consumer.test.ts's inbox", (root) =>
-    socketPathRefusal(join(root, `${inboxPrefix}-XXXXXX`, "inbox.sock")),
-  ),
-})
 
 const SESSION = "ses_claude"
 const DIRECT = legacyAgentSubject(SESSION)
@@ -245,94 +235,23 @@ test("a shutdown that closes the relay under a frame the session still writes se
   }
 })
 
-async function heldInbox() {
-  const lines: {
-    readonly id: string
-    readonly kind?: string
-    readonly turn?: string
-    readonly message?: string
-    readonly content: string
-    answer(outcome: boolean | "withdrawn"): void
-    stopped(withdrawn: readonly string[]): void
-  }[] = []
-  const sockets = new Set<Socket>()
-  const path = join(inboxDirectory(), "inbox.sock")
-  const server = createServer((socket: Socket) => {
-    sockets.add(socket)
-    let buffered = ""
-    socket.setEncoding("utf8")
-    socket.on("data", (chunk: string) => {
-      buffered += chunk
-      for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-        const line = JSON.parse(buffered.slice(0, end)) as {
-          id: string
-          kind?: string
-          turn?: string
-          message?: string
-          content: string
-        }
-        buffered = buffered.slice(end + 1)
-        lines.push({
-          ...line,
-          answer: (outcome) =>
-            socket.write(
-              `${JSON.stringify({
-                id: line.id,
-                ...(outcome === true
-                  ? { ok: true }
-                  : outcome === "withdrawn"
-                    ? { ok: false, code: "withdrawn", error: "withdrawn by a stop of turn test" }
-                    : { ok: false, error: "Claude Code has exited" }),
-              })}\n`,
-            ),
-          stopped: (withdrawn) =>
-            socket.write(
-              `${JSON.stringify({ id: line.id, ok: true, outcome: "stopped", withdrawn })}\n`,
-            ),
-        })
-      }
-    })
-  })
-  server.listen(path)
-  await once(server, "listening")
-  return {
-    lines,
-    path,
-    notifier: createInboxNotifier(path),
-    close() {
-      for (const socket of sockets) socket.destroy()
-      server.close()
-    },
-  }
-}
-
-test("bridge mode answers done once the inbox says Claude Code took the message, and nak on an inbox error", async (optionsOn) => {
+test("a terminal session answers nak where the write into the conversation fails, and done once the same frame comes again and is written", async (optionsOn) => {
   const directory = scratchState()
-  const inbox = await heldInbox()
   const nats = new FakeNats()
+  const held = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
     optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
-      notifier: inbox.notifier,
-      capabilities: () => INBOX_CAPABILITIES,
+      notifier: held.notifier,
       client,
     }),
   )
   try {
-    const taken = peerMessage("taken")
-    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: taken.raw, reply: "_INBOX.taken" })
-    await waitFor(async () => inbox.lines.length === 1, "the inbox line")
-    await settled()
-    expect(nats.repliesOn("_INBOX.taken")).toEqual(["received"])
-    inbox.lines[0]?.answer(true)
-    await waitFor(async () => nats.repliesOn("_INBOX.taken").length === 2, "done")
-    expect(nats.repliesOn("_INBOX.taken")).toEqual(["received", "done"])
-
     const refused = peerMessage("refused")
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: refused.raw, reply: "_INBOX.refused" })
-    await waitFor(async () => inbox.lines.length === 2, "the second inbox line")
-    inbox.lines[1]?.answer(false)
+    await waitFor(async () => held.written.length === 1, "the first write")
+    held.pending[0]?.reject(new Error("Claude Code refused the row"))
     await waitFor(async () => nats.repliesOn("_INBOX.refused").includes("nak"), "nak")
     expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "refused:busy", "nak"])
 
@@ -343,9 +262,9 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
       reply: "_INBOX.again",
       delivered: 2,
     })
-    await waitFor(async () => inbox.lines.length === 3, "the redelivered inbox line")
-    expect(inbox.lines[2]?.id).toBe(refused.id)
-    inbox.lines[2]?.answer(true)
+    await waitFor(async () => held.written.length === 2, "the redelivered frame's write")
+    expect(held.written[1]?.content).toContain("peer message refused")
+    held.pending[1]?.resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.again").includes("done"), "done again")
     expect(nats.repliesOn("_INBOX.again")).toEqual([
       "received",
@@ -354,15 +273,37 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
     ])
   } finally {
     await session.shutdown()
-    inbox.close()
   }
 })
 
-it("bridge mode answers done for a delivery this server's Stop withdrew, and records no delivery", async () => {
+it("a terminal session answers done for a delivery this server's Stop withdrew, and records no delivery", async () => {
   const directory = scratchState()
-  const inbox = await heldInbox()
   const nats = new FakeNats()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const turn = "main-loop-turn"
+  const written: ModCallArguments["session.message"][] = []
+  const answer = Promise.withResolvers<ModCallResults["session.message"]>()
+  const armed = Promise.withResolvers<string>()
+  const terminal = modSession({
+    link: {
+      connected: () => true,
+      request: async (call, args) => {
+        if (call === "session.message") {
+          written.push(args as ModCallArguments["session.message"])
+          return (await answer.promise) as never
+        }
+        if (call === "session.withdraw") {
+          armed.resolve((args as ModCallArguments["session.withdraw"]).token)
+          return { armed: true } as never
+        }
+        if (call === "session.state") {
+          return { interactive: true, idle: false, turnId: turn, unread: [] } as never
+        }
+        throw new Error(`unexpected mod call: ${call}`)
+      },
+    },
+    warn: () => undefined,
+  })
   const messageId = "33333333-3333-4333-8333-333333333333"
   const envelopeId = "evt-withdrawn"
   const actor = { id: "alice", kind: "user" }
@@ -396,9 +337,20 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
   const session = await startChannelSession(
     optionsWithoutRecords(new SessionIdentity(SESSION, process.cwd()), directory, {
       connection: nats,
-      notifier: inbox.notifier,
-      capabilities: () => INBOX_CAPABILITIES,
-      claudeStop: { inboxSocket: inbox.path, stopSocket: inbox.path },
+      notifier: terminalNotifier(terminal),
+      claudeStop: {
+        tmux: {
+          mod: terminal,
+          pane: {
+            verify: async () => undefined,
+            async key(_, { ready, current, beforeWrite }) {
+              if (!(await ready()) || !current()) return false
+              beforeWrite()
+              return true
+            },
+          },
+        },
+      },
       client,
       router: (state, reply, taken) =>
         createUserTurnRouter({
@@ -414,16 +366,7 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
                 return { message_id: id, body: "Dispatch's stored body", delivery: "steer" }
               },
             }) as unknown as DispatchClient,
-          session: modSession({
-            link: {
-              connected: () => false,
-              request: async () => {
-                throw new Error("the bridge must deliver the Send")
-              },
-            },
-            warn: () => undefined,
-          }),
-          inbox: inbox.notifier.notification,
+          session: terminal,
           refreshSettings: () => undefined,
           effortPicked: () => undefined,
           warn: () => undefined,
@@ -433,15 +376,26 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
   )
   try {
     const { turnStop } = session
-    if (turnStop === undefined) throw new Error("a session behind the bridge has a turn stop")
+    if (turnStop === undefined) throw new Error("a session in a tmux pane has a turn stop")
+    terminal.observe({
+      kind: "hello",
+      sessionId: SESSION,
+      claudeVersion: "2.1.311",
+      interactive: true,
+    })
+    terminal.observe({ kind: "turn-start", turnId: turn })
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.withdrawn" })
-    await waitFor(async () => inbox.lines.length === 1, "the inbox line")
-    expect(inbox.lines[0]).toMatchObject({ message: messageId, content: "Dispatch's stored body" })
-    const stopped = turnStop.stopTurn("bridge-turn")
-    await waitFor(async () => inbox.lines.length === 2, "the stop line")
-    expect(inbox.lines[1]).toMatchObject({ kind: "stop", turn: "bridge-turn" })
-    inbox.lines[0]?.answer("withdrawn")
-    inbox.lines[1]?.stopped([messageId])
+    await waitFor(async () => written.length === 1, "the message at the mod")
+    expect(written[0]?.message).toMatchObject({ messageId, text: "Dispatch's stored body" })
+    const stopped = turnStop.stopTurn(turn)
+    const token = await armed.promise
+    answer.resolve({ as: "row", deny: "a Stop withdrew it", withdrawn: true })
+    terminal.observe({
+      kind: "turn-complete",
+      turnId: turn,
+      stopReason: "aborted",
+      stop: { token, withdrawn: [messageId] },
+    })
     expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId] })
     expect(await nats.settled("_INBOX.withdrawn")).toBe("done")
     expect(nats.repliesOn("_INBOX.withdrawn")).toEqual(["received", "done"])
@@ -454,11 +408,10 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
       delivered: 2,
     })
     expect(await nats.settled("_INBOX.withdrawn-again")).toBe("done")
-    expect(inbox.lines).toHaveLength(2)
+    expect(written).toHaveLength(1)
     expect(accepted).toEqual([messageId])
     expect(session.delivery.inbox()).toEqual([])
   } finally {
-    inbox.close()
     await session.shutdown()
   }
   const saved = await readReplayState(replayStateFile(directory, SESSION))
@@ -1803,7 +1756,7 @@ test("a late notifier failure after recovery does not re-arm the new episode", a
   }
 })
 
-test("the real Claude plugin path (claudeNotifier with no pane) sends a GitHub withheld notice through show, not showStatus", async () => {
+test("the real Claude plugin path (claudeNotifier) sends a GitHub withheld notice through show, not showStatus", async () => {
   const shown: { text: string; content: readonly { type: string; text: string }[] }[] = []
   const statusRows: string[] = []
   const claude: Pick<ModSession, "connected" | "show" | "showStatus"> = {
@@ -1816,7 +1769,7 @@ test("the real Claude plugin path (claudeNotifier with no pane) sends a GitHub w
       statusRows.push(text)
     },
   }
-  const notifier = claudeNotifier(claude, undefined, undefined, undefined)
+  const notifier = claudeNotifier(claude)
   const result = await notifier.notification({ content: "Envoy GitHub topics withheld: test" })
   expect(shown).toHaveLength(1)
   expect(shown[0]?.text).toBe("Envoy GitHub topics withheld: test")
@@ -1837,7 +1790,7 @@ test("red control: a status notification through the same notifier calls showSta
       statusRows.push(text)
     },
   }
-  const notifier = claudeNotifier(claude, undefined, undefined, undefined)
+  const notifier = claudeNotifier(claude)
   const result = await notifier.notification({
     content: "a status row",
     status: true,

@@ -2,13 +2,8 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { mkdir, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import {
-  EnvoyApiError,
-  EnvoyUnreachedError,
-  type Interest,
-  type SubscribeResult,
-} from "@legion/envoy-client/transport"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { EnvoyApiError, type Interest, type SubscribeResult } from "@legion/envoy-client/transport"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
@@ -139,23 +134,27 @@ test("reasserts a restored role after a successful registration heartbeat loses 
   }
 })
 
-test("runs the regain hook once a heartbeat's soft claim takes the held role back, and not while the listener still names this session", async () => {
+test("a heartbeat claims a held role softly once the listener names another session, and not while it still names this one", async () => {
   const stateDirectory = scratchState()
   let holder = "ses_current"
-  const regains: string[] = []
-  const regained = Promise.withResolvers<void>()
+  let reads = 0
+  const claims: unknown[] = []
+  const claimed = Promise.withResolvers<void>()
   const client: FakeClient = {
     subscribe: async () => registered(),
     getInterest: async () => interest(),
     unsubscribe: async () => undefined,
     unregisterSession: async () => undefined,
-    setRole: async () => {
+    setRole: async (input) => {
       holder = "ses_current"
+      claims.push({ ...input, reads })
+      claimed.resolve()
       return { claimed: true, interest: interest(), warnings: [] }
     },
     getRole: async () => {
+      reads += 1
       const answer = { role: "legion-claim", holder, last_seen: 1, state: "live" } as const
-      if (holder === "ses_current" && regains.length === 0) holder = "ses_lost"
+      if (holder === "ses_current" && claims.length === 0) holder = "ses_lost"
       return answer
     },
   }
@@ -168,15 +167,20 @@ test("runs the regain hook once a heartbeat's soft claim takes the held role bac
       clientInstanceID: INSTANCE,
     }),
   )
-  session.onRoleRegained(async (role, reason) => {
-    regains.push(`${role} ${reason}`)
-    regained.resolve()
-  })
-
   try {
     await session.rememberRole("legion-claim")
-    await settled("the regain hook after the reclaim", regained.promise)
-    expect(regains).toEqual(["legion-claim reclaimed"])
+    await settled("the heartbeat's claim", claimed.promise)
+    const after = reads
+    await waitFor(async () => reads > after + 1, "two more reads of the role")
+    expect(claims).toEqual([
+      {
+        sessionID: "ses_current",
+        role: "legion-claim",
+        soft: true,
+        clientInstanceID: INSTANCE,
+        reads: 2,
+      },
+    ])
   } finally {
     await session.shutdown()
   }
@@ -184,15 +188,19 @@ test("runs the regain hook once a heartbeat's soft claim takes the held role bac
 
 test("the role read's 404 still means no live holder: the kept lane changed only the publish route", async () => {
   const stateDirectory = scratchState()
-  const regains: string[] = []
-  const regained = Promise.withResolvers<void>()
+  const claims: unknown[] = []
+  const claimed = Promise.withResolvers<void>()
   let unclaimed = true
   const client: FakeClient = {
     subscribe: async () => registered(),
     getInterest: async () => interest(),
     unsubscribe: async () => undefined,
     unregisterSession: async () => undefined,
-    setRole: async () => ({ claimed: true, interest: interest(), warnings: [] }),
+    setRole: async (input) => {
+      claims.push(input)
+      claimed.resolve()
+      return { claimed: true, interest: interest(), warnings: [] }
+    },
     getRole: async () => {
       if (!unclaimed) {
         return { role: "legion-claim", holder: "ses_current", last_seen: 1, state: "live" } as const
@@ -218,15 +226,12 @@ test("the role read's 404 still means no live holder: the kept lane changed only
       clientInstanceID: INSTANCE,
     }),
   )
-  session.onRoleRegained(async (role, reason) => {
-    regains.push(`${role} ${reason}`)
-    regained.resolve()
-  })
-
   try {
     await session.rememberRole("legion-claim")
-    await settled("the regain hook after the role read's 404", regained.promise)
-    expect(regains).toEqual(["legion-claim reclaimed"])
+    await settled("the claim after the role read's 404", claimed.promise)
+    expect(claims).toEqual([
+      { sessionID: "ses_current", role: "legion-claim", soft: true, clientInstanceID: INSTANCE },
+    ])
     expect(await readPersistedRole(roleStateFile(stateDirectory, "ses_current"))).toEqual({
       session_id: "ses_current",
       role: "legion-claim",
@@ -266,11 +271,6 @@ test("a soft claim a different live session refuses removes the role record, whi
       clientInstanceID: INSTANCE,
     }),
   )
-  const regains: string[] = []
-  session.onRoleRegained(async (role, reason) => {
-    regains.push(`${role} ${reason}`)
-  })
-
   try {
     await session.rememberRole("legion-claim")
     await settled("the soft claim another holder refuses reaching the listener", removed.promise)
@@ -279,7 +279,6 @@ test("a soft claim a different live session refuses removes the role record, whi
         (await readPersistedRole(roleStateFile(stateDirectory, "ses_current"))) === undefined,
       "the refused role's record to be removed",
     )
-    expect(regains).toEqual([])
   } finally {
     await session.shutdown()
   }
@@ -289,6 +288,7 @@ test("a refusal naming this session under another process keeps the record, asks
   const stateDirectory = scratchState()
   const roleFile = roleStateFile(stateDirectory, "ses_current")
   const claims: unknown[] = []
+  const granted = Promise.withResolvers<void>()
   let staleClaimLive = true
   const client: FakeClient = {
     subscribe: async () => registered(),
@@ -298,6 +298,7 @@ test("a refusal naming this session under another process keeps the record, asks
     setRole: async (input) => {
       claims.push(input)
       if (staleClaimLive) return { claimed: false, holder: "ses_current" }
+      granted.resolve()
       return { claimed: true, interest: interest(), warnings: [] }
     },
     getRole: async () => ({
@@ -317,13 +318,6 @@ test("a refusal naming this session under another process keeps the record, asks
       clientInstanceID: INSTANCE,
     }),
   )
-  const regains: string[] = []
-  const regained = Promise.withResolvers<void>()
-  session.onRoleRegained(async (role, reason) => {
-    regains.push(`${role} ${reason}`)
-    regained.resolve()
-  })
-
   try {
     await session.rememberRole("legion-claim")
     await waitFor(
@@ -331,7 +325,6 @@ test("a refusal naming this session under another process keeps the record, asks
       "the refused claim to be asked again on a later heartbeat",
       () => `${claims.length} claims so far`,
     )
-    expect(regains).toEqual([])
     expect(await readPersistedRole(roleFile)).toEqual({
       session_id: "ses_current",
       role: "legion-claim",
@@ -340,71 +333,12 @@ test("a refusal naming this session under another process keeps the record, asks
 
     staleClaimLive = false
 
-    await settled("the later reclaim's regain hook", regained.promise)
-    expect(regains).toEqual(["legion-claim reclaimed"])
+    await settled("the later claim that the listener grants", granted.promise)
     expect(await readPersistedRole(roleFile)).toEqual({
       session_id: "ses_current",
       role: "legion-claim",
       client_instance_id: INSTANCE,
     })
-  } finally {
-    await session.shutdown()
-  }
-})
-
-test("a role taken after an outage runs no regain hook, and a role held in one runs it once", async () => {
-  jest.useFakeTimers()
-  const stateDirectory = scratchState()
-  let isDown = true
-  let refusals = 0
-  let roleReads = 0
-  const client: FakeClient = {
-    subscribe: async () => {
-      if (!isDown) return registered()
-      refusals += 1
-      throw new EnvoyUnreachedError("connect ECONNREFUSED")
-    },
-    getInterest: async () => interest(),
-    unsubscribe: async () => undefined,
-    unregisterSession: async () => undefined,
-    setRole: async () => ({ claimed: true, interest: interest(), warnings: [] }),
-    getRole: async () => {
-      roleReads += 1
-      return { role: "reviewer", holder: "ses_current", last_seen: 1, state: "live" }
-    },
-  }
-  const session = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
-      connection: new IdleNats(),
-      client,
-      heartbeatMs: 60_000,
-      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-      clientInstanceID: INSTANCE,
-    }),
-  )
-  const regains: string[] = []
-  session.onRoleRegained(async (role, reason) => {
-    regains.push(`${role} ${reason}`)
-  })
-  const step = { each: () => jest.advanceTimersByTime(500) }
-  const twoHeartbeats = async (): Promise<void> => {
-    const before = roleReads
-    await turnsUntil("two heartbeats that read the role", () => roleReads >= before + 2, step)
-  }
-
-  try {
-    expect(refusals).toBeGreaterThan(0)
-    isDown = false
-    await session.rememberRole("reviewer")
-    await twoHeartbeats()
-    expect(regains).toEqual([])
-
-    isDown = true
-    const before = refusals
-    await turnsUntil("a heartbeat that the listener refuses", () => refusals > before, step)
-    isDown = false
-    await twoHeartbeats()
-    expect(regains).toEqual(["reviewer reregistered"])
   } finally {
     await session.shutdown()
   }
@@ -443,19 +377,12 @@ test("a lookup marked handed back makes the heartbeat claim the role again and k
       clientInstanceID: INSTANCE,
     }),
   )
-  const regains: string[] = []
-  session.onRoleRegained(async (role, reason) => {
-    regains.push(`${role} ${reason}`)
-  })
-
   try {
     await session.rememberRole("legion-claim")
     await waitFor(
-      async () => regains.length >= 1,
+      async () => claims.length >= 1,
       "the heartbeat to claim the marked role again and be granted it",
-      () => `${claims.length} claims so far; regains [${regains.join(", ")}]`,
     )
-    expect(regains).toEqual(["legion-claim reclaimed"])
     expect(claims).toEqual([
       { sessionID: "ses_current", role: "legion-claim", soft: true, clientInstanceID: INSTANCE },
     ])
@@ -628,11 +555,6 @@ test("a heartbeat body past its stop check when the shutdown begins makes no rol
       clientInstanceID: INSTANCE,
     }),
   )
-  const regains: string[] = []
-  session.onRoleRegained(async (role, reason) => {
-    regains.push(`${role} ${reason}`)
-  })
-
   try {
     await session.rememberRole("legion-claim")
     await settled("the heartbeat's role read on the wire before shutdown", readOut.promise)
@@ -643,7 +565,6 @@ test("a heartbeat body past its stop check when the shutdown begins makes no rol
     await stopping
 
     expect(claimsAfterShutdown).toEqual([])
-    expect(regains).toEqual([])
   } finally {
     readAnswered.resolve()
     await session.shutdown()

@@ -13,7 +13,7 @@ import {
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import { addCardMarks, personInputUuid } from "@legion/envoy-client/host/card-correlation"
+import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import {
   decideDelivery,
@@ -1231,7 +1231,7 @@ recordsConformance({
       open,
       async show(incoming, saved) {
         const records = open()
-        const uuid = personInputUuid(incoming)
+        const uuid = "the-row-of-the-take"
         const attribution = await records.recordPersonAttribution(incoming, uuid)
         if (attribution.kind !== "committed") throw new Error(JSON.stringify(attribution))
         await appendFile(paths.transcriptPath, user(uuid, "conformance person words"))

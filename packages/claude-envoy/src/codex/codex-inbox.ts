@@ -411,8 +411,6 @@ export async function takeInbox(
     name: string,
     item: CodexInboxItem,
   ) => Promise<void | false | (() => Promise<void>)>,
-  returnTake: (name: string, item: CodexInboxItem) => Promise<void> = async (name) =>
-    retryHookTake(directory, name),
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const { as, accepts } = TAKES[taker]
   if (as === "hook") await returnLostLines(directory)
@@ -476,7 +474,7 @@ export async function takeInbox(
       const reason = error instanceof Error ? error.message : String(error)
       process.stderr.write(`envoy: codex inbox: a hook context's record was not kept: ${reason}\n`)
       const returned = await Promise.allSettled(
-        taken.map(({ name, item }) => returnTake(name, item)),
+        taken.map(async ({ name }) => retryHookTake(directory, name)),
       )
       if (returned.some(({ status }) => status === "rejected")) {
         process.stderr.write("envoy: could not requeue or release the full Codex hook batch\n")
@@ -552,7 +550,6 @@ export interface CodexQueuedDelivery {
 
 interface SentRecord extends CodexQueuedDelivery {
   readonly at: number
-  readonly clientId?: string
   readonly runId?: string
   readonly identity?: HandledIdentity
 }
@@ -561,14 +558,12 @@ export interface CodexDeliveries {
   context(text: string): readonly CodexInboxItem[] | undefined
   queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
   followed(at: number): boolean
-  reminded(clientId: string): boolean
 }
 
 export const NO_DELIVERIES: CodexDeliveries = {
   context: () => undefined,
   followed: () => false,
   queued: () => undefined,
-  reminded: () => false,
 }
 
 export function inputDigest(text: string): string {
@@ -599,7 +594,6 @@ export function recordQueued(
   text: string,
   item: CodexInboxItem,
   at: number = Date.now(),
-  clientId?: string,
   runId?: string,
 ): string | undefined {
   const sentDirectory = join(directory, "sent")
@@ -613,7 +607,6 @@ export function recordQueued(
     ...kept.filter((entry) => runId === undefined || entry?.runId !== runId),
     {
       at,
-      ...(clientId === undefined ? {} : { clientId }),
       ...(text === shownContent(item) ? {} : { cut: true as const }),
       ...(item.eventId === undefined ? {} : { eventId: item.eventId }),
       ...(item.dispatchMessageId === undefined
@@ -633,7 +626,6 @@ interface SentRun {
   readonly runId: string
   readonly at: number
   readonly digest: string
-  readonly clientId?: string
 }
 
 interface OwnRun extends SentRun {
@@ -661,9 +653,8 @@ export async function sentRuns(directory: string): Promise<readonly (OwnRun | Le
       const at = fields?.["at"]
       const take = takenMessage(fields?.["take"])
       const messageId = take?.messageId ?? fields?.["dispatchMessageId"]
-      const clientId = fields?.["clientId"]
       if (typeof at !== "number") continue
-      const run = { at, digest, ...(typeof clientId === "string" ? { clientId } : {}) }
+      const run = { at, digest }
       const own = OwnRunSchema.safeParse(entry)
       if (own.success) {
         const { runId, identity } = own.data
@@ -762,10 +753,7 @@ export function contextOfAnyThread(
     .find((items) => items !== undefined)
 }
 
-export function inboxDeliveries(
-  directory: string,
-  reminded: (clientId: string) => boolean = () => false,
-): CodexDeliveries {
+export function inboxDeliveries(directory: string): CodexDeliveries {
   const followings = join(directory, "following")
   const ended = new Map<string, { readonly from: number; readonly until: number }>()
   const following = (name: string, at: number): boolean => {
@@ -791,9 +779,8 @@ export function inboxDeliveries(
       if (sent === undefined) return undefined
       const runs = sent.map(record).flatMap((fields) => {
         const at = fields?.["at"]
-        const known = fields?.["clientId"]
         if (fields === undefined || typeof at !== "number") return []
-        return [{ at, digest, clientId: typeof known === "string" ? known : undefined, fields }]
+        return [{ at, digest, fields }]
       })
       const input = { digest, clientId }
       const fields = claimRuns(runs, [input], (each) => each).get(input)?.fields
@@ -817,15 +804,11 @@ export function inboxDeliveries(
       }
       return names.some((name) => name.endsWith(".json") && following(name, at))
     },
-    reminded,
   }
 }
 
-export function viewDeliveries(
-  directory: string,
-  reminded?: (clientId: string) => boolean,
-): CodexDeliveries {
-  const kept = inboxDeliveries(directory, reminded)
+export function viewDeliveries(directory: string): CodexDeliveries {
+  const kept = inboxDeliveries(directory)
   const orNone = <Value>(read: () => Value | undefined): Value | undefined => {
     try {
       return read()
@@ -837,6 +820,5 @@ export function viewDeliveries(
     context: (text) => orNone(() => kept.context(text)),
     followed: (at) => orNone(() => kept.followed(at)) ?? false,
     queued: (text, clientId) => orNone(() => kept.queued(text, clientId)),
-    reminded: (clientId) => orNone(() => kept.reminded(clientId)) ?? false,
   }
 }

@@ -1,23 +1,15 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import * as fsPromises from "node:fs/promises"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
-import { daemonContract } from "@legion/contracts/daemon-contract"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
-import {
-  createEnvoyClient,
-  EnvoyApiError,
-  EnvoyUnreachedError,
-} from "@legion/envoy-client/transport"
-import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
-import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
 import {
   type ChannelNotifier,
@@ -26,7 +18,6 @@ import {
   startChannelSession,
 } from "../src/envoy-channel-server"
 import { inboundOffChannelSession } from "../src/envoy-off"
-import { startLegionClaim } from "../src/legion-claim"
 import { readRecordedTakes } from "../src/recorded-takes"
 import {
   readPersistedRole,
@@ -68,175 +59,6 @@ reportReleaseFailures(releases)
 function held(): { readonly promise: Promise<void>; readonly resolve: () => void } {
   return Promise.withResolvers<void>()
 }
-
-const BOUND_MS = 300
-
-async function boundClaim(unreachable: () => boolean = () => false) {
-  const session = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
-  const stateDirectory = scratchState()
-  const configDir = scratchState()
-  await mkdir(join(configDir, "projects", "p"), { recursive: true })
-  await writeFile(join(configDir, "projects", "p", `${session}.jsonl`), "{}\n")
-  const registered: Record<string, unknown> = JSON.parse(
-    await readFile(
-      resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", "register.json"),
-      "utf8",
-    ),
-  )
-  const daemonFetch = (async (input: string | URL | Request) =>
-    new URL(input.toString()).pathname.endsWith("/claims/register")
-      ? Response.json(registered)
-      : new Response(null, { status: 204 })) as typeof fetch
-  const booting = new AbortController()
-  const deleting = held()
-  const calls: string[] = []
-  const lines: string[] = []
-  let stops = 0
-  const client = recordingClient(calls, {
-    subscribe: async ({ sessionID }) => {
-      if (unreachable()) {
-        throw new EnvoyUnreachedError("POST http://envoy.test got no answer: ECONNREFUSED")
-      }
-      calls.push(`subscribe ${sessionID}`)
-      return noInterest(sessionID)
-    },
-    getRole: async (role) => ({ role, holder: session, last_seen: 1, state: "live" }),
-    unregisterSession: async ({ sessionID }) => {
-      calls.push(`unregister ${sessionID}`)
-      await deleting.promise
-    },
-  })
-  const channel = await startChannelSession(
-    optionsWithRecords(new SessionIdentity(session, "/tmp"), stateDirectory, {
-      client,
-      startSignal: booting.signal,
-    }),
-  )
-  const claim = startLegionClaim({
-    pane: { daemonUrl: "http://daemon.test", bootToken: "boot-1", configDir, launcherSaves: false },
-    sessionID: session,
-    daemon: createLegionDaemonClient("http://daemon.test", {
-      pluginContract: daemonContract(pkg, import.meta.dir),
-      fetch: daemonFetch,
-    }),
-    clientInstanceID: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
-    client,
-    session: channel,
-    signal: booting.signal,
-    log: (line) => lines.push(line),
-    stop: () => {
-      stops += 1
-    },
-    onFirstTurn: () => undefined,
-    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: String(BOUND_MS) },
-    pollMs: 5,
-  })
-  return {
-    session,
-    stateDirectory,
-    booting,
-    deleting,
-    calls,
-    lines,
-    stops: () => stops,
-    channel,
-    claim,
-    claimToken: String(registered["claimToken"]),
-  }
-}
-
-test("a Legion claim made while the listener is unreachable registers the session before it claims, and claims once", async () => {
-  jest.useFakeTimers()
-  let down = true
-  const run = await boundClaim(() => down)
-  const written = () => run.calls.filter((call) => call !== "getInterest")
-  try {
-    await run.claim.booted
-    let ended = false
-    const claimed = run.claim.claimed.then(() => {
-      ended = true
-    })
-    const step = { each: () => jest.advanceTimersByTime(BOUND_MS) }
-    await turnsUntil(
-      "two failed tries, or the claim's end",
-      () => run.lines.length >= 2 || ended,
-      step,
-    )
-    expect(ended).toBe(false)
-    expect(written()).toEqual([])
-    for (const line of run.lines) expect(line).toContain("ECONNREFUSED")
-
-    down = false
-    await turnsUntil("the claim to land", () => ended, step)
-    await claimed
-    expect(run.stops()).toBe(0)
-    expect(written()[0]).toBe(`subscribe ${run.session}`)
-    expect(written().filter((call) => call.startsWith("setRole "))).toHaveLength(1)
-  } finally {
-    run.booting.abort()
-    run.deleting.resolve()
-    await run.channel.shutdown()
-  }
-})
-
-test("a channel session the listener registered is not registered again for a claim", async () => {
-  const run = await boundClaim()
-  try {
-    await waitSettled("the session's registration", run.channel.ensureRegistered())
-    const registered = run.calls.length
-    await run.channel.ensureRegistered()
-    expect(run.calls).toHaveLength(registered)
-  } finally {
-    run.booting.abort()
-    run.deleting.resolve()
-    await run.channel.shutdown()
-  }
-})
-
-test("the Legion claim's bound firing during shutdown() sends no claim and writes no role record", async () => {
-  jest.useFakeTimers()
-  const { session, stateDirectory, booting, deleting, calls, channel, claim } = await boundClaim()
-  let stopping: Promise<void> | undefined
-  try {
-    await claim.booted
-    booting.abort()
-    stopping = channel.shutdown()
-    await turnsUntil("the stop's DELETE", () => calls.includes(`unregister ${session}`))
-    jest.advanceTimersByTime(BOUND_MS)
-    await claim.claimed
-    await settled()
-
-    expect(calls.filter((call) => call.startsWith("setRole"))).toEqual([])
-    expect(await readPersistedRole(roleStateFile(stateDirectory, session))).toBeUndefined()
-  } finally {
-    booting.abort()
-    deleting.resolve()
-    await stopping
-    await channel.shutdown()
-    jest.useRealTimers()
-  }
-})
-
-test("control: the Legion claim's bound firing with no stop begun sends the claim and writes the role record", async () => {
-  const { session, stateDirectory, booting, deleting, calls, channel, claim, claimToken } =
-    await boundClaim()
-  try {
-    await claim.booted
-    await claim.claimed
-
-    expect(calls.filter((call) => call.startsWith("setRole"))).toEqual([
-      `setRole ${session} ${claimToken} soft`,
-    ])
-    expect(await readPersistedRole(roleStateFile(stateDirectory, session))).toMatchObject({
-      session_id: session,
-      role: claimToken,
-    })
-  } finally {
-    booting.abort()
-    deleting.resolve()
-    await channel.shutdown()
-  }
-})
 
 async function followingSession(session: string, topic: string) {
   const deleting = held()

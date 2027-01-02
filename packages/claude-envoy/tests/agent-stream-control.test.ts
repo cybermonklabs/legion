@@ -18,10 +18,6 @@ import {
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
-import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
-import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
-import { inboundUnavailableNoticeText } from "@legion/envoy-client/inbound-outage"
-import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -31,16 +27,17 @@ import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
 import { sessionAdmission } from "../src/channel-connection"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
-import { type ClaudeStop, type ClaudeStopOutcome, createClaudeStop } from "../src/claude-stop"
+import { waitForTranscript } from "../src/claude-session"
+import {
+  type ClaudeStop,
+  type ClaudeStopOutcome,
+  type ClaudeTurn,
+  createClaudeStop,
+} from "../src/claude-stop"
 import { readClaudeTranscriptEvent, SLOTS_PER_MS } from "../src/claude-transcript-events"
-import { createChannelDelivery } from "../src/envoy-channel-server"
-import { waitForTranscript } from "../src/legion-claim"
-import { type BridgeTurn, trackPaneCards } from "../src/legion-inbox"
 import { startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
-import { SessionIdentity, writeSessionHandoff } from "../src/session-identity"
-import { createUserTurnRouter } from "../src/user-turn-router"
-import { userTurnState } from "../src/user-turn-state"
+import { writeSessionHandoff } from "../src/session-identity"
 import {
   CLEARED,
   conversationFrames,
@@ -53,20 +50,12 @@ import {
   settle,
   watchRequest,
 } from "./agent-stream-harness"
-import {
-  FakeNats,
-  heldNotifier,
-  openDelivery,
-  useScratchState,
-  waitFor,
-} from "./channel-session-harness"
-import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
-import { NO_TRANSCRIPT } from "./no-transcript"
+import { FakeNats, useScratchState, waitFor } from "./channel-session-harness"
 import { A_SECOND_MS, heldClock, STARTED_SESSION, startMod } from "./started-mod"
 
 const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
-const TURN = "bridge-turn"
+const TURN = "main-loop-turn"
 const WITHDRAWN = "33000000-0000-4000-8000-000000000001"
 
 afterEach(() => {
@@ -80,14 +69,11 @@ function wireAnswer(nats: FakeNats, reply: string) {
   return parseAgentStreamInterruptAnswer(JSON.parse(nats.repliesOn(reply).at(-1) ?? "null"))
 }
 
-function stopController(
-  stop: (turn: string) => Promise<ClaudeStopOutcome>,
-  path: "bridge" | "tmux" = "bridge",
-) {
-  let report: ((turn: BridgeTurn | undefined) => void) | undefined
+function stopController(stop: (turn: string) => Promise<ClaudeStopOutcome>) {
+  let report: ((turn: ClaudeTurn | undefined) => void) | undefined
   const calls: string[] = []
   const controller: ClaudeStop = {
-    capability: { stoppable: true, path },
+    capability: { stoppable: true, path: "tmux" },
     stopTurn(turn) {
       calls.push(turn)
       return stop(turn)
@@ -99,69 +85,10 @@ function stopController(
       }
     },
   }
-  return { calls, controller, report: (turn: BridgeTurn | undefined) => report?.(turn) }
+  return { calls, controller, report: (turn: ClaudeTurn | undefined) => report?.(turn) }
 }
 
-function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["routing"]) {
-  const { notifier, pending, written } = heldNotifier()
-  const paneCards = trackPaneCards(notifier, SESSION)
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, "/tmp"),
-    notifier: paneCards,
-    reply: async () => {},
-    ...(routing === undefined ? {} : { routing }),
-    stderr: () => {},
-  })
-  async function writeCard<T>(write: () => Promise<T>) {
-    const index = written.length
-    const accepted = write()
-    await settle()
-    await waitFor(async () => written.length > index, "the inbox to receive the card")
-    const input = written[index]
-    const ack = pending[index]
-    if (input?.blocks === undefined || ack === undefined) {
-      throw new Error("The inbox did not receive the card's blocks")
-    }
-    const { blocks } = input
-    expect(blocks).toHaveLength(2)
-    expect(blocks.map((block) => block["text"]).join("\n")).toBe(input.content)
-    return { ack, accepted, blocks, text: input.content }
-  }
-
-  return {
-    paneCards,
-    send(eventId: string, words: string) {
-      const subject = `notifications.agent.${SESSION}`
-      return writeCard(() =>
-        delivery.enqueue(
-          {
-            subject,
-            raw: JSON.stringify({
-              event_id: eventId,
-              issued_at: 1_760_000_000_000,
-              payload_summary: words,
-              source: "agent",
-              source_session: "sample-sender",
-              topic: subject,
-            }),
-          },
-          openDelivery,
-        ),
-      )
-    },
-    frame(raw: string, subject = `notifications.agent.${SESSION}`) {
-      return writeCard(() => delivery.enqueue({ subject, raw }, openDelivery))
-    },
-    notice(content: string) {
-      return writeCard(() => delivery.notice(content, SESSION))
-    },
-    status(content: string) {
-      return writeCard(() => delivery.status(content))
-    },
-  }
-}
-
-function panePrompt(
+function promptAt(
   uuid: string,
   at: number,
   content: readonly ModContentBlock[],
@@ -209,310 +136,6 @@ function answer(turnId: string, text: string): Extract<ModEvent, { kind: "step" 
     turnId,
   }
 }
-
-test("pane Envoy card echoes become one native event before or after ACK", async () => {
-  const { paneCards, send } = paneDeliveries()
-  const live = running(undefined, SESSION, {
-    isPane: true,
-    paneCards,
-    tagFor: (row) => {
-      if (row === "person") return "dispatch-person-message"
-      return row === "dispatch-match" ? "dispatch-message" : undefined
-    },
-  })
-  try {
-    await live.control(SESSION, watchRequest)
-    const firstWords = "Keep the words as sent.\nEven the second line."
-    const first = await send("envoy-early", firstWords)
-    expect(first.text).toContain("reply_with:")
-    const early = panePrompt("early-native", 1_001, first.blocks)
-    live.mod.push(
-      panePrompt("person", 998, [{ text: first.text, type: "text" }]),
-      panePrompt("other", 999, [
-        { text: "envoy:\n  from: other-sender", type: "text" },
-        { text: "  message: Different words.", type: "text" },
-      ]),
-      early,
-      early,
-    )
-    await settle()
-    const shown = () => conversation(live.frames(SESSION))
-    expect(shown().map(({ id }) => id)).toEqual(["u:person", "u:other", "e:early-native"])
-    expect(shown()[0]?.parts).toEqual([{ text: first.text, type: "text" }])
-    expect(shown()[0]?.dispatchMessageId).toBe("dispatch-person-message")
-    first.ack.resolve()
-    expect(await first.accepted).toBe(true)
-
-    const lateWords = "These words came through the queue."
-    const late = await send("envoy-late", lateWords)
-    late.ack.resolve()
-    expect(await late.accepted).toBe(true)
-    const lateRow = panePrompt("late-native", 1_002, late.blocks)
-    live.mod.push(lateRow, lateRow)
-    await settle()
-
-    const tagged = await send("envoy-tagged", "A card the router tagged.")
-    live.mod.push(panePrompt("dispatch-match", 1_003, tagged.blocks))
-    tagged.ack.resolve()
-    expect(await tagged.accepted).toBe(true)
-    await settle()
-
-    const messages = shown()
-    expect(messages.map(({ id }) => id)).toEqual([
-      "u:person",
-      "u:other",
-      "e:early-native",
-      "e:late-native",
-      "e:dispatch-match",
-    ])
-    expect(messages[4]?.dispatchMessageId).toBeUndefined()
-    for (const [index, words] of [
-      [2, firstWords],
-      [3, lateWords],
-      [4, "A card the router tagged."],
-    ] as const) {
-      expect(messages[index]?.parts).toEqual([
-        { text: "Envoy message from sample-sender:", type: "text" },
-        { text: words, type: "text" },
-      ])
-    }
-    await live.control(SESSION, replayRequest, "_INBOX.pane-cards")
-    expect(conversation(live.answered("_INBOX.pane-cards")?.frames ?? [])).toEqual(messages)
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-  }
-})
-
-test("a person's Send a pane takes as a card is drawn as their tagged row, in the words they sent", async () => {
-  const send = {
-    body: "Ship the release.\n\n  Keep **this** line, and [that] one.",
-    eventId: "envoy-send",
-    messageId: "55555555-5555-4555-8555-555555555555",
-  }
-  const state = userTurnState(join(temp(), "turns.json"), {
-    commands: [],
-    handled: [handledAttemptKey(send.messageId, 1)],
-    rows: [],
-  })
-  const warned: string[] = []
-  const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
-    dispatch: async () => undefined,
-    effortPicked: () => undefined,
-    inbox: async () => "taken",
-    refreshSettings: () => undefined,
-    reply: async () => undefined,
-    session: modSession({
-      link: { connected: () => false, request: () => Promise.reject(new Error("no mod")) },
-      warn: () => undefined,
-    }),
-    sessionId: () => SESSION,
-    state,
-    taken: async () => undefined,
-    warn: (text) => void warned.push(text),
-  })
-  const { frame, paneCards } = paneDeliveries(() => ({ router, state }))
-  const live = running(undefined, SESSION, {
-    isPane: true,
-    observe: (event) => router.observe(event),
-    paneCards,
-    tagFor: (row) => state.messageOf(row),
-  })
-  try {
-    await live.control(SESSION, watchRequest)
-    const card = await frame(personSendFrame({ ...send, session: SESSION }))
-    card.ack.resolve()
-    expect(await card.accepted).toBe(true)
-    const issue = await frame(
-      issueMessageFrame({
-        body: send.body,
-        eventId: "envoy-issue",
-        messageId: "77777777-7777-4777-8777-777777777777",
-      }),
-      ISSUE_MESSAGE_TOPIC,
-    )
-    issue.ack.resolve()
-    expect(await issue.accepted).toBe(true)
-    live.mod.push(
-      panePrompt("send-native", 1_001, card.blocks),
-      panePrompt("issue-native", 1_002, issue.blocks),
-      panePrompt("copy-native", 1_003, card.blocks),
-    )
-    await settle()
-
-    const messages = conversation(live.frames(SESSION))
-    expect(
-      messages.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts]),
-    ).toEqual([
-      [
-        "u:send-native",
-        send.messageId,
-        [
-          { text: "Envoy message from alice:", type: "text" },
-          { text: send.body, type: "text" },
-        ],
-      ],
-      [
-        "e:issue-native",
-        undefined,
-        [
-          { text: "Envoy message from dispatch:", type: "text" },
-          { text: issue.text, type: "text" },
-        ],
-      ],
-      [
-        "u:copy-native",
-        undefined,
-        card.blocks.map((block) => ({ text: String(block["text"]), type: "text" as const })),
-      ],
-    ])
-    expect(messages[0]?.sender).toBe("alice")
-    expect(warned).toEqual([
-      `a frame names the Dispatch attempt 1 of message ${send.messageId}, which this session has already delivered; it arrives as a card`,
-    ])
-    await live.control(SESSION, replayRequest, "_INBOX.pane-send-card")
-    expect(conversation(live.answered("_INBOX.pane-send-card")?.frames ?? [])).toEqual(messages)
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-    await router.idle()
-  }
-})
-
-test.each([
-  [
-    "gap",
-    gapNoticeText({
-      kind: "stream_recreated",
-      message: "The Envoy stream was recreated while this session was away.",
-    }),
-  ],
-  [
-    "delivery failure",
-    envoyNoticeText(
-      failureNoticeFields({
-        eventId: "envoy-missed",
-        sender: "sample-sender",
-        summary: "The words in the failed delivery.",
-        publishedAt: "2025-10-09T08:53:20.000Z",
-        error: "The session did not take the message.",
-        readWith: "envoy_inbox",
-        envelope: { source: "agent", source_session: "sample-sender" },
-      }),
-    ),
-  ],
-] as const)(
-  "a pane Envoy %s notice becomes one native event live and on replay",
-  async (_kind, text) => {
-    const { paneCards, notice } = paneDeliveries()
-    const live = running(undefined, SESSION, { isPane: true, paneCards })
-    try {
-      await live.control(SESSION, watchRequest)
-      const written = await notice(text)
-      expect(written.text).toBe(text)
-      written.ack.resolve()
-      await written.accepted
-
-      const row = panePrompt("notice-native", 1_001, written.blocks)
-      live.mod.push(row, row)
-      await settle()
-
-      const messages = conversation(live.frames(SESSION))
-      expect(messages).toEqual([
-        expect.objectContaining({
-          at: 1_001,
-          id: "e:notice-native",
-          parts: [
-            { text: "Envoy message:", type: "text" },
-            { text, type: "text" },
-          ],
-        }),
-      ])
-      expect(messages[0]?.dispatchMessageId).toBeUndefined()
-      await live.control(SESSION, replayRequest, "_INBOX.pane-notice")
-      expect(conversation(live.answered("_INBOX.pane-notice")?.frames ?? [])).toEqual(messages)
-    } finally {
-      live.runner.stop()
-      live.mod.close()
-    }
-  },
-  150_000,
-)
-
-test("a pane Envoy status line becomes one native event, as a notice does", async () => {
-  const text = inboundUnavailableNoticeText({ kind: "refused", why: "Authorization Violation" })
-  const { paneCards, status } = paneDeliveries()
-  const live = running(undefined, SESSION, { isPane: true, paneCards })
-  try {
-    await live.control(SESSION, watchRequest)
-    const written = await status(text)
-    expect(written.text).toBe(text)
-    written.ack.resolve()
-    await written.accepted
-
-    const row = panePrompt("status-native", 1_001, written.blocks)
-    live.mod.push(row, row)
-    await settle()
-
-    expect(conversation(live.frames(SESSION))).toEqual([
-      expect.objectContaining({
-        at: 1_001,
-        id: "e:status-native",
-        parts: [
-          { text: "Envoy message:", type: "text" },
-          { text, type: "text" },
-        ],
-      }),
-    ])
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-  }
-})
-
-test("pane Envoy card expectations cannot survive handover or refusal", async () => {
-  const { paneCards, send } = paneDeliveries()
-  const live = running(undefined, SESSION, { followsSessionId: false, isPane: true, paneCards })
-  try {
-    await live.control(SESSION, watchRequest)
-    const previous = await send("envoy-previous", "The first session's acknowledged delivery.")
-    previous.ack.resolve()
-    expect(await previous.accepted).toBe(true)
-    const pending = await send("envoy-pending", "The first session's delivery still waiting.")
-
-    live.mod.moveSession(CLEARED)
-    await settle()
-    pending.ack.resolve()
-    expect(await pending.accepted).toBe(true)
-
-    const refused = await send("envoy-refused", "The bridge never took these words.")
-    refused.ack.reject(new Error("not taken"))
-    await expect(refused.accepted).rejects.toThrow("not taken")
-    live.mod.push(
-      panePrompt("old-ack", 1_000, previous.blocks),
-      panePrompt("old-pending", 1_001, pending.blocks),
-      panePrompt("refused", 1_002, refused.blocks),
-    )
-    await settle()
-
-    const fresh = await send("envoy-fresh", "The new session's own delivery.")
-    live.mod.push(panePrompt("new-native", 1_003, fresh.blocks))
-    fresh.ack.resolve()
-    expect(await fresh.accepted).toBe(true)
-    await settle()
-
-    const expected = ["u:old-ack", "u:old-pending", "u:refused", "e:new-native"]
-    expect(conversation(live.frames(SESSION)).map(({ id }) => id)).toEqual(expected)
-    await live.control(SESSION, replayRequest, "_INBOX.pane-handover")
-    expect(
-      conversation(live.answered("_INBOX.pane-handover")?.frames ?? []).map(({ id }) => id),
-    ).toEqual(expected)
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-  }
-})
 
 test("Claude transcript rows follow host time and task UUIDs on live and replay", async () => {
   const configDir = await transcriptState()
@@ -2801,40 +2424,12 @@ test("an unsupported Claude session explains why it cannot stop and still answer
   }
 })
 
-test("a bridge without Stop support reports its refusal and never uses the mod's turn id", async () => {
-  const reason = "this Legion bridge does not advertise Stop for its inbox socket"
-  const live = running(undefined, SESSION, {
-    isPane: true,
-    turnStop: {
-      capability: { stoppable: false, reason },
-      stopTurn: async () => {
-        throw new Error("an unsupported bridge must not receive a Stop")
-      },
-    },
-  })
-  try {
-    live.mod.push({ kind: "turn-start", turnId: "mod-turn" })
-    await live.control(SESSION, watchRequest)
-    await live.control(SESSION, interruptRequest("mod-turn"), "_INBOX.unsupported-bridge")
-    expect(live.frames(SESSION).filter(isAgentStreamTurnFrame)).toMatchObject([
-      { running: false, stoppable: false, reason },
-    ])
-    expect(wireAnswer(live.nats, "_INBOX.unsupported-bridge")).toEqual({
-      v: AGENT_STREAM_PROTOCOL,
-      outcome: "cannot_stop",
-      reason,
-    })
-  } finally {
-    live.runner.stop()
-  }
-})
-
 test("a press answered without a stop writes its stop line, naming no stop path or the one in use", async () => {
   const pathless = running()
   const stop = stopController(async () => {
-    throw new Error("a stale turn must not reach the bridge")
+    throw new Error("a stale turn must not reach the terminal")
   })
-  const bridged = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const stoppable = running(undefined, SESSION, { turnStop: stop.controller })
   const stopLine = (warnings: readonly string[]) => {
     const lines = warnings.filter((line) => line.startsWith("stop "))
     expect(lines).toHaveLength(1)
@@ -2855,12 +2450,12 @@ test("a press answered without a stop writes its stop line, naming no stop path 
     })
 
     stop.report({ running: true, turn: TURN })
-    await bridged.control(SESSION, interruptRequest("an-earlier-turn"), "_INBOX.stale")
-    expect(wireAnswer(bridged.nats, "_INBOX.stale")?.outcome).toBe("nothing_to_stop")
+    await stoppable.control(SESSION, interruptRequest("an-earlier-turn"), "_INBOX.stale")
+    expect(wireAnswer(stoppable.nats, "_INBOX.stale")?.outcome).toBe("nothing_to_stop")
     expect(stop.calls).toEqual([])
-    expect(stopLine(bridged.warnings)).toEqual({
+    expect(stopLine(stoppable.warnings)).toEqual({
       session: SESSION,
-      path: "bridge",
+      path: "tmux",
       turn: "an-earlier-turn",
       outcome: "nothing",
       withdrawn: [],
@@ -2868,16 +2463,16 @@ test("a press answered without a stop writes its stop line, naming no stop path 
     })
   } finally {
     pathless.runner.stop()
-    bridged.runner.stop()
+    stoppable.runner.stop()
   }
 })
 
 test("a valid interrupt answers with Dispatch message ids without arming a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "stopped", withdrawn: [WITHDRAWN] }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
-    live.mod.push({ kind: "turn-start", turnId: "not-the-bridge-turn" })
+    live.mod.push({ kind: "turn-start", turnId: "not-the-main-loop-turn" })
     await live.control(SESSION, interruptRequest(), "_INBOX.stop")
     expect(stop.calls).toEqual([TURN])
     expect(wireAnswer(live.nats, "_INBOX.stop")).toEqual({
@@ -2895,7 +2490,7 @@ test("a valid interrupt answers with Dispatch message ids without arming a viewe
 
 test("interrupts without a reply or with invalid versions or turn ids neither act nor arm a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
     await live.control(SESSION, interruptRequest())
@@ -2916,7 +2511,7 @@ test("interrupts without a reply or with invalid versions or turn ids neither ac
 test("a pending Stop does not hold watch or replay and answers on the replacement connection", async () => {
   const pending = Promise.withResolvers<ClaudeStopOutcome>()
   const stop = stopController(() => pending.promise)
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
     await live.control(SESSION, interruptRequest(), "_INBOX.stop")
@@ -2945,7 +2540,7 @@ test("a pending Stop does not hold watch or replay and answers on the replacemen
 
 test("queued controls from a replaced connection or a cleared session cannot stop or arm a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   const swapped = new FakeNats()
   try {
     stop.report({ running: true, turn: TURN })
@@ -2989,11 +2584,12 @@ test("queued controls from a replaced connection or a cleared session cannot sto
 test("a Stop settling after clear cannot answer under either the old or new session", async () => {
   const pending = Promise.withResolvers<ClaudeStopOutcome>()
   const stop = stopController(() => pending.promise)
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
     await live.control(SESSION, interruptRequest(), "_INBOX.before-clear")
     live.mod.moveSession(CLEARED)
+    await settle()
     stop.report({ running: true, turn: "new-session-turn" })
     pending.resolve({ outcome: "stopped", withdrawn: [WITHDRAWN] })
     await settle()
@@ -3007,7 +2603,7 @@ test("a Stop settling after clear cannot answer under either the old or new sess
 })
 
 test("a cleared terminal stream ignores queued turn events even if tmux verification repeats them", async () => {
-  const stop = stopController(async () => ({ outcome: "nothing" }), "tmux")
+  const stop = stopController(async () => ({ outcome: "nothing" }))
   const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     live.mod.push({ kind: "turn-start", turnId: "old-mod-turn" })
@@ -3030,9 +2626,9 @@ test("a cleared terminal stream ignores queued turn events even if tmux verifica
   }
 })
 
-test("turn frames report bridge watch loss and reconnect, and lead the replay tail", async () => {
+test("turn frames report the loss and the return of the turn watch, and lead the replay tail", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     await live.control(SESSION, watchRequest)
     stop.report({ running: false })
@@ -3052,10 +2648,10 @@ test("turn frames report bridge watch loss and reconnect, and lead the replay ta
     stop.report({ running: false })
     const frames = live.frames(SESSION).filter(isAgentStreamTurnFrame)
     expect(frames).toMatchObject([
-      { running: false, stoppable: false, reason: expect.stringContaining("bridge") },
+      { running: false, stoppable: false, reason: expect.stringContaining("Claude Code mod") },
       { running: false, idle: true, stoppable: true },
       { running: true, stoppable: true, turnId: TURN },
-      { running: false, stoppable: false, reason: expect.stringContaining("bridge") },
+      { running: false, stoppable: false, reason: expect.stringContaining("Claude Code mod") },
       { running: true, stoppable: true, turnId: TURN },
       { running: false, idle: true, stoppable: true },
     ])
@@ -3142,7 +2738,7 @@ test.each([true, false])(
 )
 
 test("the tmux stream clears a lost mod's turn and waits for verified state on reconnect", async () => {
-  const stop = stopController(async () => ({ outcome: "nothing" }), "tmux")
+  const stop = stopController(async () => ({ outcome: "nothing" }))
   const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: "main-loop-id" })
@@ -3184,10 +2780,10 @@ test("wire refusals keep a known turn stoppable and cap reasons by code point", 
   ]
   const stop = stopController(async () => {
     const outcome = outcomes.shift()
-    if (outcome === undefined) throw new Error("the bridge returned an invalid answer")
+    if (outcome === undefined) throw new Error("the stop returned an invalid answer")
     return outcome
   })
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: turnId })
     await live.control(SESSION, watchRequest)
@@ -3215,7 +2811,7 @@ test("wire refusals keep a known turn stoppable and cap reasons by code point", 
     await live.control(SESSION, interruptRequest(turnId), "_INBOX.invalid-answer")
     expect(wireAnswer(live.nats, "_INBOX.invalid-answer")).toMatchObject({
       outcome: "cannot_stop",
-      reason: "the bridge returned an invalid answer",
+      reason: "the stop returned an invalid answer",
     })
     expect(live.frames(SESSION).filter(isAgentStreamTurnFrame).at(-1)).toMatchObject({
       stoppable: true,
@@ -3229,7 +2825,6 @@ test("wire refusals keep a known turn stoppable and cap reasons by code point", 
 test("relay mode takes no control subject and opens no turn watch", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
   const live = running(undefined, SESSION, {
-    isPane: true,
     liveView: false,
     turnStop: {
       ...stop.controller,
@@ -3811,37 +3406,43 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
     contextLine(`later-${index}`, index === 0 ? "typed" : `later-${index - 1}`, 2_000 + index),
   ).join("")
   const earliest = [
-    { at: 1_000, id: "e:old-prompt" },
+    { at: 1_000, id: "u:old-prompt" },
     { at: 1_001, id: "e:old-context" },
     { at: 1_002, id: "e:card-row" },
-    { at: 1_003, id: "e:typed" },
+    { at: 1_003, id: "u:typed" },
   ]
   const newest = Array.from({ length: historyMessages }, (_, index) => ({
     at: 2_000 + index,
     id: `e:later-${index}`,
   }))
   const typed = [{ text: "A typed prompt.", type: "text" }] as const
-  const pane = paneDeliveries()
+  const plugin = { kind: "plugin", name: "claude-envoy" } as const
+  const card = [
+    {
+      text: "The claude-envoy plugin sent a message:\nenvoy:\n  from: sample-sender\n  message: The words of a card.",
+      type: "text",
+    },
+  ]
   const live = running(undefined, SESSION, {
-    isPane: true,
     now: () => 90_000,
-    paneCards: pane.paneCards,
     transcript: { configDir, sessionId: SESSION },
   })
   try {
     await watchThenWrite(live, path, old, "e:old-context")
-    const card = await pane.send("envoy-card", "The words of a card.")
-    card.ack.resolve()
-    expect(await card.accepted).toBe(true)
-    live.mod.push(panePrompt("card-row", 60_000, card.blocks), panePrompt("typed", 60_001, typed))
+    live.mod.push(
+      { ...promptAt("card-row", 60_000, card), origin: plugin },
+      promptAt("typed", 60_001, typed),
+    )
     await settle()
     expect(placesById(live.frames(SESSION)).has("e:card-row")).toBe(false)
-    expect(placesById(live.frames(SESSION)).has("e:typed")).toBe(false)
+    expect(placesById(live.frames(SESSION)).has("u:typed")).toBe(false)
     await appendFile(
       path,
       journalLine(SESSION, "card-row", 1_000, {
-        message: { content: card.blocks, role: "user" },
+        message: { content: card, role: "user" },
+        origin: plugin,
         parentUuid: "old-context",
+        promptSource: "plugin",
         type: "user",
       }) +
         journalLine(SESSION, "typed", 1_000, {
@@ -3857,7 +3458,7 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
     )
     const places = placesById(live.frames(SESSION))
     expect(places.get("e:card-row")).toEqual([1_002])
-    expect(places.get("e:typed")).toEqual([1_003])
+    expect(places.get("u:typed")).toEqual([1_003])
     expect([...places].filter(([, seen]) => seen.length !== 1)).toEqual([])
     const tail = await replayOf(live, "_INBOX.live-tail")
     expect(idsAndPlaces(tail.frames)).toEqual(newest)
@@ -3873,9 +3474,7 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
   }
 
   const restarted = running(undefined, SESSION, {
-    isPane: true,
     now: () => 95_000,
-    paneCards: paneDeliveries().paneCards,
     transcript: { configDir, sessionId: SESSION },
   })
   try {
@@ -5108,7 +4707,7 @@ test("the restore cut is the follower's place in the transcript, not the clock",
     transcript: { configDir, sessionId: SESSION },
   })
   try {
-    live.mod.push(panePrompt("signal", 50_000, signal))
+    live.mod.push(promptAt("signal", 50_000, signal))
     await waitFor(
       async () => (await readFile(identities, "utf8").catch(() => "")).includes('"place":50001'),
       "the signal row's identity to keep its place, 50001",
@@ -5567,8 +5166,6 @@ test.each([3, 60])(
     const heard = new Set<string>()
     claude.watchStopEvents(({ kind }) => heard.add(kind))
     const turnStop = createClaudeStop({
-      inboxSocket: undefined,
-      stopSocket: undefined,
       sessionId: () => CLEARED,
       markWaiting: () => ({ finish: () => [] }),
       log: () => undefined,

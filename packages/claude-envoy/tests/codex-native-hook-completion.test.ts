@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { createHash } from "node:crypto"
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -8,10 +7,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import { codexInboxDirectory, inboxContext, putInbox, takenBy } from "../src/codex/codex-inbox"
-import { readCodexPhaseNews } from "../src/legion/codex-phase-news"
-import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { readTakenMessages } from "../src/taken-messages"
-import { neverEnds } from "./codex-role-fixture"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -121,7 +117,6 @@ test.skipIf(nativeBinary === undefined)(
     const market = join(home, "market")
     const plugin = join(market, "plugins", "codex-envoy")
     const marketplacePath = join(market, ".agents", "plugins", "marketplace.json")
-    const marker = join(home, "thread-1.json")
     const pluginData = join(home, "plugins", "data", "codex-envoy-legion")
     const hookStdout = join(home, "hook-stdout.json")
     const failHook = join(home, "fail-hook")
@@ -276,8 +271,6 @@ test.skipIf(nativeBinary === undefined)(
           HOME: home,
           PATH: process.env["PATH"] ?? "",
           CODEX_HOME: home,
-          LEGION_CODEX_THREAD_FILE: marker,
-          LEGION_GENERATION: "1",
         },
         stdin: "pipe",
         stdout: "pipe",
@@ -354,31 +347,10 @@ test.skipIf(nativeBinary === undefined)(
             ?.trustStatus,
         ).toBe("trusted")
         const { thread } = z
-          .object({ thread: z.object({ id: z.uuid(), path: z.string() }) })
+          .object({ thread: z.object({ id: z.uuid() }) })
           .parse(await rpc("thread/start", { cwd: workspace }))
-        await writeFile(
-          marker,
-          JSON.stringify({ threadId: thread.id, transcriptPath: thread.path }),
-          { mode: 0o600 },
-        )
-        const claimToken = "fixture-native-hook-claim"
-        await writeFile(
-          codexRoleBindingPath(marker),
-          JSON.stringify({
-            threadId: thread.id,
-            claimToken,
-          }),
-          { mode: 0o600 },
-        )
 
         const inbox = codexInboxDirectory(pluginData, thread.id)
-        const phaseSource = {
-          home,
-          sessionID: thread.id,
-          claimToken,
-          generation: 1,
-          retryLockedUntil: neverEnds,
-        }
         for (const status of ["completed", "failed"] as const) {
           if (status === "failed") await writeFile(failHook, "")
           const contextTag = `The fixture recorded ${status}.`
@@ -430,19 +402,8 @@ test.skipIf(nativeBinary === undefined)(
             .hookSpecificOutput.additionalContext
           expect(actual).toBe(inboxContext([item]))
           expect(await takenBy(inbox, entry)).toBe("hook")
-          const { hooks } = await readCodexPhaseNews(phaseSource, true)
-          expect(hooks.filter((receipt) => receipt.entry === entry)).toEqual([
-            expect.objectContaining({
-              inbox,
-              entry,
-              messageId,
-              turnId: completion.turnId,
-              outputDigest: createHash("sha256").update(actual.trim()).digest("hex"),
-              hostConfirmed: 0,
-            }),
-          ])
           expect(await readTakenMessages(pluginData, thread.id, new Set([messageId]))).toEqual(
-            new Set(),
+            new Set([messageId]),
           )
           if (status === "completed") {
             expect(completion.run.entries).toEqual([{ kind: "context", text: actual }])

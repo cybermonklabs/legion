@@ -23,7 +23,6 @@ import {
   createClaudeRecordRuntime,
 } from "../src/claude-record-delivery"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
-import type { ChannelNotificationOutcome } from "../src/envoy-channel-server"
 import { createModSeat } from "../src/mod-holder"
 import {
   ModRequestGoneError,
@@ -98,7 +97,6 @@ function routerOn(
     readonly accepts?: () => void | Promise<void>
     readonly authoritativeBody?: string
     readonly reply?: UserTurnRouterOptions["reply"]
-    readonly inbox?: () => Promise<ChannelNotificationOutcome>
     readonly lateRowMs?: number
     readonly command?: ModSession["runCommand"]
     readonly deliver?: ModSession["deliver"]
@@ -150,7 +148,6 @@ function routerOn(
           },
         }),
       }) as unknown as DispatchClient,
-    ...(options.inbox === undefined ? {} : { inbox: options.inbox }),
     ...(options.lateRowMs === undefined ? {} : { lateRowMs: options.lateRowMs }),
     reply: options.reply ?? (async () => undefined),
     taken: async () => {
@@ -249,14 +246,22 @@ test("a person's message is not accepted at Dispatch while the store does not an
 test("Stop ambiguity waits for Dispatch then records terminal outcome and late display only", async () => {
   const f = await fixture("ambiguous words")
   const posted = Promise.withResolvers<void>()
+  const stop = Promise.withResolvers<"withdrawn" | "not-known">()
   const router = routerOn(f, f.runtime, {
-    inbox: async () => ({ outcome: "not-known", reason: "stopped after send" }),
+    deliver: async ({ saveAttempt, attribute }) => {
+      await saveAttempt?.()
+      await attribute?.("late-row")
+      return { end: new Promise<never>(() => undefined) }
+    },
     reply: () => posted.promise,
   })
-  const prepared = await router.prepareRecorded?.(await inputFor(f))
+  const input = { ...(await inputFor(f)), stopped: stop.promise }
+  const prepared = await router.prepareRecorded?.(input)
   if (prepared === undefined) throw new Error("expected accepted person turn")
   const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
   await work.admitted
+  stop.resolve("not-known")
+  await settled()
   expect((await f.runtime.read()).completions).toEqual([])
   posted.resolve()
   expect((await work.effect).kind).toBe("stop-not-known")
@@ -1633,7 +1638,6 @@ async function takenOnClock(
     readonly accepts?: () => void | Promise<void>
     readonly silentFrom?: "taken" | "queued" | "started"
     readonly refusalMs?: number
-    readonly inPane?: boolean
     readonly showing?: Promise<void>
     readonly command?: () => Promise<string>
   } = {},
@@ -1686,13 +1690,6 @@ async function takenOnClock(
       ? {}
       : { authoritativeBody: options.authoritativeBody }),
     recordedRow: async () => undefined,
-    ...(options.inPane
-      ? {
-          inbox: async () => {
-            throw new Error("a recovered command must not enter the pane as words or a card")
-          },
-        }
-      : {}),
     accepts: async () => {
       await options.accepts?.()
       store.isSilent ||= options.silentFrom === "taken"
@@ -1719,12 +1716,11 @@ async function takenOnClock(
   const delivery = createClaudeRecordDelivery({
     identity: new SessionIdentity(sessionId, "/tmp"),
     runtime: () => runtime,
-    bridgeQueue: options.inPane === true,
     notifier: {
-      async notification({ content, inputUuid }) {
+      async notification({ content }) {
         shown.push(content)
         if (shown.length === 1) await options.showing
-        const uuid = inputUuid ?? `card-${shown.length}`
+        const uuid = `card-${shown.length}`
         await appendFile(
           f.transcriptPath,
           `${JSON.stringify(storedRow("2.1.358", "card", { sessionId, uuid, text: content }))}\n`,
@@ -1797,26 +1793,17 @@ test.each([
 )
 
 test.each([
-  ["terminal", "accepted", MINUTE - 1, "runs", RUN],
-  ["terminal", "accepted", MINUTE, "does not run and is reported not sent", NOT_RUN],
-  ["terminal", "accepted", 2 * MINUTE, "does not run and is reported not sent", NOT_RUN],
-  ["terminal", "queued", MINUTE - 1, "runs", RUN],
-  ["terminal", "queued", MINUTE, "does not run and is reported not sent", NOT_RUN],
-  ["terminal", "started", MINUTE - 1, "never reruns; its result is not known", NOT_KNOWN],
-  ["terminal", "started", 2 * MINUTE, "never reruns; its result is not known", NOT_KNOWN],
-  ["bridge", "accepted", MINUTE - 1, "runs", RUN],
-  ["bridge", "accepted", MINUTE, "does not run and is reported not sent", NOT_RUN],
-  ["bridge", "accepted", 2 * MINUTE, "does not run and is reported not sent", NOT_RUN],
-  ["bridge", "queued", MINUTE - 1, "runs", RUN],
-  ["bridge", "queued", MINUTE, "does not run and is reported not sent", NOT_RUN],
-  ["bridge", "started", MINUTE - 1, "never reruns; its result is not known", NOT_KNOWN],
-  ["bridge", "started", 2 * MINUTE, "never reruns; its result is not known", NOT_KNOWN],
+  ["accepted", MINUTE - 1, "runs", RUN],
+  ["accepted", MINUTE, "does not run and is reported not sent", NOT_RUN],
+  ["accepted", 2 * MINUTE, "does not run and is reported not sent", NOT_RUN],
+  ["queued", MINUTE - 1, "runs", RUN],
+  ["queued", MINUTE, "does not run and is reported not sent", NOT_RUN],
+  ["started", MINUTE - 1, "never reruns; its result is not known", NOT_KNOWN],
+  ["started", 2 * MINUTE, "never reruns; its result is not known", NOT_KNOWN],
 ] as const)(
-  "a command that a process took at the %s and saved as %s, found %d ms after its take by the next one, %s",
-  async (host, state, foundMs, _, expected) => {
-    const { f, runtime, clock, ran, told, own, shown, send } = await takenOnClock({
-      inPane: host === "bridge",
-    })
+  "a command that a process took at the terminal and saved as %s, found %d ms after its take by the next one, %s",
+  async (state, foundMs, _, expected) => {
+    const { f, runtime, clock, ran, told, own, shown, send } = await takenOnClock()
     const { identity, body } = f
     await f.runtime.append([
       f.runtime.record("acceptance-attempt", { identity, acceptedAt: clock.at }),
@@ -1837,21 +1824,16 @@ test.each([
 )
 
 test.each([
-  ["terminal", "accepted", "command", RUN],
-  ["terminal", "accepted a minute before", "stopped", NOT_RUN],
-  ["terminal", "started", "recovered", NOT_KNOWN],
-  ["terminal", "before-upgrade", "recovered", NOT_KNOWN],
-  ["bridge", "accepted", "command", RUN],
-  ["bridge", "accepted a minute before", "stopped", NOT_RUN],
-  ["bridge", "started", "recovered", NOT_KNOWN],
-  ["bridge", "before-upgrade", "recovered", NOT_KNOWN],
+  ["accepted", "command", RUN],
+  ["accepted a minute before", "stopped", NOT_RUN],
+  ["started", "recovered", NOT_KNOWN],
+  ["before-upgrade", "recovered", NOT_KNOWN],
 ] as const)(
-  "an accepted correction that turns words into a command at the %s is %s and prepares as %s",
-  async (host, state, kind, expected) => {
+  "an accepted correction that turns words into a command at the terminal is %s and prepares as %s",
+  async (state, kind, expected) => {
     const { f, runtime, clock, ran, told, own, shown, send } = await takenOnClock({
       body: "ordinary words",
       authoritativeBody: "/compact",
-      inPane: host === "bridge",
       ...(state === "before-upgrade" ? { firstUpgradedAt: 1_760_000_000_000 } : {}),
     })
     const { identity } = f
@@ -1864,13 +1846,6 @@ test.each([
     if (state === "accepted a minute before") clock.at += MINUTE
     const prepared = await routerOn(f, runtime, {
       authoritativeBody: "/compact",
-      ...(host === "bridge"
-        ? {
-            inbox: async () => {
-              throw new Error("a recovered command must not enter the pane as words or a card")
-            },
-          }
-        : {}),
       shows: [
         { attempt: 1, session_id: sessionId, state: "sent", accepted_at: "2026-09-30T00:00:00Z" },
       ],
@@ -1886,24 +1861,20 @@ test.each([
   },
 )
 
-test.each(["terminal", "bridge"] as const)(
-  "a command refused as stale before acceptance at the %s stays a card",
-  async (host) => {
-    const { runtime, ran, told, own, shown, send } = await takenOnClock({
-      inPane: host === "bridge",
-      accepts: () => {
-        throw new DispatchServiceError("ACCEPT_STALE", 409, "the command is stale")
-      },
-    })
-    expect(await send()).toBe(true)
-    expect(await send()).toBe(true)
-    expect({ ran, told, own }).toEqual({ ran: [], told: [], own: [] })
-    expect(shown).toEqual([expect.stringContaining("/compact")])
-    const view = await runtime.read()
-    expect(view.commands.size).toBe(0)
-    expect(view.completions.map(({ outcome }) => outcome.kind)).toEqual(["conversation"])
-  },
-)
+test("a command refused as stale before acceptance at the terminal stays a card", async () => {
+  const { runtime, ran, told, own, shown, send } = await takenOnClock({
+    accepts: () => {
+      throw new DispatchServiceError("ACCEPT_STALE", 409, "the command is stale")
+    },
+  })
+  expect(await send()).toBe(true)
+  expect(await send()).toBe(true)
+  expect({ ran, told, own }).toEqual({ ran: [], told: [], own: [] })
+  expect(shown).toEqual([expect.stringContaining("/compact")])
+  const view = await runtime.read()
+  expect(view.commands.size).toBe(0)
+  expect(view.completions.map(({ outcome }) => outcome.kind)).toEqual(["conversation"])
+})
 
 test("a Stop that takes a command back while the store is silent is all that its person hears", async () => {
   const { clock, store, ran, told, delivery, send } = await takenOnClock({ silentFrom: "started" })
@@ -1917,18 +1888,15 @@ test("a Stop that takes a command back while the store is silent is all that its
 })
 
 test.each([
-  ["terminal", "gave its first words to Claude Code", "stop-not-known"],
-  ["terminal", "gave Claude Code nothing", "withdrawn"],
-  ["bridge", "gave its first words to Claude Code", "stop-not-known"],
-  ["bridge", "gave Claude Code nothing", "withdrawn"],
+  ["gave its first words to Claude Code", "stop-not-known"],
+  ["gave Claude Code nothing", "withdrawn"],
 ] as const)(
-  "a Stop at the %s that meets the start of a corrected command, of which an earlier process %s, ends as %s",
-  async (host, _, outcome) => {
+  "a Stop at the terminal that meets the start of a corrected command, of which an earlier process %s, ends as %s",
+  async (_, outcome) => {
     const { f, store, ran, told, delivery, send } = await takenOnClock({
       body: "ordinary words",
       authoritativeBody: "/compact",
       silentFrom: "started",
-      inPane: host === "bridge",
     })
     const { identity, runtime } = f
     await runtime.append([runtime.record("acceptance-attempt", { identity, acceptedAt: 100 })])
@@ -2311,7 +2279,6 @@ function reporter(answer: () => Promise<void>) {
 interface HeldSendsOptions {
   readonly answer?: () => Promise<void>
   readonly answeredReads?: number
-  readonly bridgeQueue?: boolean
   readonly refusing?: "read" | "prepareCard"
 }
 
@@ -2320,7 +2287,6 @@ async function heldSends(
   {
     answer = async () => undefined,
     answeredReads = 0,
-    bridgeQueue = false,
     refusing = "read",
   }: HeldSendsOptions = {},
 ) {
@@ -2376,7 +2342,6 @@ async function heldSends(
       told.push(result)
     },
     stderr: () => undefined,
-    bridgeQueue,
   })
   jest.useFakeTimers()
   try {
@@ -2431,7 +2396,6 @@ test("a person's Send whose records do not answer is reported to Dispatch as hel
 test.each([
   ["the metadata of its card", { refusing: "prepareCard" }],
   ["the read before its card is shown", { answeredReads: 2 }],
-  ["the read before its input is saved", { answeredReads: 3, bridgeQueue: true }],
 ] as const)("a person's Send is reported as held while it waits for %s", async (_name, options) => {
   const { answeredAt, reports, delivered } = await heldSends(1, options)
   expect(reports.map(({ count }) => count)).toEqual([0, 1, 0])

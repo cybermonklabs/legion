@@ -53,7 +53,6 @@ import {
   CLAUDE_ENVOY_USER_AGENT,
   createChannelDelivery,
   postDispatchReply,
-  sessionCapabilities,
   startChannelSession,
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
@@ -3594,12 +3593,6 @@ it("a refused NATS seed leaves the listener tools on, opens no NATS connection, 
     listener?.stop(true)
     await stopBroker?.()
   }
-})
-
-// If this test fails because it is brittle, delete it.
-it("a Legion pane takes Aside and Send from the start and gains BTW when its mod connects", () => {
-  expect(sessionCapabilities({ pane: true, mod: false })).toEqual(["aside", "steer"])
-  expect(sessionCapabilities({ pane: true, mod: true })).toEqual(["aside", "steer", "btw"])
 })
 
 for (const outcome of ["taken", "stored", "failed"] as const) {

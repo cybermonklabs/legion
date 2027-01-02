@@ -144,11 +144,9 @@ export function running(
       | "appendedRow"
       | "followChild"
       | "followsSessionId"
-      | "isPane"
       | "liveView"
       | "now"
       | "observe"
-      | "paneCards"
       | "startedAt"
       | "tagFor"
       | "transcript"
@@ -171,9 +169,9 @@ export function running(
     warn: (text) => void warnings.push(text),
     ...(admitted === undefined ? {} : { admitted }),
     ...options,
-    observe: (event, paneCard) => {
+    observe: (event) => {
       observed.push(event)
-      options?.observe?.(event, paneCard)
+      options?.observe?.(event)
     },
   })
   return {

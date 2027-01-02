@@ -1,5 +1,4 @@
 import { expect, spyOn, test } from "bun:test"
-import { existsSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -7,7 +6,6 @@ import { setImmediate as nextTurn } from "node:timers/promises"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
-import pane from "../../contracts/fixtures/claude-pane/argv.json"
 import { claudeSources, claudeTranscriptSources } from "../src/claude-transcript-sources"
 import {
   readSessionHandoff,
@@ -52,7 +50,6 @@ interface ClaudeRecording {
 
 interface Launch {
   readonly argv?: readonly string[]
-  readonly bridged?: string
   readonly pluginData?: string
   readonly pod?: string
 }
@@ -66,7 +63,7 @@ async function claudeHome(name: string) {
 
   const begin = async (
     start: ClaudeStart,
-    { argv, bridged, pluginData = join(home, "data"), pod }: Launch = {},
+    { argv, pluginData = join(home, "data"), pod }: Launch = {},
   ): Promise<void> => {
     const transcript = transcriptOf(start.session_id)
     const rows = transcripts[start.session_id] ?? []
@@ -83,7 +80,6 @@ async function claudeHome(name: string) {
       {
         ...env,
         CLAUDE_PLUGIN_DATA: pluginData,
-        ...(bridged === undefined ? {} : { [pane.bridgeSessionVariable]: bridged }),
         ...(pod === undefined ? {} : { ENVOY_SESSION_ID: pod }),
       },
       argv,
@@ -140,26 +136,6 @@ test.each(["2.1.311", "2.1.358"])(
     await expectStated(await serve(branch.session_id), branch.session_id, chain)
   },
 )
-
-test("the session that Legion's bridge started is known, and one that its agent starts there is not", async () => {
-  const { begin, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
-  const [first, other] = starts
-  const statedOf = (session: string) =>
-    statedSources(readKeptSourcesSync(transcriptOf(session)), session)
-  const own = { argv: pane.fresh.slice(1), bridged: first.session_id }
-
-  await begin(first, own)
-  expect(statedOf(first.session_id)).toEqual(NONE)
-  expect(existsSync(transcriptOf(first.session_id).replace(/\.jsonl$/, pane.sourcesSuffix))).toBe(
-    true,
-  )
-
-  await begin({ ...first, source: "resume" }, { ...own, argv: pane.resumed.slice(1) })
-  expect(statedOf(first.session_id)).toEqual(NONE)
-
-  await begin({ ...other, rows: 0, source: "startup" }, own)
-  expect(statedOf(other.session_id)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
-})
 
 test("a Claude Code fork whose parent nothing names, or whose parent this plugin did not see begin, cannot tell", async () => {
   const { begin, serve, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
@@ -483,7 +459,6 @@ async function claudePlace(place: ClaudePlace): Promise<TranscriptSources> {
       claudeSources({
         claudeSession: session,
         configDir,
-        inPane: false,
         kept,
         launch: () => launch,
         previous: servedAs(session === NEW ? place.served : undefined),
@@ -526,7 +501,6 @@ test("where only `ps` shows the arguments, a new Claude Code session is known an
       configDir: config,
       kept: undefined,
       launch: () => ({ line }),
-      inPane: false,
       previous: { kind: "nothing" },
       readUntil: Number.POSITIVE_INFINITY,
       source,
@@ -767,7 +741,6 @@ test.each<[string, string, ServedBefore, readonly string[], readonly object[], r
       claudeSources({
         claudeSession: NEW,
         configDir,
-        inPane: false,
         kept: undefined,
         launch: () => claude(...options),
         previous,
@@ -1076,7 +1049,7 @@ test("a list that a pod's launcher marked is not whole, whatever a later start p
   )
   const sessions = ["3f1d6a52-8c47-4e0b-9d35-71c2b8a4e6f0"]
   const stated = () => claudeTranscriptSources(config)(id, id)
-  const file = transcriptOf(id).replace(/\.jsonl$/, pane.sourcesSuffix)
+  const file = keptOf(transcriptOf(id))
 
   const whole = marked.split("\n").slice(0, 2)
   await writeFile(file, `${whole.join("\n")}\n`)
@@ -1085,7 +1058,7 @@ test("a list that a pod's launcher marked is not whole, whatever a later start p
   await writeFile(file, marked)
   expect(stated()).toEqual({ kind: "incomplete", sessions })
 
-  await begin({ ...first, source: "resume" }, { argv: pane.resumed.slice(1), bridged: id })
+  await begin({ ...first, source: "resume" }, { argv: ["--resume", id] })
   expect(stated()).toEqual({ kind: "incomplete", sessions })
 })
 
