@@ -98,6 +98,15 @@ export function pansSideways(target: EventTarget | null, item: Element): boolean
   return false;
 }
 
+interface Place {
+  readonly across: number;
+  readonly down: number;
+}
+
+function placeOf(touch: Touch | undefined): Place | undefined {
+  return touch && { across: touch.clientX, down: touch.clientY };
+}
+
 /**
  * Reads swipes across `item` and steps through `steps()`, read at the lift so a redraw between
  * the finger landing and lifting does not take the gesture with it. Hands back what stops
@@ -110,8 +119,8 @@ export function pansSideways(target: EventTarget | null, item: Element): boolean
 export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): () => void {
   const listeners = new AbortController();
   let finger = new AbortController();
-  let landed: Touch | undefined;
-  let moved: Touch | undefined;
+  let landed: Place | undefined;
+  let moved: Place | undefined;
   const forget = () => {
     finger.abort();
     landed = undefined;
@@ -120,7 +129,7 @@ export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): (
   const onStart = (event: TouchEvent) => {
     forget();
     if (event.touches.length !== 1 || pansSideways(event.target, item)) return;
-    landed = event.touches[0];
+    landed = placeOf(event.touches[0]);
     moved = landed;
     const landedOn = event.target as (EventTarget & GlobalEventHandlers) | null;
     if (landedOn === null || landedOn === item) return;
@@ -134,12 +143,12 @@ export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): (
       forget();
       return;
     }
-    const at = event.touches[0] ?? moved;
+    const at = placeOf(event.touches[0]) ?? moved;
     moved = at;
     if (
       at !== undefined &&
       event.cancelable &&
-      swipeTaken(at.clientX - landed.clientX, at.clientY - landed.clientY)
+      swipeTaken(at.across - landed.across, at.down - landed.down)
     ) {
       event.preventDefault();
     }
@@ -149,7 +158,7 @@ export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): (
     const to = moved;
     forget();
     if (from === undefined || to === undefined) return;
-    const step = swipeStep(to.clientX - from.clientX, to.clientY - from.clientY);
+    const step = swipeStep(to.across - from.across, to.down - from.down);
     if (step !== undefined) steps()[step]?.(event);
   };
   // Capture even where a child stops bubbling. Only move may cancel the browser's gesture.

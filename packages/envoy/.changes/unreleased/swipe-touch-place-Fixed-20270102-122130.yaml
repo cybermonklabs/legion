@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In the Inbox's phone layout a swipe opens the next or the previous item also in a browser that
+  reuses its touch object between events, as mobile Safari may.
+time: 2027-01-02T12:21:30Z
+custom:
+  Issue: swipe-touch-place

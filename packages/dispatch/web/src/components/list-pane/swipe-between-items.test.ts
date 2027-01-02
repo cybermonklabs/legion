@@ -52,6 +52,29 @@ test("a swipe steps to the item on the side it ran, and a short or a slanted one
   expect(swipeStep(0, 0)).toBeUndefined();
 });
 
+test("a swipe steps where the browser moves one touch object through the whole gesture", () => {
+  const { box, words } = item();
+  const { both, taken } = steps();
+  const stop = swipeBetweenItems(box, () => both);
+  const touch = { clientX: 320, clientY: 400 };
+  const send = (type: string, touches: readonly (typeof touch)[]) => {
+    const event = new Event(type, { bubbles: true, cancelable: type === "touchmove" });
+    Object.defineProperty(event, "touches", { value: touches });
+    words.dispatchEvent(event);
+    return event;
+  };
+  try {
+    send("touchstart", [touch]);
+    touch.clientX = 200;
+    expect(send("touchmove", [touch]).defaultPrevented, "the rule takes the move").toBe(true);
+    send("touchend", []);
+    expect(taken).toEqual(["next"]);
+  } finally {
+    stop();
+    box.remove();
+  }
+});
+
 test("a finger that runs across the item opens the item that side, and the lift reads the steps the view holds then", () => {
   const { box, words } = item();
   const { both, taken } = steps();
