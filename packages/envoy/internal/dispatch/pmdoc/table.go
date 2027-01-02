@@ -104,6 +104,13 @@ func quoteBudget() *WriteBudget {
 	return &WriteBudget{limit: 0, scope: "a quote", elements: newElementCount(MaxDocumentElements)}
 }
 
+// QuoteTooLarge reports whether a quote of so many elements, whose tables lack so many cells, is read as
+// plain text.
+func QuoteTooLarge(elements, cells int) bool {
+	budget := quoteBudget()
+	return elements > budget.elements.limit || cells > budget.limit
+}
+
 func (b *WriteBudget) add(padding tablePadding) error {
 	b.tables++
 	b.cells += padding.cells()

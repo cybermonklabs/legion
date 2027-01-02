@@ -102,10 +102,8 @@ type Piece struct {
 // the blocks without an id too, each under its path in Blocks with a slash before it, such as /2.0.1
 // (pmdoc.SourceBlock.Path). The caller puts the ids there that it gives these blocks.
 //
-// A refused Stored piece keeps its Counts, and in Blocks what can be read without the refused blocks: a
-// list, a quote and a footnote stay around what they hold, and a typed block gives its content alone.
-// Source lists the blocks of a refused piece where the Codec can place them all, and is nil otherwise.
-// A text that is nested too deep to read has no Blocks and no Source. Where its links would add more than pmdoc.MaxDocumentBytes of addresses, Blocks holds
+// A refused Stored piece keeps its Counts and Source, and in Blocks what can be read without the
+// refused blocks. Where its links would add more than pmdoc.MaxDocumentBytes of addresses, Blocks holds
 // its lists alone, without text.
 type Reading struct {
 	Blocks  []*pmdoc.Node
@@ -149,8 +147,8 @@ type Run struct {
 
 // Writing is the Markdown of a run. Starts holds the byte of Markdown where each of the run's blocks
 // starts, and Offsets each block with an id, nested ones too, but no list item and nothing inside a
-// table. An empty paragraph that writes nothing has an empty range where its text would stand. Markdown
-// ends with a line feed, but that of one empty paragraph alone is empty.
+// table. Markdown ends with a line feed. One empty paragraph that does not stand for a whole document
+// has an empty Markdown, with an offset all the same.
 //
 // Counts are what the size limits count in Markdown, where it was read back: always where Same is true.
 // A run that stands in a document adds them to the document's.

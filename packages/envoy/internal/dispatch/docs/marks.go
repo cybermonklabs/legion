@@ -117,6 +117,10 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}
+	var read pmdoc.QuoteReader
+	if mark.BlockRange == nil {
+		read = s.quoteReader(ctx, artifactID, quote)
+	}
 	var asRead *pmdoc.Node
 	err := s.applyLiveOperation(ctx, artifactID, mark.By, liveWriteOptions{asRead: &asRead, marksAlone: new(true)}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
@@ -142,7 +146,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 				}
 				return
 			}
-			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, mark)
+			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, read, occurrence, mark)
 		})
 		return markErr
 	}))
@@ -200,8 +204,8 @@ func (e *ErrQuoteTakesNoMark) Error() string {
 	return fmt.Sprintf("A %s cannot stand on text in %s. Quote a paragraph or a heading beside it.", noun, e.Place)
 }
 
-func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence *int, spec MarkSpec) (pmdoc.Range, error) {
-	range_, err := pmdoc.FindQuote(doc, quote, occurrence)
+func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, read pmdoc.QuoteReader, occurrence *int, spec MarkSpec) (pmdoc.Range, error) {
+	range_, err := pmdoc.NewQuoteFinder(doc).ReadQuotesWith(read).Find(quote, occurrence)
 	if err != nil {
 		return pmdoc.Range{}, err
 	}
