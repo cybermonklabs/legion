@@ -184,8 +184,18 @@ type process struct {
 	ended   chan error
 }
 
+func copyRefusal() error {
+	if os.Getenv(childSetting) != "" {
+		return errors.New("a started copy of these tests starts no copy of its own")
+	}
+	return nil
+}
+
 func (e *envoy) starts(t *testing.T, p *program, topics ...string) *process {
 	t.Helper()
+	if err := copyRefusal(); err != nil {
+		t.Fatal(err)
+	}
 	_, token := testnatscallout.ServiceToken(t, p.account, time.Now())
 	c := &process{command: exec.Command(os.Args[0], append(topics, "--to", p.url)...), out: &logtest.Buffer{}, ended: make(chan error, 1)}
 	c.command.Env = []string{
@@ -406,11 +416,6 @@ func TestFollow_AStopLongerThanEnvoyKeepsMailIsAGap(t *testing.T) {
 		if one.EventID == "" || one.body != all[before].body {
 			t.Errorf("the gap comes first as %s and again as %s", all[before].body, one.body)
 		}
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, one := range p.posts {
-		t.Logf("the program got %s", one.body)
 	}
 }
 

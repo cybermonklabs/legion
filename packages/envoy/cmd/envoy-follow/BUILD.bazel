@@ -1,0 +1,81 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "envoy-follow_lib",
+    srcs = [
+        "main.go",
+        "signin.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-follow",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/cmd/envoy-follow/follow",
+        "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsurl",
+    ],
+)
+
+go_binary(
+    name = "envoy-follow",
+    embed = [":envoy-follow_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "envoy-follow_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    embed = [":envoy-follow_lib"],
+    deps = [
+        "//packages/envoy/cmd/envoy-follow/follow",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+    ],
+)
+
+# keep
+go_test(
+    name = "follow_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "envoy_live_test.go",
+        "follow_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":envoy-follow_lib"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/cmd/envoy-follow/follow",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/calloutinventory",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/testnatscallout",
+        "//packages/envoy/topology",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
