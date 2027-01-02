@@ -187,14 +187,18 @@ func startWithoutDuties(t *testing.T, url string) *replica {
 	return r
 }
 
-func (h *hub) watchStorage(t *testing.T) <-chan *natsgo.Msg {
+func (h *hub) watchStorage(t *testing.T, replicas ...*replica) <-chan *natsgo.Msg {
 	t.Helper()
+	for _, r := range replicas {
+		r.service.PrivateList(testnats.Context(t))
+	}
 	wire := make(chan *natsgo.Msg, 4096)
-	for _, subject := range []string{"$JS.API.>", "$KV." + native.PresenceBucket + ".>"} {
+	last := "watched." + newRequestID()
+	for _, subject := range []string{"$JS.API.>", "$KV." + native.PresenceBucket + ".>", last} {
 		_, err := h.admin.ChanSubscribe(subject, wire)
 		require.NoError(t, err)
 	}
-	require.NoError(t, h.admin.FlushWithContext(testnats.Context(t)))
+	h.store.AwaitInterest(t, last)
 	return wire
 }
 
@@ -263,7 +267,7 @@ func TestAHeartbeatReadsOnlyWhatItNeeds(t *testing.T) {
 			placeKey(t, topology.FanoutSliceOf(session)), behindKey(t, session), rowKey(t, session))
 	}
 	r := startWithoutDuties(t, h.url)
-	wire := h.watchStorage(t)
+	wire := h.watchStorage(t, r)
 	for _, row := range []struct {
 		sid    sessionID
 		newest map[string]uint64
