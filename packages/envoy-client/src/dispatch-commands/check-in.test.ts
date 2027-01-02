@@ -146,7 +146,16 @@ test("the form of each recorded answer reads as the fields that answer sent", ()
     const want = JSON.parse(
       readFileSync(join(ANSWERS, name.replace(".form.txt", ".json")), "utf8")
     );
-    expect(parseReportForm(form), name).toEqual(want);
+    const items = (text: string) => (text === "" ? [] : [text]);
+    expect(parseReportForm(form), name).toEqual({
+      ...want,
+      report: {
+        ...want.report,
+        finished: items(want.report.finished),
+        doing: items(want.report.doing),
+        from_you: items(want.report.from_you),
+      },
+    });
   }
 });
 
@@ -166,10 +175,10 @@ test("the form keeps a line that goes on under its label and names each line bef
   ).toEqual({
     report: {
       overall: "Late by a day. The mail server was down.",
-      finished: "",
-      doing: "",
+      finished: [],
+      doing: [],
       blocked: [{ what: "Mailer", cause: "the mail server, which ops restart." }],
-      from_you: "",
+      from_you: [],
       tasks: [{ task: "mailer", line: "It sends again." }],
     },
     stray: ["A note before the form."],
@@ -202,13 +211,15 @@ test("the text of the check-in prompt reads as the same fields, each task by its
   ).toEqual({
     report: {
       overall: "Your question: yes, the old mails stay. On time for Friday.",
-      finished:
-        "The mail has its new layout; [The preview](https://example.com/preview) opens on a phone.",
-      doing: "The test send; next I check the links.",
+      finished: [
+        "The mail has its new layout",
+        "[The preview](https://example.com/preview) opens on a phone.",
+      ],
+      doing: ["The test send; next I check the links."],
       blocked: [
         { what: "", cause: "The mail server waits for ops to restart it, asked 09:40 UTC." },
       ],
-      from_you: "nothing",
+      from_you: ["nothing"],
       tasks: [
         {
           task: "The mailer sends the weekly mail",
@@ -240,18 +251,45 @@ test("the prompt's blocked list gives an item for each point, and its task list 
     ).report
   ).toEqual({
     overall: "Late by a day.",
-    finished: "",
-    doing: "",
+    finished: [],
+    doing: [],
     blocked: [
       { what: "The mailer", cause: "the mail server, which ops restart." },
       { what: "", cause: "Pat's choice of the sender name, asked 09:40 UTC." },
     ],
-    from_you: "",
+    from_you: [],
     tasks: [
       { task: "The mailer sends the weekly mail", line: "waits for the server." },
       { task: "A test send reaches one person", line: "done at 10:00 UTC." },
     ],
   });
+});
+
+test("each line of Finished, Doing and From you is an item of its own", () => {
+  expect(
+    parseReportForm(
+      [
+        "Overall: On time.",
+        "Finished: The layout.",
+        "The preview opens on a phone.",
+        "Doing:",
+        "- The test send.",
+        "- Next: the links.",
+        "From you: Choose the sender name.",
+        "Approve the send on Friday.",
+      ].join("\n")
+    ).report
+  ).toEqual({
+    overall: "On time.",
+    finished: ["The layout.", "The preview opens on a phone."],
+    doing: ["The test send.", "Next: the links."],
+    blocked: [],
+    from_you: ["Choose the sender name.", "Approve the send on Friday."],
+    tasks: [],
+  });
+  expect(reportForm(VIEW, "ACME-7")).toContain(
+    "# Finished, Doing and From you: one short line for each thing. Write the first after the colon, and each other one on a line of its own under it."
+  );
 });
 
 test("without a form, the command prints what to write and saves the empty form in a new directory", async () => {

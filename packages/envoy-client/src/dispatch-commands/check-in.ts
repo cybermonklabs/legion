@@ -51,6 +51,10 @@ function named(line: string): { name: string; rest: string } | undefined {
   return undefined;
 }
 
+function items(parts: readonly Part[]): string[] {
+  return parts.map(({ text }) => text.trim()).filter((text) => text !== "");
+}
+
 function joined(parts: readonly Part[]): string {
   let text = "";
   for (const { text: part, bullet } of parts) {
@@ -62,7 +66,8 @@ function joined(parts: readonly Part[]): string {
 
 // parseReportForm reads the form that reportForm prints, and the text of the check-in prompt that
 // agents write in a thread: "**Overall:**", "**Finished:**", "**Doing:**", "**Blocked:**",
-// "**From you:**", then "**Tasks:**" with one "<task name>: <line>" item for each task.
+// "**From you:**", then "**Tasks:**" with one "<task name>: <line>" item for each task. Each line
+// of Finished, Doing and From you is an item of its own; the lines of any other part are one text.
 export function parseReportForm(text: string): ParsedReportForm {
   const single: Record<"overall" | "finished" | "doing" | "from you", Part[]> = {
     overall: [],
@@ -144,10 +149,10 @@ export function parseReportForm(text: string): ParsedReportForm {
   return {
     report: {
       overall: joined(single.overall),
-      finished: joined(single.finished),
-      doing: joined(single.doing),
+      finished: items(single.finished),
+      doing: items(single.doing),
       blocked: blocked.map(([what, cause]) => ({ what, cause: joined(cause) })),
-      from_you: joined(single["from you"]),
+      from_you: items(single["from you"]),
       tasks: [...tasks].map(([task, line]) => ({ task, line: joined(line) })),
     },
     stray,
@@ -161,9 +166,9 @@ function reminder(view: CheckInReportFormView, key: string, path: string): strin
     `1. Fill in the form below after each colon. Then run: dispatch check-in --issue ${key} --form-file ${path}`,
     `2. Start the overall line with the answer to each question below that ${p} asked and nobody answered: yes or no, then why.`,
     "3. Overall: does the work meet the deadline? Say on time, late or stuck, by how much, and the main reason.",
-    `4. Finished: what ${p} can now use or see that is new since your last check-in; a review that passed is not such a thing. Doing: what is being made now, and your own next step.`,
+    `4. Finished: each thing that ${p} can now use or see that is new since your last check-in, one line each; a review that passed is not such a thing. Doing: each thing being made now, and your own next step, one line each.`,
     "5. Blocked: only work that stands still until a person or a system outside your team acts. Say who, what you asked them and when. If you do not know the cause, say so, and say what you do to find it.",
-    `6. From you: the one decision or act you need from ${p} now, with your recommendation. If you need one later, write "nothing now", then what comes and when. Else "nothing". If ${p} can decide it today, ask today, also for a fallback.`,
+    `6. From you: each decision or act you need from ${p} now, one line each, with your recommendation. If you need one later, write "nothing now", then what comes and when. Else "nothing". If ${p} can decide it today, ask today, also for a fallback.`,
     "7. Each task line: what works now, and what is left before the task is done. A state, not an order to somebody.",
     `8. Write for a person who has never seen the code. Not the name of a part, a test or a fix, but what ${p} can now do with it, or what goes wrong without it. No task ids, agent names, commit ids, file names or issue keys.`,
     '9. Before you run it, find the note behind each time, name, cause and "done". No note: take it out, or say "I expect" or "not known". A safety margin is not the limit.',
@@ -184,11 +189,12 @@ export function reportForm(view: CheckInReportFormView, key: string): string {
     `# Check-in for ${key}: ${view.title}`,
     "# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.",
     "Overall: ",
+    "# Finished, Doing and From you: one short line for each thing. Write the first after the colon, and each other one on a line of its own under it.",
     "Finished: ",
     "Doing: ",
     '# One line for each thing that cannot go on: "Blocked <task or thing>: <what it waits for, who must act>". If nothing: "Blocked: nothing".',
     "Blocked: ",
-    `# What ${p} must decide or do now, with your recommendation; or "nothing now" and what comes; or "nothing".`,
+    `# Each thing ${p} must decide or do now, with your recommendation; or "nothing now" and what comes; or "nothing".`,
     "From you: ",
     ...(tasks.length === 0
       ? []

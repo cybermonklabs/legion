@@ -43,10 +43,10 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       check_in_id: "0193f0aa-0000-7000-8000-000000000002",
       fields: {
         overall: "On time: the report reaches the thread today.",
-        finished: "nothing",
-        doing: "The command's tests.",
+        finished: [],
+        doing: ["The command's tests."],
         blocked: [],
-        from_you: "nothing",
+        from_you: [],
         tasks: [],
       },
     }),
