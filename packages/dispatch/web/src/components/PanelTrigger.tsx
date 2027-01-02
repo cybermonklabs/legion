@@ -11,7 +11,7 @@ import {
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import type { BarLook } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize } from "./control-names";
-import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, armHeldControl, armPickFrom, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 import { PanelPopover } from "./PanelPopover";
 import { useTooltips } from "./tooltips";
@@ -114,8 +114,11 @@ export function PanelTrigger({
     }
   );
   const close = () => {
+    const opener = trigger.current;
     onOpenChange(false);
-    trigger.current?.focus();
+    if (opener === null) return;
+    opener.focus();
+    armPickFrom(opener);
   };
   const press = heldPress(ariaDisabled, () => onOpenChange(true));
   const pressWhileOpen = () => {

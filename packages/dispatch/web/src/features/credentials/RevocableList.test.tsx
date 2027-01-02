@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { everyRow } from "@legion/contracts/whole-list";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two presses below land in one synchronous act, which user-event's awaited interactions cannot do
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,12 +7,19 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import {
+  expectNothingActsAtOnce,
+  expectReplaced,
+  noAnswer,
+  refusal as notYours,
+} from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -34,6 +42,8 @@ interface Section {
   stub: (revoke: (id: string) => Promise<void>) => {
     holdList: () => () => void;
     clearList: () => void;
+    listAgain: () => void;
+    readList: (read: Promise<never>) => void;
     revokeCalls: () => unknown[][];
     restore: () => void;
   };
@@ -74,6 +84,8 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve([]);
         },
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value as never),
+        readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
           spy.mockRestore();
@@ -113,6 +125,8 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve([]);
         },
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value as never),
+        readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
           spy.mockRestore();
@@ -147,6 +161,8 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve([]);
         },
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value as never),
+        readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
           spy.mockRestore();
@@ -159,21 +175,25 @@ const sections: Section[] = [
 
 async function renderSection(section: Section): Promise<HTMLElement> {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+  await act(async () => {
+    render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+  });
   const region = within(await screen.findByRole("region", { name: section.heading }));
   return region.findByRole("button", { name: "Revoke" });
 }
 
+const signIn = {
+  created_at: "2026-10-03T12:00:00Z",
+  last_used_at: "2026-10-03T12:30:00Z",
+  thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
+};
+const twoSignIns = [
+  { ...signIn, approve: true, machine: "first.example.com", signin_id: "signin-1" },
+  { ...signIn, approve: false, machine: "second.example.com", signin_id: "signin-2" },
+];
+
 test("a sign-in holding approve is marked, and one without is not", async () => {
-  const signIn = {
-    created_at: "2026-10-03T12:00:00Z",
-    last_used_at: "2026-10-03T12:30:00Z",
-    thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
-  };
-  const list = spyOn(api, "getSignIns").mockResolvedValue([
-    { ...signIn, approve: true, machine: "first.example.com", signin_id: "signin-1" },
-    { ...signIn, approve: false, machine: "second.example.com", signin_id: "signin-2" },
-  ]);
+  const list = spyOn(api, "getSignIns").mockResolvedValue(twoSignIns);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
@@ -187,6 +207,38 @@ test("a sign-in holding approve is marked, and one without is not", async () => 
     expect(ordinary.queryByRole("cell", { name: "approve" })).not.toBeInTheDocument();
   } finally {
     cleanup();
+    list.mockRestore();
+  }
+});
+
+test("while one sign-in is revoked only its Revoke says so, and Revoke of the other is held with its own words", async () => {
+  const user = userEvent.setup();
+  const list = spyOn(api, "getSignIns").mockResolvedValue(twoSignIns);
+  const out = Promise.withResolvers<void>();
+  const revoke = spyOn(api, "revokeSignIn").mockReturnValue(out.promise);
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SignInsSection />
+      </QueryClientProvider>
+    );
+    const first = within(await screen.findByRole("row", { name: /first\.example\.com/ }));
+    const second = within(screen.getByRole("row", { name: /second\.example\.com/ }));
+    const pressed = first.getByRole("button", { name: "Revoke" });
+    const other = second.getByRole<HTMLButtonElement>("button", { name: "Revoke" });
+    await user.click(pressed);
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("signin-1", keyedAttempt));
+    expectWords(pressed, { words: "Revoking…" });
+    expect(heldNotDisabled(other, "Revoke of second.example.com")).toBe(true);
+    expectWords(other, { words: "Revoke" });
+  } finally {
+    await act(async () => out.resolve());
+    cleanup();
+    queryClient.clear();
+    confirm.mockRestore();
+    revoke.mockRestore();
     list.mockRestore();
   }
 });
@@ -227,14 +279,18 @@ test("Sign-ins: declining confirmation keeps the sign-in, and accepting a later 
 });
 
 for (const section of sections) {
-  test(`${section.heading}: Revoke, held while its revoke is out, keeps the focus, and a second press sends nothing`, async () => {
+  test(`${section.heading}: Revoke, held while its revoke is out, says so, keeps the focus, and a second press sends nothing`, async () => {
     const user = userEvent.setup();
     const out = Promise.withResolvers<void>();
     const stubs = section.stub(() => out.promise);
     const confirm = spyOn(window, "confirm").mockReturnValue(true);
     try {
       const button = await renderSection(section);
-      await pressHeld(user, button, { name: "Revoke", sent: () => stubs.revokeCalls().length });
+      await pressHeld(user, button, {
+        busy: { words: "Revoking…" },
+        name: "Revoke",
+        sent: () => stubs.revokeCalls().length,
+      });
       expect(button).toHaveAttribute("aria-busy", "true");
       expect(stubs.revokeCalls()).toEqual([[section.rowId, keyedAttempt]]);
 
@@ -289,6 +345,58 @@ for (const section of sections) {
     }
   });
 
+  test.each([403, 404])(
+    `${section.heading}: Revoke hands the focus to the error's place when Dispatch answers the read after it with %i, and to nothing that acts at once when the list answers`,
+    async (status) => {
+      const user = userEvent.setup();
+      const write = Promise.withResolvers<void>();
+      const read = Promise.withResolvers<never>();
+      const stubs = section.stub(() => write.promise);
+      const confirm = spyOn(window, "confirm").mockReturnValue(true);
+      const stopFixup = emulateChromiumFocusFixup();
+      const queryClient = new DispatchQueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      try {
+        render(
+          <QueryClientProvider client={queryClient}>
+            <main>
+              <button type="button">Settings sections</button>
+              {section.section()}
+            </main>
+          </QueryClientProvider>
+        );
+        const pressed = await screen.findByRole("button", { name: "Revoke" });
+        stubs.readList(read.promise);
+        act(() => pressed.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(stubs.revokeCalls()).toHaveLength(1));
+        await afterFrameAndTasks();
+        await afterFrameAndTasks();
+        await act(async () => write.resolve());
+        await afterFrameAndTasks();
+        await afterFrameAndTasks();
+        await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
+        const error = await screen.findByText(/^Couldn't load /);
+        await afterFrameAndTasks();
+        expectReplaced(error.textContent ?? "");
+        stubs.listAgain();
+        await act(async () => void queryClient.invalidateQueries());
+        await screen.findByRole("button", { name: "Revoke" });
+        await afterFrameAndTasks();
+        expectNothingActsAtOnce();
+        await user.keyboard(" ");
+        expect(stubs.revokeCalls()).toHaveLength(1);
+      } finally {
+        cleanup();
+        queryClient.clear();
+        stopFixup();
+        confirm.mockRestore();
+        stubs.restore();
+      }
+    }
+  );
+
   test(`${section.heading}: a double press before the button is held sends one revoke`, async () => {
     jest.useFakeTimers();
     const out = Promise.withResolvers<void>();
@@ -313,17 +421,19 @@ for (const section of sections) {
     }
   });
 
-  test(`${section.heading}: a refused revoke shows the broker's refusal`, async () => {
+  test(`${section.heading}: a refused revoke shows the broker's refusal, and its button says Revoke again`, async () => {
     const user = userEvent.setup();
     const stubs = section.stub(async () => {
       throw new ApiError(403, { code: "NOT_APPROVER", error: section.refusal });
     });
     const confirm = spyOn(window, "confirm").mockReturnValue(true);
     try {
-      await user.click(await renderSection(section));
+      const button = await renderSection(section);
+      await user.click(button);
       expect(
         await screen.findByText(`Couldn't revoke ${section.name} — ${section.refusal}`)
       ).toBeDefined();
+      expectWords(button, { words: "Revoke" });
     } finally {
       cleanup();
       confirm.mockRestore();
@@ -357,6 +467,82 @@ for (const section of sections) {
     }
   });
 
+  test(`${section.heading}: a refused revoke's line goes with the list once Dispatch refuses it`, async () => {
+    const user = userEvent.setup();
+    const stubs = section.stub(async () => {
+      throw new ApiError(403, { code: "NOT_APPROVER", error: section.refusal });
+    });
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+      const region = within(await screen.findByRole("region", { name: section.heading }));
+      await user.click(await region.findByRole("button", { name: "Revoke" }));
+      const named = `Couldn't revoke ${section.name} — ${section.refusal}`;
+      expect(await region.findByText(named)).toBeInTheDocument();
+
+      stubs.readList(Promise.reject(notYours()));
+      await act(() => queryClient.invalidateQueries());
+      expect(await region.findByText(/^Couldn't load /)).toBeInTheDocument();
+      expect(region.queryByText(named)).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      queryClient.clear();
+      confirm.mockRestore();
+      stubs.restore();
+    }
+  });
+
+  test(`${section.heading}: a list that loaded stays, under its line, when a later read gets no answer`, async () => {
+    const stubs = section.stub(async () => undefined);
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+      const revoke = await screen.findByRole("button", { name: "Revoke" });
+      act(() => revoke.focus());
+
+      stubs.readList(Promise.reject(noAnswer()));
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByText(/^Could not refresh the .+\. Showing what was last loaded\.$/);
+      expect(document.activeElement).toBe(revoke);
+      expect(revoke).not.toHaveAttribute("aria-disabled");
+      expect(screen.queryByText(/^Couldn't load /)).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      queryClient.clear();
+      stubs.restore();
+    }
+  });
+
+  test(`${section.heading}: a list that never loaded shows its error alone while Retry reads it again`, async () => {
+    const user = userEvent.setup();
+    const stubs = section.stub(async () => undefined);
+    stubs.readList(Promise.reject(noAnswer()));
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <main>{section.section()}</main>
+        </QueryClientProvider>
+      );
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      const answerList = stubs.holdList();
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(retry).toHaveTextContent("Retrying…");
+      expect(screen.getByText(/^Couldn't load /)).toBeInTheDocument();
+      expect(screen.queryByText(/^Loading /)).not.toBeInTheDocument();
+
+      await act(async () => answerList());
+      expect(await screen.findByText(section.empty)).toBeInTheDocument();
+    } finally {
+      cleanup();
+      queryClient.clear();
+      stubs.restore();
+    }
+  });
+
   test(`${section.heading}: a revoke refreshes the list, so the revoked row leaves it`, async () => {
     const user = userEvent.setup();
     const stubs = section.stub(async () => stubs.clearList());
@@ -385,7 +571,11 @@ for (const section of sections) {
       const confirm = spyOn(window, "confirm").mockReturnValue(true);
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       try {
-        render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+        await act(async () => {
+          render(
+            <QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>
+          );
+        });
         const region = within(await screen.findByRole("region", { name: section.heading }));
         await user.click(await region.findByRole("button", { name: "Revoke" }));
         expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
@@ -425,6 +615,50 @@ for (const section of sections) {
       expect(empty.closest(TABLE_SHELL)?.hasAttribute("tabindex")).toBe(false);
     } finally {
       cleanup();
+      stubs.restore();
+    }
+  });
+}
+
+for (const [when, answer, says] of [
+  ["first", null, "Couldn't load grants."],
+  ["later", null, "Could not refresh the grants. Showing what was last loaded."],
+  ["first", {}, "Couldn't load grants."],
+  [
+    "later",
+    { items: "none", total: 1 },
+    "Could not refresh the grants. Showing what was last loaded.",
+  ],
+] as const) {
+  test(`Live grants: a ${when} answer that is broken counts as no answer: ${JSON.stringify(answer)}`, async () => {
+    const grants = sections.find(({ heading }) => heading === "Live grants");
+    if (grants === undefined) throw new Error("no section of the live grants");
+    const stubs = grants.stub(async () => undefined);
+    const broken = () =>
+      stubs.readList(
+        everyRow<{ grant_id: string }>(
+          async () => answer as never,
+          (grant) => grant.grant_id,
+          "The list kept changing."
+        ) as Promise<never>
+      );
+    if (when === "first") broken();
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(<QueryClientProvider client={queryClient}>{grants.section()}</QueryClientProvider>);
+      if (when === "later") {
+        await screen.findByRole("button", { name: "Revoke" });
+        broken();
+        await act(() => queryClient.invalidateQueries());
+      }
+      await screen.findByText(says);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+      expect(screen.queryAllByRole("button", { name: "Revoke" })).toHaveLength(
+        when === "later" ? 1 : 0
+      );
+    } finally {
+      cleanup();
+      queryClient.clear();
       stubs.restore();
     }
   });

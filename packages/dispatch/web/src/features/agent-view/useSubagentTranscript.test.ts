@@ -120,7 +120,7 @@ test("one read runs at a time: changes while it runs ask for one more read after
   await waitFor(() => expect(reads()).toHaveLength(3));
 });
 
-test("a page asked with Load earlier turns shows, though a read of the newest page answered while it ran", async () => {
+test("a page asked with Load earlier turns holds its control until it shows, though a read of the newest page answered while it ran", async () => {
   const older = Promise.withResolvers<PageAnswer>();
   answer((before) => (before === EARLIER ? older.promise : page(turns(10, 20), EARLIER)));
   const { rerender, result } = watch();
@@ -130,6 +130,7 @@ test("a page asked with Load earlier turns shows, though a read of the newest pa
   act(() => void earlierTurns.load(() => {}));
   rerender({ entry: "1", front: true });
   await drain();
+  expect(result.current.earlierTurns).toMatchObject({ held: true, kind: "page", loading: true });
   await act(async () => older.resolve(page(turns(0, 10))));
   expect(shown(result)).toHaveLength(20);
 });

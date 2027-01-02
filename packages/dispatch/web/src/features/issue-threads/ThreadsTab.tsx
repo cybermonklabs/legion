@@ -52,6 +52,7 @@ import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
+import { readsThePage } from "../../lib/page-main";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
@@ -996,7 +997,7 @@ export default function ThreadsTab({
         when: () =>
           !columns &&
           !(document.activeElement !== null && takesText(document.activeElement)) &&
-          (inOpenPane() || (reading && focusFell())),
+          (inOpenPane() || (reading && readsThePage())),
       },
       leaveSearch: {
         run: () => {
@@ -1096,7 +1097,7 @@ export default function ThreadsTab({
     run: () => focusAnswerField(answerBox()),
     when: () =>
       answerBox() !== null &&
-      (focusFell() ||
+      (readsThePage() ||
         onPaneScroller() ||
         (focusedRow() !== null && focusedRow() === listRow(rowIdOf(record)))),
   };
@@ -1159,7 +1160,7 @@ export default function ThreadsTab({
         inOwnCard(openCard(), "[data-ask-option]") !== null),
   };
   useAskCardKeys(
-    () => (tabShown && (focusInList() || focusFell() || onPaneScroller()) ? openCard() : null),
+    () => (tabShown && (focusInList() || readsThePage() || onPaneScroller()) ? openCard() : null),
     [],
     "threads"
   );

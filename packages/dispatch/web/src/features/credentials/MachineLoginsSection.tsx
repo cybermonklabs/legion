@@ -81,6 +81,7 @@ export function MachineLoginsSection(): ReactNode {
         return queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
       }}
       query={logins}
+      queryKey={machineLoginsQuery().queryKey}
       request={(login) => revokeMachineLoginRequest(login.credential_id)}
       revoke={(login, bounds) => api.revokeMachineLogin(login.credential_id, bounds)}
       rowKey={(login) => login.credential_id}

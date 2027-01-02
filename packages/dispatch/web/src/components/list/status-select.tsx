@@ -42,6 +42,7 @@ export function StatusSelect({
         <SelectTrigger
           aria-disabled={isClosed || undefined}
           aria-label={`${label} ${statusText(status)}`}
+          data-acts-at-once=""
           render={
             <button
               className={dsPageGhostTrigger}

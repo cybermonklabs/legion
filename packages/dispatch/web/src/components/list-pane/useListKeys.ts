@@ -24,6 +24,7 @@ import {
   quoteSelection,
 } from "../../features/threads/quote-reply";
 import { useAddressNavigate } from "../../lib/page-address";
+import { readsThePage } from "../../lib/page-main";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX, type ReadingViewTarget } from "./ReadingView";
 import { rowPaneKeys } from "./row-pane-keys";
@@ -249,7 +250,7 @@ export function useListKeys<Row extends ListRow>({
         mode !== "list" &&
         (keysOnShownRow
           ? (focusedRow() !== null ||
-              document.activeElement === document.body ||
+              readsThePage() ||
               document.activeElement === paneScroller()) &&
             inAnswerHand("[data-ask-answer]") !== null
           : !composing && !modalOverList() && inAnswerHand("[data-ask-answer]") !== null),

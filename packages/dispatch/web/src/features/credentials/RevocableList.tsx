@@ -1,15 +1,17 @@
 import { Button } from "@legion/design/ui";
-import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import type { WriteBounds, WriteRequest } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { waitingForPausedReads } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
   TableCell,
@@ -81,6 +83,7 @@ export function RevocableList<Row>({
   noun,
   onRevoked,
   query,
+  queryKey,
   request,
   revoke,
   rowKey,
@@ -97,6 +100,7 @@ export function RevocableList<Row>({
   noun: string;
   onRevoked: () => Promise<void>;
   query: UseQueryResult<readonly Row[]>;
+  queryKey: QueryKey;
   request: (row: Row) => WriteRequest<void>;
   revoke: (row: Row, bounds: WriteBounds) => Promise<void>;
   rowKey: (row: Row) => string;
@@ -104,6 +108,7 @@ export function RevocableList<Row>({
   unrevocable?: (row: Row) => string | null;
 }): ReactNode {
   const queryClient = useQueryClient();
+  const read = usePageRead(queryKey, query);
   const submitGuard = useSubmitGuard();
   const mutation = useKeyedWrite({
     inline: true,
@@ -124,10 +129,14 @@ export function RevocableList<Row>({
   });
   const refused = useRefusalOfSubject(
     mutation,
-    (row) => query.data?.some((listed) => rowKey(listed) === rowKey(row)) === true
+    (row) => !read.replaced && query.data?.some((listed) => rowKey(listed) === rowKey(row)) === true
   )
     ? mutation.variables
     : undefined;
+  const revoking = (row: Row) =>
+    mutation.isPending &&
+    mutation.variables !== undefined &&
+    rowKey(mutation.variables) === rowKey(row);
   const press = (row: Row) => {
     if (confirm === undefined || window.confirm(confirm(row))) {
       submitGuard.guard(() => mutation.mutate(row));
@@ -141,18 +150,16 @@ export function RevocableList<Row>({
       </h2>
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>{children}</p>
 
-      {query.isPending ? <LoadingLine className="mt-6">{`Loading ${noun}…`}</LoadingLine> : null}
-      {query.isError ? (
+      {read.kind === "loading" ? (
+        <LoadingLine className="mt-6">{`Loading ${noun}…`}</LoadingLine>
+      ) : null}
+      {read.replaced ? (
         <div className="mt-6">
-          <QueryError
-            error={query.error}
-            message={`Couldn't load ${noun}.`}
-            onRetry={() => query.refetch()}
-            retrying={query.isFetching}
-          />
+          <PageError message={`Couldn't load ${noun}.`} reads={[read]} />
         </div>
       ) : null}
-      {query.isSuccess ? (
+      <RefreshFailed className="mt-6" reads={[read]} what={`the ${noun}`} />
+      {query.data !== undefined && !read.replaced ? (
         <TableShell
           className="mt-6"
           holdsControls={query.data.some((row) => !unrevocable?.(row))}
@@ -194,7 +201,7 @@ export function RevocableList<Row>({
                         }}
                         pending={mutation.isPending}
                       >
-                        Revoke
+                        {revoking(row) ? "Revoking…" : "Revoke"}
                       </Button>
                     )}
                   </TableCell>

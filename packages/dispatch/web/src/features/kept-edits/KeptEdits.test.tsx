@@ -26,7 +26,7 @@ import type {
   PendingState,
   RefusalOutcome,
 } from "@legion/proof-editor/transport";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -37,11 +37,15 @@ import { stubFailedCopy } from "../../__tests__/clipboard";
 import { tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
+import { refusal } from "../../__tests__/kept-page";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText } from "../../api/types";
+import { pressArmed } from "../../components/focus-place";
+import { PageError } from "../../components/PageError";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { DISPATCH_BUSY } from "../doc/DispatchBusy";
 import { createEditor } from "../doc/editor";
@@ -960,6 +964,71 @@ test("Apply hands the focus to Discard, and on when the rows are read again more
   }
 });
 
+test.each([
+  ["Discard", "Discarding…", "discardPendingEdits"],
+  ["Apply to this document", "Applying…", "applyKeptRows"],
+] as const)(
+  "%s says %s, keeps the focus and takes no second press while the browser's database takes more than a minute, then hands the focus on",
+  async (name, busy, change) => {
+    const artifactId = documentId();
+    const server = serverWith("shared", 100);
+    await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
+    const transport = scriptedTransport(server);
+    const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+    const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
+      new ApiError(404, { error: "not found" })
+    );
+    const removeRows = discardPendingEdits;
+    const slow = Promise.withResolvers<void>();
+    const changeRows = spyOn(pendingStore, change).mockImplementation(
+      async (keys: Parameters<typeof removeRows>[0]) => {
+        await slow.promise;
+        await removeRows(keys);
+      }
+    );
+    const stopFixup = emulateChromiumFocusFixup();
+    const { queryClient, view } = renderSignedIn(
+      "alice",
+      <main>
+        <KeptEditsPanel artifactId={artifactId} />
+      </main>,
+      transport.runtime,
+      new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+    );
+    try {
+      const panel = await screen.findByTestId("kept-edits");
+      await waitFor(() => expect(transport.connections).toHaveLength(1));
+      admitWritable(transport.connections[0]);
+      const control = await within(panel).findByRole("button", { name });
+      act(() => control.focus());
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await user.keyboard("{Enter}");
+      await tick(1_000);
+      await user.keyboard("{Enter}");
+      await tick(90_000, 5_000);
+      jest.useRealTimers();
+      expect(changeRows).toHaveBeenCalledTimes(1);
+      expect(control).toHaveFocus();
+      expect(control).toHaveAccessibleName(busy);
+
+      slow.resolve();
+      await waitFor(() => expect(screen.queryByTestId("kept-edits")).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(screen.getByRole("main")).toHaveFocus();
+    } finally {
+      jest.useRealTimers();
+      slow.resolve();
+      view.unmount();
+      queryClient.clear();
+      stopFixup();
+      changeRows.mockRestore();
+      getArtifactText.mockRestore();
+      getArtifact.mockRestore();
+    }
+  }
+);
+
 test("Discard removes that entry's rows and no other row", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
@@ -1019,6 +1088,43 @@ test("where the storage fails after a Discard, the document's list says that sto
     (each) => each.artifactId === artifactId
   );
   expect(held?.rows).toHaveLength(1);
+});
+
+test("Discard takes its row away and hands the focus on while the network is away", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" stays"]);
+  await save(artifactId, alice, [" goes"]);
+  const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
+    new ApiError(404, { error: "not found" })
+  );
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, view } = renderSignedIn(
+    "alice",
+    <main>
+      <KeptEditsPanel artifactId={artifactId} />
+    </main>
+  );
+  try {
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(2));
+    const [stays, discard] = within(panel).getAllByRole("button", { name: "Discard" });
+    if (discard === undefined) throw new Error("no second entry offers Discard");
+    act(() => discard.focus());
+    act(() => onlineManager.setOnline(false));
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(discard).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1);
+    expect(stays).toHaveFocus();
+  } finally {
+    act(() => onlineManager.setOnline(true));
+    view.unmount();
+    queryClient.clear();
+    stopFixup();
+    getArtifactText.mockRestore();
+    getArtifact.mockRestore();
+  }
 });
 
 test("Discard is held while its write is out, keeps the focus, and takes no second press", async () => {
@@ -1106,6 +1212,57 @@ test("Discard takes its entry away and hands the focus on at once, while its row
   } finally {
     jest.useRealTimers();
     resumeReads();
+    view.unmount();
+    queryClient.clear();
+    stopFixup();
+  }
+});
+
+function PageWithKeptEdits({
+  artifactId,
+  read,
+}: {
+  readonly artifactId: string;
+  readonly read: () => Promise<string>;
+}): ReactNode {
+  const page = usePageRead(["page"], useQuery({ queryFn: read, queryKey: ["page"] }));
+  if (page.replaced) return <PageError message="Could not load this page." reads={[page]} />;
+  return (
+    <main>
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    </main>
+  );
+}
+
+test("a page that Dispatch refuses once a Discard is over takes no focus, since a Discard sends Dispatch nothing", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" first"]);
+  await save(artifactId, alice, [" second"]);
+  const read = jest.fn(async () => "the page");
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, view } = renderSignedIn(
+    "alice",
+    <PageWithKeptEdits artifactId={artifactId} read={read} />,
+    undefined,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(2));
+    const [stays, discard] = within(panel).getAllByRole("button", { name: "Discard" });
+    if (discard === undefined) throw new Error("no second entry offers Discard");
+    act(() => discard.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(discard).not.toBeInTheDocument());
+    await waitFor(() => expect(pressArmed()).toBe(false));
+    expect(stays).toHaveFocus();
+
+    read.mockRejectedValue(refusal());
+    await act(() => queryClient.refetchQueries({ queryKey: ["page"] }));
+    await screen.findByText("Could not load this page.");
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+  } finally {
     view.unmount();
     queryClient.clear();
     stopFixup();
@@ -1340,7 +1497,7 @@ test.each([
   ["the list of documents", "listKeptForInbox", () => screen.findByRole("link", { name: "Notes" })],
   ["a document's list", "listKeptRows", () => screen.findByTestId("kept-edit")],
 ] as const)(
-  "%s that fails for another reason than the storage says so, and its Retry loads it",
+  "%s that fails for another reason than the storage says so, and its Retry stays, held, until it is read",
   async (_which, read, loaded) => {
     const user = userEvent.setup();
     const artifactId = documentId();
@@ -1348,22 +1505,34 @@ test.each([
     const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
       new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: "removed" })
     );
-    const listing = spyOn(pendingStore, read).mockRejectedValueOnce(
-      new Error("this test refuses the list")
-    );
+    const again = Promise.withResolvers<never>();
+    const listing = spyOn(pendingStore, read)
+      .mockRejectedValueOnce(new Error("this test refuses the list"))
+      .mockReturnValueOnce(again.promise);
     try {
       renderSignedIn(
         "alice",
         <KeptEditsView
           artifactId={read === "listKeptRows" ? artifactId : undefined}
           waitingReadOnly={false}
-        />
+        />,
+        undefined,
+        new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
       );
 
       await screen.findByText("Could not load the unsent edits.");
       expect(screen.queryByText(STORAGE_FAILED)).toBeNull();
       expect(screen.queryByText("No unsent edits are kept in this browser.")).toBeNull();
-      await user.click(screen.getByRole("button", { name: "Retry" }));
+      const retry = screen.getByRole("button", { name: "Retry" });
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveTextContent("Retrying…"));
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expect(retry).toHaveFocus();
+      again.reject(new Error("this test refuses the list again"));
+      await waitFor(() => expect(retry).toHaveTextContent(/^Retry$/u));
+      expect(retry).toHaveFocus();
+      await user.keyboard("{Enter}");
       expect(await loaded()).toBeVisible();
       expect(screen.queryByText("Could not load the unsent edits.")).toBeNull();
     } finally {

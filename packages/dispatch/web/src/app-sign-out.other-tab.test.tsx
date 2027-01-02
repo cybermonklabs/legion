@@ -8,6 +8,7 @@ import { ApiError } from "./api/client";
 import { DispatchQueryClient } from "./api/query-client";
 import { limitBackgroundReads, readContext, waitForStart } from "./api/read-purpose";
 import { aliceWrite, otherTab, renderApp } from "./app-sign-out-fixture";
+import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
 import { writesOf } from "./features/writes/useWrites";
@@ -201,11 +202,14 @@ test("the writes held for a tab that went go on once whoami still names the pers
 
 type SignedInUser = { event_head: string; kind: "user"; login: string };
 
+const DISPATCHS_OWN = { code: "NO_IDENTITY", error: "unauthorized" };
+
 async function holdingForAnotherTab() {
   const state: {
     parked?: { promise: Promise<SignedInUser>; resolve: (user: SignedInUser) => void };
     signedIn: boolean;
-  } = { signedIn: true };
+    unauthorized: { code?: string; error: string };
+  } = { signedIn: true, unauthorized: DISPATCHS_OWN };
   const app = renderApp({
     whoAmI: async () => {
       const parked = state.parked;
@@ -213,7 +217,7 @@ async function holdingForAnotherTab() {
         state.parked = undefined;
         return parked.promise;
       }
-      if (!state.signedIn) throw new ApiError(401, { code: "NO_IDENTITY", error: "unauthorized" });
+      if (!state.signedIn) throw new ApiError(401, state.unauthorized);
       return { event_head: "0", kind: "user", login: "alice" };
     },
   });
@@ -264,8 +268,12 @@ test("a 401 while another tab's sign-out holds the writes discards them, after t
     signer.close();
     await waitFor(() => expect(state.parked).toBeUndefined());
     state.signedIn = false;
-    await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+    let asked: Promise<void> | undefined;
+    act(() => {
+      asked = app.queryClient.invalidateQueries({ queryKey: ["whoami"] });
+    });
     await act(async () => goneRead.resolve({ event_head: "0", kind: "user", login: "alice" }));
+    await act(async () => asked);
     await discardedFor(app, attempts);
   } finally {
     realClock();
@@ -291,6 +299,78 @@ test("a 401 just after a gone tab's hold was let go discards the writes it held"
     app.teardown();
   }
 });
+
+const words = "Alice's unsent answer";
+
+for (const [when, letGo] of [
+  ["as the tab signing out goes", false],
+  ["just after a gone tab's hold was let go", true],
+] as const) {
+  const hiddenByAForeign401 = async () => {
+    const holding = await holdingForAnotherTab();
+    const { app, signer, state } = holding;
+    act(() => setAnswerDraft("ask-1", words));
+    if (letGo) {
+      signer.close();
+      await waitFor(() =>
+        expect(screen.queryByText(/Waiting for a sign-out in another tab/)).not.toBeInTheDocument()
+      );
+    }
+    state.signedIn = false;
+    state.unauthorized = { error: "Unauthorized" };
+    if (letGo) await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+    else signer.close();
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    return holding;
+  };
+
+  test(`a 401 that is not Dispatch's own, ${when}, hides the page and keeps the writes and the drafts`, async () => {
+    jest.useFakeTimers();
+    const { app, attempts, signer, state } = await hiddenByAForeign401();
+    try {
+      expect(screen.queryByText(wholeText("Signed in as alice"))).not.toBeInTheDocument();
+      expect(
+        writesOf(app.queryClient)
+          .rows()
+          .map((row) => row.label)
+      ).toEqual(["CORE-1 set to done"]);
+      expect(keptWrites()).toHaveLength(1);
+      expect(answerDraft("ask-1")).toBe(words);
+      const made = attempts.length;
+
+      state.signedIn = true;
+      await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+      await screen.findByText(wholeText("Signed in as alice"));
+      expect(answerDraft("ask-1")).toBe(words);
+      await waitFor(() => expect(attempts.length).toBeGreaterThan(made));
+      expect(keptWrites()).toHaveLength(1);
+    } finally {
+      realClock();
+      signer.close();
+      app.teardown();
+    }
+  });
+
+  test(`Dispatch's own 401 after one that is not, ${when}, discards the writes and the drafts once`, async () => {
+    jest.useFakeTimers();
+    const { app, attempts, signer, state } = await hiddenByAForeign401();
+    const signedOut: string[] = [];
+    try {
+      expect(keptWrites()).toHaveLength(1);
+      writesOf(app.queryClient).onSignedOut((login) => signedOut.push(login));
+
+      state.unauthorized = DISPATCHS_OWN;
+      await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+      await discardedFor(app, attempts);
+      expect(answerDraft("ask-1")).toBe("");
+      expect(signedOut).toEqual(["alice"]);
+    } finally {
+      realClock();
+      signer.close();
+      app.teardown();
+    }
+  });
+}
 
 test("a sign-out begun while a gone tab's hold is being decided keeps the writes held", async () => {
   jest.useFakeTimers();
@@ -393,3 +473,65 @@ test("a tab holding writes for another tab's sign-out resumes them once its leas
     app.teardown();
   }
 });
+
+const ANSWERS_AT_MOST = 5;
+
+function signedOutTabThatAnswers() {
+  const channel = new BroadcastChannel("dispatch-sign-in");
+  let heard = 0;
+  const say = () => channel.postMessage(null);
+  channel.addEventListener("message", ({ data }: MessageEvent) => {
+    if (data !== null && typeof data !== "string") return;
+    heard += 1;
+    if (heard <= ANSWERS_AT_MOST) say();
+  });
+  return {
+    close: () => channel.close(),
+    get heard() {
+      return heard;
+    },
+    say,
+  };
+}
+
+for (const [page, loadedFor, now] of [
+  ["a page that loaded with nobody signed in", undefined, undefined],
+  ["guard: a page whose session has ended", "alice", undefined],
+  ["guard: a page with a person signed in", "alice", "alice"],
+] as const) {
+  test(`${page} asks who is signed in once for the news of a signed-out tab, and sends it no news back`, async () => {
+    let person: "alice" | undefined = loadedFor;
+    let asked = 0;
+    const app = renderApp({
+      whoAmI: async () => {
+        asked += 1;
+        if (person === undefined) {
+          throw new ApiError(401, { code: "NO_IDENTITY", error: "unauthorized" });
+        }
+        return { event_head: "0", kind: "user", login: person };
+      },
+    });
+    let tab: ReturnType<typeof signedOutTabThatAnswers> | undefined;
+    try {
+      if (loadedFor !== undefined) {
+        await screen.findByText(wholeText(`Signed in as ${loadedFor}`));
+        person = now;
+        await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+      }
+      if (now === undefined) await screen.findByRole("link", { name: "Sign in with Google" });
+      tab = signedOutTabThatAnswers();
+      const before = asked;
+      tab.say();
+      await onRealTurns(() => asked > before, "the page to ask who is signed in");
+      let turns = 0;
+      await onRealTurns(() => {
+        turns += 1;
+        return turns > 200;
+      }, "200 turns for the two tabs to answer each other");
+      expect({ asked: asked - before, toldBack: tab.heard }).toEqual({ asked: 1, toldBack: 0 });
+    } finally {
+      tab?.close();
+      app.teardown();
+    }
+  });
+}

@@ -263,8 +263,9 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
     const turns = thread.locator("[data-message-id]");
     const load = thread.getByRole("button", { name: "Load earlier turns" });
     await load.press("Enter");
-    await expect(load).toBeDisabled();
-    await expect(load).toBeFocused();
+    const loading = thread.getByRole("button", { name: "Loading earlier turns…" });
+    await expect(loading).toBeDisabled();
+    await expect(loading).toBeFocused();
     await page.keyboard.press("Enter");
     releaseEarlier.resolve();
     await expect(turns).toHaveCount(8);
@@ -280,7 +281,7 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
       v: AGENT_STREAM_PROTOCOL,
     });
     const gap = thread.getByTestId("agent-history-gap");
-    await expect(gap.getByRole("button", { name: "Load missing turns" })).toBeDisabled();
+    await expect(gap.getByRole("button", { name: "Loading missing turns…" })).toBeDisabled();
     await expect.poll(() => requested).toEqual([initial, bridge]);
     await expect(turns).toHaveCount(20);
     await expect(
@@ -328,7 +329,7 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
     await publishAgentStreamHistory(sessionId, fresh, earlierPage(15, 24));
     await retry.press("Enter");
     await expect(gap).toHaveCount(0);
-    await expect(view.getByTestId("jump-to-latest")).toBeFocused();
+    await expect(thread).toBeFocused();
     await expect
       .poll(() =>
         turns.evaluateAll((elements) =>
@@ -340,7 +341,7 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
     await expect(turns).toHaveCount(32);
     await expect(turns.first()).toHaveAttribute("data-message-id", "turn-4");
     await expect(load).toHaveCount(0);
-    await expect(view.getByTestId("jump-to-latest")).toBeFocused();
+    await expect(thread).toBeFocused();
     expect(requested).toEqual([initial, bridge, retryCursor, retryCursor, fresh, top]);
   } finally {
     releaseEarlier.resolve();

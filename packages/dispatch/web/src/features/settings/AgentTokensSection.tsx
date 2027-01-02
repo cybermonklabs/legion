@@ -3,13 +3,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { meQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData, signedInLogin } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { ScrollingText } from "../../components/ScrollingText";
+import { readOut } from "../../hooks/read-button";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { ACT_AS_YOU, SET_P0 } from "../../lib/dispatch-scope-choices";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -119,6 +123,7 @@ export function AgentTokensSection(): ReactNode {
     lost: LostMint;
     candidates: readonly AgentToken[];
   } | null>(null);
+  const [replaced, setReplaced] = useState<string>();
   const drawn = useDrawn(true);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   // A token passes its expiry while the page is open: the list reads the clock on the tick every
@@ -126,8 +131,12 @@ export function AgentTokensSection(): ReactNode {
   useRelativeTimeTick();
   const now = Date.now();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
+  const tokensRead = usePageRead(agentTokensQueryKey, tokens);
   const me = useQuery(meQuery());
+  const rights = usePageRead(meQuery().queryKey, me);
+  const caller = rights.replaced ? undefined : me.data;
   const projects = useQuery(projectsQuery());
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
   const projectKeys = projects.data?.map(({ key }) => key);
   const limited = me.data?.member_kind === "restricted";
   const callerScopes = me.data?.scopes ?? undefined;
@@ -220,7 +229,7 @@ export function AgentTokensSection(): ReactNode {
   /** Every token the page lists now, read at a press. */
   const listedIds = () => (tokens.data ?? []).map((token) => token.id);
   const mint = ({ expiresAt, name, projects, scopes }: NewTokenInput) => {
-    if (!me.isSuccess || (limited && projects.length === 0)) return;
+    if (caller === undefined || (limited && projects.length === 0)) return;
     createToken.mutate({
       before: listedIds(),
       expiresAt: expiresAt.toISOString(),
@@ -252,7 +261,9 @@ export function AgentTokensSection(): ReactNode {
   const candidates =
     replacement?.candidates ?? (lost === null ? [] : lostTokens(tokens.data, lost));
   const needsProjectRead = candidates.some((token) => (token.projects?.length ?? 0) > 0);
-  const checkingReplacement = needsProjectRead && !projects.isSuccess;
+  const checkingReplacement =
+    needsProjectRead && (projects.data === undefined || projectsRead.replaced);
+  const projectsUnchecked = needsProjectRead && projectsRead.error !== undefined;
   const replaceable = candidates.filter((token) => {
     const names = token.projects ?? [];
     return (
@@ -274,7 +285,8 @@ export function AgentTokensSection(): ReactNode {
     }
     const names = token.projects ?? [];
     if (names.length > 0) {
-      if (queryClient.getQueryState(projectsQuery().queryKey)?.fetchStatus === "fetching") return;
+      const projectsNow = queryClient.getQueryState(projectsQuery().queryKey);
+      if (projectsNow !== undefined && readOut(projectsNow)) return;
       try {
         const current = await queryClient.fetchQuery({ ...projectsQuery(), staleTime: 0 });
         if (!names.every((name) => current.some(({ key }) => key === name))) return;
@@ -305,8 +317,13 @@ export function AgentTokensSection(): ReactNode {
     revokeToken.isPending ||
     createToken.isPending ||
     me.isPending ||
-    (needsProjectRead && projects.isFetching);
-  const replaceRefused = me.isError ? CALLER_UNREAD : undefined;
+    (needsProjectRead && readOut(projects));
+  const replaceRefused = rights.replaced ? CALLER_UNREAD : undefined;
+  const pressReplace = (token: AgentToken) => {
+    setReplaced(token.id);
+    void replaceLost(token).finally(() => setReplaced(undefined));
+  };
+  const beingReplaced = replacing ? replaced : undefined;
   const copyToken = () => {
     if (shownToken === undefined) {
       return;
@@ -330,8 +347,10 @@ export function AgentTokensSection(): ReactNode {
         revokeToken.mutate(token.id);
       }
     },
-    revoking: revokeToken.isPending,
+    held: revokeToken.isPending,
+    revoking: revokeToken.isPending && replacement === null ? revokeToken.variables : undefined,
   };
+  if (tokensRead.replaced && editing !== undefined) setEditing(undefined);
   const edited = tokens.data?.find((token) => token.id === editing);
   const editFocusReturn = (id: string): HTMLElement | undefined => {
     if (editOpener.current?.isConnected) return undefined;
@@ -350,12 +369,12 @@ export function AgentTokensSection(): ReactNode {
           "changed",
           refusedNote(`change what ${edited.name} may do`, setTokenScopes.error)
         );
-  const callerRefusal = me.isError
+  const callerRefusal = rights.replaced
     ? {
         error: me.error,
         message: CALLER_UNREAD,
-        onRetry: () => me.refetch(),
-        retrying: me.isFetching,
+        onRetry: () => void me.refetch(),
+        reads: [me],
       }
     : undefined;
   const mintError = createToken.error instanceof ApiError ? createToken.error : null;
@@ -470,27 +489,25 @@ export function AgentTokensSection(): ReactNode {
         </div>
       )}
 
-      {tokens.isPending ? (
+      {tokensRead.kind === "loading" ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading agent tokens…</p>
       ) : null}
-      {tokens.isError ? (
+      {tokensRead.replaced ? (
         <div className="mt-6">
-          <QueryError
-            error={tokens.error}
-            message="Couldn't load agent tokens."
-            onRetry={() => tokens.refetch()}
-            retrying={tokens.isFetching}
-          />
+          <PageError message="Couldn't load agent tokens." reads={[tokensRead]} />
         </div>
       ) : null}
-      {tokens.isSuccess ? (
-        <TokenList
-          actions={actions}
-          now={now}
-          person={me.data?.person ?? undefined}
-          tokens={tokens.data}
-        />
-      ) : null}
+      {tokensRead.replaced || tokens.data === undefined ? null : (
+        <>
+          <RefreshFailed className="mt-6" reads={[tokensRead]} what="the agent tokens" />
+          <TokenList
+            actions={actions}
+            now={now}
+            person={caller?.person ?? undefined}
+            tokens={tokens.data}
+          />
+        </>
+      )}
 
       {signInServed ? (
         <div className={`mt-6 rounded-lg border p-4 ${borderDefault}`}>
@@ -539,14 +556,7 @@ export function AgentTokensSection(): ReactNode {
               was revoked.
             </p>
           ) : checkingReplacement ? (
-            projects.isError ? (
-              <QueryError
-                error={projects.error}
-                message="Could not check the token's projects."
-                onRetry={() => projects.refetch()}
-                retrying={projects.isFetching}
-              />
-            ) : (
+            projectsUnchecked ? null : (
               <p role="status">Checking the token's projects…</p>
             )
           ) : replaceable.length === 0 ? (
@@ -557,14 +567,16 @@ export function AgentTokensSection(): ReactNode {
             <Button
               onClick={
                 heldPress(replacing, () => {
-                  if (replaceable[0] !== undefined) void replaceLost(replaceable[0]);
+                  if (replaceable[0] !== undefined) pressReplace(replaceable[0]);
                 }).onClick
               }
               pending={replacing}
               refused={replaceRefused}
               variant="primary"
             >
-              Revoke it and mint another
+              {beingReplaced === undefined
+                ? "Revoke it and mint another"
+                : "Revoking it and minting another…"}
             </Button>
           ) : (
             <>
@@ -588,13 +600,15 @@ export function AgentTokensSection(): ReactNode {
                       key={token.id}
                     >
                       <Button
-                        aria-label={`Revoke the one created ${made}`}
-                        onClick={heldPress(replacing, () => void replaceLost(token)).onClick}
+                        aria-label={`${beingReplaced === token.id ? "Revoking" : "Revoke"} the one created ${made}`}
+                        onClick={heldPress(replacing, () => pressReplace(token)).onClick}
                         pending={replacing}
                         refused={replaceRefused}
                         variant="primary"
                       >
-                        Revoke the one created
+                        {beingReplaced === token.id
+                          ? "Revoking the one created…"
+                          : "Revoke the one created"}
                       </Button>
                       <span aria-hidden="true" className={`text-sm ${textPrimaryOnCanvas}`}>
                         {made}
@@ -605,6 +619,13 @@ export function AgentTokensSection(): ReactNode {
               </ul>
             </>
           )}
+          {lost.listed && projectsUnchecked ? (
+            <QueryError
+              message="Could not check the token's projects."
+              onRetry={() => void projects.refetch()}
+              reads={[projectsRead]}
+            />
+          ) : null}
           {newTokenOpen || replaceable.length === 0 || callerRefusal === undefined ? null : (
             <QueryError {...callerRefusal} />
           )}
@@ -619,14 +640,14 @@ export function AgentTokensSection(): ReactNode {
 
       {newTokenOpen ? (
         <NewTokenDialog
-          callerPending={!me.isSuccess}
+          callerPending={caller === undefined}
           limited={limited}
           minting={createToken.isPending}
           offered={mintScopes}
           onCancel={() => setNewTokenOpen(false)}
           onLabelChange={createToken.forgetUnanswered}
           onMint={mint}
-          projectError={projects.isError}
+          projectError={projectsRead.replaced}
           projectKeys={projectKeys}
           refusal={(showsWhatWasSent) => callerRefusal ?? mintRefusal(showsWhatWasSent)}
         />
@@ -639,7 +660,7 @@ export function AgentTokensSection(): ReactNode {
           offered={writingScopes}
           onCancel={() => setEditing(undefined)}
           onSave={(scopes) => setTokenScopes.mutate({ id: edited.id, name: edited.name, scopes })}
-          person={me.data?.person ?? undefined}
+          person={caller?.person ?? undefined}
           refusal={
             scopesFailure === undefined ? null : (
               <QueryError

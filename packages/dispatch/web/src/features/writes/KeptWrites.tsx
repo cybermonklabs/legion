@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, type RefCallback, useCallback } from "react";
 
-import { focusableIn } from "../../components/focus-place";
+import { focusableIn, isIdle, ownStopOf } from "../../components/focus-place";
 import { useHandOn } from "../../hooks/useFocusHandOff";
 import {
   dangerText,
@@ -41,16 +41,23 @@ function controlsNearestFirst(row: HTMLElement): readonly HTMLElement[] {
   ];
 }
 
-interface LeftRow {
+interface RowLeft {
+  readonly byKey: boolean;
   readonly id: string;
+  readonly list: HTMLElement | null;
   readonly near: readonly HTMLElement[];
 }
 
+function stopNear({ byKey, list, near }: RowLeft): HTMLElement | undefined {
+  const drawn = near.filter((control) => control.isConnected);
+  if (byKey) return drawn[0];
+  return list?.isConnected === true ? ownStopOf(list) : drawn.find(isIdle);
+}
+
 function useRowFocusKept(): RefCallback<HTMLElement> {
-  const handOn = useHandOn<LeftRow>(
-    ({ id, near }) =>
-      document.querySelector<HTMLElement>(`[data-kept-write="${id}"] button`) ??
-      near.find((control) => control.isConnected)
+  const handOn = useHandOn<RowLeft>(
+    (row) =>
+      document.querySelector<HTMLElement>(`[data-kept-write="${row.id}"] button`) ?? stopNear(row)
   );
   return useCallback(
     (row: HTMLElement | null) => {
@@ -58,8 +65,13 @@ function useRowFocusKept(): RefCallback<HTMLElement> {
       if (row === null || id === undefined) return undefined;
       return () => {
         const { activeElement } = document;
-        if (!row.contains(activeElement) || !activeElement?.matches(":focus-visible")) return;
-        handOn({ id, near: controlsNearestFirst(row) });
+        if (activeElement === null || !row.contains(activeElement)) return;
+        handOn({
+          byKey: activeElement.matches(":focus-visible"),
+          id,
+          list: row.closest("section"),
+          near: controlsNearestFirst(row),
+        });
       };
     },
     [handOn]
@@ -90,6 +102,7 @@ function KeptRow({
               : `${row.label} — Not saved`}
           </span>
           <Button
+            data-acts-at-once=""
             onClick={() => press.cancel(() => discardWrite(writes, row))}
             variant="secondary-compact"
           >

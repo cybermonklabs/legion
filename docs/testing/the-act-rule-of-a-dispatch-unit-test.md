@@ -9,6 +9,14 @@ Each `web/src/` path in this section is under `packages/dispatch`.
 - Under a held clock (`jest.useFakeTimers()`), hold the answer to the request a press sends, and give it inside `act` once the press is out.
   A press's own wait ends a few turns after its last event, so an answer given at once lands after that wait and updates the page outside `act`.
 
+- A mock that answers a write some frames late waits with `frameAndTasks` (`web/src/__tests__/frames.ts`), not with `afterFrameAndTasks`, which opens an `act` of its own.
+  The row can be inside another `act` then, and once two overlap React may never draw the page again, so the row runs out of its time.
+
+- `holdFrames` in the same file replaces `setTimeout` with no spy, because Testing Library takes a mocked one for fake timers and then refuses each user event and `waitFor`.
+
+- `pauseRead` (`web/src/__tests__/paused-read.ts`) pauses one read in a hidden tab, and the other reads still run.
+  A page taken offline pauses them all, so a write that also reads one of the others waits for it.
+
 - A row that dispatches a DOM event itself (`window.dispatchEvent(new Event("scroll"))`, say) dispatches it inside `act` when a listener of a rendered component sets React state from it, even a state the event leaves as it was.
   React drops a set of the same value without scheduling it only while the component has no update left from an earlier render;
   when an update of that component lands just before the event, the set is scheduled outside `act` and the act rule fails the row.

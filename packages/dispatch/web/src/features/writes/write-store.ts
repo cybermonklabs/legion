@@ -12,12 +12,20 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { askSignInAgain, invalidateWaitingForPaused, signedInLogin } from "../../api/query-client";
+import {
+  askAfterSignInNews,
+  askSignInAgain,
+  invalidateWaitingForPaused,
+  signedInLogin,
+} from "../../api/query-client";
+import { pressThroughReads } from "../../api/read-bound";
 import type { AuthenticatedUser } from "../../api/types";
 import {
   holdHandOff,
   pressLive,
+  pressOfSave,
   pressOfWrite,
+  pressSaveStarts,
   pressWriteOut,
   type WritePress,
 } from "../../components/focus-place";
@@ -32,6 +40,7 @@ import {
   KEYED_SEND_ATTEMPT_MS,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
+  SendInterruptedError,
   SendStoppedError,
   type Unseen,
   unseenUnderANewKey,
@@ -40,7 +49,6 @@ import {
   writeUnderKey,
 } from "./keyed-write";
 import {
-  type Entry,
   endingLeftOpen,
   type From,
   type InlineRefusal,
@@ -54,6 +62,7 @@ import {
   rowOfKept,
   type Turn,
   type WriteEnd,
+  type Entry as WriteEntry,
 } from "./write-entry";
 import { WriteGroups, type WritePick } from "./write-groups";
 import {
@@ -87,6 +96,17 @@ import { DEFAULT_MADE } from "./write-words";
 export type OnceAct = "for its body" | "for its refusal";
 
 const FOR_ITS_REFUSAL: OnceAct = "for its refusal";
+
+interface Entry extends WriteEntry {
+  madeUnder: WritePress;
+}
+
+function newStoreEntry({
+  madeUnder = null,
+  ...given
+}: Parameters<typeof newEntry>[0] & Partial<Pick<Entry, "madeUnder">>): Entry {
+  return { ...newEntry(given), madeUnder };
+}
 
 export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
   WriteShown &
@@ -147,9 +167,10 @@ const writesOfPresses = new WeakMap<
 
 export function pressFollowsWrite(
   press: WritePress,
-  mayHaveLanded?: (refusal: Error) => boolean
+  mayHaveLanded?: (refusal: Error) => boolean,
+  quiet = false
 ): (end: WriteEnd) => void {
-  const out = pressWriteOut(press);
+  const out: (landed: boolean) => void = quiet ? pressWriteOut(press) : pressSaveStarts(press);
   let seen: { out: number; mayHaveMade: boolean } | undefined;
   if (press !== null) {
     seen = writesOfPresses.get(press) ?? { mayHaveMade: false, out: 0 };
@@ -163,12 +184,13 @@ export function pressFollowsWrite(
       if ("answer" in end || leftOpen) seen.mayHaveMade = true;
     }
     if (leftOpen) holdHandOff(press);
-    out();
+    out("answer" in end || leftOpen);
   };
 }
 
-function pressAtStart(given: WritePress | undefined): WritePress {
-  return given === undefined ? pressOfWrite() : given;
+function pressAtStart(given: WritePress | undefined, quiet = false): WritePress {
+  if (given !== undefined) return given;
+  return quiet ? pressOfWrite() : pressOfSave();
 }
 
 export function pressStillReaders(press: WritePress): boolean {
@@ -193,10 +215,12 @@ export class Writes {
   #resumed = false;
   #lapsed = false;
   #login: string | undefined;
+  #firstLogin: string | undefined;
   readonly #signingOut = new Set<string>();
   readonly #signingOutElsewhere = new Map<string, number>();
   #heldMark = 0;
   readonly #unsettledSignOuts = new Map<string, number>();
+  #unconfirmedEndAt: number | undefined;
 
   constructor(
     client: QueryClient,
@@ -211,6 +235,8 @@ export class Writes {
   }
 
   readonly rows = (): readonly Write[] => this.#groups.rows();
+
+  readonly pressOf = (id: number): WritePress => this.#entries.get(id)?.madeUnder ?? null;
 
   readonly requestOf = (id: number): WriteRequest | undefined =>
     this.#entries.get(id)?.request ?? undefined;
@@ -246,6 +272,7 @@ export class Writes {
         )
       );
     }
+    if (this.#takesNoWrite()) return Promise.reject(new SendStoppedError());
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
@@ -255,7 +282,8 @@ export class Writes {
       this.#signingOut.add(login);
       this.#holdWritesOf(login);
     }
-    const entry = newEntry({
+    const madeUnder = pressAtStart(spec.press, spec.presentation === "quiet");
+    const entry = newStoreEntry({
       attempt:
         request === undefined
           ? spec.write
@@ -263,8 +291,9 @@ export class Writes {
       endsAfterMs: spec.endsAfterMs,
       endsWithSession: spec.endsWithSession,
       file: spec.file,
-      follows: pressFollowsWrite(pressAtStart(spec.press), spec.kind.mayHaveLanded),
+      follows: pressFollowsWrite(madeUnder, spec.kind.mayHaveLanded, spec.presentation === "quiet"),
       inline: spec.inline,
+      madeUnder,
       press,
       refreshesUnanswered: spec.refreshesUnanswered,
       refused: spec.refused,
@@ -320,11 +349,12 @@ export class Writes {
   awaitRetry<T>(id: number, press?: WritePress): Promise<T | null> | undefined {
     const entry = this.#entries.get(id);
     if (entry === undefined || entry.write.status === "made") return undefined;
-    if (
-      entry.write.status === "refused" &&
-      (!retriesUnderItsKey(entry.write.refusal) || entry.outdated || entry.keeping !== undefined)
-    ) {
-      return undefined;
+    if (entry.write.status === "refused") {
+      const { refusal } = entry.write;
+      if (this.retryRefusal(id) !== null) return Promise.reject(refusal);
+      if (!retriesUnderItsKey(refusal) || entry.outdated || entry.keeping !== undefined) {
+        return undefined;
+      }
     }
     entry.press ??= Promise.withResolvers<unknown>();
     this.retry(id, press);
@@ -335,11 +365,19 @@ export class Writes {
     this.#pressAgain(id, press, true);
   }
 
+  retryRefusal(id: number): string | null {
+    const write = this.#entries.get(id)?.write;
+    return write === undefined
+      ? null
+      : (kindNamed(write.kind)?.retryRefusal?.(this.#client, write) ?? null);
+  }
+
   #pressAgain(id: number, press: WritePress | undefined, anew: boolean): void {
     const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
     if (isConflict(entry.write.refusal)) return;
+    if (this.retryRefusal(id) !== null) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;
@@ -368,6 +406,7 @@ export class Writes {
 
   #retryUnder(entry: Entry, key: string, sent: boolean, press: WritePress): void {
     entry.stop = new AbortController();
+    entry.madeUnder = press;
     entry.follows = pressFollowsWrite(press, kindNamed(entry.write.kind)?.mayHaveLanded);
     entry.write = {
       ...baseOf(entry.write),
@@ -470,9 +509,10 @@ export class Writes {
         `${spec.label}: an unsent claim stands for a conflict (UnsentClaimSpec.refusal)`
       );
     }
+    if (this.#takesNoWrite()) return this.#nextId();
     const login = signedInLogin(this.#client);
     const key = newSendKey();
-    const entry = newEntry({
+    const entry = newStoreEntry({
       attempt: (bounds) => api.send(request, bounds),
       request,
       write: {
@@ -539,25 +579,42 @@ export class Writes {
     this.#update(entry, { ...write, detail: change(write.detail) });
   }
 
-  signedIn(login: string | undefined): void {
+  takenOver(): boolean {
+    const first = this.#firstLogin;
+    if (first === undefined) return false;
+    return [this.#login, signedInLogin(this.#client)].some(
+      (login) => login !== undefined && login !== first
+    );
+  }
+
+  #takesNoWrite(): boolean {
+    if (this.takenOver()) return true;
+    return this.#firstLogin !== undefined && signedInLogin(this.#client) === undefined;
+  }
+
+  signedIn(login: string | undefined, confirmed = true): void {
     const before = this.#login;
     const changed = login !== before;
+    const endedAt = this.#unconfirmedEndAt ?? Date.now();
+    this.#unconfirmedEndAt = confirmed ? undefined : endedAt;
     if (changed) this.#signingOut.clear();
-    this.#login = login;
+    if (confirmed) this.#login = login;
+    this.#firstLogin ??= login;
     if (login === undefined) {
       this.#lapsed = true;
       const unsettledUntil = before === undefined ? undefined : this.#unsettledSignOuts.get(before);
-      this.#unsettledSignOuts.clear();
+      if (confirmed) this.#unsettledSignOuts.clear();
       const landed =
+        confirmed &&
         before !== undefined &&
         (this.#signingOutElsewhere.has(before) ||
-          (unsettledUntil !== undefined && Date.now() <= unsettledUntil));
+          (unsettledUntil !== undefined && endedAt <= unsettledUntil));
       if (landed) this.dropLogin(before);
       if (changed) this.#resetKinds();
       for (const entry of [...this.#entries.values()]) this.#hold(entry);
       return;
     }
-    this.#unsettledSignOuts.clear();
+    if (changed) this.#unsettledSignOuts.clear();
     this.#lapsed = false;
     this.#takeWritesOf((of) => of !== login);
     if (changed) this.#resetKinds();
@@ -684,6 +741,7 @@ export class Writes {
     const onItsOwn = checks || (out && resumesOnItsOwn(kept.pressedAt, now));
     if (
       attempt === undefined ||
+      this.takenOver() ||
       !this.#kept.holds(kept.key) ||
       (this.#login !== undefined && this.#login !== kept.login) ||
       (kept.presentation === "quiet" && !onItsOwn)
@@ -693,7 +751,7 @@ export class Writes {
       return;
     }
     const key = checks ? newSendKey() : kept.key;
-    const entry = newEntry({
+    const entry = newStoreEntry({
       attempt,
       file,
       request: checks ? null : request,
@@ -817,10 +875,17 @@ export class Writes {
           }, SEND_DEADLINE_MS)
         : undefined;
     const alreadyDone = kindNamed(entry.write.kind)?.alreadyDone;
-    const attempt: Attempt<unknown> = (bounds) =>
-      alreadyDone === undefined
+    const attempt: Attempt<unknown> = (bounds) => {
+      if (this.retryRefusal(entry.write.id) !== null) {
+        const { resumed, sent } = entry.write;
+        return Promise.reject(
+          resumed && !sent ? new SendInterruptedError() : new SendStoppedError()
+        );
+      }
+      return alreadyDone === undefined
         ? entry.attempt(bounds)
         : removedEvenIfGone(entry.attempt(bounds), alreadyDone);
+    };
     const decided = (): Promise<void> =>
       writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
@@ -939,6 +1004,7 @@ export class Writes {
     this.#ended(entry, { answer });
     const kind = kindNamed(entry.write.kind);
     const awaited = entry.press !== undefined;
+    const press = entry.write.presentation === "quiet" ? null : entry.madeUnder;
     entry.press?.resolve(answer);
     entry.press = undefined;
     if (kind?.keepsMade === true && answer !== null) {
@@ -951,15 +1017,21 @@ export class Writes {
     this.#outdate(entry.write);
     const refreshedAll =
       kind?.landed === undefined && (!awaited || (answer === null && !entry.refreshesUnanswered));
-    const readBack =
-      kind?.landed?.(this.#client, entry.write, answer, awaited) ??
-      this.#reread(refreshedAll ? undefined : entry.rereads);
+    const readBack = pressThroughReads(
+      this.#client,
+      press,
+      () =>
+        kind?.landed?.(this.#client, entry.write, answer, awaited) ??
+        this.#reread(refreshedAll ? undefined : entry.rereads)
+    );
     const landed = { answer, kind: "landed", write: entry.write } as const;
     const request = entry.request === null ? {} : { request: entry.request };
     this.#emit(
       readBack === undefined ? { ...landed, ...request } : { ...landed, ...request, readBack }
     );
-    if (refreshedAll) void this.#client.invalidateQueries();
+    if (refreshedAll) {
+      void pressThroughReads(this.#client, press, () => this.#client.invalidateQueries());
+    }
     this.#advance(entry.write.target);
   }
 
@@ -979,7 +1051,7 @@ export class Writes {
       refusal.code === DISPATCH_LOGIN_CHANGED
     ) {
       this.#dropWritesOf(entry.write.login);
-      void askSignInAgain(this.#client);
+      void askAfterSignInNews(this.#client);
       return;
     }
     const awaited = press !== undefined;
@@ -995,9 +1067,15 @@ export class Writes {
     if (stays) this.#update(entry, write);
     else this.#remove(entry);
     if (stays && isConflict(refusal)) this.#supersedeUnsent("all");
-    kindNamed(write.kind)?.undone?.(this.#client, write);
-    kindNamed(write.kind)?.refused?.(this.#client, write);
-    const readBack = this.#reread(entry.rereads);
+    const kind = kindNamed(write.kind);
+    const undone = () => {
+      kind?.undone?.(this.#client, write);
+      kind?.refused?.(this.#client, write);
+      return this.#reread(entry.rereads);
+    };
+    const readBack = endingLeftOpen({ refusal }, kind?.mayHaveLanded)
+      ? pressThroughReads(this.#client, entry.madeUnder, undone)
+      : undone();
     this.#emit({
       kind: "refused",
       refusal,
@@ -1123,9 +1201,10 @@ export class Writes {
       return;
     }
     const carried = this.#carried.get(write.key)?.method ?? null;
-    const kept = this.#kept.keep(keptOf(entry, { carried, login: write.login, state }));
-    const resumable = kindNamed(write.kind)?.resume !== undefined;
-    const stored = kept && (entry.request !== null || resumable);
+    const kind = kindNamed(write.kind);
+    const row = keptOf(entry, { carried, login: write.login, state });
+    const kept = this.#kept.keep(kind?.storedAs?.(row) ?? row);
+    const stored = kept && (entry.request !== null || kind?.resume !== undefined);
     if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =
@@ -1162,10 +1241,9 @@ export class Writes {
 
   #newRow(given: NewRow): WriteBase {
     const { key, login } = given;
-    this.#ids += 1;
     return {
       ...given,
-      id: this.#ids,
+      id: this.#nextId(),
       joined: this.#nextJoin(),
       pressedKey: key,
       retried: false,
@@ -1173,6 +1251,11 @@ export class Writes {
       stored: false,
       uploaded: undefined,
     };
+  }
+
+  #nextId(): number {
+    this.#ids += 1;
+    return this.#ids;
   }
 
   #nextJoin(): number {

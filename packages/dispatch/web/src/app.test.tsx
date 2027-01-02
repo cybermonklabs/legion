@@ -1,15 +1,16 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { AuthenticatedUser, Comment, IssueDetails } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { signOutItem } from "./__tests__/account-menu";
 import { answerDoneReads, doneIssue, pagesWithFacts } from "./__tests__/done-reads";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
-import { nextFrame } from "./__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
 import { heldSession } from "./__tests__/held-session";
+import { noAnswer, refusal } from "./__tests__/kept-page";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerRegistry } from "./__tests__/registry-states";
@@ -17,9 +18,11 @@ import { answerAgentStates, answerIssuePatches } from "./__tests__/send-answers"
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import { githubAccountQuery } from "./api/github-account";
 import { liveSocketFor } from "./api/live-socket";
 import { readContext } from "./api/read-purpose";
 import { AuthGate } from "./app";
+import { pageLoadedAgainFor, renderApp } from "./app-sign-out-fixture";
 import {
   actionWriteBegins,
   endPressOnLeaving,
@@ -37,6 +40,7 @@ import "./features/project/ProjectPage";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
+import { drawGitHubSnippets } from "./features/refs/github-snippets";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
@@ -188,48 +192,23 @@ function aliceWrite(
 
 test("a sign-in from another tab drops every write of the person before, stops it and sends nothing", async () => {
   jest.useFakeTimers();
-  const sockets = installFakeLiveSockets();
   let login = "alice";
   const purposes: string[] = [];
-  const whoAmI = spyOn(api, "whoAmI").mockImplementation(async () => {
-    purposes.push(readContext().purpose);
-    return { event_head: "0", kind: "user", login };
+  const app = renderApp({
+    whoAmI: async () => {
+      purposes.push(readContext().purpose);
+      return { event_head: "0", kind: "user", login };
+    },
   });
-  const spies = [
-    spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-  ];
-  const originalMatchMedia = window.matchMedia;
-  window.matchMedia = (() =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: false,
-      media: "",
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/"]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
   const otherTab = new BroadcastChannel("dispatch-sign-in");
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     const attempts: string[] = [];
-    const out = aliceWrite(queryClient, attempts);
-    const refused = aliceWrite(queryClient, attempts, true);
+    const out = aliceWrite(app.queryClient, attempts);
+    const refused = aliceWrite(app.queryClient, attempts, true);
     await waitFor(() =>
       expect(
-        writesOf(queryClient)
+        writesOf(app.queryClient)
           .rows()
           .map((row) => row.status)
       ).toEqual(["sending", "refused"])
@@ -240,33 +219,72 @@ test("a sign-in from another tab drops every write of the person before, stops i
     login = "bob";
     purposes.splice(0);
     act(() => otherTab.postMessage("bob"));
-    await screen.findByText(wholeText("Signed in as bob"));
+    await pageLoadedAgainFor("bob");
+    expect(app.reload).toHaveBeenCalledTimes(1);
     expect(purposes[0]).not.toBe("background");
-    await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
+    expect(writesOf(app.queryClient).rows()).toEqual([]);
     expect(await out).toBeInstanceOf(SendStoppedError);
     expect(keptWrites()).toEqual([]);
     const made = attempts.length;
     await tick(2_500);
     expect(attempts).toHaveLength(made);
     expect(attempts.every((attempted) => attempted === "alice")).toBe(true);
-    expect(whoAmI.mock.calls.length).toBeGreaterThan(1);
 
     purposes.splice(0);
     act(() => {
       otherTab.postMessage({ signingOut: "alice", tab: "closing" });
       otherTab.postMessage({ gone: true, tab: "closing" });
     });
-    await waitFor(() => expect(purposes).toHaveLength(2));
+    await waitFor(() => expect(purposes).toHaveLength(1));
     expect(purposes).not.toContain("background");
   } finally {
     realClock();
     otherTab.close();
-    view.unmount();
-    liveSocketFor(queryClient).close();
-    sockets.restore();
-    whoAmI.mockRestore();
-    for (const spy of spies) spy.mockRestore();
-    window.matchMedia = originalMatchMedia;
+    app.teardown();
+  }
+});
+
+test("the lines drawn for a GitHub link stay when a later read of the reader's GitHub account gets no answer, and go when Dispatch refuses it", async () => {
+  const getAccount = spyOn(api, "getGitHubAccount").mockResolvedValue({
+    connection_generation: "1",
+    github_login: "alice-gh",
+    github_user_id: "42",
+    state: "connected",
+  });
+  const getSnippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+    metadata: { deadline: Date.now() + 60_000, repositoryId: "30" },
+    snippet: { commit: "a".repeat(40), lines: ["the first line"], path: "guide.txt" },
+  });
+  const user = {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+    principal_key: "alice-key",
+  } as const;
+  const app = renderApp({ whoAmI: async () => user });
+  const { queryKey } = githubAccountQuery(user.principal_key);
+  const readAgain = (error: Error) => {
+    getAccount.mockRejectedValue(error);
+    return act(() => app.queryClient.invalidateQueries({ queryKey }));
+  };
+  const text = document.createElement("div");
+  text.innerHTML = '<p><a href="https://github.com/acme/widgets/blob/main/guide.txt#L1"></a></p>';
+  document.body.append(text);
+  try {
+    await waitFor(() => expect(app.queryClient.getQueryData(queryKey)).toBeDefined());
+    const stop = drawGitHubSnippets(text);
+    const lines = await within(text).findByText("the first line");
+    await readAgain(noAnswer());
+    expect(app.queryClient.getQueryState(queryKey)?.status).toBe("error");
+    expect(lines.isConnected).toBe(true);
+    await readAgain(refusal());
+    expect(lines.isConnected).toBe(false);
+    stop();
+  } finally {
+    text.remove();
+    app.teardown();
+    getAccount.mockRestore();
+    getSnippet.mockRestore();
   }
 });
 
@@ -905,6 +923,63 @@ test("a failed identity refetch keeps the cached user's sidebar preference", asy
     }
   }
 });
+
+test.each([
+  ["the app", "its main region"],
+  ["the app, after a second failure and a read that the window's focus starts", "its main region"],
+  ["the sign-in page", "Sign in with Google"],
+] as const)(
+  "Retry on the page that could not reach Dispatch is held while it reads, and hands the focus on to %s",
+  async (comes, landing) => {
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<{ event_head: string; kind: "user"; login: string }>();
+    const failures = comes.includes("second failure") ? 2 : 1;
+    let reads = 0;
+    const app = renderApp({
+      whoAmI: () => {
+        reads += 1;
+        return reads <= failures ? Promise.reject(new Error("temporary outage")) : answer.promise;
+      },
+    });
+    try {
+      await screen.findByRole("heading", { name: "Couldn't reach Dispatch." });
+      const retry = screen.getByRole("button", { name: "Retry" });
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      if (failures === 2) {
+        await waitFor(() => expect(reads).toBe(2));
+        await afterFrameAndTasks();
+        act(() => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+        });
+      }
+      await waitFor(() => expect(reads).toBe(failures + 1));
+      expect(retry).toHaveAccessibleName("Retrying…");
+      await user.keyboard("{Enter}");
+      expect(reads).toBe(failures + 1);
+      expect(document.activeElement).toBe(retry);
+
+      if (comes === "the sign-in page") {
+        await act(async () => answer.reject(new ApiError(401, { error: "no session" })));
+        await screen.findByRole("link", { name: "Sign in with Google" });
+      } else {
+        await act(async () => answer.resolve({ event_head: "0", kind: "user", login: "alice" }));
+        await screen.findByText(wholeText("Signed in as alice"));
+      }
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      const places = {
+        "Sign in with Google": screen.queryByRole("link", { name: "Sign in with Google" }),
+        "its main region": document.getElementById("main-content"),
+      };
+      expect(places[landing]).not.toBeNull();
+      expect(document.activeElement).toBe(places[landing]);
+    } finally {
+      focusManager.setFocused(undefined);
+      app.teardown();
+    }
+  }
+);
 
 test("a whoami 401 drops every other read the page holds", async () => {
   const originalMatchMedia = window.matchMedia;

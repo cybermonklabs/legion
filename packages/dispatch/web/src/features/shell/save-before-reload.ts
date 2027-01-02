@@ -33,6 +33,10 @@ export function reloadAfterSave(stillNeeded: () => boolean = () => true): Promis
   });
 }
 
+export function reloadForAnotherPerson(): Promise<void> {
+  return afterSave(() => window.location.reload());
+}
+
 export function reloadUnlessUnsaved(): Promise<boolean> {
   return afterSave(() => {
     if (anyUnsavedInput()) return false;

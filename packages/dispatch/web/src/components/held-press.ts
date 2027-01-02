@@ -14,7 +14,7 @@ import {
   armAcceptedPress,
   armHeldControl,
   holdHandOff,
-  pressIsArmedOwn,
+  isClickOfArmedField,
   pressOfWrite,
   pressWriteOut,
   type WritePress,
@@ -22,9 +22,7 @@ import {
 
 function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => void): void {
   const { currentTarget, detail } = event;
-  const focused = document.activeElement;
-  if (detail === 0 && focused !== currentTarget && pressIsArmedOwn(focused)) return;
-  arm(currentTarget);
+  if (!isClickOfArmedField(currentTarget, detail)) arm(currentTarget);
 }
 
 export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
@@ -40,9 +38,14 @@ export function armHeldClick(event: MouseEvent<HTMLElement>): void {
 export function heldPress(
   held: boolean,
   press: (control?: HTMLElement) => void
-): { "aria-disabled": true | undefined; onClick: (event: MouseEvent<HTMLElement>) => void } {
+): {
+  "aria-disabled": true | undefined;
+  "data-acts-at-once": "" | undefined;
+  onClick: (event: MouseEvent<HTMLElement>) => void;
+} {
   return {
     "aria-disabled": held || undefined,
+    "data-acts-at-once": "",
     onClick: (event) => {
       if (held) return;
       armHeldClick(event);
@@ -82,9 +85,14 @@ export function refusedFor<Reason>(reason: Reason | undefined): {
 export function heldChoice(
   held: boolean,
   change: (event: ChangeEvent<HTMLInputElement>) => void
-): { "aria-disabled": true | undefined; onChange: (event: ChangeEvent<HTMLInputElement>) => void } {
+): {
+  "aria-disabled": true | undefined;
+  "data-acts-at-once": "";
+  onChange: (event: ChangeEvent<HTMLInputElement>) => void;
+} {
   return {
     "aria-disabled": held || undefined,
+    "data-acts-at-once": "",
     onChange: (event) => {
       if (held) return;
       armAcceptedPress(event.currentTarget);

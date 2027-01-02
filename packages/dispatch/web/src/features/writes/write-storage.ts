@@ -89,6 +89,7 @@ export interface KeptWrite {
   readonly about?: string;
   readonly done?: readonly string[];
   readonly detail: unknown;
+  readonly reviewScope?: unknown;
 }
 
 const keptRefusalShape = shape.either(
@@ -152,6 +153,7 @@ const keptEntryShape = shape.record({
   firstPressedAt: shape.optional(shape.number),
   pressedAt: shape.number,
   request: shape.nullable(keptRequestShape),
+  reviewScope: shape.optional(shape.unknown),
   sent: shape.boolean,
   state: keptStateShape,
   subject: shape.optional(shape.string),

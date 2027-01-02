@@ -20,6 +20,7 @@ export function IssueRow<TItem extends IssueRowItem>({
   moved,
   onStartNext,
   row,
+  starting,
 }: {
   allIn: boolean;
   busy: boolean;
@@ -28,6 +29,7 @@ export function IssueRow<TItem extends IssueRowItem>({
   moved: ReadonlySet<string>;
   onStartNext: ((key: string) => void) | undefined;
   row: Row<TItem>;
+  starting?: string | null | undefined;
 }): ReactNode {
   const { issue, queue } = row.original;
   const changed = moved.has(issue.key);
@@ -55,7 +57,7 @@ export function IssueRow<TItem extends IssueRowItem>({
               pending={busy}
               variant="secondary-small"
             >
-              Start next
+              {starting === issue.key ? "Starting next…" : "Start next"}
             </Button>
           </span>
         ) : null}

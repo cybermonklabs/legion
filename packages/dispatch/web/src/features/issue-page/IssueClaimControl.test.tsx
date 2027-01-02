@@ -12,6 +12,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { expectWords, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { statesOf } from "../../__tests__/registry-states";
@@ -20,6 +21,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { ACTION_BOUND_MS } from "../../components/focus-place";
+import { RETRYING } from "../../components/QueryError";
 import { runningAgent } from "../credentials/agent-fixture";
 import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
@@ -187,23 +189,30 @@ test("a release that fails says so and offers a retry", async () => {
   }
 });
 
-test("a release Dispatch refuses says Dispatch's reason beside its words", async () => {
+test("Release says that it releases the claim while its write is out, and a release Dispatch refuses says Dispatch's reason beside its words and gives Release its own words back", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );
   const reason = "bob claimed this issue at 2026-09-24T06:00:00Z; ask bob to release it";
-  const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(
-    new ApiError(409, { code: "ISSUE_CLAIMED", error: reason })
-  );
+  const answer = Promise.withResolvers<Issue>();
+  const release = spyOn(api, "releaseIssueClaim").mockReturnValue(answer.promise);
   const view = claimRow({ ...base, claim });
   try {
-    await view.user.click(
-      await screen.findByRole("button", { name: "Release the claim on CORE-1" })
+    const name = "Release the claim on CORE-1";
+    const control = await screen.findByRole("button", { name });
+    await pressHeld(view.user, control, {
+      busy: { name: "Releasing the claim on CORE-1", words: "Releasing…" },
+      name,
+      sent: () => release.mock.calls.length,
+    });
+    await act(async () =>
+      answer.reject(new ApiError(409, { code: "ISSUE_CLAIMED", error: reason }))
     );
     const alert = await screen.findByRole("alert");
     expect(alert, "the refusal does not say the release failed").toHaveTextContent(RELEASE_FAILED);
     expect(alert, "the refusal does not say Dispatch's reason").toHaveTextContent(reason);
+    expectWords(control, { name, words: "Release" });
   } finally {
     view.unmount();
     release.mockRestore();
@@ -437,8 +446,10 @@ test("the failed release's Retry keeps the focus while the release is out and fa
   const release = spyOn(api, "releaseIssueClaim").mockRejectedValueOnce(new Error("network error"));
   const view = claimRow({ ...base, claim });
   const stopBlurring = emulateChromiumFocusFixup();
-  const retryOfRelease = () => screen.queryByRole("button", { name: CONTROL_LABELS.retry });
-  const releaseControl = () => screen.getByRole("button", { name: "Release the claim on CORE-1" });
+  const retryOfRelease = (words: string = CONTROL_LABELS.retry) =>
+    screen.queryByRole("button", { name: words });
+  const releaseControl = (says: "Release" | "Releasing") =>
+    screen.getByRole("button", { name: `${says} the claim on CORE-1` });
   try {
     await view.user.click(
       await screen.findByRole("button", { name: "Release the claim on CORE-1" })
@@ -452,9 +463,11 @@ test("the failed release's Retry keeps the focus while the release is out and fa
     act(() => retry.focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(release).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(releaseControl()).toHaveTextContent(ANSWER_LINES.saving_release));
+    await waitFor(() =>
+      expect(releaseControl("Releasing")).toHaveTextContent(ANSWER_LINES.saving_release)
+    );
     expect(
-      retryOfRelease(),
+      retryOfRelease(RETRYING),
       "the line and its Retry went while the release they sent again is out"
     ).toBe(retry);
     expect(
@@ -474,7 +487,9 @@ test("the failed release's Retry keeps the focus while the release is out and fa
     );
 
     await act(async () => retried.reject(new Error("network error again")));
-    await waitFor(() => expect(releaseControl()).toHaveTextContent(CONTROL_LABELS.release_claim));
+    await waitFor(() =>
+      expect(releaseControl("Release")).toHaveTextContent(CONTROL_LABELS.release_claim)
+    );
     const failedAgain = screen.getByRole("alert");
     expect(failedAgain).toHaveTextContent(RELEASE_FAILED);
     expect(
@@ -631,7 +646,9 @@ test("a failed release whose Retry is out draws no failure beside a new claim", 
     view.drawClaim(null);
     await screen.findByText(CONTROL_LABELS.none);
     view.drawClaim(reviewerClaim);
-    const releaseNew = await screen.findByRole("button", { name: "Release the claim on CORE-1" });
+    const releaseNew = await screen.findByRole("button", {
+      name: "Releasing the claim on CORE-1",
+    });
     expect(
       screen.queryByRole("alert"),
       "the new claim reads the failure of the release of the claim before it while its Retry is out"
@@ -796,7 +813,7 @@ test("the failed release's Retry, the claim taken again elsewhere while its rele
     await waitFor(() =>
       expect(retry.isConnected, "Retry is still drawn beside the new claim").toBe(false)
     );
-    const releaseNew = screen.getByRole("button", { name: "Release the claim on CORE-1" });
+    const releaseNew = screen.getByRole("button", { name: "Releasing the claim on CORE-1" });
     await settleFocus();
     expect(
       document.activeElement,

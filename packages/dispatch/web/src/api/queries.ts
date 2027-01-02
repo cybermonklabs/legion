@@ -19,6 +19,7 @@ import type {
   PriorityRow,
 } from "@legion/contracts/dispatch-api-v2";
 import {
+  CancelledError,
   hashKey,
   infiniteQueryOptions,
   type QueryClient,
@@ -73,6 +74,28 @@ export const whoAmIQuery = () =>
     queryFn: ({ signal }) => api.whoAmI(signal),
     select: signedInUser,
   });
+
+export async function readWhoAmI(client: QueryClient): Promise<AuthenticatedUser | undefined> {
+  const ordinary = client.defaultQueryOptions(whoAmIQuery());
+  const query = client.getQueryCache().build(client, ordinary);
+  void client.cancelQueries({ exact: true, queryKey: ordinary.queryKey });
+  void client
+    .fetchQuery({ ...whoAmIQuery(), networkMode: "always", retry: false, staleTime: 0 })
+    .catch(() => undefined);
+  let answer = query.promise;
+  query.setOptions(ordinary);
+  while (answer !== undefined) {
+    try {
+      return await answer;
+    } catch (error) {
+      if (!(error instanceof CancelledError)) throw error;
+      const replacement = query.promise;
+      if (replacement === answer) return undefined;
+      answer = replacement;
+    }
+  }
+  return undefined;
+}
 
 export const goingCapabilityQuery = () =>
   queryOptions({
@@ -271,10 +294,10 @@ export const issueQuery = (key: string | undefined, full = false) =>
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
-    // A refusal is the server's answer: the issue page leaves the issue at the first one
-    // (`hasNothingToShow` in features/issue/IssuePage.tsx). A retry of a background read waits for
-    // a start from the background budget, behind the retries of every other refused read, so after
-    // a loss of access it would keep the issue on screen for many seconds.
+    // A refusal is the server's answer: the issue page leaves the issue at the first one. A retry of
+    // a background read waits for a start from the background budget, behind the retries of every
+    // other refused read, so after a loss of access it would keep the issue on screen for many
+    // seconds.
     retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
     retryOnMount: (query) => !refusedJustNow(query),
   });

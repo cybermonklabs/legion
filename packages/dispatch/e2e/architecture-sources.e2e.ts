@@ -292,3 +292,42 @@ test("on a touch screen 1440 px wide, a tap 20 px above or below the middle of e
     await context.close();
   }
 });
+
+test("on a touch screen, Retry of a failed architecture check is 44 by 44 px, and a tap at each corner of it reads again, at 390 and 1280", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    let reads = 0;
+    await page.route("**/api/v1/projects/CORE/architecture-sources", async (route) => {
+      reads += 1;
+      await route.fulfill({ json: { code: "INTERNAL", error: "The server failed." }, status: 500 });
+    });
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ height: 844, width });
+      await page.goto("/projects/CORE/issues");
+      const line = page
+        .getByRole("alert")
+        .filter({ hasText: "Could not check for an architecture" });
+      const retry = line.getByRole("button");
+      await expect(retry).toHaveText("Retry");
+      const box = await retry.boundingBox();
+      if (box === null) throw new Error("Retry is not drawn");
+      expect(box.height, `the height of Retry at ${width}`).toBeGreaterThanOrEqual(44);
+      expect(box.width, `the width of Retry at ${width}`).toBeGreaterThanOrEqual(44);
+      for (const [x, y] of [
+        [2, 2],
+        [box.width - 2, box.height - 2],
+      ]) {
+        const before = reads;
+        await retry.tap({ position: { x, y } });
+        await expect.poll(() => reads, `a tap at ${x}, ${y} at ${width}`).toBeGreaterThan(before);
+        await expect(retry).toHaveText("Retry");
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});

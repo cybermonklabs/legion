@@ -30,6 +30,7 @@ import {
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { dsControlBox } from "./design-controls";
+import { armHeldClick } from "./held-press";
 import { refusableLook } from "./RefusableButton";
 import { useTooltips } from "./tooltips";
 
@@ -181,7 +182,9 @@ export function SplitButton({
               }
               if (actionHeld) {
                 event.preventDefault();
+                return;
               }
+              armHeldClick(event);
             }}
             title={tooltips ? (actionRefusal ?? undefined) : undefined}
             form={actionForm}
@@ -261,7 +264,9 @@ export function SplitButton({
               if (item !== undefined && !event.metaKey && !event.ctrlKey && !event.altKey) {
                 event.preventDefault();
                 event.stopPropagation();
-                run(item);
+                const pressed = list.find((one) => one.dataset.askMenuItem === item.id);
+                pressed?.focus();
+                pressed?.click();
               }
             }}
           >

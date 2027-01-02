@@ -1,5 +1,12 @@
 import { isPopupStop } from "@legion/design/ui";
-import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
+import {
+  type FocusEvent,
+  type RefObject,
+  type SyntheticEvent,
+  useLayoutEffect,
+  useRef,
+} from "react";
+
 import { REQUEST_DEADLINE_MS } from "../api/client";
 import {
   moveTheBox,
@@ -122,18 +129,116 @@ function regionPlaceOf(region: HTMLElement | null, element: Element): RegionPlac
   return { index: placeIn(region, element).index, region, spots: spotsOf(element, region) };
 }
 
-function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | null {
-  const { region, spots } = around;
-  if (!present(region)) return null;
-  const drawn = drawnIn(region);
-  const back = walkBack(drawn, placeLeft({ ...around, element }, region, drawn), spots, region);
-  const landed = landFirstInSight(back);
-  if (landed !== null) return landed;
-  focusOwnStop(region);
-  return document.activeElement === region ? region : null;
+const PART = "section, form, article, ul, ol, table, [role='tabpanel']";
+
+function partOf(spots: readonly Spot[], region: HTMLElement): HTMLElement {
+  const parent = spots.find((spot) => goneFrom(spot, region))?.parent;
+  const part = parent instanceof Element ? parent.closest<HTMLElement>(PART) : null;
+  return part !== null && region.contains(part) ? part : region;
 }
 
-export function returnFromPlaceOf(opener: HTMLElement): (within?: Element | null) => boolean {
+const ACTS_AT_ONCE = [
+  "[data-acts-at-once]",
+  "[type='submit']",
+  "form button:not([type])",
+  "select",
+  "input[type='checkbox']",
+  "input[type='radio']",
+  "[role='switch']",
+  "[role='checkbox']",
+  "[role='radio']",
+].join(", ");
+
+export function actsAtOnce(control: HTMLElement): boolean {
+  return control.matches(ACTS_AT_ONCE);
+}
+
+export function isIdle(control: HTMLElement): boolean {
+  return !takesText(control) && !actsAtOnce(control);
+}
+
+const FOCUS_STOP = "data-focus-stop";
+
+function stopAt(part: HTMLElement): void {
+  if (part.hasAttribute("tabindex")) {
+    handTo(part);
+    return;
+  }
+  part.tabIndex = -1;
+  part.setAttribute(FOCUS_STOP, "");
+  const left = () => {
+    if (document.activeElement === part) return;
+    part.removeEventListener("blur", left);
+    part.removeAttribute("tabindex");
+    part.removeAttribute(FOCUS_STOP);
+  };
+  part.addEventListener("blur", left);
+  if (!handTo(part)) left();
+}
+
+function walkBackInRegion(
+  element: Element,
+  around: RegionPlace,
+  way = wayBackOfError.get(element),
+  accept: (control: HTMLElement) => boolean = () => true
+): HTMLElement | null {
+  const { region, spots } = around;
+  if (way instanceof HTMLElement) return landAtError(way, region);
+  if (!present(region)) return null;
+  const drawn = drawnIn(region);
+  const index = placeLeft({ ...around, element }, region, drawn);
+  const back = walkBack(drawn, index, spots, region);
+  const part = way === undefined ? region : partOf(spots, region);
+  let landed: HTMLElement | null = null;
+  if (way === undefined) landed = landFirstInSight(back.filter(accept));
+  else if (way === "search") {
+    const inPart = [...back, ...drawn.slice(index)].filter((control) => part.contains(control));
+    landed = landFirstInSight(inPart.filter(isIdle)) ?? landFirstInSight(back.filter(isIdle));
+  }
+  return landed ?? stopOn(part, region);
+}
+
+function stopOn(part: HTMLElement, region: HTMLElement): HTMLElement | null {
+  if (part === region) focusOwnStop(region);
+  else stopAt(part);
+  return document.activeElement === part ? part : null;
+}
+
+const ERROR_LINK = "[data-error-link]";
+
+function landAtError(line: HTMLElement, region: HTMLElement): HTMLElement | null {
+  if (!present(region) || !rendered(line)) return null;
+  const own = line.closest<HTMLElement>(PART);
+  const part = own !== null && region.contains(own) ? own : region;
+  const link = part.querySelector<HTMLElement>(ERROR_LINK);
+  if (link !== null && handTo(link)) return link;
+  const drawn = drawnIn(region);
+  const before = drawn.slice(0, countBefore(drawn, line)).reverse();
+  const clips = new Map<Element, boolean>();
+  const landing =
+    before.find(
+      (control) =>
+        part.contains(control) && isIdle(control) && inSightNow(control, clips) && handTo(control)
+    ) ?? stopOn(part, region);
+  if (landing !== null) {
+    standsForError.set(landing, line);
+    if (landing !== region) errorGoes(landing);
+  }
+  return landing;
+}
+
+function regionAround(element: Element): HTMLElement | null {
+  return (
+    element.closest<HTMLElement>(PRESS_REGION) ??
+    element.closest("main") ??
+    element.closest<HTMLElement>(SIDE_LANDMARK)
+  );
+}
+
+export function returnFromPlaceOf(
+  opener: HTMLElement,
+  { partOnly = false }: { partOnly?: boolean } = {}
+): (within?: Element | null, accept?: (control: HTMLElement) => boolean) => boolean {
   const places: RegionPlace[] = [];
   for (
     let element: HTMLElement | null = opener.parentElement;
@@ -144,11 +249,12 @@ export function returnFromPlaceOf(opener: HTMLElement): (within?: Element | null
     const place = regionPlaceOf(element, opener);
     if (place !== null) places.push(place);
   }
-  return (within = null) => {
+  return (within = null, accept) => {
     const place = places.find(
       ({ region }) => present(region) && (within === null || within.contains(region))
     );
-    return place !== undefined && walkBackInRegion(opener, place) !== null;
+    const way = partOnly ? "part" : wayBackOfError.get(opener);
+    return place !== undefined && walkBackInRegion(opener, place, way, accept) !== null;
   };
 }
 
@@ -213,7 +319,8 @@ export function useFocusPlace(
       return;
     }
     if (held.portal !== null && !held.element.isConnected && present(held.portal)) return;
-    if (!lostInSight(held.element) || releases?.(held.container) === true) {
+    const scrolledAway = !held.element.isConnected && focusLost() && outOfSight(held.element);
+    if (!(scrolledAway || lostInSight(held.element)) || releases?.(held.container) === true) {
       place.current = null;
       return;
     }
@@ -224,6 +331,10 @@ export function useFocusPlace(
     }
     if (press.yieldsTo?.() === true) return;
     place.current = null;
+    if (scrolledAway) {
+      if (held.around !== null) walkBackInRegion(held.element, held.around, "part");
+      return;
+    }
     let walked: HTMLElement[] = [];
     if (held.container.isConnected) {
       const controls = focusableIn(held.container);
@@ -241,20 +352,28 @@ export function useFocusPlace(
         : [...walked, fallbackControl];
     const named = stopOf?.(held.container) ?? null;
     const stop = named !== null && present(named) ? named : null;
-    let target =
-      candidates.length === 0 && stop === null
-        ? held.around === null
-          ? null
-          : walkBackInRegion(held.element, held.around)
-        : landFirstInSight(candidates);
-    if (target === null && (candidates.length > 0 || stop !== null)) {
-      const region = stop ?? handOffRegionOf(held);
-      if (region !== null) {
-        focusOwnStop(region);
-        if (document.activeElement === region) target = region;
+    let target: HTMLElement | null;
+    walking = true;
+    try {
+      target =
+        candidates.length === 0 && stop === null
+          ? held.around === null
+            ? null
+            : walkBackInRegion(held.element, held.around)
+          : landFirstInSight(candidates);
+      if (target === null && (candidates.length > 0 || stop !== null)) {
+        const region = stop ?? handOffRegionOf(held);
+        if (region !== null) {
+          focusOwnStop(region);
+          if (document.activeElement === region) target = region;
+        }
       }
+    } finally {
+      walking = false;
     }
-    if (target !== null && armed === press) press.keepRedraw(target);
+    if (target === null || armed !== press) return;
+    press.keepRedraw(target);
+    if (held.element === press.control) press.follow(target);
   });
   return (event) => {
     const element = event.target;
@@ -284,21 +403,21 @@ export function useFocusPlace(
   };
 }
 
-function handOffHeldControl(control: Element, place: RegionPlace): boolean {
+function handOffHeldControl(control: Element, place: RegionPlace, partOnly = false): boolean {
   if (!control.isConnected && place.region.matches(SELECTION_BAR)) return false;
   const press = armed;
   if (
     press !== null &&
     focusOnDocument() &&
     causedByReader(control) &&
-    !outOfSight(control) &&
+    (partOnly || !outOfSight(control)) &&
     press.yieldsTo?.() !== true
   ) {
     const handle = handleOfPress.get(press);
     if (handle !== undefined) handle.placingIn = place.region;
     let landing: HTMLElement | null;
     try {
-      landing = walkBackInRegion(control, place);
+      landing = walkBackInRegion(control, place, partOnly ? "part" : wayBackOfError.get(control));
     } finally {
       if (handle !== undefined) handle.placingIn = undefined;
     }
@@ -320,7 +439,7 @@ function handOffHeldControl(control: Element, place: RegionPlace): boolean {
   return false;
 }
 
-const DIALOG = `[role="dialog"], [${PANEL_ATTRIBUTE}]`;
+export const DIALOG = `[role="dialog"], [${PANEL_ATTRIBUTE}]`;
 
 function rowsAround(element: Element): Element[] {
   const rows: Element[] = [];
@@ -419,7 +538,7 @@ function drawnIn(region: Element): HTMLElement[] {
   );
 }
 
-function present(region: Element): boolean {
+export function present(region: Element): boolean {
   return region.isConnected && rendered(region);
 }
 
@@ -463,8 +582,19 @@ export function focusLost(): boolean {
   return focused === null || focused === document.body || !focused.isConnected;
 }
 
+let handedTo: Element | null = null;
+
+function handTo(element: HTMLElement): boolean {
+  handedTo = element;
+  return focusNoScroll(element);
+}
+
+export function isHandedFocus(element: Node | null): boolean {
+  return element !== null && element === handedTo;
+}
+
 function land(element: HTMLElement, show: () => void): boolean {
-  if (!focusNoScroll(element)) return false;
+  if (!handTo(element)) return false;
   show();
   queueMicrotask(() => {
     if (document.activeElement === element) show();
@@ -544,7 +674,13 @@ export function landNearest(
 }
 
 export function keepFocusThroughRedraw(press: WritePress, target: HTMLElement): void {
-  if (armed !== null && pressOf(press) === armed) armed.keepRedraw(target);
+  if (armed === null || pressOf(press) !== armed) return;
+  armed.keepRedraw(target);
+  armed.follow(target);
+}
+
+export function stopFollowing(press: WritePress): void {
+  pressOf(press)?.unfollow();
 }
 
 export function focusPanelOnPress(panel: HTMLElement | null, target: EventTarget): void {
@@ -757,7 +893,33 @@ interface Sight {
   readonly element: HTMLElement;
   scrolls: number[] | null;
   pageScrolls: number;
+  stood: { readonly left: number; readonly top: number };
+  length: number;
   seen: boolean;
+}
+
+function lengthOf(boxes: readonly Element[]): number {
+  let length = 0;
+  for (const { scrollHeight, scrollWidth } of [document.documentElement, ...boxes]) {
+    length += scrollHeight + scrollWidth;
+  }
+  return length;
+}
+
+function carriedByScroll(scrolls: readonly number[], watched: Sight): boolean {
+  const { boxes, element, stood } = watched;
+  if (lengthOf(boxes) !== watched.length) return false;
+  let across = window.scrollX - (scrolls[0] ?? 0);
+  // Not the reader's place: the offsets `saveScrolls` kept, compared to tell which way a scroll moved.
+  let down = window.scrollY - (scrolls[1] ?? 0);
+  let at = 2;
+  for (const box of boxes) {
+    across += box.scrollLeft - (scrolls[at] ?? 0);
+    down += box.scrollTop - (scrolls[at + 1] ?? 0);
+    at += 2;
+  }
+  const { left, top } = element.getBoundingClientRect();
+  return across * (left - stood.left) < 0 || down * (top - stood.top) < 0;
 }
 
 function saveScrolls(watched: Sight): void {
@@ -771,7 +933,10 @@ function saveScrolls(watched: Sight): void {
     scrolls[at + 1] = box.scrollTop;
     at += 2;
   }
+  const { left, top } = watched.element.getBoundingClientRect();
   watched.scrolls = scrolls;
+  watched.stood = { left, top };
+  watched.length = lengthOf(watched.boxes);
   watched.pageScrolls = thePagesOwnScrollCount();
 }
 
@@ -814,7 +979,11 @@ function readSight(watched: Sight): void {
     watched.seen = true;
     return;
   }
-  if (watched.seen && movedByThePage(scrolls, watched)) {
+  const pageScrolled = thePagesOwnScrollCount() !== watched.pageScrolls;
+  if (
+    watched.seen &&
+    (pageScrolled ? movedByThePage(scrolls, watched) : !carriedByScroll(scrolls, watched))
+  ) {
     saveScrolls(watched);
     return;
   }
@@ -827,7 +996,12 @@ export function outOfSight(element: Element): boolean {
 }
 
 export function lostInSight(element: Element): boolean {
-  return !element.isConnected && focusLost() && !outOfSight(element);
+  return (
+    !element.isConnected &&
+    focusLost() &&
+    !outOfSight(element) &&
+    wayBackOfError.get(element) !== "part"
+  );
 }
 
 export function focusedOutOfSight(): boolean {
@@ -896,6 +1070,7 @@ interface ArmedPress {
   readonly blankInBar: (pressed: Element) => boolean;
   readonly control: Element;
   readonly end: () => void;
+  readonly endedAt: () => number | null;
   readonly follow: (landing: Element) => void;
   readonly followed: Element | null;
   readonly hold: () => () => void;
@@ -913,6 +1088,7 @@ interface ArmedPress {
   readonly roots: ReadonlyMap<Element, (() => readonly Element[]) | undefined>;
   sight: Sight | null;
   takenFrom: Element | null;
+  readonly unfollow: () => void;
   readonly wrote: () => void;
   readonly watchControl: () => void;
   yieldsTo: (() => boolean) | null;
@@ -926,6 +1102,180 @@ interface Keepers {
 }
 
 let armed: ArmedPress | null = null;
+let walking = false;
+
+interface FocusGiven {
+  readonly back: () => boolean;
+  readonly control: HTMLElement;
+  readonly error: { readonly line: HTMLElement; stands: boolean } | null;
+  readonly path: string;
+  readonly sight: Sight;
+  readonly until: () => number;
+  readonly watching: AbortController;
+}
+
+let focusGiven: FocusGiven | null = null;
+const wayBackOfError = new WeakMap<Element, "part" | "search" | HTMLElement>();
+
+const standsForError = new WeakMap<Element, HTMLElement>();
+
+export function errorGoes(control: Element, line: HTMLElement | null = null): void {
+  if (line !== null) wayBackOfError.set(control, line);
+  else if (!wayBackOfError.has(control)) wayBackOfError.set(control, "search");
+}
+
+function dropFocusGiven(): void {
+  focusGiven?.watching.abort();
+  focusGiven = null;
+}
+
+function noteFocusGiven(control: HTMLElement, until: () => number): void {
+  dropFocusGiven();
+  const watching = new AbortController();
+  const moved = ({ target }: Event) => {
+    if (!(target instanceof Node && control.contains(target))) dropFocusGiven();
+  };
+  for (const move of ["pointerdown", "focusin"]) {
+    document.addEventListener(move, moved, { capture: true, signal: watching.signal });
+  }
+  const sight = sightOfFocused(control);
+  const scrolled = () => {
+    if (Date.now() > until()) dropFocusGiven();
+    else readSight(sight);
+  };
+  document.addEventListener("scroll", scrolled, {
+    capture: true,
+    passive: true,
+    signal: watching.signal,
+  });
+  const line = standsForError.get(control);
+  focusGiven = {
+    back: returnFromPlaceOf(control),
+    control,
+    error: line?.isConnected ? { line, stands: false } : null,
+    path: window.location.pathname,
+    sight,
+    until,
+    watching,
+  };
+  if (focusGiven.error !== null) passOnWhenGone(focusGiven);
+}
+
+function boundAfter(press: ArmedPress): () => number {
+  return () => (press.endedAt() ?? Date.now()) + ACTION_BOUND_MS;
+}
+
+export const FOCUS_ENDS_WITH_PRESS = { "data-focus-ends-with-press": "" } as const;
+
+function endsWithPress(element: Element): boolean {
+  return element.closest("[data-focus-ends-with-press]") !== null;
+}
+
+interface FocusedControl {
+  readonly control: Element;
+  readonly endsWithPress: boolean;
+}
+
+interface SavesOfPage {
+  endedAt: number;
+  lost: FocusedControl | null;
+  out: number;
+  waiting: (() => void)[];
+}
+
+const noSaves = (): SavesOfPage => ({
+  endedAt: Number.NEGATIVE_INFINITY,
+  lost: null,
+  out: 0,
+  waiting: [],
+});
+
+let lastFocused: FocusedControl | null = null;
+let savesOfPage = noSaves();
+let typedSinceSave = new WeakSet<Element>();
+let enteredSinceTyping = false;
+let readerActs = false;
+let readerActCount = 0;
+
+export function endSavesOfPage(): void {
+  savesOfPage = noSaves();
+  if (focusLost()) lastFocused = null;
+}
+
+export function afterSavesOfPage(then: () => void): void {
+  if (savesOfPage.out === 0) afterComponents(then);
+  else savesOfPage.waiting.push(then);
+}
+
+function savesHoldUntil({ endedAt, out }: SavesOfPage): number {
+  return (out > 0 ? Date.now() : endedAt) + ACTION_BOUND_MS;
+}
+
+function lastFocusedStands(): boolean {
+  if (lastFocused === null) return false;
+  const { control } = lastFocused;
+  return control.isConnected && !control.matches(":disabled") && rendered(control);
+}
+
+export function controlOfPress(event: Event): HTMLElement | null {
+  if (!isPress(event)) return null;
+  if (event instanceof KeyboardEvent && MODIFIER_KEYS[event.key] === true) return null;
+  const { activeElement } = document;
+  return activeElement instanceof HTMLElement && lastFocused?.control === activeElement
+    ? activeElement
+    : null;
+}
+
+export function focusWentWith(control?: Element): boolean {
+  if (lastFocused === null || lastFocusedStands()) return false;
+  return focusLost() && (control === undefined || lastFocused.control === control);
+}
+
+export function focusEndsWithPress(): boolean {
+  return lastFocused?.endsWithPress === true;
+}
+
+export function focusGoesWithPlace(): boolean {
+  const focused = document.activeElement;
+  if (focused !== null && !focusLost()) return !endsWithPress(focused);
+  if (lastFocused === null || lastFocused.endsWithPress || lastFocusedStands()) return false;
+  return savesOfPage.out > 0 || savesOfPage.lost === lastFocused;
+}
+
+function isLocked(box: Element): boolean {
+  return "readOnly" in box && box.readOnly === true;
+}
+
+export interface FocusOfReplaced {
+  readonly goes: boolean;
+  readonly outOfSight?: boolean;
+}
+
+function focusLeftBehind(): boolean {
+  const focused = document.activeElement;
+  return focused !== null && !focusLost() && !inSightNow(focused, new Map());
+}
+
+export function useFocusOfReplaced(failed = false): RefObject<FocusOfReplaced> {
+  const replaced = useRef<FocusOfReplaced>({ goes: false });
+  replaced.current = {
+    goes: focusGoesWithPlace(),
+    outOfSight: failed && focusLeftBehind(),
+  };
+  return replaced;
+}
+
+let owedFocus: { readonly acts: number; readonly from: FocusedControl } | null = null;
+
+export function oweFocusOfReplaced({ goes }: FocusOfReplaced): void {
+  if (goes && lastFocused !== null && focusLost()) {
+    owedFocus = { acts: readerActCount, from: lastFocused };
+  }
+}
+
+function focusOwed(): boolean {
+  return owedFocus?.from === lastFocused && owedFocus?.acts === readerActCount;
+}
 
 function pressedControl(target: Element): Element {
   return target.matches(ROW_CONTROL) ? target : (target.closest(ROW_CONTROL) ?? target);
@@ -989,6 +1339,7 @@ export function armAcceptedHandOff(
 }
 
 export function armAcceptedPress(control: Element): void {
+  if (!readerActs) typedSinceSave.delete(control);
   armAcceptedHandOff(control);
   if (armed?.control === control) armed.watchControl();
 }
@@ -1011,6 +1362,16 @@ export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
   };
 }
 
+export function isClickOfArmedField(control: Element, detail: number): boolean {
+  const focused = document.activeElement;
+  return (
+    detail === 0 &&
+    focused !== control &&
+    control.closest("form")?.contains(focused) === true &&
+    pressIsArmedOwn(focused)
+  );
+}
+
 export function armOnPress(event: SyntheticEvent, rows?: () => readonly Element[]): void {
   const pressed = event.nativeEvent;
   if (pressed instanceof KeyboardEvent) {
@@ -1021,7 +1382,9 @@ export function armOnPress(event: SyntheticEvent, rows?: () => readonly Element[
     }
     return;
   }
-  if (isPress(pressed)) armHandOff(pressed.target, event.currentTarget, rows);
+  if (!isPress(pressed)) return;
+  if (pressed instanceof MouseEvent && isClickOfArmedField(pressed.target, pressed.detail)) return;
+  armHandOff(pressed.target, event.currentTarget, rows);
 }
 
 export const ARM_ON_PRESS = {
@@ -1033,7 +1396,8 @@ export const ARM_ON_PRESS = {
 const pressOfHandle = Symbol("press of a write");
 
 interface PressHandle {
-  [pressOfHandle]: WeakRef<ArmedPress>;
+  [pressOfHandle]: WeakRef<ArmedPress> | null;
+  readonly saves: SavesOfPage;
   landing?: { region: WeakRef<HTMLElement>; target: WeakRef<HTMLElement> };
   placingIn?: HTMLElement;
 }
@@ -1043,7 +1407,7 @@ const handleOfPress = new WeakMap<ArmedPress, PressHandle>();
 export type WritePress = PressHandle | null;
 
 function pressOf(handle: WritePress): ArmedPress | null {
-  return handle?.[pressOfHandle].deref() ?? null;
+  return handle?.[pressOfHandle]?.deref() ?? null;
 }
 
 export function focusOnHeldControlLanding(press: WritePress, surface: Element): boolean {
@@ -1058,10 +1422,27 @@ export function pressOfWrite(): WritePress {
   if (armed === null) return null;
   let handle = handleOfPress.get(armed);
   if (handle === undefined) {
-    handle = { [pressOfHandle]: new WeakRef(armed) };
+    handle = { [pressOfHandle]: new WeakRef(armed), saves: savesOfPage };
     handleOfPress.set(armed, handle);
   }
   return handle;
+}
+
+export function pressOfSave(): WritePress {
+  if (armed !== null) return pressOfWrite();
+  return byThePage ? null : { [pressOfHandle]: null, saves: savesOfPage };
+}
+
+let byThePage = false;
+
+export function writtenByThePage<T>(write: () => T): T {
+  const outer = byThePage;
+  byThePage = true;
+  try {
+    return write();
+  } finally {
+    byThePage = outer;
+  }
 }
 
 export function holdHandOff(press?: WritePress): () => void {
@@ -1075,6 +1456,32 @@ export function actionWriteBegins(press: WritePress): void {
 
 export function pressWriteOut(press: WritePress): () => void {
   return pressOf(press)?.beginWrite() ?? (() => undefined);
+}
+
+export function pressSaveStarts(press: WritePress): (landed: boolean) => void {
+  if (press !== null && (enteredSinceTyping || readerActs)) typedSinceSave = new WeakSet();
+  return pressSaveOut(press);
+}
+
+export function pressSaveOut(press: WritePress): (landed: boolean) => void {
+  const written = pressWriteOut(press);
+  if (press === null) return written;
+  const { saves } = press;
+  const lossHolds = saves.lost === lastFocused && Date.now() <= savesHoldUntil(saves);
+  if (saves.out === 0 && armed === null && !lossHolds && focusLost()) lastFocused = null;
+  let out = true;
+  saves.out += 1;
+  return (landed) => {
+    written();
+    if (!out) return;
+    out = false;
+    saves.out -= 1;
+    if (landed) saves.endedAt = Date.now();
+    if (saves.out > 0) return;
+    saves.lost = focusLost() && !lastFocusedStands() ? lastFocused : null;
+    const waiting = saves.waiting.splice(0);
+    if (saves === savesOfPage) for (const then of waiting) afterComponents(then);
+  };
 }
 
 export function pressLive(press: WritePress): boolean {
@@ -1094,7 +1501,9 @@ function sightOfFocused(element: HTMLElement): Sight {
     element,
     pageScrolls: 0,
     scrolls: null,
+    length: 0,
     seen: true,
+    stood: { left: 0, top: 0 },
   };
   readSight(sight);
   return sight;
@@ -1124,8 +1533,10 @@ function watchHeldControl(pressed: Element) {
       resolved.result = "unhandled";
     } else if (owner?.() === true) {
       resolved.result = focusOnDocument() ? "pending" : "handled";
+    } else if (wayBackOfError.get(control) === "part") {
+      resolved.result = "unhandled";
     } else if (outOfSight(control)) {
-      resolved.result = "yielded";
+      resolved.result = handOffHeldControl(control, lostPlace, true) ? "handled" : "yielded";
     } else {
       resolved.result = handOffHeldControl(control, lostPlace) ? "handled" : "unhandled";
     }
@@ -1136,11 +1547,7 @@ function watchHeldControl(pressed: Element) {
     if (!active) return false;
     if (document.activeElement === control && control.isConnected) {
       if (control.matches(":disabled")) return place !== null || loss?.result === "pending";
-      const region =
-        control.closest<HTMLElement>(PRESS_REGION) ??
-        control.closest("main") ??
-        control.closest<HTMLElement>(SIDE_LANDMARK);
-      place = regionPlaceOf(region, control);
+      place = regionPlaceOf(regionAround(control), control);
       readOwner = focusLossOwnerOf(control);
       loss = null;
       return false;
@@ -1235,8 +1642,52 @@ function keepThroughRedraw(onSettled: () => void) {
   };
 }
 
+let frameLeft: HTMLElement | null = null;
+let newActs = 0;
+const framesYielding = new WeakMap<HTMLElement, object>();
+const landingsAhead = new Set<object>();
+
+export function landingAhead(): () => void {
+  const landing = {};
+  landingsAhead.add(landing);
+  return () => {
+    if (landingsAhead.delete(landing) && frameLeft !== null) frameTakesWhatIsLeft();
+  };
+}
+
+function frameTakesWhatIsLeft(): void {
+  afterComponents(() => {
+    const frame = frameLeft;
+    if (frame === null || armed !== null || landingsAhead.size > 0) return;
+    frameLeft = null;
+    if (frame.isConnected && focusLost()) focusNoScroll(frame);
+  });
+}
+
+function frameYieldsToLandings(frame: HTMLElement): void {
+  const turn = {};
+  const acts = newActs;
+  framesYielding.set(frame, turn);
+  frame.focus = (options) => {
+    if (options !== undefined || newActs !== acts) {
+      HTMLElement.prototype.focus.call(frame, options);
+      return;
+    }
+    if (frameLeft === null || !frame.contains(frameLeft)) frameLeft = frame;
+    frameTakesWhatIsLeft();
+  };
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      if (framesYielding.get(frame) !== turn) return;
+      framesYielding.delete(frame);
+      Reflect.deleteProperty(frame, "focus");
+    });
+  });
+}
+
 export function endPressOnLeaving(): void {
   armed?.end();
+  dropFocusGiven();
 }
 
 let pressedPath = "";
@@ -1251,8 +1702,81 @@ export function keepRepeatsAway(event: KeyboardEvent): void {
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
-    if (window.location.pathname !== pressedPath) armed?.end();
+    const path = window.location.pathname;
+    if (path !== pressedPath) armed?.end();
   });
+  const listen = { capture: true };
+  document.addEventListener(
+    "focusin",
+    ({ target }) => {
+      if (target instanceof Element) {
+        lastFocused = { control: target, endsWithPress: endsWithPress(target) };
+      }
+    },
+    listen
+  );
+  document.addEventListener(
+    "input",
+    ({ target }) => {
+      if (!(target instanceof Element && takesText(target))) return;
+      typedSinceSave.add(target);
+      enteredSinceTyping = false;
+      readerActs = false;
+    },
+    listen
+  );
+  document.addEventListener(
+    "keydown",
+    ({ altKey, ctrlKey, key, metaKey, target }) => {
+      if (!(target instanceof Element && takesText(target))) return;
+      if (key === "Enter") {
+        enteredSinceTyping = true;
+      } else if (key.length === 1 && !(altKey || ctrlKey || metaKey || isLocked(target))) {
+        typedSinceSave.add(target);
+        enteredSinceTyping = false;
+      }
+    },
+    listen
+  );
+  for (const act of ["keydown", "click", "focusout"]) {
+    document.addEventListener(
+      act,
+      ({ type }) => {
+        readerActs = true;
+        if (type !== "focusout") readerActCount += 1;
+        window.setTimeout(() => {
+          readerActs = false;
+        });
+      },
+      listen
+    );
+  }
+  document.addEventListener(
+    "focusout",
+    ({ relatedTarget, target }) => {
+      if (relatedTarget === null && target instanceof Element) {
+        for (
+          let frame = target.closest<HTMLElement>(DIALOG);
+          frame !== null;
+          frame = frame.parentElement?.closest<HTMLElement>(DIALOG) ?? null
+        ) {
+          frameYieldsToLandings(frame);
+        }
+      }
+      queueMicrotask(() => {
+        if (focusLost() && lastFocusedStands()) lastFocused = null;
+      });
+    },
+    listen
+  );
+  document.addEventListener(
+    "pointerdown",
+    () => {
+      newActs += 1;
+      if (focusLost()) lastFocused = null;
+    },
+    listen
+  );
   window.addEventListener(
     "keydown",
     (event) => {
@@ -1260,6 +1784,7 @@ if (typeof window !== "undefined") {
       const place = placeOf(event);
       const holds = HOLDING_KEYS.includes(event.key);
       if (!event.repeat) {
+        newActs += 1;
         if (holds) pressedOn.set(place, target);
         else pressedOn.delete(place);
       } else if (
@@ -1449,9 +1974,20 @@ function armPress(
   const onFocus = (event: globalThis.FocusEvent) => {
     const { relatedTarget, target } = event;
     if (!(target instanceof Element)) return;
+    const tabbed = tabbing;
     settleTab(target);
     if (armed !== press) return;
     if (redraw.focusMoved(target)) changed();
+    const lost = press.note?.element;
+    if (
+      pointed === null &&
+      !tabbed &&
+      !walking &&
+      lost?.isConnected === false &&
+      causedByReader(lost)
+    ) {
+      press.follow(target);
+    }
     noteFocused(target);
     held.read();
     const pressed = pointed;
@@ -1474,6 +2010,7 @@ function armPress(
   const end = () => {
     if (over) return;
     over = true;
+    endedAt = Date.now();
     redraw.stop();
     changed = () => undefined;
     watcher.disconnect();
@@ -1488,17 +2025,21 @@ function armPress(
     document.removeEventListener("focusin", onFocus, true);
     held.stop();
     if (armed === press) armed = null;
+    if (frameLeft !== null) frameTakesWhatIsLeft();
   };
+  let endedAt: number | null = null;
   let followed: Element | null = null;
   const press: ArmedPress = {
     addRoot,
     blankInBar,
     control,
     end,
+    endedAt: () => endedAt,
     follow: (landing) => {
       if (over) return;
       followed = landing;
       held.follow(landing);
+      if (landing instanceof HTMLElement) noteFocusGiven(landing, boundAfter(press));
     },
     get followed() {
       return followed;
@@ -1547,6 +2088,11 @@ function armPress(
     roots,
     sight: null,
     takenFrom: null,
+    unfollow: () => {
+      followed = null;
+      redraw.stop();
+      changed();
+    },
     watchControl: () => {
       if (held.active || pastBound) return;
       held.start();
@@ -1639,6 +2185,96 @@ export function causedByReader(element: Element): boolean {
   return press !== null && !leftPress(press) && ownsElement(press, element);
 }
 
+function pressOfLostFocus(): ArmedPress | null {
+  const lost = armed?.note?.element;
+  if (lastFocused === null || lost === undefined || lost.isConnected || !focusLost()) return null;
+  return causedByReader(lost) ? armed : null;
+}
+
+function landOnError(control: HTMLElement, outOfSight = false): HTMLElement | null {
+  if (!control.matches(FOCUSABLE)) {
+    const region = regionAround(control);
+    return region === null ? null : landAtError(control, region);
+  }
+  return (outOfSight ? focusNoScroll : landWhole)(control) ? control : null;
+}
+
+export function takeFocusOfReplaced(control: HTMLElement, replaced: FocusOfReplaced): void {
+  if (lastFocused !== null && typedSinceSave.has(lastFocused.control)) {
+    if (focusLost()) armed?.end();
+    return;
+  }
+  const press = pressOfLostFocus();
+  if (press !== null) {
+    const landing = landOnError(control, replaced.outOfSight);
+    if (landing !== null) press.follow(landing);
+    return;
+  }
+  const saves = savesOfPage;
+  if (!(replaced.goes || focusOwed()) || !focusLost() || Date.now() > savesHoldUntil(saves)) return;
+  const landing = landOnError(control, replaced.outOfSight);
+  if (landing !== null) noteFocusGiven(landing, () => savesHoldUntil(saves));
+}
+
+export function handFocusOn(
+  control: HTMLElement,
+  press: WritePress,
+  to: () => HTMLElement | null | undefined
+): void {
+  if (document.activeElement !== control || !pressLive(press)) return;
+  queueMicrotask(() => {
+    if (control.isConnected || !focusLost()) return;
+    const landing = to();
+    if (landing != null && landWhole(landing)) pressOf(press)?.follow(landing);
+  });
+}
+
+function giveFocusOn({ back, control, path, until }: FocusGiven, otherwise?: () => void): void {
+  if (control.isConnected || !focusLost()) return;
+  if (resolveHeldControlLoss(control) !== "unhandled") return;
+  if (path !== window.location.pathname) return;
+  if (!back()) otherwise?.();
+  const { activeElement } = document;
+  if (activeElement instanceof HTMLElement && !focusLost()) noteFocusGiven(activeElement, until);
+}
+
+export function giveFocusOnWhenGone(
+  press: WritePress,
+  control: HTMLElement,
+  otherwise: () => void
+): void {
+  pressOf(press)?.follow(control);
+  if (focusGiven?.control === control) passOnWhenGone(focusGiven, otherwise);
+}
+
+function passOnWhenGone(from: FocusGiven, otherwise?: () => void): void {
+  const watcher = new MutationObserver(() => {
+    if (from.control.isConnected) return;
+    dropFocusGiven();
+    if (from.error?.stands || from.error?.line.isConnected) return;
+    if (Date.now() <= from.until()) giveFocusOn(from, otherwise);
+  });
+  from.watching.signal.addEventListener("abort", () => watcher.disconnect(), { once: true });
+  watcher.observe(document.body, { childList: true, subtree: true });
+}
+
+export function giveFocusBack(control: HTMLElement, answered: () => boolean): void {
+  const from = focusGiven;
+  if (from?.error?.line.contains(control)) {
+    from.error.stands = !answered();
+    return;
+  }
+  if (from?.control !== control) return;
+  dropFocusGiven();
+  if (document.activeElement !== control) return;
+  const keepsLine = wayBackOfError.get(control) instanceof HTMLElement;
+  if (Date.now() > from.until() || !(keepsLine || answered())) return;
+  readSight(from.sight);
+  const unseen = from.sight.scrolls === null || !from.sight.seen;
+  if (unseen && wayBackOfError.has(control)) wayBackOfError.set(control, "part");
+  queueMicrotask(() => giveFocusOn(from));
+}
+
 export function pressMadeIn(place: Element): boolean {
   const press = armed;
   return press !== null && !leftPress(press) && madeInPlace(press, place);
@@ -1661,12 +2297,27 @@ export function pressIsArmedOwn(target: EventTarget | null): boolean {
   );
 }
 
+export function waitsForOwnPress(control: Element): boolean {
+  return (
+    control.matches(HELD) ||
+    (armed !== null && armed.keepers.writes.size > 0 && pressIsArmedOwn(control))
+  );
+}
+
 export function pressOnRowMark(): boolean {
   return armed?.control.isConnected === true && rowMarkAt(armed.control) !== null;
 }
 
 export function yieldMarkPressTo(landingOwed: () => boolean): void {
   if (armed !== null && pressOnRowMark()) armed.yieldsTo = landingOwed;
+}
+
+export function yieldPressTo(landingOwed: () => boolean): void {
+  if (armed !== null) armed.yieldsTo ??= landingOwed;
+}
+
+export function pressYields(): boolean {
+  return armed?.yieldsTo?.() === true;
 }
 
 interface Spot {
@@ -1756,7 +2407,7 @@ export function ownStopOf(region: HTMLElement): HTMLElement {
 }
 
 export function focusOwnStop(region: HTMLElement): void {
-  focusNoScroll(ownStopOf(region));
+  handTo(ownStopOf(region));
 }
 
 const FOCUS_PLACE = "[data-focus-place]";

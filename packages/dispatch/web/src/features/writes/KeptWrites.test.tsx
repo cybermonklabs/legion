@@ -447,11 +447,8 @@ test("Discard pressed with the pointer on the sign-in page's kept list moves no 
 
     await user.click(discard);
     expect(kept.querySelector(`[data-kept-write="${first}"]`)).toBeNull();
-    const next = within(kept).getByRole("button", { name: "Discard" });
-    expect(
-      next,
-      "a Discard pressed with the pointer moved the focus to the next Discard"
-    ).not.toHaveFocus();
+    expect(within(kept).getByRole("button", { name: "Discard" })).toBeInTheDocument();
+    expect(kept).toHaveFocus();
   } finally {
     view.unmount();
   }

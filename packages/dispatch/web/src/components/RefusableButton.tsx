@@ -46,6 +46,24 @@ const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
   "secondary-small": `min-h-6 rounded-md border px-2 text-xs font-medium ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
 };
 
+export function useRefusal(refusal: string | null): {
+  readonly props: { readonly "aria-describedby"?: string; readonly title?: string };
+  // biome-ignore lint/plugin/free-element-prop: what the hook gives its control to draw, no prop that a caller fills
+  readonly words: ReactNode;
+} {
+  const tooltips = useTooltips();
+  const id = useId();
+  if (refusal === null) return { props: {}, words: null };
+  return {
+    props: { "aria-describedby": id, ...(tooltips ? { title: refusal } : {}) },
+    words: (
+      <span className="sr-only" id={id}>
+        {refusal}
+      </span>
+    ),
+  };
+}
+
 export function RefusableButton({
   busy,
   children,
@@ -76,14 +94,15 @@ export function RefusableButton({
   readonly wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const tooltips = useTooltips();
-  const ownReasonId = useId();
-  const reasonId = refusal === null ? undefined : (refusalShownBy ?? ownReasonId);
+  const { props: reason, words } = useRefusal(refusalShownBy === undefined ? refusal : null);
+  const reasonId = refusal === null ? undefined : (refusalShownBy ?? reason["aria-describedby"]);
   return (
     <>
       <button
         aria-describedby={reasonId}
         aria-disabled={refusal === null && busy === undefined && !held ? undefined : true}
         className={`${(tooltips ? LOOKS : PAGE_LOOKS)[look]} ${className}`}
+        data-acts-at-once=""
         onClick={(event) => {
           if (busy !== undefined) {
             event.preventDefault();
@@ -109,11 +128,7 @@ export function RefusableButton({
       >
         {typeof busy === "string" ? busy : children}
       </button>
-      {refusal === null || refusalShownBy !== undefined ? null : (
-        <span className="sr-only" id={ownReasonId}>
-          {refusal}
-        </span>
-      )}
+      {words}
     </>
   );
 }

@@ -33,7 +33,7 @@ import {
   notingReads,
   type ReadHold,
 } from "../../api/query-client";
-import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
+import { pressOfSave, pressSaveStarts, type WritePress } from "../../components/focus-place";
 import { sendMade } from "../../lib/key-send";
 import { newSendKey } from "../../lib/send-key";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
@@ -122,7 +122,10 @@ const NO_HOLD = (): (() => void) => () => undefined;
 
 export type KeyedWriteKind<TVariables, D, K> =
   | { readonly kind?: undefined; readonly detail?: undefined }
-  | { readonly kind: WriteKind<D, K>; readonly detail: (variables: TVariables) => D };
+  | {
+      readonly kind: WriteKind<D, K> | ((variables: TVariables) => WriteKind<D, K>);
+      readonly detail: (variables: TVariables) => D;
+    };
 
 export type KeyedWriteMade<TData, TVariables> =
   | {
@@ -205,7 +208,7 @@ function endHold(context: MutationFunctionContext, refused = false): void {
 }
 
 interface MadeUnder {
-  readonly out: () => void;
+  readonly out: (landed: boolean) => void;
   readonly press: WritePress;
   readonly refused: () => void;
 }
@@ -213,8 +216,8 @@ interface MadeUnder {
 const madeUnder = new WeakMap<object, MadeUnder>();
 
 function madeNow(made: object): void {
-  const press = pressOfWrite();
-  madeUnder.set(made, { out: pressWriteOut(press), press, refused: sendMade() });
+  const press = pressOfSave();
+  madeUnder.set(made, { out: pressSaveStarts(press), press, refused: sendMade() });
 }
 
 const landingReads = new WeakMap<MutationFunctionContext, Promise<void>[]>();
@@ -420,6 +423,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   );
   const [elsewhere, setElsewhere] = useState<readonly EndedElsewhere<TVariables>[]>([]);
   const forgetUnanswered = useCallback(() => setUnanswered(undefined), []);
+  const kindOf = (variables: TVariables): WriteKind<D, K> =>
+    (typeof kind === "function" ? kind(variables) : (kind ?? plainWrite)) as WriteKind<D, K>;
   const requestMade = (variables: TVariables): Pick<WriteRequest, "method" | "repeatActsAgain"> =>
     request !== undefined
       ? request(variables)
@@ -447,7 +452,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         issue,
         key,
         keyed,
-        kind: (kind ?? plainWrite) as WriteKind<D, K>,
+        kind: kindOf(variables),
         label: label(variables),
         made: typeof made === "function" ? made(variables) : made,
         onRow: (id: number) => {
@@ -515,7 +520,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     onMutate: onMutate && ((press, context) => onMutate(press.variables, context)),
     onSettled: async (data, error, press, result, context) => {
       const mayHaveLanded =
-        error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded);
+        error === null || endingLeftOpen({ refusal: error }, kindOf(press.variables).mayHaveLanded);
       try {
         if (reread !== undefined && mayHaveLanded) {
           await noteLanding(context, () => reread(press.variables)).catch(() => undefined);
@@ -527,8 +532,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         const made = madeUnder.get(press);
         madeUnder.delete(press);
         const reads = mayHaveLanded ? (landingReads.get(context) ?? []) : [];
-        if (reads.length === 0) made?.out();
-        else void Promise.all(reads).then(made?.out);
+        if (reads.length === 0) made?.out(mayHaveLanded);
+        else void Promise.all(reads).then(() => made?.out(true));
       }
     },
     onSuccess:

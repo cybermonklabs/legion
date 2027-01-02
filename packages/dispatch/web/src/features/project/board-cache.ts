@@ -11,7 +11,7 @@ import {
   boardPageQuery,
   withTotalChanged,
 } from "../../api/board-reads";
-import { failedRead } from "../../api/query-client";
+import { failureOf } from "../../api/query-client";
 import type { IssueSummary } from "../../api/types";
 import { issueStatuses } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
@@ -128,7 +128,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       reading ||= state?.fetchStatus === "fetching";
       const old = states.get(hash);
       const data = state?.data;
-      const error = failedRead(query)?.error ?? null;
+      const error = (failureOf(query)?.error ?? null) as Error | null;
       if (old?.active === active && old.data === data && old.error === error) continue;
       changed = true;
       states.set(hash, { active, data, error });

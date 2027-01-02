@@ -2,13 +2,21 @@ import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
-import { useFocusLossOwner } from "../../components/focus-place";
+import { afterComponents } from "../../components/after-components";
+import {
+  ARM_ON_PRESS,
+  focusLost,
+  holdHandOff,
+  useFocusLossOwner,
+} from "../../components/focus-place";
 import { KeptPanel } from "../../components/KeptPanel";
 import * as loader from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
+import { focusGoesTo, pageMoveAhead, useFocusAfterPress } from "../../components/press-focus";
 import { AppDialog } from "./AppDialog";
 import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, DIALOG_SCOPE, useKeymap } from "./keymap";
@@ -104,6 +112,96 @@ function ArrowKeys({ onMove }: { onMove: (key: string) => void }) {
     },
   ]);
   return <button type="button">Row</button>;
+}
+
+function Rows({ land }: { land?: (row: () => void) => void }) {
+  const [more, setMore] = useState(true);
+  const row = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!more) land?.(() => row.current?.focus());
+  }, [land, more]);
+  return (
+    <AppDialog label="Rows" onClose={() => undefined}>
+      <p>The rows of the project.</p>
+      <button ref={row} type="button">
+        New row
+      </button>
+      {more ? (
+        <button onClick={() => setMore(false)} ref={blurredAsItGoes} type="button">
+          Show more
+        </button>
+      ) : null}
+    </AppDialog>
+  );
+}
+
+const blurredAsItGoes = (control: HTMLElement | null) => () => control?.blur();
+
+async function pressShowMore(rows: ReactNode): Promise<void> {
+  await arrives();
+  const user = userEvent.setup();
+  render(<KeymapProvider>{rows}</KeymapProvider>);
+  const more = screen.getByRole("button", { name: "Show more" });
+  await afterFrameAndTasks();
+  act(() => more.focus());
+  await user.keyboard("{Enter}");
+  expect(more).not.toBeInTheDocument();
+  await framesPass();
+}
+
+async function framesPass(): Promise<void> {
+  for (const _ of [0, 1, 2, 3]) await afterFrameAndTasks();
+}
+
+function OwedRows({ onPress }: { onPress: () => void }) {
+  const [more, setMore] = useState(true);
+  const area = useRef<HTMLDivElement>(null);
+  useFocusLossOwner(area, () => true);
+  return (
+    <AppDialog label="Rows" onClose={() => undefined}>
+      <div ref={area}>
+        {more ? (
+          <button
+            {...ARM_ON_PRESS}
+            onClick={() => {
+              onPress();
+              setMore(false);
+            }}
+            ref={blurredAsItGoes}
+            type="button"
+          >
+            Show more
+          </button>
+        ) : null}
+      </div>
+    </AppDialog>
+  );
+}
+
+function NamedRows() {
+  const [more, setMore] = useState(true);
+  useFocusAfterPress(useRef(null));
+  return (
+    <AppDialog label="Rows" onClose={() => undefined}>
+      <p>The rows of the project.</p>
+      {more ? null : (
+        <button data-new-row="" type="button">
+          New row
+        </button>
+      )}
+      {more ? (
+        <button
+          {...ARM_ON_PRESS}
+          {...focusGoesTo("[data-new-row]")}
+          onClick={() => setMore(false)}
+          ref={blurredAsItGoes}
+          type="button"
+        >
+          Show more
+        </button>
+      ) : null}
+    </AppDialog>
+  );
 }
 
 function Sheet() {
@@ -650,3 +748,57 @@ for (const [which, before] of DIALOGS) {
     expect(screen.getByRole("button", { name: "Other action" })).toHaveFocus();
   });
 }
+
+test.each([
+  ["at once", (row: () => void) => queueMicrotask(row)],
+  [
+    "a frame later",
+    (row: () => void) =>
+      afterComponents(() => {
+        if (focusLost()) row();
+      }),
+  ],
+])(
+  "the focus that a control of the dialog hands on %s as it goes stays where it landed",
+  async (_, land) => {
+    await pressShowMore(<Rows land={land} />);
+    expect(screen.getByRole("button", { name: "New row" })).toHaveFocus();
+  }
+);
+
+test("the dialog takes the focus of a control that goes and hands it on to nothing", async () => {
+  await pressShowMore(<Rows />);
+  expect(screen.getByRole("dialog", { name: "Rows" })).toHaveFocus();
+});
+
+test("the focus of a press lands where its control names, after the press has ended", async () => {
+  await pressShowMore(
+    <MemoryRouter>
+      <NamedRows />
+    </MemoryRouter>
+  );
+  expect(screen.getByRole("button", { name: "New row" })).toHaveFocus();
+});
+
+test("the dialog takes the focus once the page's move ends without a place for it", async () => {
+  const moveEnds = pageMoveAhead({});
+  await pressShowMore(<Rows />);
+  expect(document.body).toHaveFocus();
+
+  moveEnds();
+  await framesPass();
+  expect(screen.getByRole("dialog", { name: "Rows" })).toHaveFocus();
+});
+
+test("the dialog takes the focus once the press that owed it a landing ends without one", async () => {
+  let pressEnds = () => {};
+  const onPress = () => {
+    pressEnds = holdHandOff();
+  };
+  await pressShowMore(<OwedRows onPress={onPress} />);
+  expect(document.body).toHaveFocus();
+
+  act(() => pressEnds());
+  await framesPass();
+  expect(screen.getByRole("dialog", { name: "Rows" })).toHaveFocus();
+});

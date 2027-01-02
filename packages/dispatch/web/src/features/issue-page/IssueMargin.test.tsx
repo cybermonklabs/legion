@@ -4827,7 +4827,7 @@ test("the refused route's Retry keeps the focus while the save is out and refuse
   const { unmount } = renderDetails();
   const stopBlurring = emulateChromiumFocusFixup();
   const retryOfRoute = () =>
-    within(rowAt("route")).queryByRole("button", { name: CONTROL_LABELS.retry });
+    within(rowAt("route")).queryByRole("button", { name: /^Retry(ing…)?$/ });
 
   try {
     await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));

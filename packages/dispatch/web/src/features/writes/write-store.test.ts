@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, spyOn, test } from "bun:test";
 import {
   DISPATCH_LOGIN_CHANGED,
   IDEMPOTENCY_KEY_TTL_MS,
 } from "@legion/contracts/dispatch-api-constants";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -25,6 +26,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
+import { ACTION_BOUND_MS, armHandOff, pressLive, pressOfWrite } from "../../components/focus-place";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
 import { unsubscribeWrite } from "../issue/unsubscribe-write";
 import {
@@ -693,6 +695,11 @@ test.each([
       writes.signedIn("alice");
     },
   },
+  {
+    during: "the page's own read of another person",
+    steps: (_writes: Writes, client: QueryClient) =>
+      client.setQueryData(["whoami"], signedIn("bob").getQueryData(["whoami"])),
+  },
   { during: "this page's sign-out", steps: (writes: Writes) => writes.signedOut("alice") },
   { during: "another tab's sign-out", steps: (writes: Writes) => writes.dropLogin("alice") },
   {
@@ -706,9 +713,9 @@ test.each([
   "a kept upload whose file is read during $during is dropped, and its person's next sign-in does not send it",
   async ({ steps }) => {
     await onFakeClock(async () => {
-      const { after, files, key, read, send, tab } = await uploadBeingRead();
+      const { after, client, files, key, read, send, tab } = await uploadBeingRead();
       try {
-        await steps(after);
+        await steps(after, client);
         read.resolve(spec);
         await settle();
         expect(after.rows()).toEqual([]);
@@ -776,10 +783,11 @@ async function uploadBeingRead() {
   await settle();
   const key = row(before)?.key ?? "";
   expect(tab.kept(key)).toBeDefined();
-  const after = new Writes(signedIn(), tab.page(), { ...files, get: () => read.promise });
+  const client = signedIn();
+  const after = new Writes(client, tab.page(), { ...files, get: () => read.promise });
   after.signedIn("alice");
   after.resume("alice");
-  return { after, files, key, read, send, tab };
+  return { after, client, files, key, read, send, tab };
 }
 
 function sentDeleteCount(body: unknown): unknown {
@@ -1317,6 +1325,14 @@ test("a lapsed session keeps its writes, and the same login's sign-in resumes th
   });
 });
 
+function signedInStore() {
+  const tab = keptTab();
+  const client = signedIn("alice");
+  const writes = new Writes(client, tab.page(), memoryFiles());
+  writes.signedIn("alice");
+  return { client, tab, writes };
+}
+
 test("a lapsed session's writes go once another login signs in", async () => {
   await onFakeClock(async () => {
     const lapsed = await lapsedWrites();
@@ -1329,6 +1345,90 @@ test("a lapsed session's writes go once another login signs in", async () => {
       expect(tab.kept(lapsed.uploadKey)).toBeUndefined();
       expect(tab.kept(lapsed.draftKey)).toBeUndefined();
       expect(files.rows.has(lapsed.uploadKey)).toBe(false);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+const NO_LONGER_THEIRS: Record<
+  string,
+  (writes: Writes, check: (login: string | undefined) => void) => void
+> = {
+  "its person signs out": (_writes, check) => check(undefined),
+  "a sign-in check names another person": (_writes, check) => check("bob"),
+  "another person signs in": (writes, check) => {
+    check("bob");
+    writes.signedIn("bob");
+  },
+  "the session ends and a sign-in check names another person": (writes, check) => {
+    writes.signedIn(undefined);
+    check("bob");
+  },
+  "the session ends and another person signs in": (writes, check) => {
+    writes.signedIn(undefined);
+    check("bob");
+    writes.signedIn("bob");
+  },
+};
+
+for (const [order, change] of Object.entries(NO_LONGER_THEIRS)) {
+  test(`a page starts and keeps no write once ${order}`, async () => {
+    await onFakeClock(async () => {
+      const { client, tab, writes } = signedInStore();
+      const answer = mock(async () => ({ ok: true }));
+      try {
+        change(writes, (login) => {
+          if (login === undefined) client.removeQueries({ queryKey: ["whoami"] });
+          else client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
+        });
+        const refused = statusWrite(writes, answer).catch((error: unknown) => error);
+        writes.unclaim(
+          writes.claimUnsent({
+            detail: { text: "Mine" },
+            kind: claimedWrite,
+            label: "Rename the priority",
+            refusal: changed,
+            request: patch,
+          })
+        );
+        await tick(60_000);
+        expect(await refused).toBeInstanceOf(SendStoppedError);
+        expect(answer).not.toHaveBeenCalled();
+        expect(writes.rows()).toEqual([]);
+        expect(tab.storage.length).toBe(0);
+      } finally {
+        tab.close();
+      }
+    });
+  });
+}
+
+test("a write made while the session is over is sent once its person signs in again", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = signedInStore();
+    const logins: (string | undefined)[] = [];
+    try {
+      writes.signedIn(undefined);
+      const saved = writes.run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 set to done",
+        method: "PATCH",
+        presentation: "indicator",
+        write: async (bounds) => {
+          logins.push(bounds.login);
+          return { ok: true };
+        },
+      });
+      await tick(1_000);
+      expect(row(writes)).toMatchObject({ login: "alice", status: "queued" });
+      expect(logins).toEqual([]);
+
+      writes.signedIn("alice");
+      await settle();
+      expect(await saved).toEqual({ ok: true });
+      expect(logins).toEqual(["alice"]);
     } finally {
       tab.close();
     }
@@ -1688,6 +1788,55 @@ test("a lapse just after a gone tab's hold was let go discards; a later one keep
       await held((writes) => writes.releaseUnsettled("alice"), KEYED_SEND_ATTEMPT_MS + 1_000)
     ).toEqual(["CORE-1 set to done"]);
     expect(await held((writes) => writes.release("alice"), 1_000)).toEqual(["CORE-1 set to done"]);
+  });
+});
+
+test("a session end that Dispatch has not confirmed keeps the writes of an unsettled sign-out, and one it confirms discards them", async () => {
+  await onFakeClock(async () => {
+    const hold = (writes: Writes) => writes.holdFor("alice");
+    const letGo = (writes: Writes) => writes.releaseUnsettled("alice");
+    const nothing = () => {};
+    const late = () => tick(KEYED_SEND_ATTEMPT_MS + 1_000);
+    const ways: Record<string, readonly ((writes: Writes) => unknown)[]> = {
+      "held for another tab": [hold, nothing, late],
+      "let go for a gone tab": [
+        (writes) => {
+          hold(writes);
+          letGo(writes);
+        },
+        nothing,
+        late,
+      ],
+      "let go for a gone tab after the end": [hold, letGo, late],
+      "let go for a gone tab, its person named again": [
+        hold,
+        letGo,
+        (writes) => writes.signedIn("alice"),
+      ],
+    };
+    const left: Record<string, readonly number[]> = {};
+    for (const [name, [before, hidden, meanwhile]] of Object.entries(ways)) {
+      const { writes } = storeOf();
+      writes.signedIn("alice");
+      void statusWrite(writes, () => Promise.reject(dropped())).catch(() => {});
+      await settle();
+      before?.(writes);
+      writes.signedIn(undefined, false);
+      hidden?.(writes);
+      await settle();
+      const kept = writes.rows().length;
+      await meanwhile?.(writes);
+      await settle();
+      writes.signedIn(undefined);
+      await settle();
+      left[name] = [kept, writes.rows().length];
+    }
+    expect(left).toEqual({
+      "held for another tab": [1, 0],
+      "let go for a gone tab": [1, 0],
+      "let go for a gone tab after the end": [1, 0],
+      "let go for a gone tab, its person named again": [1, 0],
+    });
   });
 });
 
@@ -2144,6 +2293,83 @@ test("409 KEY_COMMITTED is a landing: null, nothing kept, and every read refresh
     expect(invalidate).toHaveBeenCalledWith();
     await tick(60_000);
     expect(attempts).toBe(2);
+  });
+});
+
+test("the press of a write that was made before lasts for ACTION_BOUND_MS after the refresh of every read has an answer", async () => {
+  await onFakeClock(async () => {
+    const add = document.createElement("button");
+    document.body.append(add);
+    add.focus();
+    armHandOff(add);
+    const press = pressOfWrite();
+    const client = signedIn();
+    const reread = Promise.withResolvers<string[]>();
+    let reads = 0;
+    const people = new QueryObserver(client, {
+      queryFn: () => {
+        reads += 1;
+        return reads === 1 ? [] : reread.promise;
+      },
+      queryKey: ["people"],
+    });
+    const stop = people.subscribe(() => undefined);
+    try {
+      await settle();
+      const writes = new Writes(client, storeOf().tab.page(), memoryFiles());
+      const landed = statusWrite(writes, () =>
+        Promise.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }))
+      );
+      await settle();
+      expect(await landed).toBeNull();
+      expect(reads).toBe(2);
+      await tick(ACTION_BOUND_MS + 1_000);
+      await turn();
+      expect(pressLive(press)).toBe(true);
+
+      reread.resolve(["bob"]);
+      await tick(ACTION_BOUND_MS - 1_000);
+      await turn();
+      expect(pressLive(press)).toBe(true);
+      await tick(2_000);
+      await turn();
+      expect(pressLive(press)).toBe(false);
+    } finally {
+      stop();
+      add.remove();
+    }
+  });
+});
+
+test("a quiet write made under an armed press lasts with that press", async () => {
+  await onFakeClock(async () => {
+    const define = document.createElement("button");
+    document.body.append(define);
+    define.focus();
+    armHandOff(define);
+    const press = pressOfWrite();
+    const answer = Promise.withResolvers<null>();
+    try {
+      const { writes } = storeOf();
+      const landed = writes.run({
+        detail: null,
+        kind: plainWrite,
+        label: "Definition",
+        method: "POST",
+        presentation: "quiet",
+        write: attemptOf(patch, () => answer.promise),
+      });
+      await tick(ACTION_BOUND_MS + 1_000);
+      await turn();
+      expect(pressLive(press)).toBe(true);
+      answer.resolve(null);
+      await landed;
+      await tick(ACTION_BOUND_MS + 1_000);
+      await turn();
+      expect(pressLive(press)).toBe(false);
+    } finally {
+      define.remove();
+    }
   });
 });
 
@@ -3677,6 +3903,129 @@ test("a reader of a name's prefix reads each write named under it, and hears of 
     stopY();
     writes.clear();
   }
+});
+
+let heldRetry: string | null = null;
+
+const heldWrite = defineWriteKind<null>({
+  kept: (value): value is null => value === null,
+  name: "test-held-retry",
+  retryRefusal: () => heldRetry,
+});
+
+function pressed(
+  writes: Writes,
+  kind: typeof plainWrite,
+  attempts: string[],
+  ending: () => Error
+): void {
+  void writes
+    .run({
+      detail: null,
+      kind,
+      label: kind.name,
+      method: "POST",
+      presentation: "indicator",
+      write: (bounds) => {
+        bounds.sent?.(reply);
+        attempts.push(`${kind.name} ${bounds.key}`);
+        return Promise.reject(ending());
+      },
+    })
+    .catch(() => {});
+}
+
+test("a write whose kind holds its retry sends nothing and stays under its key, while another kind's Retry still sends", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const attempts: string[] = [];
+    try {
+      for (const kind of [heldWrite, plainWrite]) {
+        pressed(writes, kind, attempts, () => new SendStoppedError());
+      }
+      await settle();
+      const [held, plain] = writes.rows();
+      const [first, second] = attempts;
+      heldRetry = "Its document may be old.";
+      writes.retry(held?.id ?? 0);
+      writes.pressAnew(held?.id ?? 0);
+      writes.retry(plain?.id ?? 0);
+      await settle();
+      await expect(writes.awaitRetry(held?.id ?? 0)).rejects.toBeInstanceOf(SendStoppedError);
+      expect(attempts).toEqual([first, second, second] as string[]);
+      expect(writes.rows().map(({ key, status }) => [key, status])).toEqual([
+        [held?.key, "refused"],
+        [plain?.key, "refused"],
+      ] as [string, "refused"][]);
+      expect(tab.kept(held?.key ?? "")).toMatchObject({ carried: "POST", key: held?.key });
+      expect([held, plain].map((write) => writes.retryRefusal(write?.id ?? 0))).toEqual([
+        heldRetry,
+        null,
+      ]);
+
+      heldRetry = null;
+      writes.retry(held?.id ?? 0);
+      await settle();
+      expect(attempts).toEqual([first, second, second, first] as string[]);
+    } finally {
+      heldRetry = null;
+      tab.close();
+    }
+  });
+});
+
+test("a write still trying on its own stops once its kind holds it, and Retry sends it under the same key", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const attempts: string[] = [];
+    try {
+      pressed(writes, heldWrite, attempts, () => dropped());
+      await settle();
+      heldRetry = "Its document may be old.";
+      await tick(30_000);
+      expect(attempts.length).toBe(1);
+      const stopped = row(writes);
+      expect(stopped?.status).toBe("refused");
+      expect(stopped?.status === "refused" && stopped.refusal instanceof SendStoppedError).toBe(
+        true
+      );
+
+      heldRetry = null;
+      writes.retry(stopped?.id ?? 0);
+      await settle();
+      expect(attempts).toEqual([attempts[0], attempts[0]] as string[]);
+    } finally {
+      heldRetry = null;
+      tab.close();
+    }
+  });
+});
+
+test("a write that waited for a sign-out stops unsent and kept when its kind holds it at its turn", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const attempts: string[] = [];
+    try {
+      writes.holdFor("alice");
+      pressed(writes, heldWrite, attempts, () => new SendStoppedError());
+      await settle();
+      heldRetry = "Its document may be old.";
+      writes.release("alice");
+      await settle();
+      expect(attempts.length).toBe(0);
+      const waiting = row(writes);
+      expect(waiting?.status).toBe("refused");
+      expect(tab.kept(waiting?.key ?? "") !== undefined).toBe(true);
+
+      heldRetry = null;
+      writes.retry(waiting?.id ?? 0);
+      await settle();
+      expect(attempts).toEqual([`${heldWrite.name} ${waiting?.key}`]);
+    } finally {
+      heldRetry = null;
+      tab.close();
+    }
+  });
 });
 
 test("what a page does once for a write is done once over a reload, and once more for a new refusal", async () => {

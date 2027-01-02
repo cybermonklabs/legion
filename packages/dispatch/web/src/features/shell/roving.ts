@@ -1,3 +1,5 @@
+export { focusPageMain, isPageMainFocus, watchPageMainLandings } from "../../lib/page-main";
+
 export function closestMatching(node: Element | null, selector: string): HTMLElement | null {
   return node?.closest<HTMLElement>(selector) ?? null;
 }
@@ -9,34 +11,6 @@ export function focusOnDocument(): boolean {
 
 export function focusIsLoose(place: Element | null): boolean {
   return focusOnDocument() || (place !== null && document.activeElement?.contains(place) === true);
-}
-
-let focusingPageMain: HTMLElement | null = null;
-const pageMainLandings = new Set<(main: HTMLElement) => void>();
-
-export function focusPageMain(main: HTMLElement | null): void {
-  if (main === null) return;
-  const previous = focusingPageMain;
-  focusingPageMain = main;
-  try {
-    main.focus();
-  } finally {
-    focusingPageMain = previous;
-  }
-  for (const landed of [...pageMainLandings]) landed(main);
-}
-
-export function watchPageMainLandings(
-  landed: (main: HTMLElement) => void,
-  signal: AbortSignal
-): void {
-  if (signal.aborted) return;
-  pageMainLandings.add(landed);
-  signal.addEventListener("abort", () => pageMainLandings.delete(landed), { once: true });
-}
-
-export function isPageMainFocus(element: Node): boolean {
-  return element === focusingPageMain;
 }
 
 export function watchFocusLeaving(

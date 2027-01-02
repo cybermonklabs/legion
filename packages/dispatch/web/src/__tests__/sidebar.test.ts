@@ -6,7 +6,7 @@ import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import { issueQuery, myInboxCountQuery, whoAmIQuery } from "../api/queries";
+import { issueQuery, myInboxCountQuery, projectsQuery, whoAmIQuery } from "../api/queries";
 import type {
   CredentialPendingRow,
   IssueSummary,
@@ -19,6 +19,7 @@ import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
 import { refuseToStore } from "./counting-storage";
 import { frameAndTasks } from "./frames";
+import { noAnswer, refusal } from "./kept-page";
 import { prioritiesAnswer } from "./priorities-answer";
 
 function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
@@ -454,6 +455,63 @@ test("sidebar keeps its hide control available while navigation loads", async ()
     listProjects.mockRestore();
   }
 });
+
+test.each([
+  ["Pinned", "listIssues", ["issues", "pinned"], /^CORE-1/],
+  ["Projects", "listProjects", projectsQuery().queryKey, "Core 3"],
+] as const)(
+  "the list %s stays when a later read gets no answer and goes when Dispatch refuses it, and its Retry keeps the focus until the answer",
+  async (label, method, queryKey, row) => {
+    const user = userEvent.setup();
+    const sidebar = renderSidebar();
+    railSpies.push(
+      sidebar.getCredentialPending,
+      sidebar.getIssue,
+      sidebar.listIssues,
+      sidebar.listProjects
+    );
+    const readAgain = () => act(() => sidebar.queryClient.invalidateQueries({ queryKey }));
+    const words = label.toLowerCase();
+
+    try {
+      const kept = await screen.findByRole("link", { name: row });
+      const region = screen.getByRole("region", { name: label });
+      await act(async () => {
+        kept.focus();
+        await frameAndTasks();
+      });
+      sidebar[method].mockRejectedValue(noAnswer());
+      await readAgain();
+      expect(within(region).getByRole("alert")).toHaveTextContent(`Could not refresh ${words}.`);
+      expect(kept).toHaveFocus();
+
+      sidebar[method].mockRejectedValue(refusal());
+      await readAgain();
+      expect(within(region).getByRole("alert")).toHaveTextContent(`Could not load ${words}.`);
+      expect(within(region).queryAllByRole("link")).toEqual([]);
+      expect(within(region).getByRole("button", { name: `Hide ${words}` })).toHaveFocus();
+
+      const answer = Promise.withResolvers<never[]>();
+      sidebar[method].mockReturnValue(answer.promise);
+      const retry = within(region).getByRole("button", { name: `Retry ${words}` });
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      expect(retry).toHaveTextContent("Retrying…");
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expect(retry).toHaveFocus();
+      await act(async () => {
+        answer.resolve([]);
+        await frameAndTasks();
+      });
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Hide projects" })).toHaveFocus()
+      );
+    } finally {
+      sidebar.view.unmount();
+    }
+  }
+);
 
 test("the rail's Priorities entry opens the page and counts both faults as one number", async () => {
   const sidebar = renderSidebar(OFF_INBOX, undefined, summary(5, 7));

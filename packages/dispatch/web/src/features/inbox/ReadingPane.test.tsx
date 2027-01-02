@@ -3802,7 +3802,7 @@ test("a decision whose document cannot be read says so in its card with Retry, w
     const reads = getArtifact.mock.calls.length;
     await user.click(within(failure).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(getArtifact.mock.calls.length).toBeGreaterThan(reads));
-    expect(within(failure).getByRole("button", { name: "Retry" })).toHaveAttribute(
+    expect(within(failure).getByRole("button", { name: "Retrying…" })).toHaveAttribute(
       "aria-disabled",
       "true"
     );

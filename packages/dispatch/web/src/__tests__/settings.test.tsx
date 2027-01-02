@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the focus site below reaches the picker's people list without a press, which user-event has no form for
@@ -8,10 +8,12 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { projectDefaultAssigneesQuery } from "../api/queries";
 import type { CreatedProject, Project, ProjectDefaultAssignee, ProjectV2 } from "../api/types";
 import { App } from "../app";
 import "../features/settings/SettingsPage";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { noAnswer, refusal } from "./kept-page";
 import { keyedAttempt } from "./keyed-attempt";
 import { panelOf } from "./list-picks";
 
@@ -244,6 +246,7 @@ function defaultAssigneeServer(initial: ProjectDefaultAssignee[]) {
 function renderSettings(projects: string[]): {
   done: () => void;
   leave: () => void;
+  queryClient: QueryClient;
   reopen: () => void;
 } {
   const stubs = [
@@ -289,6 +292,7 @@ function renderSettings(projects: string[]): {
       }
     },
     leave: cleanup,
+    queryClient,
     reopen: () => {
       render(page);
     },
@@ -549,6 +553,78 @@ test("a refused default assignee puts the row back, shows the server's reason in
     listDefaults.mockRestore();
     patchProject.mockRestore();
     listUsers.mockRestore();
+  }
+});
+
+test("the Projects section says that the default assignees could not be loaded once Dispatch refuses them, not when a later read gets no answer", async () => {
+  const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
+    { assignee: "alice@example.com", project: "CORE" },
+  ]);
+  const { done, queryClient } = renderSettings(["CORE"]);
+  const unread = "Couldn't load the default assignees.";
+  const readAgain = (error: Error) => {
+    listDefaults.mockRejectedValue(error);
+    return act(() =>
+      queryClient.invalidateQueries({ queryKey: projectDefaultAssigneesQuery().queryKey })
+    );
+  };
+  try {
+    const control = await defaultAssigneeControl("CORE");
+    await waitFor(() => expect(control.textContent).toBe("alice@example.com"));
+    await readAgain(noAnswer());
+    expect(control.textContent).toBe("alice@example.com");
+    expect(screen.queryByText(unread)).toBeNull();
+
+    await readAgain(refusal());
+    expect(screen.getByText(unread)).toBeVisible();
+  } finally {
+    done();
+    listDefaults.mockRestore();
+  }
+});
+
+test("a project made while the default assignees cannot be read again says that its default is unavailable, with a Retry that brings it", async () => {
+  const user = userEvent.setup();
+  const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
+    { assignee: "alice@example.com", project: "CORE" },
+  ]);
+  const people = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
+  const { done, queryClient } = renderSettings(["CORE"]);
+  try {
+    const core = await defaultAssigneeControl("CORE");
+    await waitFor(() => expect(core.textContent).toBe("alice@example.com"));
+    const [listed] = await api.listProjects();
+    if (listed === undefined) throw new Error("no project is listed");
+    (api.listProjects as Mock<typeof api.listProjects>).mockResolvedValue([
+      listed,
+      { ...listed, key: "OPS", name: "OPS" },
+    ]);
+    listDefaults.mockRejectedValue(noAnswer());
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["projects"] });
+      await queryClient.invalidateQueries({ queryKey: projectDefaultAssigneesQuery().queryKey });
+    });
+    const made = await defaultAssigneeControl("OPS");
+    const section = within(screen.getByRole("region", { name: "Projects" }));
+    expect({
+      core: core.textContent,
+      fetching: queryClient.isFetching(),
+      made: made.textContent,
+    }).toEqual({
+      core: "alice@example.com",
+      fetching: 0,
+      made: "Unavailable",
+    });
+    listDefaults.mockResolvedValue([
+      { assignee: "alice@example.com", project: "CORE" },
+      { assignee: "bob@example.com", project: "OPS" },
+    ]);
+    await user.click(section.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(made.textContent).toBe("bob@example.com"));
+  } finally {
+    done();
+    people.mockRestore();
+    listDefaults.mockRestore();
   }
 });
 

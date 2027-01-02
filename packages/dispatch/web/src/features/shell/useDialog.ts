@@ -16,10 +16,12 @@ import {
 } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
+import { afterComponents } from "../../components/after-components";
 import {
   armHeldControl,
   firstFocusableIn,
   focusableIn,
+  focusEndsWithPress,
   focusLossOwnerOf,
   focusLost,
   focusOnPressLandingFrom,
@@ -33,6 +35,7 @@ import {
   EnclosingPanel,
   tellPanelsDialogOpens,
 } from "../../components/panel-nesting";
+import { landOnPageMain } from "../../lib/page-main";
 import {
   DIALOG_SCOPE,
   type KeyBinding,
@@ -106,6 +109,15 @@ function openDialog(): HTMLElement | null {
   return modal !== null && focusRecords.has(modal) ? modal : null;
 }
 
+function giveLostFocusToPage(): void {
+  const main = document.getElementById("main-content");
+  if (main === null) return;
+  afterComponents(() => {
+    if (!main.isConnected || dialogOpen() || !focusLost() || focusEndsWithPress()) return;
+    landOnPageMain(main);
+  });
+}
+
 function focusReturnTarget(target: ReturnTarget | null): void {
   const modal = openDialog();
   const kept = [target?.element, target?.row].find(
@@ -115,7 +127,7 @@ function focusReturnTarget(target: ReturnTarget | null): void {
   if (kept != null) kept.focus({ preventScroll: true });
   else if (target?.fromPlace(modal) === true) return;
   else if (modal === null) {
-    if (target === null) document.body.focus({ preventScroll: true });
+    if (target === null) giveLostFocusToPage();
   } else if (!dialogOwnsFocus(modal, document.activeElement)) {
     firstFieldOf(modal)?.focus({ preventScroll: true });
   }

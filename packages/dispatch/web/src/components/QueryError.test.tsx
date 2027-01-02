@@ -5,11 +5,16 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
+import { onFakeClock, tick } from "../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { pressHeld, pressWithoutConnection } from "../__tests__/held-press";
-import { ApiError, NetworkError, notOfferedYetError } from "../api/client";
+import { expectWords, pressHeld, pressWithoutConnection } from "../__tests__/held-press";
+import { userOnFakeClock } from "../__tests__/user";
+import { AGENT_LIST_REFILLING, ApiError, NetworkError, notOfferedYetError } from "../api/client";
+import { readFailed } from "../api/page-error";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
-import { pressArmed } from "./focus-place";
+import { DetailsErrorLine } from "../features/issue-page/details-error";
+import { FRAME_WAIT_MS } from "./after-components";
+import { ACTION_BOUND_MS, pressArmed } from "./focus-place";
 import { QueryError } from "./QueryError";
 
 function Read({
@@ -22,10 +27,9 @@ function Read({
   const query = useQuery({ queryFn: read, queryKey: ["read"] });
   return query.isError ? (
     <QueryError
-      error={query.error}
       message="References unavailable"
-      onRetry={retry ?? (() => query.refetch())}
-      retrying={query.isFetching}
+      onRetry={retry ?? (() => void query.refetch())}
+      reads={[query]}
     />
   ) : (
     <p>{query.data}</p>
@@ -205,10 +209,10 @@ test("Retry hands the focus on once its read has run, when the connection goes d
 });
 
 test.each([
-  "its read ends without an answer while the connection is gone",
-  "its read is cancelled while it waits for the connection",
-  "it sends no read",
-] as const)("Retry lets go of its press when %s", async (ends) => {
+  ["its read ends without an answer while the connection is gone", ACTION_BOUND_MS],
+  ["its read is cancelled while it waits for the connection", ACTION_BOUND_MS],
+  ["it sends no read", FRAME_WAIT_MS],
+] as const)("Retry lets go of its press when %s, within %i ms", async (ends, bound) => {
   const out = Promise.withResolvers<string>();
   let reads = 0;
   const read = async (): Promise<string> => {
@@ -220,59 +224,84 @@ test.each([
     defaultOptions: { queries: { refetchOnReconnect: false, retry: false } },
   });
   const online = onlineManager.isOnline();
-  const view = renderRead(client, read, ends === "it sends no read" ? () => undefined : undefined);
-  try {
-    await screen.findByText("One reference");
-    await act(() => client.refetchQueries());
-    const retry = await screen.findByRole("button", { name: "Retry" });
-    act(() => retry.focus());
-    if (ends === "its read is cancelled while it waits for the connection") {
-      act(() => onlineManager.setOnline(false));
-    }
-    await userEvent.setup().keyboard("{Enter}");
-    if (ends !== "it sends no read") {
-      await afterFrameAndTasks();
+  await onFakeClock(async () => {
+    const view = renderRead(
+      client,
+      read,
+      ends === "it sends no read" ? () => undefined : undefined
+    );
+    try {
+      await tick(10);
+      expect(screen.getByText("One reference")).toBeInTheDocument();
+      await act(() => client.refetchQueries());
+      await tick(10);
+      const retry = screen.getByRole("button", { name: "Retry" });
+      act(() => retry.focus());
+      if (ends === "its read is cancelled while it waits for the connection") {
+        act(() => onlineManager.setOnline(false));
+      }
+      await userOnFakeClock().keyboard("{Enter}");
+      if (ends !== "it sends no read") {
+        await tick(ACTION_BOUND_MS);
+        expect(pressArmed()).toBe(true);
+        act(() => onlineManager.setOnline(false));
+        await act(async () => {
+          if (reads === 3) out.reject(new Error("The connection is gone."));
+          else await client.cancelQueries();
+        });
+      }
+      await tick(bound / 2);
+      await act(async () => onlineManager.setOnline(true));
+      expect(retry).toBeInTheDocument();
+      expect(retry).not.toHaveAttribute("aria-disabled");
       expect(pressArmed()).toBe(true);
-      act(() => onlineManager.setOnline(false));
-      await act(async () => {
-        if (reads === 3) out.reject(new Error("The connection is gone."));
-        else await client.cancelQueries();
-      });
+      await tick(bound / 2 + FRAME_WAIT_MS);
+      expect(retry).toBeInTheDocument();
+      expect(pressArmed()).toBe(false);
+    } finally {
+      onlineManager.setOnline(online);
+      disarm();
+      view.unmount();
+      client.clear();
     }
-    await afterFrameAndTasks();
-    await act(async () => onlineManager.setOnline(true));
-    await afterFrameAndTasks();
-    expect(retry).toBeInTheDocument();
-    expect(retry).not.toHaveAttribute("aria-disabled");
-    expect(pressArmed()).toBe(false);
-  } finally {
-    onlineManager.setOnline(online);
-    disarm();
-    view.unmount();
-    client.clear();
-  }
+  });
 });
 
-function RetryPage({ answer }: { answer?: Promise<void> }): ReactNode {
+function RetryPage({
+  answer,
+  final = false,
+  onSend,
+}: {
+  answer?: Promise<void> | undefined;
+  final?: boolean;
+  onSend?: () => void;
+}): ReactNode {
   const [retrying, setRetrying] = useState(false);
   const [failed, setFailed] = useState(true);
+  const [ended, setEnded] = useState(false);
+  const again = () => {
+    onSend?.();
+    if (answer === undefined) {
+      setFailed(false);
+      return;
+    }
+    setRetrying(true);
+    void answer.then(
+      () => {
+        setRetrying(false);
+        if (final) setEnded(true);
+        else setFailed(false);
+      },
+      () => setRetrying(false)
+    );
+  };
   return (
     <main>
       <button type="button">Back</button>
       {failed ? (
         <QueryError
           message="References unavailable"
-          onRetry={() => {
-            if (answer === undefined) {
-              setFailed(false);
-              return;
-            }
-            setRetrying(true);
-            void answer.then(() => {
-              setRetrying(false);
-              setFailed(false);
-            });
-          }}
+          onRetry={ended ? undefined : again}
           retrying={retrying}
         />
       ) : null}
@@ -283,10 +312,13 @@ function RetryPage({ answer }: { answer?: Promise<void> }): ReactNode {
 test.each([
   ["Retry hands the focus on when its press takes the error away", "at press"],
   ["Retry hands the focus on when the landing takes the error away", "at answer"],
+  ["Retry hands the focus on when its answer leaves the line without a Retry", "at a final answer"],
 ] as const)("%s", async (_name, clears) => {
-  const answer = clears === "at answer" ? Promise.withResolvers<void>() : undefined;
+  const answer = clears === "at press" ? undefined : Promise.withResolvers<void>();
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const view = render(<RetryPage answer={answer?.promise} />);
+  const view = render(
+    <RetryPage answer={answer?.promise} final={clears === "at a final answer"} />
+  );
   try {
     const back = screen.getByRole("button", { name: "Back" });
     const retry = screen.getByRole("button", { name: "Retry" });
@@ -308,6 +340,150 @@ test.each([
   }
 });
 
+test("Retry of a write says that it retries while the write is out, and says Retry again once it is refused", async () => {
+  const answer = Promise.withResolvers<void>();
+  let writes = 0;
+  const view = render(
+    <RetryPage
+      answer={answer.promise}
+      onSend={() => {
+        writes += 1;
+      }}
+    />
+  );
+  try {
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await pressHeld(userEvent.setup(), retry, {
+      busy: { words: "Retrying…" },
+      name: "Retry",
+      sent: () => writes,
+    });
+    await act(async () => answer.reject(new Error("refused")));
+    expect(retry).not.toHaveAttribute("aria-disabled");
+    expectWords(retry, { words: "Retry" });
+  } finally {
+    disarm();
+    view.unmount();
+  }
+});
+
+function RetryBesideSave({ onSave }: { onSave: () => Promise<void> }): ReactNode {
+  const [saving, setSaving] = useState(false);
+  return (
+    <main>
+      <button
+        onClick={() => {
+          setSaving(true);
+          void onSave().then(() => setSaving(false));
+        }}
+        type="button"
+      >
+        Save
+      </button>
+      <QueryError message="References unavailable" onRetry={() => undefined} retrying={saving} />
+    </main>
+  );
+}
+
+test("Retry of a write keeps its own words while a write that another button sent holds it", async () => {
+  const answer = Promise.withResolvers<void>();
+  const view = render(<RetryBesideSave onSave={() => answer.promise} />);
+  try {
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expectWords(retry, { words: "Retry" });
+    await act(async () => answer.resolve());
+    expect(retry).not.toHaveAttribute("aria-disabled");
+  } finally {
+    disarm();
+    view.unmount();
+  }
+});
+
+function ReadBelowWrite({ deleteAgain }: { deleteAgain: () => void }): ReactNode {
+  const [error, setError] = useState<Error | null>(new Error("down"));
+  return (
+    <main>
+      <button type="button">Back</button>
+      <QueryError
+        message="Dispatch did not say whether the source was deleted."
+        onRetry={deleteAgain}
+        retryLabel="Delete again"
+      />
+      {error === null ? null : (
+        <QueryError
+          message="Could not load the sources."
+          onRetry={() => setError(null)}
+          reads={[{ error, fetchStatus: "idle" }]}
+        />
+      )}
+    </main>
+  );
+}
+
+test("a read's Retry that goes hands the focus past the Retry of a write, which sends at the next key", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  let sent = 0;
+  const view = render(<ReadBelowWrite deleteAgain={() => (sent += 1)} />);
+  try {
+    const user = userEvent.setup();
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
+    await user.keyboard(" ");
+    expect(sent).toBe(0);
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+  }
+});
+
+test.each([
+  ["QueryError", QueryError],
+  ["DetailsErrorLine", DetailsErrorLine],
+])(
+  "%s says that the agent list is refilling also while its Retry reads again",
+  async (_name, Line) => {
+    const second = Promise.withResolvers<string>();
+    let reads = 0;
+    const read = (): Promise<string> => {
+      reads += 1;
+      if (reads > 1) return second.promise;
+      return Promise.reject(
+        new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING })
+      );
+    };
+    function Subscribers(): ReactNode {
+      const query = useQuery({ queryFn: read, queryKey: ["subscribers"] });
+      if (!readFailed(query)) return <p>{query.data}</p>;
+      const { error, refetch } = query;
+      const again = Line === QueryError ? { reads: [query] } : { retrying: query.isFetching };
+      return <Line {...again} error={error} message="Unreachable" onRetry={() => void refetch()} />;
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Subscribers />
+      </QueryClientProvider>
+    );
+    try {
+      await userEvent.setup().click(await screen.findByRole("button", { name: "Retry" }));
+      await screen.findByRole("button", { name: "Retrying…" });
+      expect(screen.getByTestId("agent-list-refilling")).toHaveTextContent(AGENT_LIST_REFILLING);
+      expect(screen.queryByText("Unreachable")).toBeNull();
+      await act(async () => second.resolve("Two agents"));
+      expect(await screen.findByText("Two agents")).toBeTruthy();
+    } finally {
+      disarm();
+      view.unmount();
+      client.clear();
+    }
+  }
+);
+
 const answers: readonly (readonly [what: string, error: unknown, offered: boolean])[] = [
   ["no answer", new NetworkError("/api/v1/issues/CORE-1", new Error("lost")), true],
   ["a failure the caller does not name", undefined, true],
@@ -322,40 +498,71 @@ const answers: readonly (readonly [what: string, error: unknown, offered: boolea
 
 test.each(answers)("after %s the line says so, and offers Retry where it can help", (...row) => {
   const [, error, offered] = row;
-  const view = render(
-    <QueryError error={error} message="References unavailable" onRetry={() => undefined}>
-      <button type="button">Discard</button>
-    </QueryError>
-  );
-  try {
-    expect(screen.getByRole("alert")).toHaveTextContent("References unavailable");
-    expect(screen.queryAllByRole("button").map((button) => button.textContent)).toEqual(
-      offered ? ["Retry", "Discard"] : ["Discard"]
+  for (const given of [{ error }, { reads: [{ error, fetchStatus: "idle" }] }] as const) {
+    const view = render(
+      <QueryError {...given} message="References unavailable" onRetry={() => undefined}>
+        <button type="button">Discard</button>
+      </QueryError>
     );
-  } finally {
-    view.unmount();
+    try {
+      expect(screen.getByRole("alert")).toHaveTextContent("References unavailable");
+      expect(screen.queryAllByRole("button").map((button) => button.textContent)).toEqual(
+        offered ? ["Retry", "Discard"] : ["Discard"]
+      );
+    } finally {
+      view.unmount();
+    }
   }
 });
 
 test("Retry stays away while a refused read is sent again, and comes with an answer it can help", () => {
-  const line = (error: unknown, retrying: boolean): ReactNode => (
+  const gives = [
+    (error: unknown, retrying: boolean) => ({ error, retrying }),
+    (error: unknown, retrying: boolean) => ({
+      reads: [{ error, fetchStatus: retrying ? "fetching" : "idle" } as const],
+    }),
+  ];
+  for (const given of gives) {
+    const line = (error: unknown, retrying: boolean): ReactNode => (
+      <QueryError
+        {...given(error, retrying)}
+        message="References unavailable"
+        onRetry={() => undefined}
+      />
+    );
+    const view = render(line(new ApiError(404, { error: "no" }), false));
+    const retry = () => screen.queryByRole("button", { name: /^Retry/ });
+    try {
+      expect(retry()).toBeNull();
+      view.rerender(line(null, true));
+      expect(retry()).toBeNull();
+      view.rerender(line(new ApiError(503, { error: "no" }), false));
+      expect(retry()).not.toBeNull();
+      view.rerender(line(null, true));
+      expect(retry()).toHaveAttribute("aria-disabled", "true");
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("one line for several reads offers Retry while one of them can be read again", () => {
+  const refused = new ApiError(403, { error: "no" });
+  const lost = new ApiError(503, { error: "no" });
+  const line = (errors: readonly unknown[]): ReactNode => (
     <QueryError
-      error={error}
+      error={errors[0]}
       message="References unavailable"
       onRetry={() => undefined}
-      retrying={retrying}
+      reads={errors.map((error) => ({ error, fetchStatus: "idle" }))}
     />
   );
-  const view = render(line(new ApiError(404, { error: "no" }), false));
+  const view = render(line([refused, lost]));
   const retry = () => screen.queryByRole("button", { name: "Retry" });
   try {
-    expect(retry()).toBeNull();
-    view.rerender(line(null, true));
-    expect(retry()).toBeNull();
-    view.rerender(line(new ApiError(503, { error: "no" }), false));
     expect(retry()).not.toBeNull();
-    view.rerender(line(null, true));
-    expect(retry()).toHaveAttribute("aria-disabled", "true");
+    view.rerender(line([refused, refused]));
+    expect(retry()).toBeNull();
   } finally {
     view.unmount();
   }

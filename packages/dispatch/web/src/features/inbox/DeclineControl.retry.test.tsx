@@ -146,7 +146,8 @@ const declineDialog = () => screen.getByRole("dialog", { name: "Decline to answe
 const noteField = () => within(declineDialog()).getByLabelText("Note (optional)");
 const said = (within_: HTMLElement) =>
   within(within_).getByRole("alert").querySelector("p")?.textContent;
-const retryIn = (part: HTMLElement) => within(part).queryByRole("button", { name: "Retry" });
+const retryIn = (part: HTMLElement) =>
+  within(part).queryByRole("button", { name: /^Retry(ing…)?$/ });
 const pendingRow = () => within(screen.getByTestId("pending-writes")).getByRole("listitem");
 
 async function sendDecline(page: Page): Promise<HTMLElement> {
