@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DISPATCH_AS_OF_ABSENT_HEADER, parseAsOfAbsent } from "@legion/contracts";
-import { onlyAsked } from "../issue-answers";
+import { textReadOf, versionRead, versionReadOf } from "../document-reads";
+import { onlyAsked, withoutVersions } from "../issue-answers";
 
 const PRODUCER_COMMIT = "0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3";
 export const BASE_COMMIT = "ad514705991b18e8d0997ff5c80fca92e62a7c39";
@@ -200,9 +201,8 @@ interface RecordedIssue {
 }
 
 function issueReadV2(issue: RecordedIssue, query: URLSearchParams) {
-  const artifacts = issue.artifacts.map(({ versions: _versions, ...artifact }) => artifact);
   return onlyAsked(
-    { ...issue, artifacts },
+    { ...issue, artifacts: issue.artifacts.map(withoutVersions) },
     ["approval_gate", "artifacts", "children", "open_asks", "progress"],
     query
   );
@@ -221,6 +221,43 @@ function responseOf(exchange: Exchange): Response {
       headers,
     }
   );
+}
+
+function recordedTextRoute(route: string): string | undefined {
+  const url = new URL(route, "http://dispatch.test");
+  const id = textReadOf(url);
+  if (id === undefined) return undefined;
+  const query = url.searchParams;
+  if (query.get("include") === "text,blocks") query.set("blocks", "true");
+  query.delete("include");
+  return `/api/v1/artifacts/${id}/text${query.size === 0 ? "" : `?${query}`}`;
+}
+
+function underTheNewCode(exchange: Exchange): Exchange {
+  const recorded = bytesOf(exchange).toString("utf8");
+  const body = recorded.replace('"FILE_STORE_UNAVAILABLE"', '"FILE_STORE_UNCONFIGURED"');
+  return { ...exchange, body_base64: Buffer.from(body).toString("base64") };
+}
+
+function versionAnswer(route: string, recorded: (route: string) => Exchange): Exchange | undefined {
+  const url = new URL(route, "http://dispatch.test");
+  const [id, number] = versionReadOf(url)?.split("@") ?? [];
+  if (id === undefined) return undefined;
+  const cut = url.searchParams.get("as_of");
+  const at = cut === null ? "" : `?as_of=${encodeURIComponent(cut)}`;
+  const artifact = recorded(`/api/v1/artifacts/${id}${at}`);
+  const { versions, ...row } = jsonBody<{ versions: { number: number; sha256?: string }[] }>(
+    artifact
+  );
+  const version = versions.find((candidate) => String(candidate.number) === number);
+  if (version === undefined) throw regenerationError(`${route} names no captured version`);
+  if (version.sha256 === undefined)
+    return underTheNewCode(recorded(`/api/v1/artifacts/${id}/versions/${number}${at}`));
+  const body = JSON.stringify({
+    ...row,
+    ...versionRead(version, undefined, versions.at(-1)?.number),
+  });
+  return { ...artifact, body_base64: Buffer.from(body).toString("base64") };
 }
 
 export function replay(
@@ -255,12 +292,16 @@ export function replay(
       query.delete("exclude");
       return asIssueReadV2(lookup(method, `/api/v1${issueRead}?${query}`), url);
     }
-    const key = routeKey(method, route);
+    const version =
+      method === "GET" ? versionAnswer(route, (stored) => lookup("GET", stored)) : undefined;
+    if (version !== undefined) return version;
+    const text = method === "GET" ? recordedTextRoute(route) : undefined;
+    const key = routeKey(method, text ?? route);
     const exchange = recorded.get(key);
     if (exchange === undefined) {
       throw regenerationError(`No captured HTTP response for ${key}`);
     }
-    return exchange;
+    return text === undefined ? exchange : underTheNewCode(exchange);
   };
   const requests: string[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {

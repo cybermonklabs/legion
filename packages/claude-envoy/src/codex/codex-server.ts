@@ -443,7 +443,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   artifact: SESSION_COMMAND,
   "artifact-delete": SESSION_COMMAND,
   "artifact-rename": SESSION_COMMAND,
-  "artifact-restore": SESSION_COMMAND,
   ask: SESSION_COMMAND,
   check: SESSION_COMMAND,
   claim: SESSION_COMMAND,

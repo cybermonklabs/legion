@@ -208,6 +208,7 @@ const recording: CapturedRead[] = [
   capturedAnswer("/api/v1/artifacts/art-1/text?blocks=true", {
     asks: [],
     blocks,
+    delete_count: 2,
     markdown: "# Spec\n",
     token,
     unsettled: false,
@@ -331,7 +332,19 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
   [
     "/api/v2/artifacts/art-1?include=text,blocks",
     "/api/v1/artifacts/art-1/text?blocks=true",
-    { ...specV2, markdown: "# Spec\n", token, blocks },
+    { ...specV2, markdown: "# Spec\n", token, delete_count: 2, blocks },
+  ],
+  [
+    "/api/v2/artifacts/art-1?version=1&include=text,blocks",
+    "/api/v1/artifacts/art-1/versions/1?blocks=true",
+    {
+      ...specV2,
+      markdown: "# Spec\n",
+      blocks,
+      version: 1,
+      unsettled: false,
+      selected_version: { ...spec.versions[0], sha256: "b".repeat(64) },
+    },
   ],
   [
     "/api/v2/artifacts/art-1/versions/1?include=blocks",
@@ -1253,6 +1266,7 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
     ["/api/v2/issues/DEMO-1/handoffs?phase=plan&phase=plan", 400, "INVALID_QUERY", true],
     ["/api/v2/projects/DEMO/plans?from=yesterday", 400, "INVALID_QUERY", true],
     ["/api/v2/artifacts/art-1/versions/9999", 404, "VERSION_NOT_FOUND", true],
+    ["/api/v2/artifacts/art-1?version=9999&include=text", 404, "VERSION_NOT_FOUND", true],
     ["/api/v2/artifacts/art-1/versions/abc", 404, "VERSION_NOT_FOUND", true],
     ["/api/v2/artifacts/art-9/versions/2", 404, "REBUILD_NOT_CAPTURED", false],
     ["/api/v2/comments/first", 404, "COMMENT_NOT_FOUND", true],

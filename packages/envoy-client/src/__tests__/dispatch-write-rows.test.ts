@@ -72,8 +72,9 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.markdownRoundTrip("# A heading\n"),
   },
   {
-    method: "fileRoundTrip",
-    route: "POST /api/v2/markdown-file-round-trips",
+    method: "markdownRoundTrip",
+    route: "POST /api/v2/markdown-round-trips",
+    variant: "of a file",
     call: (client) => client.fileRoundTrip(new TextEncoder().encode("# A heading\n")),
   },
   {
@@ -433,11 +434,6 @@ const CASES: readonly WriteRowCase[] = [
     method: "artifact",
     route: "POST /api/v2/issues/{key}/artifacts",
     call: (client) => client.artifact("ACME-1", content),
-  },
-  {
-    method: "restoreArtifact",
-    route: "POST /api/v2/artifacts/{id}/restores",
-    call: (client) => client.restoreArtifact("doc-1", actor),
   },
 ];
 

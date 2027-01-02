@@ -101,6 +101,27 @@ function beforeCall(output: string): string {
   return output.slice(0, output.indexOf("With your own values"));
 }
 
+describe("a command that went with no call in its place", () => {
+  test("artifact-restore is refused with exit 2 and one line that says why, before any request", async () => {
+    const line =
+      "dispatch artifact-restore was not called: this command is gone. " +
+      "Dispatch does not restore documents, so no call does this job.\n";
+    const callers: Readonly<Record<string, string>>[] = [
+      AGENT,
+      {},
+      { DISPATCH_HOST: "omp" },
+      { DISPATCH_HOST: "emacs" },
+    ];
+    for (const caller of callers) {
+      for (const rest of [[], ["--help"], ["--issue", "DSP-1", "--artifact", "design.md"]]) {
+        const ran = await dispatch(["artifact-restore", ...rest], caller);
+        expect(ran).toEqual({ code: 2, output: line, sent: [] });
+      }
+    }
+    expect(cliRefusals(line)).toEqual([{ line: line.trimEnd(), command: "artifact-restore" }]);
+  });
+});
+
 describe("a command that went", () => {
   test.each(names)("%s is refused with exit 2 and one line, before any request", async (name) => {
     const { output: bare } = await dispatch([name], AGENT);

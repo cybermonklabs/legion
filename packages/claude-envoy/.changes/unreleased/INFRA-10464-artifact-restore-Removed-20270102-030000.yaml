@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  `dispatch` no longer has `artifact-restore`, which Dispatch refused for every document with `409 RESTORE_NOT_AVAILABLE`.
+  The name now exits 2 before any request, and its one line says that Dispatch does not restore documents.
+  The Codex CLI plugin's `dispatch` tool gives the same line.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-10464

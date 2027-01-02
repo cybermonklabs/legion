@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import type { Artifact } from "@legion/contracts";
+import type { Artifact, Version } from "@legion/contracts";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
   artifactKindConflictRule,
@@ -8,6 +8,7 @@ import {
   uploadTypeFrom,
 } from "@legion/contracts";
 import { actorText } from "../actor-text";
+import type { DocumentArtifact } from "../dispatch-http";
 import { sniffPictureType } from "../dispatch-pictures";
 
 const MARKDOWN_PATH = /\.(md|markdown)$/i;
@@ -44,7 +45,7 @@ export async function uploadKindOf(
 
 const ISSUE_ROLE_DOCUMENT_SLUGS: ReadonlySet<string> = new Set(["plan-md", "verification-md"]);
 
-function convertsRoleArtifactToDocument(held: Artifact, upload: Artifact["kind"]): boolean {
+function convertsRoleArtifactToDocument(held: DocumentArtifact, upload: Artifact["kind"]): boolean {
   return (
     upload === "doc" &&
     held.kind !== "doc" &&
@@ -54,18 +55,17 @@ function convertsRoleArtifactToDocument(held: Artifact, upload: Artifact["kind"]
   );
 }
 
-function roleDocumentConversionRule(held: Artifact): string {
+function roleDocumentConversionRule(held: DocumentArtifact): string {
   const what = held.kind === "image" ? "picture" : "file";
   return `An upload under the name of a ${what} the owner already holds is refused. This one is Markdown, and the ${what}'s slug, ${held.slug}, is that of one of the documents an issue holds beside its spec (its plan or Verification document), so Dispatch takes the upload as the ${what}'s next version and makes the ${what} that document, over the bytes it holds. To write that version, send the upload again with force (--force) alone: no document stands under the name yet, so Dispatch refuses a token on this upload 409 PRECONDITION_FAILED.`;
 }
 
 export function artifactNameExistsProblem(
-  held: Artifact,
+  held: DocumentArtifact,
   owner: string,
-  upload: Artifact["kind"]
+  upload: Artifact["kind"],
+  newest: Version | undefined
 ): string {
-  const versions = held.versions ?? [];
-  const newest = versions[versions.length - 1];
   const rule = convertsRoleArtifactToDocument(held, upload)
     ? roleDocumentConversionRule(held)
     : upload !== held.kind

@@ -849,7 +849,7 @@ describe("DispatchClient", () => {
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse({ markdown: "", token: "t", version: 2 }),
       jsonResponse({ markdown: "", token: "t", version: 2, blocks: [] }),
-      jsonResponse({ number: 2, markdown: "" }),
+      jsonResponse({ markdown: "", selected_version: { number: 2 } }),
       new Response(storedFile, {
         headers: {
           "Content-Type": "application/json",
@@ -874,7 +874,7 @@ describe("DispatchClient", () => {
     expect(version.markdown).toBe("");
     expect(file).toBeInstanceOf(Error);
     expect(file).not.toBeInstanceOf(DispatchServiceError);
-    expect((file as Error).message).toContain("/api/v1/artifacts/artifact-1/versions/1");
+    expect((file as Error).message).toContain("/api/v2/artifacts/artifact-1");
     expect((file as Error).message).toContain("Content-Disposition: attachment");
     expect(
       requests.map((request) => [
@@ -882,10 +882,10 @@ describe("DispatchClient", () => {
         new Headers(request.init.headers).get(DISPATCH_ASKS_HEADER),
       ])
     ).toEqual([
-      ["/api/v1/artifacts/artifact-1/text", "1"],
-      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
-      ["/api/v1/artifacts/artifact-1/versions/2", null],
-      ["/api/v1/artifacts/artifact-1/versions/1", null],
+      ["/api/v2/artifacts/artifact-1?include=text", "1"],
+      ["/api/v2/artifacts/artifact-1?include=text%2Cblocks", "1"],
+      ["/api/v2/artifacts/artifact-1?version=2&include=text", null],
+      ["/api/v2/artifacts/artifact-1?version=1&include=text", null],
     ]);
   });
   test("keeps Dispatch-Asks and reads asks across a waited-out refusal", async () => {
@@ -928,10 +928,10 @@ describe("DispatchClient", () => {
         new Headers(request.init.headers).get(DISPATCH_ASKS_HEADER),
       ])
     ).toEqual([
-      ["/api/v1/artifacts/artifact-1/text", "1"],
-      ["/api/v1/artifacts/artifact-1/text", "1"],
-      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
-      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
+      ["/api/v2/artifacts/artifact-1?include=text", "1"],
+      ["/api/v2/artifacts/artifact-1?include=text", "1"],
+      ["/api/v2/artifacts/artifact-1?include=text%2Cblocks", "1"],
+      ["/api/v2/artifacts/artifact-1?include=text%2Cblocks", "1"],
     ]);
   });
   // If this test fails because it is brittle, delete it.
@@ -967,8 +967,8 @@ describe("DispatchClient", () => {
         })
       ),
       read(),
-      read(),
-      read(),
+      jsonResponse({ markdown: "# Spec\n" }),
+      jsonResponse({ markdown: "# Spec\n", selected_version: { number: 2 } }),
       jsonResponse(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 0 })),
       read(),
       read(),
@@ -1018,9 +1018,9 @@ describe("DispatchClient", () => {
       "/api/v1/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/messages",
       "/api/v2/issues/DSP-1/artifacts",
-      "/api/v1/artifacts/artifact-1",
-      "/api/v1/artifacts/artifact-1/text",
-      "/api/v1/artifacts/artifact-1/versions/2",
+      "/api/v2/artifacts/artifact-1",
+      "/api/v2/artifacts/artifact-1?include=text",
+      "/api/v2/artifacts/artifact-1?version=2&include=text",
       "/api/v2/artifacts/artifact-1/edits",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
@@ -3137,7 +3137,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
 
       const error = await unsettled(
-        retryClient(keyed.fetchImpl, writeRetry).restoreArtifact("doc-1", actor)
+        retryClient(keyed.fetchImpl, writeRetry).planApprove("doc-1", { actor, version: 1 })
       );
 
       const keys = keysOf(keyed.requests);

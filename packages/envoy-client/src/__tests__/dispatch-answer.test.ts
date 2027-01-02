@@ -78,7 +78,7 @@ const server = Bun.serve({
         },
       });
     }
-    if (pathname === "/api/v1/artifacts/artifact-notes" && request.method === "GET") {
+    if (pathname === "/api/v2/artifacts/artifact-notes" && request.method === "GET") {
       return Response.json({
         id: "artifact-notes",
         issue_key: null,
@@ -243,7 +243,7 @@ describe("dispatch answer", () => {
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET /api/v1/asks/${ASK_ID}`,
-      "GET /api/v1/artifacts/artifact-notes",
+      "GET /api/v2/artifacts/artifact-notes",
       `PUT /api/v2/asks/${ASK_ID}/state`,
     ]);
   });

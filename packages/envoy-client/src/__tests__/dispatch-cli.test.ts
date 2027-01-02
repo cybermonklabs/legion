@@ -33,6 +33,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
+import { textReadOf } from "../../test/document-reads";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { moveNoRouteWaits, withRetryWaits } from "../../test/retry-waits";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
@@ -417,15 +418,17 @@ const server = Bun.serve({
     }
     requests.push({ method: request.method, path: pathname, body });
     if (pathname === ROUND_TRIP && request.method === "POST") {
-      return roundTrip(body.markdown, body);
-    }
-    if (pathname === FILE_ROUND_TRIP && request.method === "POST") {
-      return roundTrip(Buffer.from(body.file as string, "base64").toString("utf8"), body);
+      return roundTrip(
+        body.file === undefined
+          ? body.markdown
+          : Buffer.from(body.file as string, "base64").toString("utf8"),
+        body
+      );
     }
     if (pathname === "/api/v2/issues/DSP-2" && request.method === "GET") {
       return Response.json(blocksIssue);
     }
-    if (pathname === "/api/v1/artifacts/doc-2/text") {
+    if (textReadOf(request) === "doc-2") {
       const listed = blocksServer.tableRows
         ? specBlocks
         : specBlocks.map(({ table: _, ...block }) => block);
@@ -433,13 +436,13 @@ const server = Bun.serve({
         markdown: spec,
         version: 3,
         token: "sha256:doc",
-        ...(searchParams.get("blocks") === "true" ? { blocks: listed } : {}),
+        ...(searchParams.get("include") === "text,blocks" ? { blocks: listed } : {}),
       });
     }
     if (pathname === "/api/v2/issues/DSP-5" && request.method === "GET") {
       return Response.json(codeIssue);
     }
-    if (pathname === "/api/v1/artifacts/doc-5/text") {
+    if (textReadOf(request) === "doc-5") {
       return Response.json({ markdown: storedCode, version: 1, token: "sha256:code" });
     }
     if (pathname === "/api/v1/issues/DSP-5/comments") {
@@ -572,7 +575,7 @@ const server = Bun.serve({
         versions: [{ number: 1, mime: "image/png", size: PNG.length }],
       });
     }
-    if (pathname === "/api/v1/artifacts/pic-1/versions/1") {
+    if (pathname === "/api/v2/artifacts/pic-1/versions/1") {
       return new Response(PNG, { headers: { "Content-Type": "image/png" } });
     }
     if (pathname === `/api/v1/messages/${LONG_THREAD}`) {
@@ -871,7 +874,6 @@ const NOTES_HELD = {
   versions: [{ number: 1, authors: [{ kind: "user", id: "alice" }] }],
 };
 const ROUND_TRIP = "/api/v2/markdown-round-trips";
-const FILE_ROUND_TRIP = "/api/v2/markdown-file-round-trips";
 const markdownBody = (markdown: string): { markdown: string; new_document: true } => ({
   markdown,
   new_document: true,
@@ -1109,7 +1111,7 @@ describe("the dispatch CLI", () => {
             expect(body.dry_run === true, "the preview comes before the reason").toBe(!collected);
             return Response.json(collected ? { ...issue, status: "done" } : { issue, changed: [] });
           }
-          if (path === `/api/v1/artifacts/${artifactId}`) {
+          if (path === `/api/v2/artifacts/${artifactId}`) {
             return Response.json({
               id: artifactId,
               issue_key: null,
@@ -1145,7 +1147,7 @@ describe("the dispatch CLI", () => {
         expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
         expect(following).toEqual([
           command === "resolve-comment"
-            ? `GET /api/v1/artifacts/${artifactId}`
+            ? `GET /api/v2/artifacts/${artifactId}`
             : "PATCH /api/v2/issues/DSP-1",
         ]);
       } finally {
@@ -1962,15 +1964,11 @@ describe("the dispatch CLI", () => {
       stdout: `CAP_EXCEEDED: ${TOO_MANY_ELEMENTS.error}\n`,
       stderr: "",
     });
-    expect(requests).toEqual([
-      { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(MANY_ITEMS) },
-    ]);
+    expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: fileBody(MANY_ITEMS) }]);
     requests.length = 0;
     const call = await run(argv, omp);
     expect(call).toEqual(dry);
-    expect(requests).toEqual([
-      { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(MANY_ITEMS) },
-    ]);
+    expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: fileBody(MANY_ITEMS) }]);
   });
 
   test("an upload's dry run of a markdown --path file Dispatch would respell passes, as the call stores it", async () => {
@@ -1984,12 +1982,12 @@ describe("the dispatch CLI", () => {
       stdout: `${JSON.stringify({ issue: "DSP-1", name: "notes.md", path: "notes.md" }, null, 2)}\n`,
       stderr: "",
     });
-    expect(requests).toEqual([{ method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) }]);
+    expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: fileBody(NOTES) }]);
     requests.length = 0;
     const call = await run(argv, omp);
     expect(call.code, call.stdout).toBe(0);
     expect(requests.filter((request) => request.method === "POST")).toEqual([
-      { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) },
+      { method: "POST", path: ROUND_TRIP, body: fileBody(NOTES) },
       { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
     ]);
   });
@@ -2015,13 +2013,13 @@ describe("the dispatch CLI", () => {
       const dry = await run([...argv, "--dry-run"], omp);
       expect(dry).toEqual({ code: 1, stdout: `${refusal.code}: ${refusal.error}\n`, stderr: "" });
       expect(requests).toEqual([
-        { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(refusal.bytes) },
+        { method: "POST", path: ROUND_TRIP, body: fileBody(refusal.bytes) },
       ]);
       requests.length = 0;
       const call = await run(argv, omp);
       expect(call).toEqual(dry);
       expect(requests).toEqual([
-        { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(refusal.bytes) },
+        { method: "POST", path: ROUND_TRIP, body: fileBody(refusal.bytes) },
       ]);
     });
   }
@@ -2152,8 +2150,8 @@ describe("the dispatch CLI", () => {
       });
       expect(dry, call.join(" ")).toEqual(called);
       expect(requests, call.join(" ")).toEqual([
-        { method: "POST", path: FILE_ROUND_TRIP, body: asked },
-        { method: "POST", path: FILE_ROUND_TRIP, body: asked },
+        { method: "POST", path: ROUND_TRIP, body: asked },
+        { method: "POST", path: ROUND_TRIP, body: asked },
       ]);
     }
   });
@@ -2185,7 +2183,7 @@ describe("the dispatch CLI", () => {
         argv: [...owner, "--path", "refused.md"],
         stdin: "",
         answer: refusedText,
-        asked: { path: FILE_ROUND_TRIP, body: fileBody(BLOCK_HTML) },
+        asked: { path: ROUND_TRIP, body: fileBody(BLOCK_HTML) },
         code: 1,
         refusal: textRefused,
       },
@@ -2216,7 +2214,7 @@ describe("the dispatch CLI", () => {
     roundTrip = keptText;
     for (const [argv, stdin, asked] of [
       [[...owner, "--content-file", "-"], NOTES, ROUND_TRIP],
-      [[...owner, "--path", "notes.md"], "", FILE_ROUND_TRIP],
+      [[...owner, "--path", "notes.md"], "", ROUND_TRIP],
     ] as const) {
       requests.length = 0;
       const call = await run(argv, omp, stdin);
@@ -2271,7 +2269,7 @@ describe("the dispatch CLI", () => {
         "",
         { issue: "DSP-1", name: "notes.md", force: true, path: "asks.md" },
         {
-          path: FILE_ROUND_TRIP,
+          path: ROUND_TRIP,
           body: { file: Buffer.from(ASK_AFTER_OPTIONS).toString("base64") },
         },
         ASK_AFTER_OPTIONS,
@@ -2566,7 +2564,7 @@ describe("the dispatch CLI", () => {
         ? Response.json(
             {
               code: "NOT_FOUND",
-              error: `no route for POST ${FILE_ROUND_TRIP}`,
+              error: `no route for POST ${ROUND_TRIP}`,
               hint: NO_ROUTE_HINT,
             },
             { status: 404 }
@@ -2574,13 +2572,13 @@ describe("the dispatch CLI", () => {
         : keptText(markdown);
     writeFileSync(join(stateDir, "notes.md"), NOTES);
     const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "notes.md"];
-    const asked = { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) };
+    const asked = { method: "POST", path: ROUND_TRIP, body: fileBody(NOTES) };
 
     const dry = await run([...argv, "--dry-run"], omp);
     expect(dry).toEqual({
       code: 0,
       stdout: `${JSON.stringify({ issue: "DSP-1", name: "notes.md", path: "notes.md" }, null, 2)}\n`,
-      stderr: `dispatch: warning: this Dispatch cannot check the file: POST ${FILE_ROUND_TRIP} failed with NOT_FOUND: no route for POST ${FILE_ROUND_TRIP}; ${NO_ROUTE_HINT}. The call asks once more, and uploads the file unchecked if it gets no answer either.\n`,
+      stderr: `dispatch: warning: this Dispatch cannot check the file: POST ${ROUND_TRIP} failed with NOT_FOUND: no route for POST ${ROUND_TRIP}; ${NO_ROUTE_HINT}. The call asks once more, and uploads the file unchecked if it gets no answer either.\n`,
     });
     expect(requests).toEqual([asked]);
     requests.length = 0;
@@ -2610,7 +2608,7 @@ describe("the dispatch CLI", () => {
         requests.filter((request) => request.method === "POST"),
         String(status)
       ).toEqual([
-        { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) },
+        { method: "POST", path: ROUND_TRIP, body: fileBody(NOTES) },
         { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
       ]);
     }
@@ -2980,7 +2978,7 @@ describe("the dispatch CLI", () => {
     const sent = "One\u001b[2K\u0007\u009b31m\u007f\rtwo\tthree";
     const shown = "One\\u001b[2K\\u0007\\u009b31m\\u007f\\u000dtwo\tthree";
     const read = ["read", "--issue", "DSP-3"];
-    const changing = (path: string, changed: Record<string, string>) =>
+    const changing = (path: string, changed: Record<string, unknown>) =>
       (async (input: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(input, init);
         const answer = await fetch(request);
@@ -3026,9 +3024,9 @@ describe("the dispatch CLI", () => {
     describe("in a stored text", () => {
       const stored = `# A plan\r\n\n${sent}\n\tindented \u{1f469}\u200d\u{1f4bb}\n`;
       const document = ["doc-read", "--issue", "DSP-5", "--artifact", "spec"];
-      const fetchImpl = changing("/api/v1/artifacts/doc-5/text", {
+      const fetchImpl = changing("/api/v2/artifacts/doc-5", {
         markdown: stored,
-        sha256: sent,
+        selected_version: { number: 1, sha256: sent },
       });
 
       test("doc-read prints a document as stored, so it can be saved again unchanged", async () => {
@@ -3049,9 +3047,9 @@ describe("the dispatch CLI", () => {
 
       test("doc-read shows the same character outside the stored text", async () => {
         const { stdout } = await run(document, omp, "", {
-          fetchImpl: changing("/api/v1/artifacts/doc-5/text", {
+          fetchImpl: changing("/api/v2/artifacts/doc-5", {
             markdown: "\u007f",
-            sha256: "\u007f",
+            selected_version: { number: 1, sha256: "\u007f" },
           }),
         });
         expect(stdout).toStartWith("\u007f\n\n");
@@ -3064,11 +3062,11 @@ describe("the dispatch CLI", () => {
       });
 
       test("doc-read prints an uploaded file as stored, with --as-of too, and shows it on a terminal", async () => {
-        const file = "/api/v1/artifacts/doc-5/versions/1";
+        const file = /^\/api\/v[12]\/artifacts\/doc-5\/versions\/1$/u;
         const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
           const request = new Request(input, init);
           const { pathname } = new URL(request.url);
-          if (pathname === file) {
+          if (file.test(pathname)) {
             return new Response(stored, { headers: { "Content-Type": "text/plain" } });
           }
           const answer = await fetch(request);
@@ -3573,7 +3571,7 @@ describe("the dispatch CLI", () => {
       "t-1 table (sha256:t; 0 comments, 1 ask): | # | Line | | | --- | --- | --- | | 1 | Backfill | extra |",
     ];
 
-    const reads = ["/api/v2/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
+    const reads = ["/api/v2/issues/DSP-2", "/api/v2/artifacts/doc-2"];
 
     test("lists block ids, tokens, anchors, opening words, one-line attributes and table entries", async () => {
       const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);

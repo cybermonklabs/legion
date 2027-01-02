@@ -54,9 +54,9 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/issues/{key}/artifacts",
   "POST /api/v1/projects/{key}/artifacts",
   "DELETE /api/v1/artifacts/{id}",
-  "POST /api/v1/artifacts/{id}/restores",
   "POST /api/v1/markdown/round-trip",
   "POST /api/v1/markdown/file-round-trip",
+  "POST /api/v2/markdown-file-round-trips",
 ]);
 
 const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
@@ -153,7 +153,6 @@ test("a write of a document names one command under /api/v1 and /api/v2", () => 
     ["POST", "/api/v1/issues/CORE-1/artifacts", "/api/v2/issues/CORE-1/artifacts"],
     ["POST", "/api/v1/projects/CORE/artifacts", "/api/v2/projects/CORE/artifacts"],
     ["DELETE", "/api/v1/artifacts/doc-1", "/api/v2/artifacts/doc-1"],
-    ["POST", "/api/v1/artifacts/doc-1/restores", "/api/v2/artifacts/doc-1/restores"],
     ["POST", "/api/v1/markdown/round-trip", "/api/v2/markdown-round-trips"],
     ["POST", "/api/v1/markdown/file-round-trip", "/api/v2/markdown-file-round-trips"],
   ] as const) {

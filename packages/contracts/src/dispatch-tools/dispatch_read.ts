@@ -25,7 +25,7 @@ export function dispatch_read() {
       "Priority shows the resolved level, with (from KEY) only if inherited. No resolved priority means no line. " +
       "Coverage reports missing checks for marked requirements other than proposals. Once there is a plan, it also reports missing plan tasks. " +
       "It counts checks and tasks from readable descendant documents as well as this issue. Proposed checks and tasks do not fill gaps. " +
-      "Coverage gaps do not fail the read. A document summary gives its version count and any approval. " +
+      "Coverage gaps do not fail the read. A document summary gives its five newest versions, the count of all and any approval. With --as-of it gives only the count. " +
       "Nested comment replies name their parent with Answers. Edits show when they occurred. Deletions show who deleted the post and when. " +
       "Use Referenced by and Links, when present, to trace references in and out. " +
       "Live document block reads give the text and last changed version when available. Type and attributes come from the current block, not the pinned version. " +
