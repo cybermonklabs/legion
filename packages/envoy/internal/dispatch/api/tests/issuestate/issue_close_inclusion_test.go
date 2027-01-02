@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -251,10 +253,9 @@ func TestAVerifiedCloseChecksAReviewDeliveredByTheSameRequest(t *testing.T) {
 		reviewAttempt.PassStands || reviewAttempt.Delivered || before.TaskCloseMerge(reviewSlot) != "" {
 		t.Fatalf("want the selected review's accepted pass blocked by its undelivered input, got %+v", reviewAttempt)
 	}
-	if pull := before.ReportedPull(reviewAttempt); pull == nil || !pull.Protected || pull.State != "merged" ||
-		pull.Repository != apitest.CloseRepo || pull.Number != reviewPull || pull.Head != reviewHead || pull.Merge != reviewMerge ||
-		before.DeliveryPull(reviewAttempt) != nil || !before.UnanchoredLegacyPull(reviewAttempt) {
-		t.Fatalf("want the review's exact protected pull available only through the legacy fallback, got %+v", pull)
+	if pull := before.DeliveryPull(reviewAttempt); pull == nil || !pull.Protected || pull.State != "merged" ||
+		pull.Repository != apitest.CloseRepo || pull.Number != reviewPull || pull.Head != reviewHead || pull.Merge != reviewMerge {
+		t.Fatalf("want the review's original protected pull identified before its input counts, got %+v", pull)
 	}
 	repoID, pullID := apitest.TestPullIDs(apitest.CloseRepo, inclusionPull)
 	inclusion := workflowstore.MergeInclusion{
@@ -293,7 +294,7 @@ func TestAVerifiedCloseChecksAReviewDeliveredByTheSameRequest(t *testing.T) {
 	}
 	if response.Code != http.StatusOK {
 		t.Logf("before inclusion, preflight selected work merge %q and review merge %q",
-			before.ExpectedTaskCloseMerge(workSlot), before.ExpectedTaskCloseMerge(reviewSlot))
+			before.DeliveryMerge(before.ExpectedTaskCloseDelivery(workSlot)), before.DeliveryMerge(before.ExpectedTaskCloseDelivery(reviewSlot)))
 	}
 	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 	after := read()
@@ -304,29 +305,42 @@ func TestAVerifiedCloseChecksAReviewDeliveredByTheSameRequest(t *testing.T) {
 }
 
 func TestAVerifiedCloseRequiresTheAssignedReviewPull(t *testing.T) {
-	t.Parallel()
+	apitest.UseQualifiedPlanWriter(t)
 	const (
 		reviewTask = "review"
 		reviewPull = inclusionPull + 1
 		head       = apitest.NewHeadCommit
-		merge      = apitest.IntegrationCommit
+		merge      = apitest.MergeCommit
 		check      = "delivered"
 	)
 	for _, tc := range []struct {
-		name, evidence string
-		wantClose      bool
+		name, evidence, alias             string
+		aliasHead, aliasMerge             string
+		aliasClosed, onlyAlias, wantClose bool
+		wantReason                        string
 	}{
 		{name: "report and launch identify the original", evidence: "report", wantClose: true},
 		{name: "the original binding identifies a retained report", evidence: "binding", wantClose: true},
 		{name: "replacement at the same name number and head", evidence: "replacement"},
+		{name: "conflicting launch cannot substitute for the assigned pull", evidence: "other launch"},
+		{name: "same identity under an earlier sort name", evidence: "checked binding", alias: "acme/aaa", wantClose: true},
+		{name: "same identity under a later sort name", evidence: "checked binding", alias: "acme/zzz", wantClose: true},
+		{name: "only the renamed observation remains", evidence: "checked binding", alias: "acme/aaa", onlyAlias: true, wantClose: true},
+		{name: "the checked receipt has only original launch IDs", evidence: "checked launch", alias: "acme/aaa", onlyAlias: true, wantClose: true},
+		{name: "the two names disagree about the protected merge", evidence: "binding", alias: "acme/aaa", aliasMerge: apitest.IntegrationCommit},
+		{name: "the two names disagree about the merged head", evidence: "binding", alias: "acme/aaa", aliasHead: apitest.HeadCommit},
+		{name: "a later closure contradicts the merged observation", evidence: "binding", alias: "acme/aaa", aliasClosed: true},
+		{name: "one identified pull merged a different reviewed head", evidence: "checked binding", alias: "acme/aaa",
+			aliasHead: apitest.HeadCommit, onlyAlias: true, wantReason: "does not match the reviewed commit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := testserver.NewCloseRigWithComparison(t, "VCREV", func(base, head string) (int, string) {
-				if base == "main" && head == merge {
-					return http.StatusOK, "behind"
-				}
-				return http.StatusOK, "diverged"
-			})
+			var branches map[string]string
+			var identity testserver.RepositoryIdentity
+			if tc.alias != "" {
+				branches = map[string]string{tc.alias: "main"}
+				identity = testserver.RenamedRepository(apitest.CloseRepo, tc.alias)
+			}
+			rig := testserver.NewCloseRigServingAs(t, "VCREV", branches, identity)
 			review := apitest.CloseTask(reviewTask, map[string]any{
 				"role": "reviewer", "merges": true, "repository": apitest.CloseRepo, "pull_request": reviewPull,
 			})
@@ -336,43 +350,184 @@ func TestAVerifiedCloseRequiresTheAssignedReviewPull(t *testing.T) {
 			apitest.WantStatus(t, "register the separately merging review", rig.PutPlan(t, planID,
 				map[string]any{"tasks": []any{review}}), http.StatusOK)
 			rig.ProtectedMergeAt(t, reviewPull, head, merge)
-			rig.ApproveVerification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
-			testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", merge)
+			repoID, pullID := apitest.TestPullIDs(apitest.CloseRepo, reviewPull)
+			if tc.alias != "" {
+				aliasHead, aliasMerge := head, merge
+				if tc.aliasHead != "" {
+					aliasHead = tc.aliasHead
+				}
+				if tc.aliasMerge != "" {
+					aliasMerge = tc.aliasMerge
+				}
+				apitest.SeedExec(t, rig.Database, "record the renamed repository's default branch",
+					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+					 values ($1, 'main', 'base', '{}', now())`, tc.alias)
+				apitest.WriteKnownMergeOnBase(t, rig.Database, tc.alias, reviewPull, aliasHead, rig.Issue, "main", aliasMerge)
+				apitest.SeedExec(t, rig.Database, "retain the immutable pull identity on the renamed observation",
+					`update pull_request_heads set pull_repository_id = $3, pull_request_id = $4
+					 where repo = $1 and number = $2`, tc.alias, reviewPull, repoID, pullID)
+				apitest.VerifyFixturePullRepository(t, rig.Database, tc.alias, reviewPull)
+				if tc.aliasClosed {
+					apitest.SeedExec(t, rig.Database, "observe a later closure of the same pull under its new name",
+						`update pull_request_heads set state = 'closed', merged_at = null, merge_commit_sha = ''
+						 where repo = $1 and number = $2`, tc.alias, reviewPull)
+				}
+				if tc.onlyAlias {
+					apitest.SeedExec(t, rig.Database, "retain only the observed merge under the new name",
+						`delete from pull_request_heads where repo = $1 and number = $2`, apitest.CloseRepo, reviewPull)
+				}
+			}
+			verification := rig.Verification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
+			apitest.ApproveVersion(t, rig.Handler, verification, "alice", 1)
+			pending := tc.onlyAlias && tc.wantClose && tc.evidence == "checked binding"
+			if !pending {
+				result := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", merge)
+				if tc.onlyAlias {
+					apitest.SeedExec(t, rig.Database, "record which repository the merged result tested",
+						`update check_results set commit_repo = $2 where id = $1::uuid`, result, tc.alias)
+				}
+			}
 
 			attempt, receipt := uuid.NewString(), uuid.NewString()
 			rig.SeedAttemptAt(t, reviewTask, attempt, receipt, `null`, head)
 			apitest.SeedExec(t, rig.Database, "record the review definition at take", `update workflow_task_attempts
 				set plan_id = $3, task = $4::jsonb where issue_key = $1 and id = $2`, rig.Issue, attempt, planID, review)
-			repoID, pullID := apitest.TestPullIDs(apitest.CloseRepo, reviewPull)
+			identityChecked := tc.evidence == "report" || tc.evidence == "checked binding" || tc.evidence == "checked launch"
 			placement := report.Placement{Workspace: "worktree", Repository: apitest.CloseRepo, PullRequest: reviewPull, Revision: head}
-			if tc.evidence == "report" {
+			originalRepositoryID, originalPullID := repoID, pullID
+			switch tc.evidence {
+			case "report", "checked launch":
 				placement.RepositoryID, placement.PullID = repoID, pullID
-			} else {
+			case "other launch":
+				placement.RepositoryID, placement.PullID = repoID+100, pullID+100
+			}
+			if tc.evidence != "report" {
 				repoID, pullID = 0, 0
 			}
 			apitest.SeedExec(t, rig.Database, "record the review's launch placement", `update workflow_run_launches
 				set placement = $3::jsonb where issue_key = $1 and run_id = $2`, rig.Issue, attempt, placement)
 			apitest.SeedExec(t, rig.Database, "retain the accepted review pass", `update workflow_run_reports
-				set task_decision = 'pass', pull_identity_checked = ($2::bigint > 0),
-				    pull_repository_id = nullif($2, 0), pull_request_id = nullif($3::bigint, 0)
-				where id = $1`, receipt, repoID, pullID)
-			if tc.evidence == "replacement" {
+				set task_decision = 'pass', pull_identity_checked = $4,
+				    pull_repository_id = nullif($2::bigint, 0), pull_request_id = nullif($3::bigint, 0)
+				where id = $1`, receipt, repoID, pullID, identityChecked)
+			if tc.evidence == "replacement" || tc.evidence == "checked launch" {
 				apitest.SeedExec(t, rig.Database, "restore the plan binding from before it recorded pull identities",
 					`update workflow_task_pull_requests set original_repository_id = null, original_pull_request_id = null
 					where issue_key = $1 and task_key = $2`, rig.Issue, "default/"+reviewTask)
+			}
+			if tc.evidence == "replacement" {
 				apitest.SeedExec(t, rig.Database, "replace the pull under its previous name and number",
 					`update pull_request_heads set pull_repository_id = pull_repository_id + 100, pull_request_id = pull_request_id + 100
 					where repo = $1 and number = $2`, apitest.CloseRepo, reviewPull)
 				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, reviewPull)
 			}
 
+			if pending || tc.aliasMerge != "" {
+				apitest.ActivateQualifiedNeedFixture(t, rig.Database)
+				waiter := testserver.DefaultDependencyIssue(t, rig.RouteTour)
+				ref := "dispatch://" + rig.Issue
+				waiter.SetPlan(t, apitest.GraphTask("qualified", ref+"/tasks/default/"+reviewTask), apitest.GraphTask("whole", ref))
+				checkInputs := func(ready bool) {
+					t.Helper()
+					workflow := testserver.ReadDependencyWorkflow(t, waiter).TaskWorkflow
+					for _, name := range []string{"qualified", "whole"} {
+						slot := apitest.TaskSlotIn(t, *workflow, name)
+						if slot.Ready != ready {
+							t.Errorf("%s dependency ready = %t, want %t: %+v", name, slot.Ready, ready, slot)
+						}
+						inputs := slot.DependencyInputs
+						if !ready {
+							if len(inputs) != 0 {
+								t.Errorf("%s holds unproved input: %+v", name, inputs)
+							}
+							continue
+						}
+						if len(inputs) != 1 || inputs[0].Issue != rig.Issue || inputs[0].TaskKey != "default/"+reviewTask ||
+							inputs[0].Attempt != attempt || inputs[0].Repository != tc.alias || inputs[0].Revision != merge ||
+							name == "whole" && inputs[0].Evidence == "" {
+							t.Errorf("%s did not receive the original attempt at the exact renamed merge: %+v", name, inputs)
+						}
+					}
+				}
+				finalizedRepo := apitest.CloseRepo
+				if pending {
+					finalizedRepo = tc.alias
+				}
+				tx, err := rig.Database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(t.Context())
+				event := core.OwnerEventForTest(core.IssueOwnerForTest(rig.Issue), delivery.FinalizedEventType,
+					delivery.FinalizedEventActor, model.PullRequestFinalizedEventPayload{
+						Repository: finalizedRepo, Number: reviewPull, Head: head, Merge: merge,
+						State: "merged", Base: "main", Protected: true,
+					})
+				_, err = api.ServerDepsForTest(rig.Served).Events.Append(t.Context(), tx, event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if !pending {
+					checkInputs(false)
+				} else {
+					binding := func(repositoryID, pullID int64) {
+						t.Helper()
+						apitest.SeedExec(t, rig.Database, "change retained protected pull attribution", `update workflow_task_pull_requests
+							set original_repository_id = nullif($3::bigint, 0), original_pull_request_id = nullif($4::bigint, 0)
+							where issue_key = $1 and task_key = $2`, rig.Issue, "default/"+reviewTask, repositoryID, pullID)
+					}
+					binding(0, 0)
+					checkInputs(false)
+					requestID, revision := uuid.NewString(), rig.Revision(t)
+					first := rig.Close(t, rig.Daemon, requestID, revision)
+					testserver.WantCloseRefused(t, first, apicode.CloseDeliveryMissing, reviewTask)
+					binding(originalRepositoryID, originalPullID)
+					checkInputs(true)
+					state := rig.CloseState(t, rig.Daemon)
+					if state.Revision != int64(revision) || len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseCheckPending.Name() {
+						t.Fatalf("the architect's current blockers are %+v at revision %d, want only the pending check at %d",
+							state.Blockers, state.Revision, revision)
+					}
+					checks := state.Blockers[0].Checks
+					if len(checks) != 1 || checks[0].Check != check || checks[0].MergeCommit != merge ||
+						checks[0].Repository != tc.alias || checks[0].PullRequest != reviewPull {
+						t.Fatalf("the pending check did not name the original pull's renamed delivery: %+v", checks)
+					}
+					testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), revision), apicode.CloseCheckPending, check)
+					if repeated := rig.Close(t, rig.Daemon, requestID, revision); !sameCloseRecord(repeated, first) || rig.Events(t, "issue.closed") != 0 {
+						t.Fatalf("the refused request did not replay its original answer: %d %s", repeated.Code, repeated.Body)
+					}
+					apitest.SeedExec(t, rig.Database, "make the exact verification pass stand without advancing the issue revision", `
+						insert into check_results
+							(issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
+							 role, commit_sha, verdict, actor, commit_repo)
+						select $1, $1, b.artifact_id, b.block_id, b.changed_version, b.text_sha256,
+							'tester', $2, 'pass', '{"kind":"user","id":"alice"}', $3
+						from document_blocks b where b.artifact_id = $4::uuid and b.block_id = $5`,
+						rig.Issue, merge, tc.alias, verification, check)
+					closed := rig.Close(t, rig.Daemon, requestID, revision)
+					testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
+					if repeated := rig.Close(t, rig.Daemon, requestID, revision); !sameCloseRecord(repeated, closed) || rig.Events(t, "issue.closed") != 1 {
+						t.Fatalf("the successful request did not replay once: %d %s", repeated.Code, repeated.Body)
+					}
+					return
+				}
+			}
+
 			response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 			if tc.wantClose {
 				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 			} else {
-				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, reviewTask)
+				reasons := []string{reviewTask}
+				if tc.wantReason != "" {
+					reasons = append(reasons, tc.wantReason)
+				}
+				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, reasons...)
 				if got := rig.Status(t); got == "done" {
-					t.Fatal("Close marked the issue done with the replacement pull")
+					t.Fatal("Close marked the issue done without proof of the assigned review's delivery")
 				}
 			}
 		})

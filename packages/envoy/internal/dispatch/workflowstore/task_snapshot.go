@@ -75,6 +75,7 @@ type TaskWorkflow struct {
 	bySlug                map[string]int
 	checkState            map[taskCheckHead]taskCheckState
 	pullState             map[taskPullID]taskPullState
+	reviewPullBindings    map[taskPullID]reviewPullBinding
 	positionalSteps       []StepRead
 	otherPullObservations []TaskPull
 	namedPullObservations []TaskPull

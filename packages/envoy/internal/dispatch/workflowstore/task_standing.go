@@ -165,6 +165,9 @@ func (w *TaskWorkflow) deriveAttempts() {
 
 func (w *TaskWorkflow) mergeDeliveryCandidate(attempt *TaskAttempt) *TaskPull {
 	pull := w.DeliveryPull(attempt)
+	if pull != nil && w.reviewDeliveryTask(attempt) != nil && pull.Head != attempt.Report.Commit {
+		return nil
+	}
 	if pull != nil && (w.TaskForAttempt(attempt).ProducesWork() || legacyProtectedProducer(attempt, pull) ||
 		pull.Protected && w.attesterOwnsOutput(attempt, pull) && w.attemptPassStands(attempt)) {
 		return pull

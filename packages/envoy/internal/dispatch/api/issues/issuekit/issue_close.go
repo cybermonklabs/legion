@@ -234,7 +234,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 		deliveryBlock.reason = delivery.Render(sees)
 		blocks = append(blocks, *deliveryBlock)
 	}
-	merges := selectedCloseCheckMerges(workflow, workflow.TaskCloseMerge)
+	merges := selectedCloseCheckMerges(workflow, workflow.TaskCloseDelivery)
 	if verification != nil {
 		verification.Deliveries, err = verificationDeliveries(read, workflow, merges, verification.Selection)
 		if err != nil {
@@ -297,6 +297,11 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 		missing = append(missing, task.ID)
 		if pull := workflow.DeliveryPull(attempt); pull != nil && attempt.Delivered && !pull.Protected && workflow.DeliveryMerge(pull) != "" {
 			reasons = append(reasons, fmt.Sprintf("For task %s, Dispatch has no matching protected finalization of its joined merge.", task.ID))
+			continue
+		}
+		if pull := workflow.ReviewDeliveryAtWrongHead(attempt); pull != nil {
+			reasons = append(reasons, fmt.Sprintf("For task %s, the merged pull request head %s does not match the reviewed commit %s. The protected merge is %s.",
+				task.ID, pull.Head, attempt.Report.Commit, pull.Merge))
 			continue
 		}
 		inclusion, _, known := workflow.ReportMergeInclusion(attempt)
@@ -745,7 +750,7 @@ func (s *Server) readCloseCheckMerges(ctx context.Context, issueKey, selection s
 		if err != nil {
 			return err
 		}
-		merges = selectedCloseCheckMerges(workflow, workflow.ExpectedTaskCloseMerge)
+		merges = selectedCloseCheckMerges(workflow, workflow.ExpectedTaskCloseDelivery)
 		if selection != "" {
 			merges = verificationCloseMerges(workflow, merges, selection)
 		}
@@ -757,7 +762,7 @@ func (s *Server) readCloseCheckMerges(ctx context.Context, issueKey, selection s
 	return merges, nil
 }
 
-func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func(*workflowstore.TaskSlot) string) []closeCheckMerge {
+func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, deliveryOf func(*workflowstore.TaskSlot) *workflowstore.TaskPull) []closeCheckMerge {
 	if !workflow.Plan.TaskForm() {
 		return nil
 	}
@@ -771,19 +776,12 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 		if slot == nil || slot.Cancelled {
 			continue
 		}
-		commit := mergeOf(slot)
+		pull := deliveryOf(slot)
+		commit := workflow.DeliveryMerge(pull)
 		if commit == "" {
 			continue
 		}
-		attempt := workflow.TaskResultAttempt(slot)
-		pull := workflow.DeliveryPull(attempt)
-		if pull == nil {
-			pull = workflow.ReportedPull(attempt)
-		}
-		merge := closeCheckMerge{repository: workflow.TaskSourceRepository(task), commit: commit}
-		if pull != nil {
-			merge.repository, merge.branch, merge.pull = pull.Repository, pull.Base, pull.Number
-		}
+		merge := closeCheckMerge{repository: pull.Repository, branch: pull.Base, pull: pull.Number, commit: commit}
 		if key := merge.key(); !seen[key] {
 			seen[key] = true
 			merges = append(merges, merge)
