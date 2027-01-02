@@ -1,0 +1,389 @@
+[
+ {
+  "number": 22303,
+  "headRefName": "legion/INFRA-10563.page-writer",
+  "baseRefName": "main",
+  "headRefOid": "11f6c6798055d101ab95c5355c7d5caf414ee813",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/BUILD.bazel",
+   "packages/envoy/internal/dispatch/pmdoc/attrs.go",
+   "packages/envoy/internal/dispatch/pmdoc/code_fence_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/delimiters.go",
+   "packages/envoy/internal/dispatch/pmdoc/directive.go",
+   "packages/envoy/internal/dispatch/pmdoc/display.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_definitions.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_links_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_places.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_tree_version.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_tree_version_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/elements.go",
+   "packages/envoy/internal/dispatch/pmdoc/emphasis.go",
+   "packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go",
+   "packages/envoy/internal/dispatch/pmdoc/escape.go",
+   "packages/envoy/internal/dispatch/pmdoc/flanking_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/fragment_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/hard_break_before_html_grid_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/linear_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/lines.go",
+   "packages/envoy/internal/dispatch/pmdoc/link_definitions.go",
+   "packages/envoy/internal/dispatch/pmdoc/list_spacing.go",
+   "packages/envoy/internal/dispatch/pmdoc/marks.go",
+   "packages/envoy/internal/dispatch/pmdoc/marks_order_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/nohooks.go",
+   "packages/envoy/internal/dispatch/pmdoc/parse.go",
+   "packages/envoy/internal/dispatch/pmdoc/readback_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/reads_as_the_editor_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/refusals.go",
+   "packages/envoy/internal/dispatch/pmdoc/render.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_inline.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_inline_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_inline_testhooks.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_list_spacing.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_nul_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_readback_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_scans_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_table.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_written_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/run_segments.go",
+   "packages/envoy/internal/dispatch/pmdoc/run_spellings.go",
+   "packages/envoy/internal/dispatch/pmdoc/run_spellings_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/tasks.go",
+   "packages/envoy/internal/dispatch/pmdoc/typed_addresses.go",
+   "packages/envoy/internal/dispatch/pmdoc/writes_read_back_test.go"
+  ]
+ },
+ {
+  "number": 23182,
+  "headRefName": "feat/infra-1722-post-tables",
+  "baseRefName": "feat/infra-1722-table-frame-dom",
+  "headRefOid": "989841b0786fa1af542185a151ca3fc292c487ef",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go"
+  ]
+ },
+ {
+  "number": 21602,
+  "headRefName": "legion/INFRA-10464-stored-fault",
+  "baseRefName": "main",
+  "headRefOid": "018acdd2324350dacae44f6d81fee39377068366",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/BUILD.bazel",
+   "packages/envoy/internal/dispatch/pmdoc/block_fault.go",
+   "packages/envoy/internal/dispatch/pmdoc/block_fault_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/node.go",
+   "packages/envoy/internal/dispatch/pmdoc/path_copy.go",
+   "packages/envoy/internal/dispatch/pmdoc/read.go",
+   "packages/envoy/internal/dispatch/pmdoc/refusals.go"
+  ]
+ },
+ {
+  "number": 23517,
+  "headRefName": "legion/INFRA-8402.small-texts-quotes",
+  "baseRefName": "main",
+  "headRefOid": "7368aa9079ca6d8c25b3bfad316fbf9b7a88add4",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/find.go",
+   "packages/envoy/internal/dispatch/pmdoc/find_test.go"
+  ]
+ },
+ {
+  "number": 23382,
+  "headRefName": "legion/INFRA-10563.editor-lists-rest",
+  "baseRefName": "main",
+  "headRefOid": "db878f951e47790a4e52a1a636a97c08be4a64d6",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/proven_blocks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/readback.go",
+   "packages/envoy/internal/dispatch/pmdoc/readback_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_list_spacing.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/settle_derived.go",
+   "packages/envoy/internal/dispatch/pmdoc/sublist_opening_with_a_block_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/tasks.go",
+   "packages/envoy/internal/dispatch/pmdoc/tasks_test.go"
+  ]
+ },
+ {
+  "number": 23395,
+  "headRefName": "legion/INFRA-10563.editor-writer-rest",
+  "baseRefName": "main",
+  "headRefOid": "9fcf25f9dc2e98600a75a1a5423bc39a8c38a10a",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/hard_break_before_html_grid_test.go"
+  ]
+ },
+ {
+  "number": 22833,
+  "headRefName": "infra-7430/e3e-many-changes-20",
+  "baseRefName": "main",
+  "headRefOid": "1f3362f5ea6f010b7a1ea3f27f50a044511236df",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/BUILD.bazel",
+   "packages/envoy/internal/dispatch/pmdoc/agree_with_readback_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/authored.go",
+   "packages/envoy/internal/dispatch/pmdoc/block_ids.go",
+   "packages/envoy/internal/dispatch/pmdoc/block_ids_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/block_parts.go",
+   "packages/envoy/internal/dispatch/pmdoc/block_runs.go",
+   "packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/blocks.go",
+   "packages/envoy/internal/dispatch/pmdoc/changed_reading.go",
+   "packages/envoy/internal/dispatch/pmdoc/changed_reading_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/container_children.go",
+   "packages/envoy/internal/dispatch/pmdoc/container_children_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/directive.go",
+   "packages/envoy/internal/dispatch/pmdoc/edit_ledgers.go",
+   "packages/envoy/internal/dispatch/pmdoc/edit_quote_finder_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/find.go",
+   "packages/envoy/internal/dispatch/pmdoc/find_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/find_work_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/footnoted_reading_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/layout_footnotes.go",
+   "packages/envoy/internal/dispatch/pmdoc/manifest.go",
+   "packages/envoy/internal/dispatch/pmdoc/node_reads.go",
+   "packages/envoy/internal/dispatch/pmdoc/node_reads_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/operations_generated_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/path_copy.go",
+   "packages/envoy/internal/dispatch/pmdoc/plain_tree_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/proven_blocks.go",
+   "packages/envoy/internal/dispatch/pmdoc/proven_blocks_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/proven_blocks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/readback.go",
+   "packages/envoy/internal/dispatch/pmdoc/readback_stored.go",
+   "packages/envoy/internal/dispatch/pmdoc/render.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_table.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_table_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/retype.go",
+   "packages/envoy/internal/dispatch/pmdoc/schema_minutes.go",
+   "packages/envoy/internal/dispatch/pmdoc/splice.go",
+   "packages/envoy/internal/dispatch/pmdoc/table_rows.go",
+   "packages/envoy/internal/dispatch/pmdoc/table_rows_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/text_scan.go",
+   "packages/envoy/internal/dispatch/pmdoc/typed_blocks_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/update.go"
+  ]
+ },
+ {
+  "number": 23483,
+  "headRefName": "infra-8402/open-marks",
+  "baseRefName": "main",
+  "headRefOid": "0cfd5e8482d261d4f4579c40867730a09584d649",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/display.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_tree_version.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_tree_version_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/find.go",
+   "packages/envoy/internal/dispatch/pmdoc/footnote_referring.go",
+   "packages/envoy/internal/dispatch/pmdoc/helper_contracts_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/lines.go",
+   "packages/envoy/internal/dispatch/pmdoc/nesting.go",
+   "packages/envoy/internal/dispatch/pmdoc/nesting_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/node.go",
+   "packages/envoy/internal/dispatch/pmdoc/parse.go",
+   "packages/envoy/internal/dispatch/pmdoc/task_form_comments.go"
+  ]
+ },
+ {
+  "number": 23490,
+  "headRefName": "infra-7430/last-walks-1",
+  "baseRefName": "main",
+  "headRefOid": "4715973dd5a28cd561dcbea77fb3901c2e8dca9f",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/block_ids.go",
+   "packages/envoy/internal/dispatch/pmdoc/block_ids_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/block_ids_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_json.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_json_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/read.go",
+   "packages/envoy/internal/dispatch/pmdoc/valid_document.go"
+  ]
+ },
+ {
+  "number": 22379,
+  "headRefName": "legion/INFRA-10563.go-copy",
+  "baseRefName": "main",
+  "headRefOid": "eecd848695926e3569e1c3373995a104cd459dc4",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/BUILD.bazel",
+   "packages/envoy/internal/dispatch/pmdoc/code_fence_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/display.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_definitions.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_links_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_places.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_tree_version.go",
+   "packages/envoy/internal/dispatch/pmdoc/elements.go",
+   "packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go",
+   "packages/envoy/internal/dispatch/pmdoc/escape.go",
+   "packages/envoy/internal/dispatch/pmdoc/fragment_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/lines.go",
+   "packages/envoy/internal/dispatch/pmdoc/link_definitions.go",
+   "packages/envoy/internal/dispatch/pmdoc/list_spacing.go",
+   "packages/envoy/internal/dispatch/pmdoc/readback_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/reads_as_the_editor_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_inline.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_list_spacing.go",
+   "packages/envoy/internal/dispatch/pmdoc/run_spellings.go",
+   "packages/envoy/internal/dispatch/pmdoc/tasks.go",
+   "packages/envoy/internal/dispatch/pmdoc/writes_read_back_test.go"
+  ]
+ },
+ {
+  "number": 23304,
+  "headRefName": "legion/INFRA-10563.editor-reader-rest",
+  "baseRefName": "main",
+  "headRefOid": "d3ce29450a97e41fe7eb4f7b9f9cfa876cb15d06",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/BUILD.bazel",
+   "packages/envoy/internal/dispatch/pmdoc/hard_break_before_html_grid_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/reads_as_the_server_test.go"
+  ]
+ },
+ {
+  "number": 19475,
+  "headRefName": "INFRA-3469-circular-b",
+  "baseRefName": "main",
+  "headRefOid": "939a67c998265ccf2a0d6c501361c1712c1b5465",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/BUILD.bazel",
+   "packages/envoy/internal/dispatch/pmdoc/testhooks.go"
+  ]
+ },
+ {
+  "number": 23284,
+  "headRefName": "infra-7430/markers-once-1",
+  "baseRefName": "main",
+  "headRefOid": "460dc3bfe953c64e274ff21790c2799b6f1de8f2",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/find.go",
+   "packages/envoy/internal/dispatch/pmdoc/find_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/markers.go",
+   "packages/envoy/internal/dispatch/pmdoc/question_blocks.go",
+   "packages/envoy/internal/dispatch/pmdoc/tasks.go"
+  ]
+ },
+ {
+  "number": 23265,
+  "headRefName": "legion/INFRA-8402.doctree",
+  "baseRefName": "legion/INFRA-8402.first-move",
+  "headRefOid": "c790cd5fa5a68830c4eb4c9ac9e38adef3be234b",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/elements.go",
+   "packages/envoy/internal/dispatch/pmdoc/escape.go",
+   "packages/envoy/internal/dispatch/pmdoc/excerpt_names.go",
+   "packages/envoy/internal/dispatch/pmdoc/parse.go",
+   "packages/envoy/internal/dispatch/pmdoc/render.go",
+   "packages/envoy/internal/dispatch/pmdoc/text_names.go",
+   "packages/envoy/internal/dispatch/pmdoc/work_testhooks.go"
+  ]
+ },
+ {
+  "number": 23184,
+  "headRefName": "legion/INFRA-10563.editor-lists",
+  "baseRefName": "main",
+  "headRefOid": "93c38d591a09671b915f5ea45745d3a31017443c",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/hard_break_before_html_grid_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_test.go"
+  ]
+ },
+ {
+  "number": 22108,
+  "headRefName": "infra-7430/faster-renderer-1",
+  "baseRefName": "main",
+  "headRefOid": "5ee7b256e157ab95e922d700af2196036fc5a748",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/BUILD.bazel",
+   "packages/envoy/internal/dispatch/pmdoc/attrs.go",
+   "packages/envoy/internal/dispatch/pmdoc/escape.go",
+   "packages/envoy/internal/dispatch/pmdoc/linear_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/marks.go",
+   "packages/envoy/internal/dispatch/pmdoc/marks_order_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/nohooks.go",
+   "packages/envoy/internal/dispatch/pmdoc/parse.go",
+   "packages/envoy/internal/dispatch/pmdoc/render.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_inline.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_inline_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_inline_testhooks.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_nul_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_scans_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_table.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/render_written_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/run_spellings.go"
+  ]
+ },
+ {
+  "number": 22331,
+  "headRefName": "legion/INFRA-10563.editor-writer",
+  "baseRefName": "main",
+  "headRefOid": "258e4ab75f983c2ceb2b7a745e1808706ca43867",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/hard_break_before_html_grid_test.go"
+  ]
+ },
+ {
+  "number": 22525,
+  "headRefName": "legion/INFRA-8402.first-move",
+  "baseRefName": "main",
+  "headRefOid": "516fb768aa231e555a8e8d3557b9ba0e8ccecdef",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/BUILD.bazel",
+   "packages/envoy/internal/dispatch/pmdoc/autolink_transform.go",
+   "packages/envoy/internal/dispatch/pmdoc/display.go",
+   "packages/envoy/internal/dispatch/pmdoc/display_places.go",
+   "packages/envoy/internal/dispatch/pmdoc/escape.go",
+   "packages/envoy/internal/dispatch/pmdoc/excerpt_hooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/excerpt_names.go",
+   "packages/envoy/internal/dispatch/pmdoc/fence_cases_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/fragment_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/go_copy_seams.go",
+   "packages/envoy/internal/dispatch/pmdoc/headline_tags_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/layout_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/linear_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/linkify.go",
+   "packages/envoy/internal/dispatch/pmdoc/nohooks_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/parse.go",
+   "packages/envoy/internal/dispatch/pmdoc/parts_headline_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/search_origins.go",
+   "packages/envoy/internal/dispatch/pmdoc/search_origins_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/text_names.go",
+   "packages/envoy/internal/dispatch/pmdoc/work_testhooks.go"
+  ]
+ },
+ {
+  "number": 22261,
+  "headRefName": "legion/INFRA-10563.editor-reader",
+  "baseRefName": "main",
+  "headRefOid": "4c3451c7b9dc16bbf74c87e907655b6a755eea9a",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/hard_break_before_html_grid_test.go"
+  ]
+ },
+ {
+  "number": 23051,
+  "headRefName": "infra-7430/small-findings-3",
+  "baseRefName": "main",
+  "headRefOid": "6f9017c2247c1ad0f5f6200835fbe710c660444a",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/display_bounded.go",
+   "packages/envoy/internal/dispatch/pmdoc/find.go",
+   "packages/envoy/internal/dispatch/pmdoc/node_token_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/token.go"
+  ]
+ },
+ {
+  "number": 22326,
+  "headRefName": "legion/INFRA-10563.compare",
+  "baseRefName": "main",
+  "headRefOid": "438c99379f7c3f431440b95fbe1314678aedbd0e",
+  "files": [
+   "packages/envoy/internal/dispatch/pmdoc/BUILD.bazel",
+   "packages/envoy/internal/dispatch/pmdoc/counted_work_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/differential_gate_test.go",
+   "packages/envoy/internal/dispatch/pmdoc/differential_test.go"
+  ]
+ }
+]

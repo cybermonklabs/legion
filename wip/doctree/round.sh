@@ -14,7 +14,7 @@ python3 -I $T/after.py 2>&1 | tee -a $O/move.log
 echo "== prove"; /work/tmp/prove /work/tmp/pmdoc-before $D/pmdoc $D/doctree $O/renamed.json $O; head -60 $O/prove-changed.txt; echo "-- lost"; head -40 $O/prove-lost.txt
 cd $ROOT; git add -A; git diff --cached --stat HEAD | tail -5; git diff --cached --binary HEAD > $O/move.patch; cd packages/envoy
 failed=0
-step() { local name=$1; shift; echo "== $name"; "$@" > $O/$name.txt 2>&1; local code=$?; echo "$name exits $code"; head -70 $O/$name.txt; [ $code = 0 ] || failed=1; }
+step() { local name=$1; shift; echo "== $name"; "$@" > $O/$name.txt 2>&1; local code=$?; echo "$name exits $code"; grep -v '^go: downloading' $O/$name.txt | head -150; [ $code = 0 ] || failed=1; }
 step build-doctree go build -gcflags=-e $D/doctree
 step build-pmdoc go build -gcflags=-e $D/pmdoc
 step vet-tag go vet -tags testhooks $D/doctree $D/pmdoc
