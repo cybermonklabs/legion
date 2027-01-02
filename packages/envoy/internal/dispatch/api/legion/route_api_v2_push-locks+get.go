@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/push-locks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:    routing.SightFiltered, OnRequestPool: true,
+		Sight: routing.SightFiltered, OnRequestPool: true,
 		Resource: "push-locks", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "The branches of repository that running CI fixes hold, by issue and then ref. A CI fix holds the head " +
 			"branch of the pull request of the implementation whose check failed, from when Dispatch starts the fix until " +
