@@ -322,6 +322,8 @@ const moved = `a.kind = 'approval' and case when a.approval ? 'documents'
 // whose turn no reply decides takes the turn it opened on (asks.turn): agent for a question that a
 // person wrote in its issue's conversation tree and asked of nobody, until it is handed to a person
 // (asks.HandTo), else a person's.
+// The event-key function finds visible IDs first, and openings keeps the timestamp filter off events
+// so that the request and owner both read those rows by primary key.
 const WhoseTurn = `case
 			when ` + moved + `
 			then 'agent'
@@ -330,7 +332,8 @@ const WhoseTurn = `case
 			then case when exists (
 				with openings as materialized (
 					select e.created_at, e.payload from events e
-					where e.type = 'ask.opened' and e.payload->>'id' = a.id::text
+					where e.id = any(array(select id from public.dispatch_ask_event_keys(array[a.id::text])))
+						and e.type = 'ask.opened'
 				)
 				select from openings where payload ? 'withdrawn_answer'
 					and created_at > coalesce(lr.created_at, '-infinity')

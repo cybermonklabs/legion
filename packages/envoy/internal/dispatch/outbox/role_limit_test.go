@@ -397,12 +397,18 @@ func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
 	deps.Store = tracedStore(t, rig.database, tracer)
 	rig.outbox = holding(t, deps)
 	openings := func() int { return len(tracer.matching("open_try_at = excluded.open_try_at")) }
+	scanOne := func() {
+		t.Helper()
+		if _, err := scanBatch(t.Context(), rig.outbox.deps, unfenced{}, rig.outbox.instance); err != nil {
+			t.Fatalf("scan one batch: %v", err)
+		}
+	}
 
 	plain := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.IssueEventPayload{Issue: model.Issue{Title: "An issue"}},
 	})
-	rig.pass(t)
+	scanOne()
 	if publishedAt(t, rig.database, plain.ID) == nil || openings() != 0 {
 		t.Fatalf("the batch of an event for no role opened tries %d times, want it published with none", openings())
 	}
@@ -417,7 +423,7 @@ func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
 	})
 	rig.fail(t)
 	first := rig.now()
-	rig.outbox.scan(t.Context(), unfenced{})
+	scanOne()
 	if openings() != 1 {
 		t.Errorf("the batch opened its tries in %d statements, want one", openings())
 	}
