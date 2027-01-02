@@ -87,6 +87,85 @@ export function mixedDocument(seed: number): string {
   return out.join("\n") + (next() < 0.7 ? "\n" : "");
 }
 
+const delimiters = ["**", "*", "_", "__", "~~", "***"] as const;
+
+const marked = [
+  "a",
+  "a b",
+  "Done!",
+  '"Launch"',
+  "(a)",
+  "a.",
+  "!a",
+  "`c`",
+  "[a](/u)",
+  "*a*",
+  "🎉",
+  "✅",
+  "𠀀",
+] as const;
+
+const beside = ["", "", " ", "x", ".", '"', "\\", "&amp;", "🎉", "✅", "𠀀"] as const;
+
+export function emphasisDocument(seed: number): string {
+  const next = random(seed);
+  const lines = Array.from({ length: 1 + Math.floor(next() * 3) }, () => {
+    let line: string = pick(next, ["", "", "", "# ", "- ", "> "]);
+    for (let words = 1 + Math.floor(next() * 2); words > 0; words--) {
+      const delimiter = pick(next, delimiters);
+      line += pick(next, beside) + delimiter + pick(next, marked) + delimiter + pick(next, beside);
+    }
+    return line;
+  });
+  return `${lines.join(pick(next, ["\n", "\n\n"]))}\n`;
+}
+
+const constructs = [
+  '[x]: /u "t"\n\n[x]',
+  "[x]: u\n\na",
+  "[a][x]\n\n[x]: <u>",
+  "a[^1]\n\n[^1]: b",
+  "**a** *b*",
+  "~~a~~ __b__",
+  "| a | b |\n| - | :-: |\n| c | d |",
+  "- [x] a\n- [ ] b",
+  "1. [x] a",
+  "a ``b ` c`` d",
+  "```js\na\n```",
+  'a <b c="d"> e',
+  '![a](u "t")',
+  "[a](<u>)",
+  "- a\n\n  b\n- c",
+  "> a\n> # b",
+  ":::callout{#c}\na\n:::",
+  "a\\\nb  \nc",
+  "&amp; &#32; \\* <https://u.test>",
+] as const;
+
+const characters = [
+  ..."  \t\t\v\v\f\f\n\n\n\u00a0\u00a0",
+  "  ",
+  "  ",
+  "\\",
+  ..."[]():*_`|-<>#&~!^\"{}=+.1x",
+] as const;
+
+export function constructDocument(seed: number): string {
+  const next = random(seed);
+  const text: string[] = [...pick(next, constructs)];
+  for (let steps = 1 + Math.floor(next() * 4); steps > 0; steps--) {
+    const at = Math.floor(next() * (text.length + 1));
+    const how = next();
+    if (how < 0.6) text.splice(at, 0, pick(next, characters));
+    else if (how < 0.8) text.splice(at, 1);
+    else text.splice(at, 1, pick(next, characters));
+  }
+  const container = pick(next, ["", "", "", "", "- ", "> ", "1. "]);
+  const other = container === "> " ? container : " ".repeat(container.length);
+  const lines = text.join("").split("\n");
+  return lines.map((line, index) => (index === 0 ? container : other) + line).join("\n");
+}
+
 const containers = ["> ", "- ", "  ", "> > ", "- > ", "1. ", "> - "] as const;
 
 const closedBlocks = [
@@ -205,4 +284,85 @@ export function heavyShapes(): [string, string][] {
     [name, body],
     [`${name}-defined`, definitions + body],
   ]);
+}
+
+export interface Text {
+  id: string;
+  md: string;
+}
+
+const marks = [
+  "*",
+  "_",
+  "`",
+  "[",
+  "]",
+  "(",
+  ")",
+  "<",
+  ">",
+  "|",
+  "\\",
+  "~",
+  ":",
+  "#",
+  "-",
+  "+",
+  "!",
+  "&",
+  " ",
+  "\t",
+  "\n",
+  "\n\n",
+  "**",
+  "~~",
+  "1. ",
+  "{",
+  "}",
+  '"',
+  "🎉",
+  "✅",
+  "𠀀",
+] as const;
+
+const openings = ["  ", "    ", "> ", "- ", "\t", "1. "] as const;
+
+export function mutate(seed: number, texts: readonly Text[]): Text {
+  const next = random(seed);
+  for (let skipped = 0; skipped < 5; skipped++) next();
+  const from = pick(next, texts);
+  let lines = from.md.split("\n");
+  const place = (length: number) => Math.floor(next() * length);
+  for (let steps = 1 + place(3); steps > 0; steps--) {
+    const at = place(lines.length);
+    switch (place(8)) {
+      case 0:
+        if (lines.length > 1) lines.splice(at, 1);
+        break;
+      case 1:
+        lines.splice(at, 0, lines[place(lines.length)]);
+        break;
+      case 2:
+        lines.splice(at, 0, pick(next, bodies));
+        break;
+      case 3:
+        lines[at] = pick(next, openings) + lines[at];
+        break;
+      case 4:
+        lines[at] = lines[at].trimStart();
+        break;
+      case 5: {
+        const other = pick(next, texts).md.split("\n");
+        lines = [...lines.slice(0, at + 1), ...other.slice(place(other.length))];
+        break;
+      }
+      default: {
+        const letters = [...lines[at]];
+        letters.splice(place(letters.length + 1), 0, pick(next, marks));
+        lines[at] = letters.join("");
+        lines = lines.join("\n").split("\n");
+      }
+    }
+  }
+  return { id: `${from.id}#${seed}`, md: lines.join("\n") };
 }
