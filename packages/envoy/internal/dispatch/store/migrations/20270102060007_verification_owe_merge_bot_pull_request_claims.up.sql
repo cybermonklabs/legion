@@ -12,3 +12,11 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
+
+create trigger verification_owe_merge_bot_pull_request_claims_insert after insert on merge_bot_pull_request_claims
+  for each row execute function verification_owe_on_merge_bot_pull_request_claims();
+create trigger verification_owe_merge_bot_pull_request_claims_update after update on merge_bot_pull_request_claims
+  for each row when (old.* is distinct from new.*)
+  execute function verification_owe_on_merge_bot_pull_request_claims();
+create trigger verification_owe_merge_bot_pull_request_claims_delete after delete on merge_bot_pull_request_claims
+  for each row execute function verification_owe_on_merge_bot_pull_request_claims();
