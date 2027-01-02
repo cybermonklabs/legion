@@ -127,6 +127,7 @@ type Deps struct {
 	PushCanonicalOrigin string   `json:"-" dispatch:"private"`
 	PushFormerOrigins   []string `json:"-" dispatch:"private"`
 	Routes              []Route
+	Unserved            http.Handler `json:"-" dispatch:"private"`
 	Reads               func(name string) routing.Read
 	JoinOpenAPI         func(rendered []byte) ([]byte, error)
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity

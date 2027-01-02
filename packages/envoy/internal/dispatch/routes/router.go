@@ -115,6 +115,7 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	if !set.Has(roles.API) {
 		return r, mount(mux, ctx.lifetime, deps)
 	}
+	deps.Unserved = http.HandlerFunc(r.staticHandler)
 	shares := deps.Shares
 	background := mount(mux, ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead

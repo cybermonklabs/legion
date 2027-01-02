@@ -1,0 +1,293 @@
+//go:build testhooks
+
+package routes_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+type probe struct {
+	Answer string `json:"answer"`
+}
+
+func probeRow(path string, ended routing.Ended) func(*core.Server) core.RouteRow {
+	return func(*core.Server) core.RouteRow {
+		return core.RouteRow{
+			Method: http.MethodGet, Pattern: path, Ended: ended,
+			Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Sight: core.SightOwnForAPI, Read: core.ReadNoHistory,
+			Description: "Read a made-up probe.", Resource: "made-up-probes", Kind: core.KindReportForAPI,
+			Shape: core.RouteShape{Status: http.StatusOK, Response: probe{}},
+			Handler: func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusOK, probe{Answer: "the old handler"})
+			},
+		}
+	}
+}
+
+func sent(t *testing.T, server *httptest.Server, request *http.Request) (int, []byte) {
+	t.Helper()
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, body
+}
+
+// TestOnlyARequestThatATestWroteReachesAnEndedRoute serves made-up rows, each with another side ended,
+// and sends each address what a test sends and what a program does.
+func TestOnlyARequestThatATestWroteReachesAnEndedRoute(t *testing.T) {
+	t.Parallel()
+	register, _ := apptest.WithRows(
+		probeRow("/_test/probes-served", 0), probeRow("/_test/probes-ended-v1", routing.EndedV1),
+		probeRow("/_test/probes-ended-v2", routing.EndedV2), probeRow("/_test/probes-ended-both", routing.EndedBoth),
+	)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: register, TestHooks: true})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
+	server := httptest.NewServer(rig.Handler)
+	t.Cleanup(server.Close)
+	overTheNetwork := func(method, address, mark string) (int, string) {
+		request, err := http.NewRequestWithContext(t.Context(), method, server.URL+address, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mark != "" {
+			request.Header.Set(testcall.Header, mark)
+		}
+		status, body := sent(t, server, apitest.WithPerson(request, apitest.BrokerTestPerson))
+		return status, string(body)
+	}
+	for path, ended := range map[string][]string{
+		"/_test/probes-served": nil, "/_test/probes-ended-v1": {"/api/v1"}, "/_test/probes-ended-v2": {"/api/v2"}, "/_test/probes-ended-both": {"/api/v1", "/api/v2"},
+	} {
+		for root, code := range map[string]string{"/api/v1": "API_V1_ENDED", "/api/v2": "API_ROUTE_ENDED"} {
+			address := root + path
+			inProcess := rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, address, nil), apitest.BrokerTestPerson))
+			if inProcess.Code != http.StatusOK || !strings.Contains(inProcess.Body.String(), "the old handler") {
+				t.Errorf("a test's request in the process for %s answered %d %s, want the old handler's answer", address, inProcess.Code, inProcess.Body.String())
+			}
+			if status, body := overTheNetwork(http.MethodGet, address, testcall.Value); status != http.StatusOK || !strings.Contains(body, "the old handler") {
+				t.Errorf("a marked request for %s answered %d %s, want the old handler's answer", address, status, body)
+			}
+			for _, mark := range []string{"", "0", "true"} {
+				status, body := overTheNetwork(http.MethodGet, address, mark)
+				if slices.Contains(ended, root) {
+					if status != http.StatusGone || apitest.RefusalCode([]byte(body)) != code {
+						t.Errorf("a program's request for the ended %s with the mark %q answered %d %s, want 410 %s", address, mark, status, body, code)
+					}
+				} else if status != http.StatusOK || !strings.Contains(body, "the old handler") {
+					t.Errorf("a program's request for %s, which is served, answered %d %s, want the old handler's answer", address, status, body)
+				}
+			}
+		}
+	}
+	if status, _ := overTheNetwork(http.MethodHead, "/api/v1/_test/probes-ended-v1", ""); status != http.StatusGone {
+		t.Errorf("a program's HEAD of an ended address answered %d, want 410", status)
+	}
+}
+
+// ending is the routes that the package declares, with those of names ended, or all of them where it
+// gets no name.
+func ending(names ...string) core.RouteRegistriesForTest {
+	ends := func(name string) bool { return len(names) == 0 || slices.Contains(names, name) }
+	var rows []func(*core.Server) core.RouteRow
+	for _, build := range core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest) {
+		rows = append(rows, func(s *core.Server) core.RouteRow {
+			row := build(s)
+			switch v1, v2 := ends(row.Method+" /api/v1"+row.Pattern), ends(row.Method+" /api/v2"+row.Pattern); {
+			case v1 && v2:
+				row.Ended = routing.EndedBoth
+			case v1:
+				row.Ended = routing.EndedV1
+			case v2:
+				row.Ended = routing.EndedV2
+			}
+			return row
+		})
+	}
+	registries := testserver.RegistriesWithRows(rows...)
+	declared := *core.RouteRegistryDeclsForTest(registries.V1Legacy)
+	for index, route := range declared {
+		if ends(route.Method + " " + route.Pattern) {
+			declared[index].Ended = routing.EndedV1
+		}
+	}
+	return registries
+}
+
+// TestTheAPINamesNoEndedRoute holds each list that the API gives of its own routes to the routes that
+// have not ended. It reads each list two times: as it is today, where it names routes of the package, and
+// with every route of the package ended, where it names none of them.
+func TestTheAPINamesNoEndedRoute(t *testing.T) {
+	t.Parallel()
+	ended := map[string]bool{}
+	for _, route := range app.Build(app.ModulesForTest(ending()), core.Deps{}).Routes {
+		if route.Route.Route.HasEnded() {
+			ended[route.Key()] = true
+		}
+	}
+	named := func(t *testing.T, registries core.RouteRegistriesForTest) map[string][]string {
+		t.Helper()
+		lists := map[string][]string{}
+		for list, names := range routesNamed(t, registries) {
+			lists[list] = slices.DeleteFunc(names, func(name string) bool { return !ended[name] })
+		}
+		return lists
+	}
+	today := named(t, core.PackageRegistriesForTest())
+	for list, names := range named(t, ending()) {
+		if len(names) > 0 {
+			t.Errorf("%s names %d ended routes, %q among them", list, len(names), names[0])
+		}
+		if len(today[list]) == 0 {
+			t.Errorf("%s names no route of the package today, so it cannot show that an ended one leaves it", list)
+		}
+	}
+}
+
+var namedRoute = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE) (/api/v[12]/[^\s,;]*[^\s,;.])`)
+
+func routesNamed(t *testing.T, registries core.RouteRegistriesForTest) map[string][]string {
+	t.Helper()
+	lists := map[string][]string{}
+	composition := app.Build(app.ModulesForTest(registries), core.Deps{})
+	documents, err := composition.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, document := range documents {
+		if document.Path != api.OpenAPITestHooksDocumentPath && !strings.Contains(document.Path, "internal") {
+			lists[document.Path] = documentedRoutes(t, document.Bytes)
+		}
+	}
+	routes := make([]core.Route, len(composition.Routes))
+	for index, route := range composition.Routes {
+		routes[index] = route.Route
+	}
+	for _, version := range []int{1, 2} {
+		var printed bytes.Buffer
+		if err := api.WriteRouteIndexOf(&printed, version, routes); err != nil {
+			t.Fatal(err)
+		}
+		lists[fmt.Sprintf("envoy-dispatch routes of version %d", version)] = indexedRoutes(t, printed.Bytes())
+	}
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: app.MountTableForTest(registries)})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
+	read := func(address string) []byte {
+		answer := rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, address, nil), apitest.BrokerTestPerson))
+		if answer.Code != http.StatusOK {
+			t.Fatalf("GET %s answered %d %s", address, answer.Code, answer.Body.String())
+		}
+		return answer.Body.Bytes()
+	}
+	lists["GET /api/v1"], lists["GET /api/v2"] = indexedRoutes(t, read("/api/v1")), indexedRoutes(t, read("/api/v2"))
+	lists["GET /api/v2/openapi"] = documentedRoutes(t, read("/api/v2/openapi"))
+	for list, refusal := range map[string]string{
+		"the refusal of a results token": rig.Served.ResultsRefusal, "the refusal of a deploys token": rig.Served.DeploysRefusal,
+		"the refusal of an approve token": rig.Served.ApproveRefusal, "the refusal of a read-only token": rig.Served.ReadOnlyRefusal,
+		"the refusal of Legion's publisher": rig.Served.PublisherRefusal,
+	} {
+		for _, route := range namedRoute.FindAllStringSubmatch(refusal, -1) {
+			lists[list] = append(lists[list], route[1]+" "+route[2])
+		}
+	}
+	return lists
+}
+
+func indexedRoutes(t *testing.T, body []byte) []string {
+	t.Helper()
+	var index struct {
+		Routes, Items []struct{ Method, Path string }
+	}
+	if err := json.Unmarshal(body, &index); err != nil {
+		t.Fatalf("decode the index of the API: %v", err)
+	}
+	var names []string
+	for _, route := range slices.Concat(index.Routes, index.Items) {
+		names = append(names, route.Method+" "+route.Path)
+	}
+	return names
+}
+
+func documentedRoutes(t *testing.T, document []byte) []string {
+	t.Helper()
+	var described struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(document, &described); err != nil {
+		t.Fatalf("decode the document of the API: %v", err)
+	}
+	var names []string
+	for path, item := range described.Paths {
+		for method := range item {
+			names = append(names, strings.ToUpper(method)+" "+path)
+		}
+	}
+	return names
+}
+
+// TestAnEndedRouteStillAnswersInsideTheServer ends reads that GET /api/v2/reference-reads names and the
+// routes of an issue that the command bar calls. A program gets the 410 at their own addresses.
+func TestAnEndedRouteStillAnswersInsideTheServer(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	mux := http.NewServeMux()
+	registries := ending("GET /api/v1/issues/{key}/summary", "GET /api/v2/issues/{key}", "PATCH /api/v2/issues/{key}")
+	background := api.ServerBackgroundForTest(app.MountTableForTest(registries)(mux, t.Context(), rig.Deps()))
+	testcleanup.Add(t, background.Wait)
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	get := func(address string) (int, []byte) {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+address, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sent(t, server, apitest.WithPerson(request, "alice"))
+	}
+	for _, address := range []string{"/api/v1/issues/SEEN-1/summary", "/api/v2/issues/SEEN-1"} {
+		if status, body := get(address); status != http.StatusGone {
+			t.Errorf("GET %s answered a program %d %s, want 410", address, status, body)
+		}
+		status, body := get("/api/v2/reference-reads?read=" + url.QueryEscape(address))
+		var answer struct {
+			Items []struct {
+				Status int
+				Body   struct{ Key string }
+			}
+		}
+		if err := json.Unmarshal(body, &answer); err != nil || status != http.StatusOK || len(answer.Items) != 1 ||
+			answer.Items[0].Status != http.StatusOK || answer.Items[0].Body.Key != "SEEN-1" {
+			t.Errorf("the read of %s through GET /api/v2/reference-reads answered %d %s (%v), want the issue SEEN-1", address, status, body, err)
+		}
+	}
+	run := testserver.NewGoingRun(t, background)
+	for method, body := range map[string]string{http.MethodGet: "", http.MethodPatch: `{"title":"Renamed"}`} {
+		if answer := run.Call(t.Context(), method, "/api/v2/issues/SEEN-1", body); answer.Status != http.StatusOK || !strings.Contains(string(answer.Body), `"SEEN-1"`) {
+			t.Errorf("the command bar's %s of the issue answered %d %s, want the issue", method, answer.Status, answer.Body)
+		}
+	}
+}

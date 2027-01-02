@@ -86,6 +86,11 @@ func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 	if got, want := mounts(v2), []string{"/api/v2 GET /api/v2/widgets"}; !slices.Equal(got, want) {
 		t.Errorf("a row that names onlyV2 is mounted as %q, want %q", got, want)
 	}
+	v1 := testserver.MadeUpRow()
+	v1.Versions = routing.OnlyV1
+	if got, want := mounts(v1), []string{"/api/v1 GET /api/v1/widgets"}; !slices.Equal(got, want) {
+		t.Errorf("a row that names OnlyV1 is mounted as %q, want %q", got, want)
+	}
 }
 
 func TestARowMissingAColumnRefusesToMount(t *testing.T) {

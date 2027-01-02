@@ -16,7 +16,7 @@ func (row RouteRow) policy() routing.Policy {
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
 		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
 		RequiresRequestKey: row.RequiresRequestKey, NoWriteRecipients: row.NoWriteRecipients, KeptAnswer: row.KeptAnswer,
-		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
+		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions, Ended: row.Ended,
 		Undecoded: row.Undecoded, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
 		List: row.List, Orders: row.Orders, OwnPage: row.OwnPage, Refusals: row.Refusals, CLI: row.CLI, NoCommand: row.NoCommand,

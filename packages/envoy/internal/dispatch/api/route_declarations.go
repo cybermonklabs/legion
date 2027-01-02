@@ -13,7 +13,7 @@ import (
 // caller-introspection routes, the routes that answer as_of and the routes whose key releases each
 // 4xx answer from the table rather than from a list of its own.
 func RouteDeclarations() []requestkit.RouteDeclaration {
-	served := requestkit.ServedAt(core.ApiV2, (&server{Server: &core.Server{}}).routes())
+	served := requestkit.ServedAt(core.ApiV2, requestkit.Announced((&server{Server: &core.Server{}}).routes()))
 	declarations := make([]requestkit.RouteDeclaration, len(served))
 	for index, route := range served {
 		answering := slices.Collect(core.AnsweringRoutes(served[index : index+1]))

@@ -127,23 +127,31 @@ func lostRoutes(listed, served []string, ended map[string]string) []string {
 	return slices.DeleteFunc(slices.Clone(listed), func(route string) bool { return kept[addressOf(route)] })
 }
 
-func endedRouteFaults(ended map[string]string, served map[string][]string) []string {
-	var faults []string
-	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
+func stillServed(ended, served []string) []string {
 	mounted := http.NewServeMux()
-	for route := range served {
+	for _, route := range served {
 		if apiRoot(route) != "" {
 			mounted.Handle(route, http.NotFoundHandler())
 		}
 	}
+	var faults []string
+	for _, route := range ended {
+		method, address, _ := strings.Cut(route, " ")
+		if _, pattern := mounted.Handler(httptest.NewRequest(method, address, nil)); pattern != "" {
+			faults = append(faults, fmt.Sprintf("%s is still served, as %s", route, pattern))
+		}
+	}
+	return faults
+}
+
+func endedRouteFaults(ended map[string]string, served map[string][]string) []string {
+	var faults []string
+	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
 	for _, route := range slices.Sorted(maps.Keys(ended)) {
 		if !endedV2Route.MatchString(route) {
 			fault("%s is no /api/v2 route", route)
 		}
-		method, address, _ := strings.Cut(route, " ")
-		if _, pattern := mounted.Handler(httptest.NewRequest(method, address, nil)); pattern != "" {
-			fault("%s is still served, as %s", route, pattern)
-		}
+		faults = append(faults, stillServed([]string{route}, slices.Collect(maps.Keys(served)))...)
 		line := ended[route]
 		if line == routes.NoSuccessor {
 			continue

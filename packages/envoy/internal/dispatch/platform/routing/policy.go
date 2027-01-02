@@ -137,6 +137,7 @@ type Policy struct {
 	AnswerHoldsSecret       bool
 	NoSession               bool
 	Versions                Versions
+	Ended                   Ended
 	Undecoded               bool
 	Resource                string
 	Kind                    ResourceKind
@@ -376,6 +377,22 @@ type ResourceKind string
 
 type Versions int
 
+// Ended says at which versions of the API a route has ended. Production's build does not mount it
+// there: its address answers 410, as the address of a deleted route does, and no list or document
+// names it. The testhooks build still gives a request that a test wrote to the route's handler, so the
+// tests that use the route can leave it after production has. The route stays in the route table, and
+// the server reads it there for its own use.
+type Ended int
+
+const (
+	// EndedV1 ends the route under /api/v1.
+	EndedV1 Ended = 1 << iota
+	// EndedV2 ends the route under /api/v2. Its address under /api/internal stays.
+	EndedV2
+	// EndedBoth ends the route under both.
+	EndedBoth = EndedV1 | EndedV2
+)
+
 const (
 	BodyNone BodyKind = iota
 	BodyJSON
@@ -406,6 +423,7 @@ const (
 const (
 	OnlyV2 Versions = iota + 1
 	OnlyInternal
+	OnlyV1
 )
 
 const (
