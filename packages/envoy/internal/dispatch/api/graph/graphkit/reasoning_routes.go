@@ -26,7 +26,8 @@ func FarEndOf(node model.GraphNode, address string) StoredEnd {
 	case graphstore.KindArtifact:
 		_, end.Id, _ = DecodeNodeAddress(address)
 	case refs.BlockNodeKind:
-		end.Kind, _, _ = DecodeNodeAddress(address)
+		kind, _, _ := DecodeNodeAddress(address)
+		end.Kind, _ = refs.MovedPostTarget(kind, "")
 	}
 	return end
 }

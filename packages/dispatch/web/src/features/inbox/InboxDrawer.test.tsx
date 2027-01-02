@@ -14,10 +14,10 @@ import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers
 import { api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
 import { focusOwnStop } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap, DIALOG_SCOPE } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DeploymentResilience } from "../shell/DeploymentResilience";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { setAnswerPick } from "./answer-drafts";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
