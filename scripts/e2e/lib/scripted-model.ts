@@ -156,6 +156,7 @@ type Item = {
   content?: string | { type?: string; text?: string }[];
   call_id?: string;
   output?: unknown;
+  tools?: OpenAITool[];
 };
 const wordsOfItem = (content: Item["content"] = []): string =>
   typeof content === "string"
@@ -224,7 +225,10 @@ export function askedOfOpenAI(body: string): Asked {
         ];
       return [];
     }),
-    tools: toolsOf(tools ?? []),
+    tools: toolsOf([
+      ...(tools ?? []),
+      ...items.flatMap((item) => (item.type === "additional_tools" ? (item.tools ?? []) : [])),
+    ]),
   };
 }
 
@@ -253,6 +257,7 @@ function madeIn(mark: string | undefined): Made | undefined {
   return number === undefined ? undefined : { number: Number(number), branch: Number(branch ?? 0) };
 }
 const calledAs = (id: string) => madeIn(/^step_([\d-]+)_/.exec(id)?.[1]);
+const waitedAs = (id: string) => madeIn(/^cell_([\d-]+)_/.exec(id)?.[1]);
 const saidAs = (text: string) => madeIn(/\[step ([\d-]+)\]$/.exec(text.trimEnd())?.[1]);
 
 const spoke = ({ from, text, calls }: Message) =>
@@ -297,6 +302,12 @@ function placeIn(list: Step[], messages: Message[]): Place {
       place = placeFrom(message.text) ?? place;
       return;
     }
+    for (const id of message.calls) {
+      const made = waitedAs(id);
+      const step = made && list[made.number - 1] && branches(list[made.number - 1])[made.branch];
+      const result = results.get(id);
+      if (step && result !== undefined) readInto(place.values, step.save ?? {}, result);
+    }
     const calls = message.calls.map((id) => [calledAs(id), results.get(id)] as const);
     for (const [made, result] of [...calls, [saidAs(message.text), undefined] as const]) {
       const step = made && list[made.number - 1] && branches(list[made.number - 1])[made.branch];
@@ -327,7 +338,11 @@ export function nextOf(list: Step[], messages: Message[]): Next | undefined {
   }
 }
 
-export type Answer = { text?: string; call?: { name: string; input: object }; fail?: number };
+export type Answer = {
+  text?: string;
+  call?: { name: string; input: object; waits?: boolean };
+  fail?: number;
+};
 
 function filled(value: unknown, names: string[], values: Map<string, string>): unknown {
   if (Array.isArray(value)) return value.map((each) => filled(each, names, values));
@@ -345,7 +360,7 @@ function filled(value: unknown, names: string[], values: Map<string, string>): u
 }
 
 const bare = (name: string) => name.replace(/^_+/, "").toLowerCase();
-function toolFor(tools: Tool[], ...wanted: string[]): Tool {
+function offered(tools: Tool[], ...wanted: string[]): Tool | undefined {
   for (const want of wanted)
     for (const fits of [
       (name: string) => name === want,
@@ -355,8 +370,68 @@ function toolFor(tools: Tool[], ...wanted: string[]): Tool {
       const found = tools.find(({ name }) => fits(name));
       if (found) return found;
     }
-  const offered = tools.map(({ name }) => name).join(", ");
-  throw new Error(`the request offers no tool ${wanted[0]}, only ${offered}`);
+}
+function toolFor(tools: Tool[], ...wanted: string[]): Tool {
+  const found = offered(tools, ...wanted);
+  if (found) return found;
+  const names = tools.map(({ name }) => name).join(", ");
+  throw new Error(`the request offers no tool ${wanted[0]}, only ${names}`);
+}
+
+const shells = ["bash", "exec_command", "shell", "local_shell"];
+const scriptHelpers = [
+  'const said = (r) => (typeof r === "string" ? r : (r?.output ?? JSON.stringify(r)));',
+  "const running = (r) =>",
+  '  typeof r === "string"',
+  "    ? /Process running with session ID (\\d+)/.exec(r)?.[1]",
+  "    : r?.exit_code == null ? r?.session_id : undefined;",
+];
+function scriptOf(step: Step, tool: string, input: Record<string, unknown>): string {
+  const wait = (step.timeout ?? 600) * 1000;
+  const pragma = `// @exec: ${JSON.stringify({ yield_time_ms: wait })}`;
+  const name = tool.replaceAll(/\W/g, "_");
+  if (tool !== "exec_command")
+    return [pragma, `const r = await tools.${name}(${JSON.stringify(input)});`, scriptHelpers[0]]
+      .concat("text(said(r));")
+      .join("\n");
+  return [
+    pragma,
+    ...scriptHelpers,
+    `let r = await tools.exec_command(${JSON.stringify(input)});`,
+    "let out = said(r);",
+    "for (let id = running(r); id != null; id = running(r)) {",
+    '  r = await tools.write_stdin({ session_id: Number(id), chars: "", yield_time_ms: 30000 });',
+    "  out += said(r);",
+    "}",
+    "text(out);",
+  ].join("\n");
+}
+function scripted(next: Next, names: string[], tools: Tool[]): Answer | undefined {
+  const { step, values } = next;
+  const wanted = step.bash === undefined ? [step.tool ?? ""] : shells;
+  const runner = tools.find(({ name, kind }) => name === "exec" && kind === "custom");
+  if (!runner || offered(tools, ...wanted)) return;
+  const input: Record<string, unknown> = { ...(filled(step.input ?? {}, names, values) as object) };
+  if (step.bash !== undefined) {
+    input.cmd = filled(step.bash, names, values);
+    input.yield_time_ms = 30000;
+    if (step.pty !== undefined) input.tty = step.pty;
+  }
+  const tool = step.bash === undefined ? (step.tool ?? "") : "exec_command";
+  return { call: { name: runner.name, input: { input: scriptOf(step, tool, input) } } };
+}
+
+const runningCell = /^Script running with cell ID ([\w:.-]+)/;
+export function waitOf(messages: Message[], tools: Tool[]): [Answer, string] | undefined {
+  if (!offered(tools, "wait")) return;
+  const ids = new Set(messages.findLast(spoke)?.calls ?? []);
+  for (const { id, text } of heardIn(messages).flatMap(({ results }) => results)) {
+    const cell = runningCell.exec(text.trimStart())?.[1];
+    const made = calledAs(id) ?? waitedAs(id);
+    if (!cell || !made || !ids.has(id)) continue;
+    const input = { cell_id: cell, yield_time_ms: 30000 };
+    return [{ call: { name: "wait", input, waits: true } }, markOf(made)];
+  }
 }
 
 export function answerOf(next: Next, names: string[], tools: Tool[]): Answer {
@@ -364,6 +439,8 @@ export function answerOf(next: Next, names: string[], tools: Tool[]): Answer {
   if (step.fail !== undefined) return { fail: step.fail };
   if (step.say !== undefined)
     return { text: `${filled(step.say, names, values)}\n[step ${markOf(next)}]` };
+  const script = scripted(next, names, tools);
+  if (script) return script;
   const tool =
     step.bash === undefined
       ? toolFor(tools, step.tool ?? "")
@@ -450,7 +527,7 @@ function itemOf({ text, call }: Answer, mark: string, tools: Tool[]): Record<str
     const content = [{ type: "output_text", text: text ?? "", annotations: [] }];
     return { type: "message", id: `msg_${id}`, role: "assistant", status: "completed", content };
   }
-  const call_id = `step_${mark}_${id}`;
+  const call_id = `${call.waits ? "cell" : "step"}_${mark}_${id}`;
   const tool = tools.find(({ name }) => name === call.name);
   const input = call.input as Record<string, unknown>;
   if (tool?.kind === "local_shell") {
@@ -468,7 +545,7 @@ function itemOf({ text, call }: Answer, mark: string, tools: Tool[]): Record<str
     name: call.name,
     arguments: JSON.stringify(input),
     status: "completed",
-    ...(tool?.namespace ? { namespace: tool.namespace } : {}),
+    ...(tool?.namespace && tool.namespace !== "functions" ? { namespace: tool.namespace } : {}),
   };
 }
 function restOfOpenAI(answer: Answer, mark: string, asked: Asked, id: string): Event[] {
@@ -570,9 +647,12 @@ export function serve(listen: { hostname: string; port: number }, steps: string,
           ? summaryOf(asked, list?.[1] ?? [])
           : asideOf(asked, list?.[1] ?? []);
         line.aside = aside !== undefined;
-        const next = aside === undefined && list ? nextOf(list[1], asked.messages) : undefined;
+        const waits = aside === undefined ? waitOf(asked.messages, asked.tools) : undefined;
+        const next =
+          aside === undefined && !waits && list ? nextOf(list[1], asked.messages) : undefined;
         if (aside !== undefined) answer = { text: aside };
         else if (!list) throw new Error(`there is no list for ${who.slot || who.role || "anyone"}`);
+        else if (waits) [answer, mark] = waits;
         else if (next) {
           next.values.set("ISSUE", who.issue);
           answer = answerOf(next, [...namesIn(list[1]), "ISSUE"], asked.tools);
