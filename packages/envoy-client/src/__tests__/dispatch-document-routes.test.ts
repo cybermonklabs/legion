@@ -119,23 +119,21 @@ async function dispatchAnswer(request: Request): Promise<Response> {
         }),
         { status: 201 }
       );
-    case "POST /api/v2/asks": {
-      const { artifact, question } = await request.json();
+    case "POST /api/v2/artifacts/runbook-3/asks":
       return Response.json(
         routeAnswer(
-          "POST /api/v2/asks",
+          "POST /api/v2/artifacts/{id}/asks",
           {
             id: "ask-1",
-            artifact_id: artifact,
+            artifact_id: RUNBOOK.id,
             issue_key: null,
-            question,
+            question: (await request.json()).question,
             urgency: "med",
           },
           201
         ),
         { status: 201 }
       );
-    }
     case "POST /api/v2/artifacts/runbook-3/comments":
       return Response.json(
         routeAnswer("POST /api/v2/artifacts/{id}/comments", {
@@ -245,7 +243,10 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     [
       "ask",
       ["ask", ...RUNBOOK_FLAGS, "--question", "The runbook is ready. How should we publish it?"],
-      ["POST /api/v2/asks?dry_run=true", "POST /api/v2/asks"],
+      [
+        "POST /api/v2/artifacts/runbook-3/asks?dry_run=true",
+        "POST /api/v2/artifacts/runbook-3/asks",
+      ],
       [
         "Asked ask-1 on DSP/runbook-md (urgency med): The runbook is ready. How should we publish it?",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'runbook ready should'",

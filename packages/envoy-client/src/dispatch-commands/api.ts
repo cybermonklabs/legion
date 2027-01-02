@@ -44,7 +44,6 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "PUT", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["follow"] },
   { method: "DELETE", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["unfollow"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/asks", commands: ["ask"] },
-  { method: "POST", pattern: "/api/v2/asks", commands: ["ask"] },
   {
     method: "POST",
     pattern: "/api/v2/answers",

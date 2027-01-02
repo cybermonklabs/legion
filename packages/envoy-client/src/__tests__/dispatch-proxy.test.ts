@@ -2392,6 +2392,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   putMilestone: ISSUE_PATCH_COMMANDS,
   removeMilestone: ISSUE_PATCH_COMMANDS,
   ask: "ask",
+  artifactAsk: "ask",
   editAsk: ["edit-ask", "resolve-ask"],
   resolveAsk: ["edit-ask", "resolve-ask"],
   answerAsk: ["answer", "review"],

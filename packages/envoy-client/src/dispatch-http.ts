@@ -10,7 +10,9 @@ import type {
   ArtifactReviewRead,
   ArtifactText,
   ArtifactVersionText,
+  AskMentionResponse,
   AskVerdict,
+  AskWithTrees,
   CarryCheckResultInput,
   CheckResultDryRun,
   CheckResultRecorded,
@@ -2395,9 +2397,12 @@ export class DispatchClient {
     input: CreateAskInput,
     signal: AbortSignal
   ): Promise<AskVerdict> {
-    const url = this.#url(ASKS_PATH, { dry_run: true });
-    const content = JSON.stringify(await this.#placedAsk(owner, input));
-    const body = { content, type: "application/json" };
+    const target =
+      owner.kind === "issue"
+        ? ["issues", await this.#resolveIssue(owner.issue)]
+        : ["artifacts", owner.id];
+    const url = this.#url(["api", "v2", ...target, "asks"], { dry_run: true });
+    const body = { content: JSON.stringify(input), type: "application/json" };
     const { answer } = await this.#sendOnce(
       "POST",
       url,
@@ -2412,17 +2417,15 @@ export class DispatchClient {
   }
 
   async ask(
-    owner: AskOwner,
+    issue: string,
     input: CreateAskInput
   ): Promise<WithWriteRecipients<Advised<CreatedAskV2 & ComparedAsk>>> {
-    const placed = await this.#placedAsk(owner, input);
-    return this.#write("POST", ASKS_PATH, WRITE_ROWS.ask, placed);
-  }
-
-  async #placedAsk(owner: AskOwner, input: CreateAskInput) {
-    return owner.kind === "issue"
-      ? { ...input, issue: await this.#resolveIssue(owner.issue) }
-      : { ...input, artifact: owner.id };
+    return this.#write(
+      "POST",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "asks"],
+      WRITE_ROWS.ask,
+      input
+    );
   }
 
   async openAsks(sessionID: string, read: AsOfRead = {}): Promise<OpenAsks> {
@@ -2834,6 +2837,20 @@ export class DispatchClient {
       (ask) => ask.id,
       { state },
       read
+    );
+  }
+
+  async artifactAsk(
+    id: string,
+    input: CreateAskInput
+  ): Promise<
+    WithWriteRecipients<Advised<AskWithTrees & ComparedAsk & Pick<AskMentionResponse, "under">>>
+  > {
+    return this.#write(
+      "POST",
+      ["api", "v2", "artifacts", id, "asks"],
+      WRITE_ROWS.artifactAsk,
+      input
     );
   }
 

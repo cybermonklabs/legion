@@ -252,14 +252,26 @@ async function executeWrite(
     if (target.searchParams.has("dry_run")) {
       return response({ id: body.comparison, outcome: "passed" });
     }
-    if (target.pathname === "/api/v2/asks" && method === "POST") {
+    if (target.pathname === "/api/v2/issues/DSP-42/asks" && method === "POST") {
       return response(
         withAdvice(
           {
             id: "ask-new",
-            ...(body.artifact === undefined
-              ? { issue_key: body.issue }
-              : { issue_key: null, artifact_id: body.artifact }),
+            issue_key: "DSP-42",
+            question: body.question,
+            urgency: body.urgency ?? "med",
+          },
+          advice
+        )
+      );
+    }
+    if (target.pathname === "/api/v2/artifacts/artifact-42/asks" && method === "POST") {
+      return response(
+        withAdvice(
+          {
+            id: "ask-new",
+            issue_key: null,
+            artifact_id: "artifact-42",
             question: body.question,
             urgency: body.urgency ?? "med",
           },

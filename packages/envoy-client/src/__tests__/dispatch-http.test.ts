@@ -618,7 +618,7 @@ describe("DispatchClient", () => {
       jsonResponse({ items: [], total: 0, limit: 200, offset: 0 }),
       jsonResponse(
         routeAnswer(
-          "POST /api/v2/asks",
+          "POST /api/v2/artifacts/{id}/asks",
           {
             artifact_id: "artifact-1",
             question: "The runbook is ready for readers. How should we publish it?",
@@ -652,10 +652,10 @@ describe("DispatchClient", () => {
     await client.projectArtifact("CORE", { name: "runbook.md", content: "# Runbook", actor });
     await client.getProjectArtifact("CORE", "runbook-md");
     await client.getArtifactAsks("artifact-1");
-    await client.ask(
-      { kind: "document", id: "artifact-1" },
-      { question: "The runbook is ready for readers. How should we publish it?", actor }
-    );
+    await client.artifactAsk("artifact-1", {
+      question: "The runbook is ready for readers. How should we publish it?",
+      actor,
+    });
     await client.getArtifactComments("artifact-1");
     await client.artifactComment("artifact-1", { body: "Looks good.", actor });
     await client.artifactSuggest("artifact-1", {
@@ -678,7 +678,7 @@ describe("DispatchClient", () => {
       "/api/v2/projects/CORE/artifacts",
       "/api/v1/projects/CORE/artifacts/runbook-md",
       "/api/v2/artifacts/artifact-1/asks?limit=200&offset=0",
-      "/api/v2/asks",
+      "/api/v2/artifacts/artifact-1/asks",
       "/api/v1/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
@@ -690,11 +690,6 @@ describe("DispatchClient", () => {
     expect(requestBody(requests[1] as RecordedRequest)).toEqual({
       name: "runbook.md",
       content: "# Runbook",
-      actor,
-    });
-    expect(requestBody(requests[4] as RecordedRequest)).toEqual({
-      artifact: "artifact-1",
-      question: "The runbook is ready for readers. How should we publish it?",
       actor,
     });
     expect(requestBody(requests[7] as RecordedRequest)).toEqual({
@@ -943,7 +938,7 @@ describe("DispatchClient", () => {
       read(),
       jsonResponse(
         routeAnswer(
-          "POST /api/v2/asks",
+          "POST /api/v2/issues/{key}/asks",
           {
             issue_key: "DSP-1",
             question: "Choose",
@@ -984,7 +979,7 @@ describe("DispatchClient", () => {
     await client.issue({ project: "DSP", title: "Issue", spec: "# Spec", actor });
     await client.getIssue("DSP-1", []);
     await client.getIssueEvents("DSP-1", 4, 10);
-    await client.ask({ kind: "issue", issue: "DSP-1" }, { question: "Choose", actor });
+    await client.ask("DSP-1", { question: "Choose", actor });
     await client.comment("DSP-1", { body: "Review", actor });
     await client.suggest("DSP-1", {
       body: "Use this",
@@ -1013,7 +1008,7 @@ describe("DispatchClient", () => {
       "/api/v2/issues",
       "/api/v2/issues/DSP-1?exclude=artifacts",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
-      "/api/v2/asks",
+      "/api/v2/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/messages",
@@ -1063,11 +1058,7 @@ describe("DispatchClient", () => {
       spec: "# Spec",
       actor,
     });
-    expect(requestBody(requests[3] as RecordedRequest)).toEqual({
-      issue: "DSP-1",
-      question: "Choose",
-      actor,
-    });
+    expect(requestBody(requests[3] as RecordedRequest)).toEqual({ question: "Choose", actor });
     expect(requestBody(requests[4] as RecordedRequest)).toEqual({ body: "Review", actor });
     expect(requestBody(requests[5] as RecordedRequest)).toEqual({
       body: "Use this",
