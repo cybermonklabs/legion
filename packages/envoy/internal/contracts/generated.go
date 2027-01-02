@@ -1192,7 +1192,7 @@ const DispatchLoginChanged = "LOGIN_CHANGED"
 // (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
 // is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
 // a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
-// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
+// FenceBusyCode, a raise of the fence, answered with a Retry-After. Beside
 // them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
 // expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
 // packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
@@ -1201,7 +1201,6 @@ const (
 	StaleEpochCode         = "STALE_EPOCH"
 	EpochNotRaisedCode     = "EPOCH_NOT_RAISED"
 	FenceBusyCode          = "FENCE_BUSY"
-	FenceNotCheckedCode    = "FENCE_NOT_CHECKED"
 	RoleHoldersChangedCode = "ROLE_HOLDERS_CHANGED"
 )
 

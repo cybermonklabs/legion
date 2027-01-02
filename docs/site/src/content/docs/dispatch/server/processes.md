@@ -498,7 +498,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
 
 - Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
-  Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
+  Put each new compatibility registration in a column of `server_processes`, nullable and with no default, so that the migration rewrites no row, and give that migration a short `lock_timeout`, because each heartbeat waits behind it.
+  The question whether an older build still serves ends when the rollback floor passes the release that added the column: remove the question and its registration then.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
 - **NATS.**

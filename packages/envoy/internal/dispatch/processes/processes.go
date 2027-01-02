@@ -20,22 +20,15 @@
 // and the owner lock protocol it serialises an owner's writers by (migration 20261115100924).
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records that the process takes the Legion daemons' observations from their state events
-// (LegionStateIntake, migration 20261118212431). These registration tables hold
-// facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
-// records whether the process reads an issue version that stores its spec's vector once whole
-// (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
-// one (EarlierKeywordSpecVectors);
-// server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
-// from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
-// records whether it takes the owner locks of an issue write before it tries the board rank keys
-// (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder); server_process_session_recording records whether
-// it records each use of an agent session (SessionRecording), which the start of the key fill
-// waits for; and server_process_version_forms records the highest version form the process reads
-// (VersionForms, migration 20261222010750), which the version pass reads before it writes a delta
-// row (LackingVersionForms). admit writes each in the statement that writes the process's
-// server_processes row, and deregister and prune delete each in the statement that deletes it.
+// (LegionStateIntake, migration 20261118212431).
+//
+// What a build must know of the builds beside it is a column of server_processes, and the question
+// ends when the rollback floor passes the release that added the column. Two such facts still have a
+// table of their own: server_process_session_recording records whether the process records each use
+// of an agent session (SessionRecording), which the start of the key fill waits for, and
+// server_process_search_upkeep whether it keeps the search upkeep (Process.SearchUpkeep). admit
+// writes each in the statement that writes the process's server_processes row, and deregister and
+// prune delete each in the statement that deletes it.
 package processes
 
 import (
@@ -128,24 +121,21 @@ type Instance struct {
 	GoingRunShape    int
 	Clock            clock.Clock
 	HeartbeatTimeout time.Duration
-	instanceHooks
 }
 
 // Process is one row of the registry.
 type Process struct {
-	ID                     string
-	Commit                 string
-	DashboardBuild         string
-	SigningKeys            []string
-	StartedAt              time.Time
-	HeartbeatAt            time.Time
-	SchemaVersion          int
-	SchemaCreatable        int
-	EmbedderIdentity       string
-	FileStore              bool
-	ExcerptsOwedByDocument bool
-	VersionForms           int
-	SearchUpkeep           bool
+	ID               string
+	Commit           string
+	DashboardBuild   string
+	SigningKeys      []string
+	StartedAt        time.Time
+	HeartbeatAt      time.Time
+	SchemaVersion    int
+	SchemaCreatable  int
+	EmbedderIdentity string
+	FileStore        bool
+	SearchUpkeep     bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -163,8 +153,6 @@ func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
-		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance),
-		coalesce((select f.version_forms from server_process_version_forms f where f.instance = server_processes.instance), 0),
 		exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
@@ -177,73 +165,10 @@ const selectLive = `
 // this one takes no starting point while a process is registered at 0, the column's default.
 const LegionStateIntake = 1
 
-// VersionForms is the highest version form this build reads, which admit registers in
-// server_process_version_forms (migration 20261222010750_server_processes_version_forms): 2, a
-// delta row (artifact_version_forms.text_form 2) as well as a whole row. A live process with no
-// row there is of a build before this one, which reads a delta row as a file version. Deregister
-// and prune delete a process's row there with its server_processes row; a row that an earlier
-// build's delete of a server_processes row leaves behind counts for nothing, since every reader
-// reads from the live server_processes rows.
-const VersionForms = 2
-
-// KeywordSpecVectors is how this build reads the keyword table's issue versions, which admit
-// registers in server_process_keyword_spec_vectors (migration 20261202072449): 1, a build that
-// reads an issue version whose row stores its spec's vector once (a row search_text_versions_spec
-// marks 'version') whole, through store.TextVersions.SQL(). A process with no registration row,
-// or a row at 0, reads each row's stored search as the version's whole vector: it would rank a
-// narrowed row's spec words at 0 and miss its phrases. So the keyword table's pass narrows no row
-// while such a process is in the fleet (EarlierKeywordSpecVectors).
-const KeywordSpecVectors = 1
-
-const selectEarlierKeywordSpecVectors = `
-	select exists (
-		select from server_processes
-		where heartbeat_at > now() - make_interval(secs => $1)
-			and coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0) = 0)`
-
-// EarlierKeywordSpecVectors reports whether a process whose keyword registration reads 0 (no
-// row, or a row at 0) has heartbeated within store.OwnerLockLegacyWindow of the database's now(),
-// the same duration as PruneAge. It stops counting when its heartbeat leaves that window or it is
-// deregistered; no prune is needed. A build that registered only the unused
-// server_processes.keyword_spec_vectors column also has no registration row and counts here.
-func EarlierKeywordSpecVectors(ctx context.Context, db store.Queryer) (bool, error) {
-	var earlier bool
-	if err := db.QueryRow(ctx, selectEarlierKeywordSpecVectors, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
-		return false, fmt.Errorf("read whether a Dispatch process of a build that reads no narrowed keyword version is in the fleet: %w", err)
-	}
-	return earlier, nil
-}
-
-// RankLockOrder is the rank lock order this build registers in server_process_rank_lock_order
-// (migration 20261217112819; admit): 1, a move between equal neighbours takes the owner locks
-// first and then only tries the board rank keys. A process with no registration row, or a row at
-// 0, is of an earlier build, which takes its project's rank lock before the owner locks.
-const RankLockOrder = 1
-
 // SessionRecording is what this build registers in server_process_session_recording (admit): 1, each
 // use of an agent session is recorded in agent_sessions before the request writes anything. A
 // process with no row there is of an earlier build, which records no use.
 const SessionRecording = 1
-
-const selectEarlierRankLockOrder = `
-	select exists (
-		select from server_processes
-		where heartbeat_at > now() - make_interval(secs => $1)
-			and coalesce((select r.rank_lock_order from server_process_rank_lock_order r where r.instance = server_processes.instance), 0) = 0)`
-
-// EarlierRankLockOrder reports whether a live process of a build before RankLockOrder serves: a
-// server_processes row with no rank registration, or one at 0, whose heartbeat is within
-// LiveWindow of the database's now(), as Live counts a process. A row whose heartbeat has lapsed
-// does not count, so the refusal it drives (boardrank.ProbeOlderRelease) ends with the roll rather
-// than with the prune. It is a rollout refusal and no lock-safety rule: an earlier process can
-// register after the read, or serve on with a lapsed heartbeat.
-func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
-	var earlier bool
-	if err := db.QueryRow(ctx, selectEarlierRankLockOrder, LiveWindow.Seconds()).Scan(&earlier); err != nil {
-		return false, fmt.Errorf("read whether a live Dispatch process records no rank lock order: %w", err)
-	}
-	return earlier, nil
-}
 
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
@@ -257,8 +182,7 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
-			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore,
-			&p.ExcerptsOwedByDocument, &p.VersionForms, &p.SearchUpkeep); err != nil {
+			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.SearchUpkeep); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -320,51 +244,6 @@ func Bucketless(ctx context.Context, db store.Queryer) ([]Process, error) {
 		}
 	}
 	return bucketless, nil
-}
-
-// LackingVersionForms returns the live processes (Live) whose version forms are below
-// VersionForms: a process with no row in server_process_version_forms, of a build that reads a
-// delta row as a file version. Each call of the version pass (versions.Pass) reads it first and
-// writes nothing where it names any. The oldest comes first.
-func LackingVersionForms(ctx context.Context, db store.Queryer) ([]Process, error) {
-	live, err := Live(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	var lacking []Process
-	for _, process := range live {
-		if process.VersionForms < VersionForms {
-			lacking = append(lacking, process)
-		}
-	}
-	return lacking, nil
-}
-
-const selectExcerptsOwedByRow = `
-	select exists (
-		select from server_processes
-		where heartbeat_at > now() - make_interval(secs => $1)
-			and not exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance))`
-
-// ExcerptsOwedByRow reports whether a live process (one Live returns) is of a build that reads
-// the excerpts a document owes from each of its refs rows alone (a null excerpt_version), not from
-// the document's owed row (reference_excerpt_owed): one that registers no row in
-// server_process_excerpts_owed_by_document, a build before migration 20261205112557. While one
-// lives, a version that owes its document also sets each of its mention rows null (docs'
-// replaceVersionRefs, refs.ClearExcerpts), so such a process serves no excerpt of an older version
-// and its reconciliation finds the document. A process of a build that registered the same fact
-// in the column server_processes.excerpts_owed_by_document, the text 20261205112557 first shipped
-// with, registers no row either, and counts here as such a build.
-func ExcerptsOwedByRow(ctx context.Context, db store.Queryer) (bool, error) {
-	rows, err := db.Query(ctx, selectExcerptsOwedByRow, LiveWindow.Seconds())
-	if err != nil {
-		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
-	}
-	byRow, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
-	if err != nil {
-		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
-	}
-	return byRow, nil
 }
 
 // Registration is this process's row in the registry, kept live by a heartbeat until Deregister.
@@ -518,14 +397,7 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	return nil, tx.Commit(ctx)
 }
 
-func lockInstanceRow(ctx context.Context, tx pgx.Tx, id string) error {
-	return store.ExecLockWait(ctx, tx, `select 1 from server_processes where instance = $1 for update`, id)
-}
-
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
-	if err := lockInstanceRow(ctx, tx, id); err != nil {
-		return nil, err
-	}
 	live, err := Live(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -539,48 +411,24 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		}
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into server_process_fence_protocols (instance, fence_protocol)
-		values ($1, $2)
-		on conflict (instance) do nothing`,
-		id, FenceProtocol); err != nil {
-		return nil, err
-	}
-	instance.instanceHooks.afterFenceRowWritten()
-	if _, err := tx.Exec(ctx, `
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
 				legion_state_intake, going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($14::integer, 0))
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
-		), ranks as (
-			insert into server_process_rank_lock_order (instance, rank_lock_order)
-			select instance, $13::integer from registered
-			on conflict (instance) do nothing
 		), recording as (
 			insert into server_process_session_recording (instance, session_recording)
-			select instance, $15::bigint from registered
+			select instance, $12::bigint from registered
 			on conflict (instance) do nothing
-		), keywords as (
-			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-			select instance, $11::integer from registered
-			on conflict (instance) do nothing
-		), upkeep as (
-			insert into server_process_search_upkeep (instance)
-			select instance from registered
-			on conflict (instance) do nothing
-		), forms as (
-			insert into server_process_version_forms (instance, version_forms)
-			select instance, $12::integer from registered
-			on conflict (instance) do update set version_forms = excluded.version_forms
 		)
-		insert into server_process_excerpts_owed_by_document (instance)
+		insert into server_process_search_upkeep (instance)
 		select instance from registered
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, instance.GoingRunShape, SessionRecording); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -659,7 +507,6 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	r.instance.instanceHooks.afterBeatBegun(tx)
 	if err := LockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -780,22 +627,10 @@ const deregisterStatement = `
 	with removed as (
 		delete from server_processes where instance = $1
 		returning instance
-	), ranks as (
-		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), recording as (
 		delete from server_process_session_recording s using removed where s.instance = removed.instance
-	), keywords as (
-		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
-	), upkeep as (
-		delete from server_process_search_upkeep s using removed where s.instance = removed.instance
-	), forms as (
-		delete from server_process_version_forms f using removed where f.instance = removed.instance
-	), fences as (
-		delete from server_process_fence_protocols f using removed where f.instance = removed.instance
-	), barriers as (
-		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
-	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
+	delete from server_process_search_upkeep s using removed where s.instance = removed.instance`
 
 // RunPrune deletes, every interval until ctx ends, the rows whose heartbeat is older than
 // PruneAge by the database's clock, with their registration rows (pruneStatement): what
@@ -824,24 +659,10 @@ const pruneStatement = `
 	with pruned as (
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
 		returning instance
-	), ranks as (
-		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
 	), recording as (
 		delete from server_process_session_recording s using pruned where s.instance = pruned.instance
-	), keywords as (
-		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), upkeep as (
 		delete from server_process_search_upkeep s using pruned where s.instance = pruned.instance
-	), forms as (
-		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
-	), excerpts as (
-		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
-	), fences as (
-		delete from server_process_fence_protocols f using pruned where f.instance = pruned.instance
-	), barriers as (
-		delete from server_process_mergeable_barriers b
-		where b.instance in (select instance from pruned)
-			or not exists (select from server_processes p where p.instance = b.instance)
 	)
 	select count(*) from pruned`
 

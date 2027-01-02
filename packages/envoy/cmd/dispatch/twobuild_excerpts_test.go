@@ -2095,11 +2095,6 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		}
 	}
 
-	if byRow, err := processes.ExcerptsOwedByRow(ctx, builds.database.Pool); err != nil || byRow {
-		t.Fatalf("shared database: a live process owes excerpts by row = %t (%v), want false: the %s serves it alone",
-			byRow, err, builds.currentName())
-	}
-
 	v2MD := "# Owed\n\n" + keepText + "\n\n" + editV2 + "\n\n" + secondV2 + "\n\nUncited large marker two.\n\n" +
 		largeListTail(excerptItemsOverBlockBound)
 	for _, s := range sides {

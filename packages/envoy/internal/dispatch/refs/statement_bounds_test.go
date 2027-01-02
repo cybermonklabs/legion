@@ -111,19 +111,18 @@ func TestTheSettingOfTheEdgesReadEndsWithIt(t *testing.T) {
 
 // The window write (writeWindows) runs its one statement under windowsStatementTimeout, not the
 // role's default, in the caller's transaction, and gives that transaction back its own bound
-// after it. A statement-level trigger on embedding_window_states, which the statement stamps,
-// records the statement_timeout in force inside it: the stamp's insert … on conflict do update
-// fires the insert's and the update's statement-level triggers, both inside the one statement.
+// after it. A statement-level trigger on embedding_queue, where the statement queues the window,
+// records the statement_timeout in force inside it.
 func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	seen := storetest.RecordStatementTimeouts(t, database, "embedding_window_states", "insert or update")
+	seen := storetest.RecordStatementTimeouts(t, database, "embedding_queue", "insert or update")
 
 	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
 	owner := uuid.NewString()
 	windows := []itemblocks.Window{{IDSuffix: "b1", Covers: []string{"b1"}, Text: "A bounded window"}}
-	if err := writeWindows(ctx, tx, DocumentWindowKind, owner, windows, blockState{query: `select 'v1'::text as block_state`}); err != nil {
+	if err := writeWindows(ctx, tx, DocumentWindowKind, owner, windows, unmarkedOwner); err != nil {
 		t.Fatalf("write the windows: %v", err)
 	}
 	got := seen(tx)

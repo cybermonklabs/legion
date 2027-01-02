@@ -776,7 +776,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 			if windowed, err := service.windowDocument(ctx, b.id); err != nil || !windowed {
 				t.Fatalf("the window pass over %s answered windowed=%t (%v), want its latest version's windows written", b.name, windowed, err)
 			}
-			b.assertWindowedByTheRule(t, database, bBefore, "the window pass", "")
+			b.assertWindowedByTheRule(t, database, bBefore, "the window pass")
 			live, liveBlocks, err := service.TextWithBlocks(ctx, b.id)
 			if err != nil || !strings.Contains(live, newerReadWords) {
 				t.Fatalf("%s reads %q (%v), want its latest version's text", b.name, live, err)
@@ -821,7 +821,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 			if windowed, err := service.windowDocument(ctx, c.id); err != nil || !windowed {
 				t.Fatalf("the window pass over %s answered windowed=%t (%v), want its latest version's windows written", c.name, windowed, err)
 			}
-			c.assertWindowedByTheRule(t, database, cBefore, "the window pass", "2")
+			c.assertWindowedByTheRule(t, database, cBefore, "the window pass")
 			if windows := windowTextsOf(t, database, refs.DocumentWindowKind, c.id); len(windows) != 0 {
 				t.Errorf("after the window pass %s holds the windows %v, want none: its latest version holds no block, and version 1's windows are stale", c.name, windows)
 			}
@@ -877,12 +877,11 @@ func (s *answeredReads) readsOf(document string) int {
 type windowHeld struct {
 	listed, marked bool
 	row            string
-	stamp, stamped *string
 	windows        map[string]string
 }
 
 func (h windowHeld) String() string {
-	return fmt.Sprintf("listed %t, marked %t, row %s, stamp %v, window rows %v", h.listed, h.marked, h.row, derefOrNil(h.stamp), h.windows)
+	return fmt.Sprintf("listed %t, marked %t, row %s, window rows %v", h.listed, h.marked, h.row, h.windows)
 }
 
 func windowHeldOf(t *testing.T, database *store.Store, document string) windowHeld {
@@ -896,12 +895,10 @@ func windowHeldOf(t *testing.T, database *store.Store, document string) windowHe
 	held.listed = slices.Contains(owed, document)
 	if err := database.Pool.QueryRow(ctx, `
 		select v.windows_owed_at is not null, row(v.version, v.store_version, v.store_owed_at, v.store_owed_rule)::text,
-		       (select row(w.*)::text from embedding_window_states w where w.kind = $2::text and w.owner_key = $1::uuid::text),
-		       (select w.block_state from embedding_window_states w where w.kind = $2::text and w.owner_key = $1::uuid::text),
 		       (select coalesce(jsonb_object_agg(e.id, row(e.*)::text), '{}') from embedding_queue e
 		        where e.kind = $2::text and split_part(e.id, '#', 1) = $1::uuid::text)
 		from document_block_versions v where v.artifact_id = $1::uuid
-	`, document, refs.DocumentWindowKind).Scan(&held.marked, &held.row, &held.stamp, &held.stamped, &held.windows); err != nil {
+	`, document, refs.DocumentWindowKind).Scan(&held.marked, &held.row, &held.windows); err != nil {
 		t.Fatalf("read the window state of %s: %v", document, err)
 	}
 	return held
@@ -924,8 +921,8 @@ func retireOwingWindows(t *testing.T, database *store.Store, d *retiredDocument)
 	d.held = indexHeldOf(t, database, d.id)
 	d.stand = blockRowOf(t, database, d.id)
 	held := windowHeldOf(t, database, d.id)
-	if !held.listed || !held.marked || len(held.windows) == 0 || held.stamp == nil {
-		t.Fatalf("once retired %s holds %s; want it listed and marked, with window rows and an embedding_window_states row: this test proves nothing of its windows",
+	if !held.listed || !held.marked || len(held.windows) == 0 {
+		t.Fatalf("once retired %s holds %s; want it listed and marked, with window rows: this test proves nothing of its windows",
 			d.name, held)
 	}
 	return held
@@ -941,10 +938,6 @@ func (d *retiredDocument) assertWindowSettled(t *testing.T, database *store.Stor
 	if !maps.Equal(got.windows, before.windows) {
 		t.Errorf("after %s %s holds the windows %v, want %v, the ones it held: a window row of it was written or deleted",
 			pass, d.name, got.windows, before.windows)
-	}
-	if derefOrNil(got.stamp) != derefOrNil(before.stamp) {
-		t.Errorf("after %s %s's embedding_window_states row is %v, want %v, as it was",
-			pass, d.name, derefOrNil(got.stamp), derefOrNil(before.stamp))
 	}
 	switch {
 	case debtTaken:
@@ -964,16 +957,12 @@ func (d *retiredDocument) assertWindowsKept(t *testing.T, database *store.Store,
 	assertIndexHeldAsBefore(t, database, d.id, d.held, pass, d.name+"'s")
 }
 
-func (d *retiredDocument) assertWindowedByTheRule(t *testing.T, database *store.Store, before windowHeld, pass, stamped string) {
+func (d *retiredDocument) assertWindowedByTheRule(t *testing.T, database *store.Store, before windowHeld, pass string) {
 	t.Helper()
 	got := windowHeldOf(t, database, d.id)
 	if got.listed || got.marked {
 		t.Errorf("after %s %s is listed owed windows %t and its window marker stands %t, want neither: its windows are written",
 			pass, d.name, got.listed, got.marked)
-	}
-	if got.stamp == nil || derefOrNil(got.stamp) == derefOrNil(before.stamp) || got.stamped == nil || *got.stamped != stamped {
-		t.Errorf("after %s %s's embedding_window_states row is %v (it was %v), want it written again, stamping %q",
-			pass, d.name, derefOrNil(got.stamp), derefOrNil(before.stamp), stamped)
 	}
 	if got.row != before.row {
 		t.Errorf("after %s %s's document_block_versions row, its window marker aside, is %s, want %s, as it was",

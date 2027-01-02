@@ -76,7 +76,6 @@ import {
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
   EPOCH_NOT_RAISED_CODE,
   FENCE_BUSY_CODE,
-  FENCE_NOT_CHECKED_CODE,
   GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
@@ -1555,7 +1554,7 @@ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 // (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
 // is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
 // a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
-// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
+// FenceBusyCode, a raise of the fence, answered with a Retry-After. Beside
 // them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
 // expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
 // packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
@@ -1564,7 +1563,6 @@ const (
 	StaleEpochCode         = ${JSON.stringify(STALE_EPOCH_CODE)}
 	EpochNotRaisedCode     = ${JSON.stringify(EPOCH_NOT_RAISED_CODE)}
 	FenceBusyCode          = ${JSON.stringify(FENCE_BUSY_CODE)}
-	FenceNotCheckedCode    = ${JSON.stringify(FENCE_NOT_CHECKED_CODE)}
 	RoleHoldersChangedCode = ${JSON.stringify(ROLE_HOLDERS_CHANGED_CODE)}
 )
 

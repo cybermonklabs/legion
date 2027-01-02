@@ -25,7 +25,7 @@ var enqueueEachWindow string
 func writeEachWindow(t *testing.T, tx pgx.Tx, owner string, windows []itemblocks.Window) error {
 	t.Helper()
 	rows, ids := windowsToWrite(owner, windows)
-	statement, args, err := windowsStatement(DocumentWindowKind, owner, rows, ids, testBlockState)
+	statement, args, err := windowsStatement(DocumentWindowKind, owner, rows, ids, unmarkedOwner)
 	if err != nil {
 		return err
 	}
@@ -46,7 +46,7 @@ func writeEachWindow(t *testing.T, tx pgx.Tx, owner string, windows []itemblocks
 	})
 }
 
-var testBlockState = blockState{query: `select ''::text as block_state`}
+var unmarkedOwner = windowsSettled{query: `select`}
 
 func createWindowOwners(t *testing.T, tx pgx.Tx, project string, slugs ...string) []string {
 	t.Helper()
@@ -190,7 +190,7 @@ func TestTheSetWindowWriteMatchesTheWriteOfEachWindow(t *testing.T) {
 	set, each := storetest.OpenFrom(t, key, template), storetest.OpenFrom(t, key, template)
 	owner := textRows(t, set, `select id::text from artifacts where slug = 'set-windows'`)[0]
 	inTransaction(t, set, "the set write", func(tx pgx.Tx) error {
-		return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
+		return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, unmarkedOwner)
 	})
 	if _, err := each.Pool.Exec(ctx, enqueueEachWindow); err != nil {
 		t.Fatalf("create the write of each window: %v", err)
@@ -279,7 +279,7 @@ func TestTheWindowWriteWritesOnlyTheChangedWindows(t *testing.T) {
 	write := func(what string, windows []itemblocks.Window) map[string]string {
 		t.Helper()
 		inTransaction(t, database, what, func(tx pgx.Tx) error {
-			return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
+			return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, unmarkedOwner)
 		})
 		versions := map[string]string{}
 		for _, row := range textRows(t, database, `
@@ -410,7 +410,7 @@ func TestARestoredWindowTakesTheIncomingCoversAndKeepsItsVector(t *testing.T) {
 	write := func(what string) {
 		t.Helper()
 		inTransaction(t, database, what, func(tx pgx.Tx) error {
-			return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
+			return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, unmarkedOwner)
 		})
 	}
 	queue := func() []string {
@@ -513,7 +513,7 @@ func TestAnOwnersQueuedWindowsAreReachedByKey(t *testing.T) {
 			t.Fatalf("the read of an owner's block states made the scans %+v, want the owner's index alone", n)
 		}
 		if n := scansOf("write the windows", func(tx pgx.Tx) error {
-			return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
+			return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, unmarkedOwner)
 		}); n.Table != 0 || n.OwnerIndex == 0 {
 			t.Fatalf("the write of an owner's windows made the scans %+v, want the owner's index and none of the table", n)
 		}
@@ -537,7 +537,7 @@ func TestTheWindowWriteWritesAWindowNamedTwiceOnce(t *testing.T) {
 	var owner string
 	inTransaction(t, database, "write a window named twice", func(tx pgx.Tx) error {
 		owner = createWindowOwners(t, tx, "TWIC", "named-twice")[0]
-		return writeWindows(context.Background(), tx, DocumentWindowKind, owner, windows, testBlockState)
+		return writeWindows(context.Background(), tx, DocumentWindowKind, owner, windows, unmarkedOwner)
 	})
 	got := textRows(t, database, `
 		select split_part(id, '#', 2) || ': ' || text_snapshot from embedding_queue

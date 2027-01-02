@@ -32,12 +32,15 @@ const agentTokenPrefixLength = 8
 const PersonalAgentTokenPrefix = "dsp_"
 
 // A person's personal tokens are kept in two tables. agent_tokens holds every token that may
-// write. agent_read_tokens holds every read-only token: one that holds read (model.ScopeRead),
-// alone or beside person. Dispatch admits it on the read class and on caller-introspection
-// routes (refuseLimitedToken). A build before read-only tokens looks a bearer up in agent_tokens
-// alone, so it finds no read-only token and answers it 401, rather than read its scopes and let
-// it write (migration 20261120023712_agent_read_tokens). Both tables carry the same columns but
-// the token's list of projects, which agent_tokens alone holds: a read-only token lists none
+// write. A mint keeps a read-only token, one that holds read (model.ScopeRead) alone or beside
+// person, in agent_read_tokens. Dispatch admits it on the read class and on caller-introspection
+// routes (refuseLimitedToken). Every read here takes a token's scopes, and not its table, for what
+// says it is read only (core.PersonalTokenCredential), so a row of agent_tokens that holds read
+// would be read only too. None does: agent_tokens_scopes_check refuses it, since the releases
+// before this one take each row of agent_tokens for a token that writes. Once the rollback floor
+// reads the scopes, that check can admit read, the mint can write agent_tokens alone, and
+// agent_read_tokens can go. Both tables carry the same columns but the token's list of projects,
+// which agent_tokens alone holds: a read-only token lists none
 // (tokenProjects). agentTokenColumns and agentReadTokenColumns are what every statement here
 // answers of a row of each, as scanAgentToken reads it.
 const (
@@ -371,6 +374,7 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 			update agent_tokens
 			set scopes = $3
 			where id = $1 and owner = $2 and `+agentTokenInReach("$4", "$5", "$6")+`
+				and '`+model.ScopeRead+`' <> all(scopes)
 				and (not $7::boolean or projects <> '{}' or $3::text[] <@ scopes)
 			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, reach.every, reach.own, reach.sees, listsProjects))
 		return err
@@ -380,7 +384,8 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		stop := core.AuthTimeOf(r.Context()).Span()
 		err := store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 			return q.QueryRow(r.Context(), `
-				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2),
+				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
+					or exists (select 1 from agent_tokens where id = $1 and owner = $2 and '`+model.ScopeRead+`' = any(scopes)),
 					exists (select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
 						and $6::boolean and projects = '{}')
 			`, r.PathValue("id"), actor.ID, reach.every, reach.own, reach.sees, listsProjects).Scan(&readOnly, &widensUnlisted)

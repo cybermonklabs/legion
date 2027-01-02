@@ -71,7 +71,6 @@ const (
 	jobSearchIndexReport
 	jobMergeWindowJournalPrune
 	jobSettlementResumption
-	jobTermStatisticsRefresh
 	jobSearchItemLengths
 	jobTaskProgressReconciliation
 	jobReferenceExcerptReconciliation
@@ -177,7 +176,6 @@ var jobs = [...]struct {
 	jobSearchIndexReport:              {"search index report", workerRole, nil, nil},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
-	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
 	jobSearchItemLengths:              {"search item lengths", workerRole, nil, []string{"search-item-lengths"}},
 	jobTaskProgressReconciliation:     {"task progress reconciliation", workerRole, nil, nil},
 	jobReferenceExcerptReconciliation: {"reference excerpt reconciliation", workerRole, []string{"reference excerpts"}, []string{docs.ReferenceExcerptLease}},

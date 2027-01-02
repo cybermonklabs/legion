@@ -27,7 +27,7 @@ const documentsOwedWindowsFromState = `
 	  and (not exists (
 		select 1 from embedding_window_states w
 		where w.kind = '` + DocumentWindowKind + `' and w.owner_key = v.artifact_id::text
-		  and w.block_state = ` + documentBlockState + `
+		  and w.block_state = coalesce(v.version::text, '')
 	  ) or not exists (
 		select 1 from embeddings e
 		where e.kind = '` + DocumentWindowKind + `' and split_part(e.id, '#', 1) = v.artifact_id::text
@@ -461,7 +461,7 @@ func TestAWindowWriteReadsItsOwnersRowsByIndex(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write the windows: %v", err)
 	}
-	analyzeRelations(t, database, "embeddings", "embedding_window_states", "document_block_versions")
+	analyzeRelations(t, database, "embeddings", "document_block_versions")
 
 	markdown, blocks := documentText(true)
 	tx, err := database.Pool.Begin(ctx)
@@ -477,7 +477,7 @@ func TestAWindowWriteReadsItsOwnersRowsByIndex(t *testing.T) {
 		t.Fatalf("roll the write back: %v", err)
 	}
 	plan := json.RawMessage(explaintest.ExplainAfter(t, ctx, database.Pool,
-		[]explaintest.Statement{{SQL: "set local enable_seqscan = off"}}, recorded.Holding(t, "embedding_window_states"), "force_generic_plan", "json"))
+		[]explaintest.Statement{{SQL: "set local enable_seqscan = off"}}, recorded.Holding(t, "embedding_windows_enqueue"), "force_generic_plan", "json"))
 	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, "embeddings_window_owner", "the window write", explaintest.CondRequired)
 	if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "embeddings"); len(unkeyed) != 0 {
 		t.Errorf("the window write reads embeddings by no key: %v\n%s", unkeyed, plan)

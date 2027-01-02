@@ -39,10 +39,9 @@ const (
 )
 
 const (
-	raiseOutcomeRaised     = "raised"
-	raiseOutcomeUnchanged  = "unchanged"
-	raiseOutcomeBusy       = "busy"
-	raiseOutcomeNotChecked = "not_checked"
+	raiseOutcomeRaised    = "raised"
+	raiseOutcomeUnchanged = "unchanged"
+	raiseOutcomeBusy      = "busy"
 )
 
 const LegionFenceRefusedMessage = "dispatch: the Legion fence refused a daemon's write"
@@ -54,7 +53,7 @@ func RegisterLegionFenceMetrics(registry *metrics.Registry) (checks, raises *met
 	checks = registry.NewCounter(legionFenceChecksMetric,
 		"Checks of the Legion fence, by check: request, once for each Legion daemon's write the first check judges and each other write that carries Legion-Epoch and whose caller is known to be no daemon (ignored); transaction, once for each transaction of a daemon's write that wrote and whose step read the fence. By outcome: passed, unfenced (no Legion-Epoch while the fence is 0), stale_epoch, epoch_not_raised, epoch_input, isolation (a transaction that wrote at another level than read committed) and ignored.")
 	raises = registry.NewCounter(legionFenceRaisesMetric,
-		"Raises of a project's Legion fence, PUT /projects/{key}/legion/fence, by outcome: raised, unchanged (at or below the fence), busy (FENCE_BUSY), not_checked (FENCE_NOT_CHECKED), refused (FENCE_WRITER) and input (FENCE_INPUT).")
+		"Raises of a project's Legion fence, PUT /projects/{key}/legion/fence, by outcome: raised, unchanged (at or below the fence), busy (FENCE_BUSY), refused (FENCE_WRITER) and input (FENCE_INPUT).")
 	return checks, raises
 }
 
@@ -132,10 +131,7 @@ func answerLegionFence(fence legion.Fence) LegionFenceAnswer {
 	return LegionFenceAnswer{Project: fence.Project, Epoch: fence.Epoch, RaisedAt: fence.RaisedAt, RaisedBy: fence.RaisedBy}
 }
 
-const (
-	fenceBusyRetryAfter       = 1
-	fenceNotCheckedRetryAfter = 30
-)
+const fenceBusyRetryAfter = 1
 
 func (s *Server) PutLegionFence(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
@@ -145,19 +141,11 @@ func (s *Server) PutLegionFence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, s.FenceRaiseHooks)
-	var notChecked *legion.FenceNotCheckedError
 	switch {
-	case errors.As(err, &notChecked):
-		s.JudgedRaise(project, raiseOutcomeNotChecked, "epoch", epoch, "fence", raised.Fence.Epoch,
-			"processes", len(notChecked.Processes), "error", err)
-		refusal := core.Errorf(apicode.FenceNotChecked, "%s", notChecked.Error())
-		refusal.RetryAfter = fenceNotCheckedRetryAfter
-		s.WriteHandlerError(w, r, refusal)
-		return
 	case errors.Is(err, legion.ErrFenceBusy):
 		s.JudgedRaise(project, raiseOutcomeBusy, "epoch", epoch, "fence", raised.Fence.Epoch, "error", err)
 		refusal := core.Errorf(apicode.FenceBusy,
-			"the raise of the Legion fence of %s to %d waited longer than %s for a lock (a daemon write's transaction holding the fence's gate, or a server process's registration holding its activation lock), and changed nothing; send it again",
+			"the raise of the Legion fence of %s to %d waited longer than %s for a lock (a daemon write's transaction or another raise holding the fence's gate), and changed nothing; send it again",
 			project, epoch, legion.RaiseLockTimeout)
 		refusal.RetryAfter = fenceBusyRetryAfter
 		s.WriteHandlerError(w, r, refusal)

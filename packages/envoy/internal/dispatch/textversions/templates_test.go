@@ -133,8 +133,6 @@ func fillSweptSizeTemplate(ctx context.Context, database *store.Store) error {
 
 var issuesTemplate = storetest.Filled{Key: "three issues' events, unfilled", Fill: fillIssuesTemplate}
 
-var issuesWritten []textversionstest.Written
-
 var filledIssuesTemplate = storetest.Filled{Key: "three issues, filled", From: &issuesTemplate, Fill: fillFilledIssuesTemplate}
 
 var staleTemplate = storetest.Filled{Key: "the marks an earlier build's reset left", Fill: fillStaleTemplate}
@@ -158,17 +156,15 @@ var keptRoundTemplate = storetest.Filled{Key: "the kept-key round's issue, unfil
 var keptRoundIssue textversionstest.WrittenIssue
 
 func fillIssuesTemplate(ctx context.Context, database *store.Store) error {
-	var written []textversionstest.Written
 	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
 		textversionstest.SeedProject(t, database)
 		broker := events.NewBroker()
 		for n := 1; n <= 3; n++ {
-			written = append(written, textversionstest.WriteIssue(t, database, broker, n)...)
+			textversionstest.WriteIssue(t, database, broker, n)
 		}
 	}); err != nil {
 		return fmt.Errorf("write the three issues: %w", err)
 	}
-	issuesWritten = written
 	return nil
 }
 

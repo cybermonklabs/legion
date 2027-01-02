@@ -28,7 +28,7 @@ func itemsOwedWindowsAntiJoins(kind ItemKind, tables itemTables) string {
 			left join embedding_window_states w
 			       on w.kind = '` + kind.WindowKind() + `'
 			      and w.owner_key = ` + ownerKey + `
-			      and w.block_state = ` + itemBlockState + `
+			      and w.block_state = coalesce(s.body_sha256, '')
 			left join (
 				select split_part(e.id, '#', 1) as owner_key from embeddings e
 				where e.kind = '` + kind.WindowKind() + `' and e.kind in ` + WindowKinds + `
@@ -174,7 +174,7 @@ var windowStates = []windowState{{
 	window:  true,
 	marker:  false,
 	owed:    false,
-	comment: "a state row with no sum stamps and compares as '' (itemBlockState's coalesce)",
+	comment: "a state row with no sum stamps and compares as ''",
 }, {
 	name:    "no sum, and the stamp reads a sum",
 	block:   currentBlock,

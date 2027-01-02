@@ -17,20 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (r *seedRun) buildTermStatistics(ctx context.Context) error {
-	if err := buildEverySearchTermStats(ctx, r.database.Pool); err != nil {
-		return err
-	}
-	var built int
-	if err := r.database.Pool.QueryRow(ctx, `select count(*) from search_term_totals`).Scan(&built); err != nil {
-		return err
-	}
-	if built != len(r.plan.projects) {
-		return fmt.Errorf("the term statistics were built for %d projects, not %d", built, len(r.plan.projects))
-	}
-	return nil
-}
-
 var reportTables = []string{
 	"projects", "issues", "issue_links", "issue_components",
 	"issue_component_members", "priority_nodes", "priority_tuples",
@@ -39,7 +25,7 @@ var reportTables = []string{
 	"document_block_versions", "document_indexed_versions", "asks", "ask_followers", "ask_blocks",
 	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments",
 	"comment_blocks", "comment_block_texts", "comment_block_state", "refs", "block_refs", "comment_block_refs",
-	"events", "embeddings", "embedding_queue", "search_term_stats", "search_term_totals",
+	"events", "embeddings", "embedding_queue",
 	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
 	"issue_facts", "issue_facts_computed", "issue_filings",
 }

@@ -206,7 +206,7 @@ func TestNewTextGoesBeforeTheOldPostsWindows(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 //
 // TestAPostOfNoIssueGetsNoWindow holds that a comment with no issue and no document has no window,
-// no window stamp and no mark that would give it one, whichever build's pass runs, since both list a
+// and no mark that would give it one, whichever build's pass runs, since both list a
 // comment by that mark: a direct message and a broadcast's copy, each written
 // by the base before the copy and after it, and a direct post of this release. It holds after the
 // ticks and the queue, and after a rebuild, which marks every comment. A post of an issue beside
@@ -245,15 +245,14 @@ func TestAPostOfNoIssueGetsNoWindow(t *testing.T) {
 		t.Helper()
 		process.settle(t)
 		for what, id := range posts {
-			var windows, stamps int
+			var windows int
 			if err := database.Pool.QueryRow(ctx, `
-				select (select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1),
-				       (select count(*) from embedding_window_states where kind = 'comment_block' and owner_key = 'comment/' || $1)`, id).
-				Scan(&windows, &stamps); err != nil {
+				select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, id).
+				Scan(&windows); err != nil {
 				t.Fatalf("read the windows of %s: %v", what, err)
 			}
-			if windows != 0 || stamps != 0 || process.owesWindows(t, "comment", id) {
-				t.Errorf("%s, %s holds %d windows and %d stamps, owed %t, want none", when, what, windows, stamps, process.owesWindows(t, "comment", id))
+			if windows != 0 || process.owesWindows(t, "comment", id) {
+				t.Errorf("%s, %s holds %d windows, owed %t, want none", when, what, windows, process.owesWindows(t, "comment", id))
 			}
 		}
 		process.requireWindows(t, when, "comment", issuePost, "A post of an issue.", "b1")
@@ -282,8 +281,9 @@ func deleteMovedComment(ctx context.Context, tx pgx.Tx, id string) error {
 // TestADeleteOnEitherSideLeavesNoWindowOfThePost holds that no window of a deleted post's text
 // stays, on either side, once the delete commits. Both sides of two posts hold their windows, whose
 // text is the posts': the base deletes one and this release the other. Neither side then holds a
-// window or owes one, and the side the delete was carried to holds no stamp of them either. A post
-// the base deleted before the copy gets no window from the ticks.
+// window or owes one, and the side the delete was carried to holds no stamp of them either. The base
+// stamps the windows of a message, and the release before this one those of a comment, which the test
+// plants. A post the base deleted before the copy gets no window from the ticks.
 //
 // Production change that fails it: the bridge carrying a delete and leaving the other side's
 // windows, or marking a carried index of a deleted post; the moved posts' tick taking a deleted post.
@@ -313,6 +313,8 @@ func TestADeleteOnEitherSideLeavesNoWindowOfThePost(t *testing.T) {
 			process.requireWindows(t, "before the delete", side, id, "A post.", "b1")
 		}
 	}
+	movedExec(t, database.Pool, `
+		insert into embedding_window_states (kind, owner_key, block_state) values ('comment_block', 'comment/' || $1, 'a state')`, byBase)
 
 	deleteOnTheBase(byBase)
 	inMovedTransaction(t, database, func(ctx context.Context, tx pgx.Tx) error {
@@ -336,6 +338,63 @@ func TestADeleteOnEitherSideLeavesNoWindowOfThePost(t *testing.T) {
 		}
 		if stamped {
 			t.Errorf("a post deleted %s keeps the stamp of its %s windows", post.what, post.carriedTo)
+		}
+	}
+}
+
+// TestTheMarkOfOldPostsPassesOverAPostThatHoldsItsWindows holds that the moved posts' tick marks only
+// a post without a window. An edit by this release gives a moved post its windows before the tick
+// reaches it. Those of one post have their vectors and stand in embeddings. The queue gave up the
+// window of another, which stays in embedding_queue alone once the older queue's columns are dropped
+// (kepttriggers.DropSQL).
+//
+// Production change that fails it: movedWindowsOwed asking one of the two tables alone, or neither.
+func TestTheMarkOfOldPostsPassesOverAPostThatHoldsItsWindows(t *testing.T) {
+	t.Parallel()
+	database := openMovedPostsBase(t)
+	embedded, givenUp, bare := movedID(1), movedID(2), movedID(3)
+	for _, id := range []string{embedded, givenUp, bare} {
+		writeBaseMessage(t, database, id, "A post.")
+		indexBaseMessage(t, database, id, false)
+	}
+	migrateMovedPosts(t, database)
+	queueCommittedTexts(t, database)
+	movedExec(t, database.Pool, kepttriggers.DropSQL)
+	process := newMovedWindowsProcess(t, database)
+	edit := func(id string) {
+		t.Helper()
+		movedExec(t, database.Pool, `update comments set body = 'An edited post.', edited_at = now() where id = $1`, id)
+		for range 2 {
+			reconcileBlockIndex(t, process.service, "")
+		}
+	}
+	edit(embedded)
+	embedPendingBatch(t, process.embedding)
+	if windows := postWindowsOf(t, database.Pool, "comment", embedded); len(windows) != 1 || !windows[0].Embedded {
+		t.Fatalf("the edited post holds the windows %v, want one with its vector", windows)
+	}
+	edit(givenUp)
+	var gaveUp int
+	if err := database.Pool.QueryRow(context.Background(), `
+		with gone as (
+			update embedding_queue set dead = true
+			where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 returning 1
+		) select count(*) from gone`, givenUp).Scan(&gaveUp); err != nil {
+		t.Fatalf("give up the window of an edited post: %v", err)
+	}
+	if windows := postWindowsOf(t, database.Pool, "comment", givenUp); gaveUp != 1 || len(windows) != 0 {
+		t.Fatalf("the post holds %d windows in the queue and %v in embeddings, want one in the queue alone", gaveUp, windows)
+	}
+
+	if passed := reconcileMovedPosts(t, process.service); passed != 3 {
+		t.Fatalf("the tick passed %d old posts, want 3", passed)
+	}
+	for _, post := range []struct {
+		what, id string
+		owes     bool
+	}{{"with a vector", embedded, false}, {"whose window the queue gave up", givenUp, false}, {"without a window", bare, true}} {
+		if owes := process.owesWindows(t, "comment", post.id); owes != post.owes {
+			t.Errorf("after the tick the post %s owes its windows: %t, want %t", post.what, owes, post.owes)
 		}
 	}
 }

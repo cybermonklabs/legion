@@ -140,7 +140,6 @@ type excerptBuild struct {
 	record      func(context.Context, BatchQueryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
 	queueRecord func(*store.WriteBatch, string, int, map[Target]model.GraphExcerpt)
 	moved       func(context.Context, store.Queryer, string, int, []Target, map[Target]model.GraphExcerpt) ([]Target, error)
-	clear       func(*store.WriteBatch, string)
 	stored      func(context.Context, store.Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error)
 	drifted     func(context.Context, store.Queryer, int, *time.Time) ([]ExcerptDrift, error)
 	mark        func(context.Context, Pool) (int64, error)
@@ -165,16 +164,16 @@ var (
 			moved, _, err := ExcerptsMoved(ctx, q, fromID, version, held, excerpts)
 			return moved, err
 		},
-		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 	mainBuild = excerptBuild{
 		previous: true, record: mainRecordExcerpts, queueRecord: mainQueueRecordExcerpts,
-		moved: mainExcerptsMoved, clear: mainClearExcerpts, stored: mainStoredExcerpts, drifted: mainDriftedExcerptsAt,
+		moved: mainExcerptsMoved, stored: mainStoredExcerpts, drifted: mainDriftedExcerptsAt,
 		mark: func(ctx context.Context, pool Pool) (int64, error) { return mainMarkStaleExcerpts(ctx, pool) },
 	}
 	wholeBuild = excerptBuild{
 		frozen: true, record: RecordExcerpts, queueRecord: wholeQueueRecordExcerpts, moved: wholeExcerptsMoved,
-		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 )
 
@@ -384,6 +383,9 @@ func (o *excerptOracle) version(s excerptSide, document string, number int, txt 
 	ctx := context.Background()
 	read := o.cut(s.database, document, txt)
 	step := fmt.Sprintf("%s's version %d of %s", s.name, number, o.name(document))
+	if !cut {
+		step = fmt.Sprintf("version %d of %s, which owes by row, beside %s", number, o.name(document), s.name)
+	}
 	var moved []Target
 	writeInTx(o.t, ctx, s.database.Pool, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `
@@ -400,7 +402,7 @@ func (o *excerptOracle) version(s excerptSide, document string, number int, txt 
 		}
 		write := func(b *store.WriteBatch) {
 			replacement.Queue(b)
-			s.build.clear(b, document)
+			mainClearExcerpts(b, document)
 		}
 		if cut {
 			if moved, write, err = s.build.plan(ctx, tx, replacement, document, number, read.excerpts, false); err != nil {
@@ -1155,10 +1157,10 @@ func (s *invariantSequence) rendered(side excerptSide, number int, txt oracleTex
 	s.check(fmt.Sprintf("%s's rendered version %d", side.name, number))
 }
 
-func (s *invariantSequence) uncut(side excerptSide, number int, txt oracleText) {
+func (s *invariantSequence) uncut(number int, txt oracleText) {
 	s.o.t.Helper()
-	s.o.version(side, s.document, number, txt, false)
-	s.check(fmt.Sprintf("%s's version %d, which it cannot cut", side.name, number))
+	s.o.version(s.ours, s.document, number, txt, false)
+	s.check(fmt.Sprintf("version %d, which owes by row", number))
 }
 
 func (s *invariantSequence) pass() {
@@ -1222,22 +1224,22 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 			s.rendered(s.ours, 4, edited)
 			s.rendered(s.ours, 5, third)
 		}},
-		{"this build's uploads, drained by its reconciliation and its block-index pass, then both builds' markings", func(s *invariantSequence) {
+		{"uploads that owe by row, drained by this build's reconciliation and its block-index pass, then both builds' markings", func(s *invariantSequence) {
 			s.rendered(s.ours, 1, first)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			s.record(s.read(s.ours))
-			s.uncut(s.ours, 3, second.large())
+			s.uncut(3, second.large())
 			s.pass()
 			s.rendered(s.ours, 4, first.large())
 			s.mark(s.ours)
 			s.mark(s.mains)
 			s.record(s.read(s.ours))
 		}},
-		{"main's rendered versions and ClearExcerpts among this build's versions", func(s *invariantSequence) {
+		{"main's rendered versions and a version that owes by row among this build's versions", func(s *invariantSequence) {
 			s.rendered(s.ours, 1, first)
 			s.rendered(s.mains, 2, second)
 			s.rendered(s.ours, 3, first)
-			s.uncut(s.mains, 4, third.large())
+			s.uncut(4, third.large())
 			s.pass()
 			s.rendered(s.mains, 5, first)
 			s.rendered(s.ours, 6, second)
@@ -1246,7 +1248,7 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 		}},
 		{"main's reconciliation lists version 2, this build commits a rendered version 3, then main records", func(s *invariantSequence) {
 			s.rendered(s.ours, 1, first)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			read := s.read(s.mains)
 			s.rendered(s.ours, 3, third)
 			before := s.rows()
@@ -1259,7 +1261,7 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 		}},
 		{"this build's reconciliation reads version 2, main commits a rendered version 3, then this build records", func(s *invariantSequence) {
 			s.rendered(s.ours, 1, first)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			read := s.read(s.ours)
 			s.rendered(s.mains, 3, third)
 			before := documentRows(s.o.t, database.Pool, s.document)
@@ -1269,34 +1271,34 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 			requireUntouched(s.o.t, "this build's record of a read version 3 passed", before, documentRows(s.o.t, database.Pool, s.document))
 		}},
 		{"main's race, recorded before the block-index pass", func(s *invariantSequence) {
-			s.uncut(s.ours, 1, first.large())
+			s.uncut(1, first.large())
 			read := s.read(s.mains)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			s.record(read)
 			s.pass()
 		}},
 		{"main's race, the block-index pass before main's record", func(s *invariantSequence) {
-			s.uncut(s.ours, 1, first.large())
+			s.uncut(1, first.large())
 			read := s.read(s.mains)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			s.pass()
 			s.record(read)
 		}},
 		{"main's race across two uploads, no pass reaching version 2", func(s *invariantSequence) {
-			s.uncut(s.ours, 1, first.large())
+			s.uncut(1, first.large())
 			read := s.read(s.mains)
-			s.uncut(s.ours, 2, second.large())
-			s.uncut(s.ours, 3, first.large())
+			s.uncut(2, second.large())
+			s.uncut(3, first.large())
 			s.record(read)
 			s.pass()
 			requireStampedOne(s)
 		}},
 		{"main's race across two uploads, the block-index pass recording version 2 before version 3", func(s *invariantSequence) {
-			s.uncut(s.ours, 1, first.large())
+			s.uncut(1, first.large())
 			read := s.read(s.mains)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			s.pass()
-			s.uncut(s.ours, 3, first.large())
+			s.uncut(3, first.large())
 			s.record(read)
 			s.pass()
 			requireStampedOne(s)
@@ -1665,13 +1667,11 @@ func TestMainsOwnRaceAnswersAsMainAloneAndTheBlockIndexPassRepairsIt(t *testing.
 	first := textOf("The mention, as version 1 has it, cites dispatch://CORE-1.")
 	second := textOf("The mention, as version 2 has it, cites dispatch://CORE-1.")
 	for _, run := range []struct {
-		name                   string
-		passFirst, mainUploads bool
+		name      string
+		passFirst bool
 	}{
-		{"main records before the block-index pass, this build uploading version 2", false, false},
-		{"main records before the block-index pass, main uploading version 2", false, true},
-		{"the block-index pass before main's record, this build uploading version 2", true, false},
-		{"the block-index pass before main's record, main uploading version 2", true, true},
+		{"main records before the block-index pass", false},
+		{"the block-index pass before main's record", true},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -1689,11 +1689,7 @@ func TestMainsOwnRaceAnswersAsMainAloneAndTheBlockIndexPassRepairsIt(t *testing.
 			o.version(twin, document, 1, first, false)
 			step("version 1, an upload too large to cut")
 			read, twinRead := o.read(mainsOnFirst, document), o.read(twin, document)
-			uploader := ours
-			if run.mainUploads {
-				uploader = mainsOnFirst
-			}
-			o.version(uploader, document, 2, second, false)
+			o.version(ours, document, 2, second, false)
 			o.version(twin, document, 2, second, false)
 			step("version 2, an upload too large to cut that changes the mention's cut")
 			cutA, cutB := read.excerpts[mention], o.cut(database, document, second).excerpts[mention]
@@ -2163,7 +2159,7 @@ func (twins excerptTwins) histories(t *testing.T) {
 					replacement.Queue(b)
 					OweExcerpts(b, document, number)
 					if byRow {
-						ClearExcerpts(b, document)
+						mainClearExcerpts(b, document)
 					}
 				}
 			}

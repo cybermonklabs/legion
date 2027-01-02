@@ -17,9 +17,6 @@ func refuseBoardRank(err error) error {
 		return core.Errorf(apicode.RankInput, "rank neighbor does not exist")
 	case errors.Is(err, boardrank.ErrUnordered):
 		return core.Errorf(apicode.RankInput, "rank neighbors are not ordered")
-	case errors.Is(err, boardrank.ErrOlderRelease):
-		return core.Errorf(apicode.RankContended,
-			"a move between equal neighbours waits while a process of an earlier release of Dispatch serves; nothing changed, so retry")
 	}
 	return err
 }

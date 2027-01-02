@@ -14,9 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -81,11 +79,11 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	return changes, decisions.Stated(), endWholeVersionIndex(ctx, tx, end, clearOwed)
+	return changes, decisions.Stated(), end()
 }
 
 // indexPart says how much of the block index a write makes itself. The rest it leaves to the pass, which
@@ -331,12 +329,12 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, version r
 	}); err != nil {
 		return renderedIndex{}, err
 	}
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, version.artifactID, version.number, version.at, planned.Located, moved,
+	changes, err := replaceVersionRefs(ctx, tx, version.artifactID, version.number, version.at, planned.Located, moved,
 		refs.MentionExcerpts(version.markdown, version.blocks, planned.Located, s.origins), indexing.Won())
 	if err != nil {
 		return renderedIndex{}, err
 	}
-	return renderedIndex{changes: changes, stated: indexing.Stated(), writes: indexing.Writes()}, endWholeVersionIndex(ctx, tx, end, clearOwed)
+	return renderedIndex{changes: changes, stated: indexing.Stated(), writes: indexing.Writes()}, end()
 }
 
 func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) *pmdoc.Node {
@@ -375,28 +373,18 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 	}
 	left.countAtCommit(ctx, writer)
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	return changes, endWholeVersionIndex(ctx, tx, end, clearOwed)
+	return changes, end()
 }
 
-func endWholeVersionIndex(ctx context.Context, tx pgx.Tx, end func() error, clearOwed writequeue.Step) error {
-	if err := end(); err != nil {
-		return err
-	}
-	if clearOwed == nil {
-		return nil
-	}
-	return write(ctx, tx, clearOwed)
-}
-
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (changes model.ReferenceChanges, clearOwed writequeue.Step, err error) {
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
 	_, queued := queueFor(ctx, tx).queuedReferences(refs.Target{Kind: "artifact", ID: artifactID})
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
-		return model.ReferenceChanges{}, nil, err
+		return model.ReferenceChanges{}, err
 	}
 	if blocksIndexed {
 		replacement = replacement.SettlingForms()
@@ -407,29 +395,18 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		var recorded []refs.Target
 		recorded, record, err = refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
 		if err != nil {
-			return model.ReferenceChanges{}, nil, err
+			return model.ReferenceChanges{}, err
 		}
 		if queued {
 			record = record.Whole()
 		}
 		counted = append(counted, recorded...)
-	} else {
-		byRow, err := fleetOwesExcerptsByRow(ctx, tx)
-		if err != nil {
-			return model.ReferenceChanges{}, nil, err
-		}
-		if byRow {
-			clearOwed = func(b *store.WriteBatch) error {
-				refs.ClearExcerpts(b, artifactID)
-				return nil
-			}
-		}
 	}
-	changes, err = refs.CountedChanges(ctx, tx, counted)
+	changes, err := refs.CountedChanges(ctx, tx, counted)
 	if err != nil {
-		return model.ReferenceChanges{}, nil, err
+		return model.ReferenceChanges{}, err
 	}
-	return changes, clearOwed, write(ctx, tx, func(b *store.WriteBatch) error {
+	return changes, write(ctx, tx, func(b *store.WriteBatch) error {
 		if excerpts != nil {
 			replacement.QueueWithExcerpts(b, version, excerpts)
 			record.Queue(b)
@@ -439,10 +416,6 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		}
 		return nil
 	})
-}
-
-func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error) {
-	return processes.ExcerptsOwedByRow(ctx, db)
 }
 
 // planBlockIndex answers the indexing with the targets whose panels it changes.

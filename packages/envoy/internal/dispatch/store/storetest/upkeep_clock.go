@@ -23,8 +23,7 @@ var coverageComparisonTables = []string{
 	"artifact_version_forms", "artifact_versions", "artifacts", "check_results", "components",
 	"embedding_queue", "embeddings", "handoffs", "issues", "route_roster", "search_upkeep_counts",
 	"search_upkeep_issues", "search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_state",
-	"search_upkeep_window_ages", "server_process_excerpts_owed_by_document",
-	"server_process_keyword_spec_vectors", "server_process_search_upkeep", "server_processes",
+	"search_upkeep_window_ages", "server_process_search_upkeep", "server_processes",
 }
 
 // WithCoverageClock opens fresh connections whose now() reads the committed comparison epoch,

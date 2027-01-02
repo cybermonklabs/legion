@@ -8,14 +8,13 @@ Dispatch refuses a write of that daemon that names an older epoch, or none once 
 
 ## Going back past a standing fence
 
-Once a row of `legion_fences` holds an epoch above 0, do not roll Dispatch back past the release that brought the fence.
-That release is then the rollback floor, in place of the older one that [Running Dispatch](/legion/dispatch/running-dispatch/#migrations) names.
-A trigger of the database refuses the registration of an earlier build (SQLSTATE `LF002`), so that build exits at its start: only the database can hold back a build that never reads the fence.
-To go back past it, stop every Legion daemon, then delete every row of `legion_fences`.
-A daemon that still runs can raise its fence again, and that brings the refusal back.
+Every release from `legion-envoy-v65.6.0` on checks the fence, and the [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) is later, so a raise asks no server process whether it does.
+Once a row of `legion_fences` holds an epoch above 0, do not roll Dispatch back past `legion-envoy-v65.6.0`: a build from before the fence never reads it, and would commit a deposed daemon's writes.
+Before such a roll back, stop every Legion daemon, then delete every row of `legion_fences`.
+A daemon that still runs can raise its fence again.
 Without those rows, every daemon is unfenced until it raises its fence again.
 
-The database does not refuse a roll back past the later release that repaired the fence, and the rows of `legion_fences` can stay.
+The rows of `legion_fences` can stay in a roll back past the later release that repaired the fence.
 The notes of that release, a `legion-envoy-v*` release on GitHub, hold the entry "A comment, an ask or a named version no longer keeps the id of a block that Dispatch never stored."
 It brings these faults back.
 A write that a daemon makes with a token borrowed from another session is not checked against the fence.
@@ -26,20 +25,6 @@ A refused close of an issue can move the next settlement of a document at its it
 A close that the fence refuses in one of its steps can answer `409 ISSUE_CHANGED`, a `503`, or `200` for an issue that the new leader closed, in place of `409 STALE_EPOCH`.
 A Rewrite or an edit of a decision can keep words that its document lost because its save failed.
 So stop every Legion daemon that names an epoch before such a roll back.
-
-Finish the one-time fills of an older database before `legion-envoy-v59.0.0` or a later release first runs on it, as [Migrations](/legion/dispatch/running-dispatch/#migrations) requires.
-Once a fence stands it is too late: `legion-envoy-v51.1.1`, which runs the fills, cannot start then.
-
-## A raise waits for every server process
-
-A raise to a higher epoch answers `503 FENCE_NOT_CHECKED`, and names the processes, while a process of a build that does not check the fence is registered, because that process would still commit a deposed daemon's writes.
-A process stopped as a deploy stops it deletes its registration.
-A process of such a build that ends without that holds the raise back until a `worker` process prunes it, 10 to about 11 minutes after its last heartbeat.
-
-One gap is accepted: a process of an earlier build whose registry connection alone fails for 10 minutes is pruned while it still serves, so after a raise it commits unfenced writes until it stops.
-
-Write a process's row of `server_process_fence_protocols` before its `server_processes` row, in a statement of its own: the trigger on the second must see the first, and two writes of one statement give no such order.
-Take the lock of the process's own `server_processes` row before both, so that a prune either waits for the registration or takes both rows before it.
 
 ## A daemon's write
 

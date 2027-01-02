@@ -4,7 +4,6 @@ package documents
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,15 +24,13 @@ type versionPassHookAnswer struct {
 	Failed    int `json:"failed"`
 }
 
-func noLiveProcessWaited(context.Context, versions.Querier) ([]string, error) { return nil, nil }
-
 func (s *Server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pool := s.Deps.Store.Pool
 	var answer versionPassHookAnswer
 	var failed []string
 	for {
-		report, err := versions.Pass(ctx, pool, noLiveProcessWaited, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, s.Log())
+		report, err := versions.Pass(ctx, pool, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, s.Log())
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

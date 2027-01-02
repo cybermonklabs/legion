@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestRankAcrossProjects(t *testing.T) {
@@ -37,7 +35,6 @@ func TestRankAcrossProjects(t *testing.T) {
 	run("j", testCrossRankLists)
 	run("k", testCrossRankCollidingKeys)
 	run("l", testCrossRankHiddenRun)
-	run("m", testCrossRankEarlierProcess)
 	run("n", testCrossRankContention)
 	run("o", testCrossRankOwnPrivateProject)
 	run("p", testCrossRankKeyCollation)
@@ -282,33 +279,6 @@ func testCrossRankHiddenRun(t *testing.T) {
 	if !sawHidden {
 		t.Fatal("the hidden issue got no event")
 	}
-}
-
-func testCrossRankEarlierProcess(t *testing.T) {
-	r := testserver.NewCrossRankRig(t, nil)
-	a, b, moved := r.Issue("AA", "M", 1), r.Issue("BB", "M", 2), r.Issue("PP", "z", 3)
-	low, high, other := r.Issue("TT", "A", 4), r.Issue("TT", "G", 5), r.Issue("QQ", "y", 6)
-	var earlier string
-	if err := r.Db.Pool.QueryRow(context.Background(), `insert into server_processes
-		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
-		values (gen_random_uuid(), 'earlier-build', '', '{}', $1, now() + interval '1 hour') returning instance::text`, store.OwnerLockProtocol).Scan(&earlier); err != nil {
-		t.Fatal(err)
-	}
-	untouched := r.Written()
-	refused := apitest.DispatchRequest(t, r.H, http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b), "alice")
-	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "RANK_CONTENDED" {
-		t.Fatalf("equal move beside an earlier release: %d %s, want 409 RANK_CONTENDED", refused.Code, refused.Body)
-	}
-	if now := r.Written(); now != untouched {
-		t.Fatal("the refused move changed issues or events")
-	}
-	r.Move(other, low, high)
-	apitest.SeedExec(t, r.Db, "the earlier process's heartbeat lapses", `update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1::uuid`,
-		earlier, (processes.LiveWindow + time.Second).Seconds())
-	before := r.Snapshot()
-	r.Move(moved, a, b)
-	r.Between(moved, a, b, true)
-	r.KeepsOthers(before, moved)
 }
 
 func testCrossRankOwnPrivateProject(t *testing.T) {

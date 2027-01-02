@@ -10,9 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
-// and its activation lock (legion.FenceActivationNamespace, "FENA"), so an owner lock never waits
-// on either.
+// OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC"), so
+// an owner lock never waits on it.
 const OwnerLockNamespace int32 = 0x4F574E52
 
 const OwnerLockProtocol = 1

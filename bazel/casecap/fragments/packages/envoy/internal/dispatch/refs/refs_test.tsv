@@ -74,7 +74,6 @@
 ["TestARunsChangedByRunFromADocumentIsListedInBothDirectionsAndCounted"]	900
 ["TestASecondAnswerReplacesTheAnswerPart"]	900
 ["TestASecondAnswererGetsAnAnswerPartOfTheirOwn"]	900
-["TestASecondOweWritesNoOwedRowAndStillWakes"]	900
 ["TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock"]	900
 ["TestAThirtyThirdVersionEvictsTheOneReadLeastRecently"]	900
 ["TestATruncateOfTheMarksPastTheGuardLeavesAnOlderUnitNothingToStore"]	900
@@ -113,7 +112,6 @@
 ["TestBlockNumberReadsAMintedID"]	900
 ["TestBlockTextsReadsEachBlockAsTheOneItemReadsDo"]	900
 ["TestCausedTakesTheStoreLockOrder"]	900
-["TestClearExcerptsWaitsForARecordInFlight"]	900
 ["TestCountedChangesNameTheIssueOfAChangedContentTarget"]	900
 ["TestCountedChangesNamesCitedDocumentsWithinTheCap"]	900
 ["TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments"]	900

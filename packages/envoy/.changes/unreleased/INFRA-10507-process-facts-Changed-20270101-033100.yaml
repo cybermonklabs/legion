@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A server process no longer asks whether one of a release before `legion-envoy-v65.6.0` serves beside it, so a board move between equal neighbours, the version pass, the keyword pass and the record of excerpts no longer depend on that answer. The database keeps the `server_process_*` tables that an older release still reads.
+time: 2027-01-01T03:31:00Z
+custom:
+  Issue: INFRA-10507

@@ -404,9 +404,9 @@ search_items_queue duty | the items whose search text has to be made again
 search_items_unwritten duty | the items whose words the index still has only in its memory
 search_opened_hits event | which result of a search somebody opened
 search_records event | each search that somebody made: the words, the filters and what came back
-search_term_queue duty | each change of an item's text, with the words before it, that the count of words of every ten minutes has not taken in | until the ranking reads search_word_counts alone, then INFRA-7302 deletes it
-search_term_stats view | how many items of a project hold a word, counted every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until the ranking reads search_word_counts alone, then INFRA-7302 deletes it | into search_word_counts
-search_term_totals view | how many items a project has in the count of every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until the ranking reads search_word_projects alone, then INFRA-7302 deletes it | into search_word_projects
+search_term_queue duty | each change of an item's text, with the words before it, that the count of words of every ten minutes has not taken in | until no running build names it, then INFRA-10507 deletes it
+search_term_stats view | how many items of a project hold a word, counted every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until no running build names it, then INFRA-10507 deletes it | into search_word_counts
+search_term_totals view | how many items a project has in the count of every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until no running build names it, then INFRA-10507 deletes it | into search_word_projects
 search_text_versions view | each text that an issue, comment, message or question has had, the present one included, for a search of what was true at a time | from events, issues, comments, messages, artifacts, artifact_versions, post_body_history, comment_blocks, comment_block_texts
 search_text_versions_fill duty | how far in the event log the earlier texts for the search are, and by which rules
 search_text_versions_spec view | whether the search words of the specification for an earlier text of an issue are stored with that text or are read from the document's version | from artifact_versions, search_text_versions
@@ -421,14 +421,14 @@ search_upkeep_window_slots duty | a row for each hash number of an item, which e
 search_word_counts view | how many items of a project hold a word | from search_items
 search_word_projects view | how many items each project has in the word search, and how far their listing is | from search_items
 server_build_announcements event | each build that all running server processes came to serve, as told to its clients
-server_process_excerpts_owed_by_document actor | the processes that take owed excerpts by document | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_fence_protocols actor | which form of the daemon's fence a process obeys | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_keyword_spec_vectors actor | which form of the specification's words a process reads | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_mergeable_barriers actor | before which time a reading of whether a pull request can merge is too old for a process | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_rank_lock_order actor | in which order a process locks the ranks of issues | until server_processes says it, then INFRA-10507 deletes it | into server_processes
+server_process_excerpts_owed_by_document actor | the processes that take owed excerpts by document | until no running build names it, then INFRA-10507 deletes it
+server_process_fence_protocols actor | which form of the daemon's fence a process obeys | until no running build names it, then INFRA-10507 deletes it
+server_process_keyword_spec_vectors actor | which form of the specification's words a process reads | until no running build names it, then INFRA-10507 deletes it
+server_process_mergeable_barriers actor | before which time a reading of whether a pull request can merge is too old for a process | until no running build names it, then INFRA-10507 deletes it
+server_process_rank_lock_order actor | in which order a process locks the ranks of issues | until no running build names it, then INFRA-10507 deletes it
 server_process_search_upkeep actor | the processes that know the new upkeep of the search | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_process_session_recording actor | whether a process records each use of an agent session | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_version_forms actor | which short forms of older versions a process can read | until server_processes says it, then INFRA-10507 deletes it | into server_processes
+server_process_version_forms actor | which short forms of older versions a process can read | until no running build names it, then INFRA-10507 deletes it
 server_processes actor | the server processes that run: build, start, last sign of life and what each can do
 session_history_complete duty | from which time on every person who used a session was recorded | until no running build reads it, then INFRA-10019 deletes it
 session_moves duty | each move of a session from one machine to another that is reserved or done

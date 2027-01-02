@@ -50,10 +50,6 @@ type DB interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// Gate names each live process of a build that reads no delta row. Pass reads it once, at the
-// start of each call, and writes nothing in a call where it names any.
-type Gate func(ctx context.Context, q Querier) (lacking []string, err error)
-
 // LockWait runs sql in tx, a statement whose only work is to take a lock, and waits for the lock past
 // the default statement_timeout of the server's role. store.ExecLockWait meets it: package store
 // imports this one, so Pass takes the wait from its caller.
@@ -88,12 +84,11 @@ type SweepFinish struct {
 // or a version of which waits for its search words, and Failed those whose work an error rolled
 // back, named in FailedArtifacts. OwedLeft counts the owed marks left, and ClaimableLeft those no
 // live claim holds. SweepMarked counts the documents this call's sweep marked owed, and
-// FinishedSweep is set on the one call whose sweep finished. Waiting names the live processes the
-// gate named, for which the call wrote nothing.
+// FinishedSweep is set on the one call whose sweep finished.
 type PassReport struct {
 	Documents, Changed, Repointed, Skipped, Failed, OwedLeft, ClaimableLeft, SweepMarked int
 	FinishedSweep                                                                        *SweepFinish
-	FailedArtifacts, Waiting                                                             []string
+	FailedArtifacts                                                                      []string
 }
 
 const touchIssueSlotStatement = `
@@ -107,10 +102,9 @@ const sweepBatch = 500
 // Pass turns each older version of the documents it claims into a delta, under the storage rule
 // (plan), and repacks the stored versions. A call:
 //
-//  1. reads gate, and writes nothing while it names a process;
-//  2. runs one call of the sweep, which marks each stored document owed once, while the sweep
+//  1. runs one call of the sweep, which marks each stored document owed once, while the sweep
 //     has not finished;
-//  3. claims up to limits.Documents owed marks, oldest first, and for each claimed document,
+//  2. claims up to limits.Documents owed marks, oldest first, and for each claimed document,
 //     while limits.Rows and limits.TextBytes are not spent, reads its rows, computes the deltas
 //     of the changes plan answers outside any transaction, and writes them in one transaction
 //     under the document's room lock, which tryRoom tries in that transaction, and which it skips
@@ -123,18 +117,9 @@ const sweepBatch = 500
 //     demotion's trigger holds: it waits for the slot with no room lock held, and it never waits
 //     for the room lock, so it can stand in no cycle of the two with a write that takes the slot
 //     first and then the room;
-//  4. clears the claim of each document it claimed and did not finish.
-func Pass(ctx context.Context, db DB, gate Gate, wait LockWait, tryRoom RoomTry, limits PassLimits, logger *slog.Logger) (PassReport, error) {
+//  3. clears the claim of each document it claimed and did not finish.
+func Pass(ctx context.Context, db DB, wait LockWait, tryRoom RoomTry, limits PassLimits, logger *slog.Logger) (PassReport, error) {
 	var report PassReport
-	lacking, err := gate(ctx, db)
-	if err != nil {
-		return report, fmt.Errorf("read the live processes that read no delta row: %w", err)
-	}
-	if len(lacking) > 0 {
-		report.Waiting = lacking
-		return report, nil
-	}
-
 	marked, finished, err := sweep(ctx, db)
 	if err != nil {
 		return report, err

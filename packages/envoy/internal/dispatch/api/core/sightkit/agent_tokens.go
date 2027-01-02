@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"time"
 
@@ -64,8 +65,13 @@ func PersonalTokenStands(ctx context.Context, q wirekit.Queryer, plaintext strin
 }
 
 func PersonalTokenCredential(token identity.KeptToken) *model.Credential {
+	scopes := token.Scopes
+	readOnly := slices.Contains(scopes, model.ScopeRead)
+	if readOnly {
+		scopes = slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return scope == model.ScopeRead })
+	}
 	return &model.Credential{
-		Scopes: token.Scopes, TokenID: token.ID, TokenName: token.Name, TokenExpiresAt: token.ExpiresAt, ReadOnly: token.ReadOnly,
+		Scopes: scopes, TokenID: token.ID, TokenName: token.Name, TokenExpiresAt: token.ExpiresAt, ReadOnly: readOnly,
 		Projects: token.Projects,
 	}
 }

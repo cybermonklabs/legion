@@ -2618,7 +2618,6 @@ linters:
             - "!**/internal/dispatch/pmdoc/schemanodes/*.go"
             - "!**/internal/dispatch/privateprojects/*.go"
             - "!**/internal/dispatch/processes/*.go"
-            - "!**/internal/dispatch/processes/processestest/*.go"
             - "!**/internal/dispatch/push/*.go"
             - "!**/internal/dispatch/push/pushstore/*.go"
             - "!**/internal/dispatch/readiness/*.go"

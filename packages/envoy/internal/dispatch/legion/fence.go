@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -25,41 +23,23 @@ type Fence struct {
 	RaisedBy *string
 }
 
-// The two advisory-lock namespaces of the fence, each a first key of its own in the module's
-// two-key lock space.
-const (
-	// FenceGateNamespace is the first key of a project's fence gate ("FENC"), its second the
-	// hashtext of the project's key. A daemon write's transaction that wrote holds it shared from
-	// its step to its commit (TransactionStep), and a raise to a higher epoch holds it exclusively
-	// (RaiseFence), so that raise waits for every transaction that passed its check under an older
-	// epoch and took the gate before it. A transaction lock: it ends with the transaction, and it
-	// writes nothing to the heap. A raise can wait behind a writer that holds the gate while that
-	// writer waits for a lock its commit takes, up to RaiseLockTimeout. The controller's
-	// publication and a write the controller rule admits each take the project's owner lock before
-	// the gate, so no wait closes a cycle through project_controllers. Two projects whose keys hash
-	// to one value share a gate: their writers hold it together, a raise of either waits for the
-	// writers of both, and a writer of either that asks for the gate while a raise waits for it
-	// queues behind that raise.
-	FenceGateNamespace int32 = 0x46454E43
-	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
-	// lock ("FENA", 0): a raise to a higher epoch takes it shared before it reads the registry for
-	// a process of a build that does not check the fence (processes.EarlierFenceBuilds), and the
-	// database's trigger on server_processes takes it exclusively for the registration of such a
-	// process, one with no row in server_process_fence_protocols at 1
-	// (public.legion_fence_activation, which spells the keys again), so the two never both pass on
-	// what the other has not committed. Raises of two projects take it shared together and wait on
-	// each other for it only where such a registration waits for it between them: PostgreSQL queues
-	// a new shared request behind a waiting exclusive one, so a raise that comes later waits behind
-	// that registration, which waits for the raise that holds the lock, and the later raise waits
-	// up to RaiseLockTimeout.
-	FenceActivationNamespace int32 = 0x46454E41
-	FenceActivationKey       int32 = 0
-)
+// FenceGateNamespace is the first key of a project's fence gate ("FENC"), an advisory lock in the
+// module's two-key lock space; its second is the hashtext of the project's key. A daemon write's
+// transaction that wrote holds it shared from its step to its commit (TransactionStep), and a raise
+// to a higher epoch holds it exclusively (RaiseFence), so that raise waits for every transaction
+// that passed its check under an older epoch and took the gate before it. A transaction lock: it
+// ends with the transaction, and it writes nothing to the heap. A raise can wait behind a writer
+// that holds the gate while that writer waits for a lock its commit takes, up to RaiseLockTimeout.
+// The controller's publication and a write the controller rule admits each take the project's owner
+// lock before the gate, so no wait closes a cycle through project_controllers. Two projects whose
+// keys hash to one value share a gate: their writers hold it together, a raise of either waits for
+// the writers of both, and a writer of either that asks for the gate while a raise waits for it
+// queues behind that raise.
+const FenceGateNamespace int32 = 0x46454E43
 
-// RaiseLockTimeout bounds each lock wait of a raise (RaiseFence): the activation lock, the gate and
-// the fence's row. It is the lock wait Dispatch gives a migration's statements (pgmigrate.LockTimeout,
-// spelled again here). A raise whose wait
-// outlasts it answers ErrFenceBusy.
+// RaiseLockTimeout bounds each lock wait of a raise (RaiseFence): the gate and the fence's row. It
+// is the lock wait Dispatch gives a migration's statements (pgmigrate.LockTimeout, spelled again
+// here). A raise whose wait outlasts it answers ErrFenceBusy.
 const RaiseLockTimeout = 5 * time.Second
 
 // StaleEpochError is a daemon write's transaction refused because its project's fence stands above
@@ -101,29 +81,9 @@ func (e *FenceIsolationError) Error() string {
 // Is makes a FenceIsolationError ErrFenceIsolation.
 func (e *FenceIsolationError) Is(target error) bool { return target == ErrFenceIsolation }
 
-// FenceNotCheckedError is a raise refused because a server process of a build that does not check
-// the fence may still serve: Processes is each row of the registry whose process registered no
-// fence protocol (processes.EarlierFenceBuilds), live or not yet pruned. The fence is left as it
-// stood. The API answers it 503 FENCE_NOT_CHECKED.
-type FenceNotCheckedError struct {
-	Project   string
-	Epoch     int64
-	Processes []processes.EarlierFenceBuild
-}
-
-func (e *FenceNotCheckedError) Error() string {
-	named := make([]string, 0, len(e.Processes))
-	for _, p := range e.Processes {
-		named = append(named, fmt.Sprintf("%s (%s, last heartbeat %s)", p.ID, p.Build(), p.HeartbeatAt.UTC().Format(time.RFC3339)))
-	}
-	return fmt.Sprintf("the Legion fence of %s was not raised to %d: %d server process(es) of a build that does not check the fence may still serve: %s; "+
-		"a raise is refused until each has stopped and its row has left the registry",
-		e.Project, e.Epoch, len(e.Processes), strings.Join(named, ", "))
-}
-
 // ErrFenceBusy is a raise whose wait for one of its locks outlasted RaiseLockTimeout: a daemon
-// write's transaction or another raise held the gate, or a registration held the activation lock
-// or waited for it, for longer. The raise changed nothing. The API answers it 503 FENCE_BUSY.
+// write's transaction or another raise held the gate for longer. The raise changed nothing. The API
+// answers it 503 FENCE_BUSY.
 var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock")
 
 // OwnerReadsFence reads the fence of a project that the writer may not see, as the agent whose token a daemon borrowed may
@@ -253,7 +213,6 @@ type RaiseResult struct {
 
 const (
 	raiseLockTimeout = `select set_config('lock_timeout', $1, true)`
-	raiseActivation  = `select pg_advisory_xact_lock_shared($1, $2)`
 	raiseGate        = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	raiseWrite       = `
 		insert into legion_fences (project_key, epoch, raised_at, raised_by) values ($1, $2, clock_timestamp(), $3)
@@ -271,9 +230,6 @@ const (
 // Any other raise runs one transaction at read committed, each of whose lock waits is bounded at
 // RaiseLockTimeout, in this order:
 //
-//   - the activation lock, shared (FenceActivationNamespace), and then the registry: any process
-//     of a build that does not check the fence (processes.EarlierFenceBuilds), live or not yet
-//     pruned, refuses the raise (*FenceNotCheckedError);
 //   - the project's gate, exclusively (FenceGateNamespace), which waits for every daemon write's
 //     transaction that holds it shared;
 //   - the fence, read again, and then the raised epoch, written where it is above it: where a raise
@@ -307,20 +263,9 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 		return failed(fmt.Errorf("begin: %w", err))
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	batch := &store.LockBatch{}
-	batch.QueueExec("bound its lock waits", raiseLockTimeout, fmt.Sprintf("%dms", RaiseLockTimeout.Milliseconds()))
-	store.QueueLockWait(batch, "take the fence's activation lock", raiseActivation, FenceActivationNamespace, FenceActivationKey)
-	if err := store.SendBatch(ctx, tx, batch); err != nil {
+	if _, err := tx.Exec(ctx, raiseLockTimeout, fmt.Sprintf("%dms", RaiseLockTimeout.Milliseconds())); err != nil {
 		hooks.afterSetupFailed(err)
-		return failed(err)
-	}
-	earlier, err := processes.EarlierFenceBuilds(ctx, tx)
-	if err != nil {
-		hooks.afterSetupFailed(err)
-		return failed(err)
-	}
-	if len(earlier) > 0 {
-		return RaiseResult{Fence: read}, &FenceNotCheckedError{Project: project, Epoch: epoch, Processes: earlier}
+		return failed(fmt.Errorf("bound its lock waits: %w", err))
 	}
 	if err := store.ExecLockWait(ctx, tx, raiseGate, FenceGateNamespace, project); err != nil {
 		return failed(fmt.Errorf("take the fence's gate: %w", err))
