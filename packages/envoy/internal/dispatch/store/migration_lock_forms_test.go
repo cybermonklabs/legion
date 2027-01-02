@@ -77,27 +77,29 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 	return shapes
 }
 
-func droppedRelations(t *testing.T, ctx context.Context, q Queryer, standing map[string]standingRelation) map[string]bool {
+func droppedRelations(t *testing.T, ctx context.Context, q Queryer, standing map[string]standingRelation) (dropped, gone map[string]bool) {
 	t.Helper()
-	rows, err := q.Query(ctx, `select oid from pg_class where relkind in ('r', 'p', 'v')`)
+	names := slices.Collect(maps.Keys(standing))
+	oids := make([]uint32, len(names))
+	for i, name := range names {
+		oids[i] = standing[name].oid
+	}
+	rows, err := q.Query(ctx, `
+		select name, not exists (select from pg_class c where c.relname = name and c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v'))
+		from unnest($1::oid[], $2::text[]) standing (id, name) where not exists (select from pg_class c where c.oid = id)`, oids, names)
 	if err != nil {
 		t.Fatal(err)
 	}
-	remaining, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-	if err != nil {
+	dropped, gone = map[string]bool{}, map[string]bool{}
+	var name string
+	var nameFree bool
+	if _, err := pgx.ForEachRow(rows, []any{&name, &nameFree}, func() error {
+		dropped[name], gone[name] = true, nameFree
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	stands := map[uint32]bool{}
-	for _, oid := range remaining {
-		stands[oid] = true
-	}
-	dropped := map[string]bool{}
-	for name, relation := range standing {
-		if !stands[relation.oid] {
-			dropped[name] = true
-		}
-	}
-	return dropped
+	return dropped, gone
 }
 
 // saveStoppingModes are the lock modes that hold up a save, each stronger than the one before. The last stops reads too.
@@ -141,10 +143,10 @@ type lockTrace struct {
 	// strengthened are the relations of which it takes more than one such mode.
 	strengthened []string
 	// idle are the relations whose reads it stops although it leaves them as they were.
-	idle      []string
-	givenBack []string
-	dropped   map[string]bool
-	waitsFor  string
+	idle          []string
+	givenBack     []string
+	dropped, gone map[string]bool
+	waitsFor      string
 }
 
 // A lockProbe runs a migration alone and behind holders of its relations, and takes each run back.
@@ -211,7 +213,7 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 		trace.locks, modes = strong, held
 	}
 	after := readRelationShapes(t, p.ctx, tx)
-	trace.dropped = droppedRelations(t, p.ctx, tx, standing)
+	trace.dropped, trace.gone = droppedRelations(t, p.ctx, tx, standing)
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		if trace.locks[name] == "AccessExclusiveLock" && before[name] == after[name] {
 			trace.idle = append(trace.idle, name)
