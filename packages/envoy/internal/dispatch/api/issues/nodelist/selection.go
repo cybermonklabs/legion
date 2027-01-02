@@ -1,4 +1,4 @@
-package nodes
+package nodelist
 
 import (
 	"errors"

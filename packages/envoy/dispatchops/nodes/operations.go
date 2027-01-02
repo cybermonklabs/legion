@@ -47,6 +47,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.QueryProjectMalformed, Code: apicode.InvalidProject},
 			{Condition: apicode.NodeMissing, Code: apicode.NodeNotFound},
+			{Condition: apicode.RestrictedMemberAsks, Code: apicode.RestrictedMember},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 			{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable},
 		}),
