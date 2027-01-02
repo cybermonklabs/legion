@@ -79,10 +79,10 @@ func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, rea
 			}
 		}
 		if !reflect.DeepEqual(got.Offsets, want.Offsets) {
-			t.Errorf("the blocks of %q stand at\n%v\nwant\n%v", got.Markdown, got.Offsets, want.Offsets)
+			t.Errorf("the blocks stand at\n%v\nwant\n%v\nin %q", got.Offsets, want.Offsets, got.Markdown)
 		}
 		if codec.Writer() == doctext.Go().Writer() && got.Layout.Reading() != want.Layout.Reading() {
-			t.Errorf("%q is measured as %+v, want %+v", got.Markdown, got.Layout.Reading(), want.Layout.Reading())
+			t.Errorf("the text is measured as %+v, want %+v: %q", got.Layout.Reading(), want.Layout.Reading(), got.Markdown)
 		}
 	}
 	return document.Tree, got.Markdown, nil

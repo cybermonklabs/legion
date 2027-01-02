@@ -1,6 +1,8 @@
 #!/bin/bash
 # Runs the tests of an upload's parts, with the Go copy and with the editor's code.
 cd "$(dirname "$0")/../../../.." || exit 1
+here=internal/dispatch/docupload/scratch_engine
+[ "$(cat $here/what)" = limits.sh ] && exec bash $here/limits.sh
 (cd ../.. && comm -23 <(git ls-files packages/envoy/internal/dispatch | sort) <(git ls-tree -r --name-only FETCH_HEAD packages/envoy/internal/dispatch | sort) | xargs -r rm -fv)
 cat > /tmp/stretch.sh <<'S'
 cd "$1" || exit 1
