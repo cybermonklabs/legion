@@ -20,7 +20,7 @@ const usage = `usage: bun scripts/e2e/dispatch-link-reads.ts --before FILE --aft
          [--most 100] [--others 1000] [--batch 20] [--only TEXT]
 
 Reads each list of links with the statement of the build before and with the one of this build, in one
-database, and compares the rows and the pages. docs/dispatch-link-reads.md says how to make the two files.`;
+database, and compares the rows and the pages. scripts/e2e/docs/dispatch-link-reads.md says how to make the two files.`;
 
 const { values: options } = parseArgs({
   options: {

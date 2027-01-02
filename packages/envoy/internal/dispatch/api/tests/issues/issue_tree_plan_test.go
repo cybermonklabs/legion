@@ -449,6 +449,30 @@ func TestTreePlanRefusesUnindexedDocuments(t *testing.T) {
 	}
 }
 
+func TestThePlanNamesTheServedDocumentWhoseIndexIsBehind(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateTestProject(t, handler, "TPLS")
+	const requirement = ":::requirement{#r1}\nThe log keeps every photo.\n:::\n"
+	served := apitest.CreateSpecIssue(t, handler, "TPLS", requirement)
+	issue := apitest.CreateAtCutIssue(t, handler, "TPLS", "Plan that serves another issue", nil)
+	testserver.CreateIssueDocument(t, handler, issue, "plan.md", ":::plan_task{#t1 serves=\"dispatch://"+served.Key+"/spec#b-r1\"}\nKeep the photos.\n:::\n")
+	path := "/api/v2/issues/" + issue + "/tree?view=plan"
+	if answer, _ := issuestest.ReadAsAlice[displaymodel.IssueTreeRead](t, handler, path); answer.IndexOwed != nil {
+		t.Fatalf("the Plan names documents with an index behind while every index is at its version: %s", apitest.AsJSON(t, answer.IndexOwed))
+	}
+
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+served.Key, "spec.md", requirement+"\n"+apitest.DeferralList(apitest.ItemsOverTheBlockBound, "note"))
+	if indexed := apitest.BlockIndexVersion(t, database, served.PrimaryArtifactID); indexed != nil && *indexed > 1 {
+		t.Fatalf("the upload indexed version %d of the spec, want it left to the pass", *indexed)
+	}
+	answer, _ := issuestest.ReadAsAlice[displaymodel.IssueTreeRead](t, handler, path)
+	want := displaymodel.IndexOwed{Documents: []displaymodel.IndexOwedDocument{{ArtifactID: served.PrimaryArtifactID, Issue: served.Key, Slug: "spec"}}}
+	if answer.IndexOwed == nil || !reflect.DeepEqual(*answer.IndexOwed, want) {
+		t.Errorf("the Plan whose task serves a spec with its index behind names %s, want %s", apitest.AsJSON(t, answer.IndexOwed), apitest.AsJSON(t, want))
+	}
+}
+
 func TestATreeBranchAtABlockOfAnOwedVersionAsksForARetry(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
