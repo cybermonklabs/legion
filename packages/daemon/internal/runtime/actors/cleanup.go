@@ -116,6 +116,7 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 			return err
 		}
 	}
+	r.revokeGrants(ctx, owner)
 	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
 	if err := r.substrate.DeleteActor(ctx, ref); err != nil && !errors.Is(err, substrate.ErrGone) {
 		return fmt.Errorf("delete actor %s (uid %s): %w", owner.Name, owner.UID, err)

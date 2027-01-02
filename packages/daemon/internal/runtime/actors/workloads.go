@@ -314,6 +314,7 @@ func (r *Runtime) RunWorkloads(ctx context.Context) error {
 			bounded, cancel := context.WithTimeout(ctx, w.bound)
 			r.sweepBindings(bounded)
 			cancel()
+			r.sweepGrants(ctx)
 		}
 		r.refreshPolicies(ctx)
 		select {

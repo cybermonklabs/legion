@@ -100,6 +100,9 @@ type Options struct {
 	Now               func() time.Time
 	Workloads         kubernetes.Interface
 	WorkloadBound     time.Duration
+	// GrantClients are the clients of the clusters that runtime.actors.workloads.grants names, by
+	// the entry's cluster.
+	GrantClients map[string]kubernetes.Interface
 }
 
 // StoredProcess is what the daemon's store holds of a claim's current process: its locator, its role
@@ -130,6 +133,7 @@ type Runtime struct {
 	actors    *config.Actors
 	rules     []substrate.Rule
 	workloads *workloads
+	grants    *actorGrants
 	start     actorstart.Input
 	stopGrace time.Duration
 
@@ -224,6 +228,13 @@ func New(opts Options) (*Runtime, error) {
 		if r.workloads, err = newWorkloads(opts.Actors.Workloads, opts.Workloads, opts.Project, opts.WorkloadBound); err != nil {
 			return nil, err
 		}
+		if len(opts.Actors.Workloads.Grants) > 0 || len(opts.GrantClients) > 0 {
+			if r.grants, err = newActorGrants(opts.Actors.Workloads.Grants, opts.GrantClients, opts.Project, atespace, r.workloads.bound); err != nil {
+				return nil, err
+			}
+		}
+	} else if len(opts.GrantClients) > 0 {
+		return nil, errors.New("actor runtime: clients of grant clusters come only with runtime.actors.workloads")
 	}
 	if len(r.issueRoles) == 0 {
 		r.issueRoles = slices.Clone(claim.Roles)

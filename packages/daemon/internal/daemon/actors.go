@@ -43,6 +43,7 @@ type actorReads struct {
 	start     actorstart.Input
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
 	workloads kubernetes.Interface
+	grants    map[string]kubernetes.Interface // by runtime.actors.workloads.grants[].cluster
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -71,6 +72,21 @@ func readActors(cfg config.Config) (actorReads, error) {
 		}
 		if reads.workloads, err = kubernetes.NewForConfig(rc); err != nil {
 			return actorReads{}, fmt.Errorf("%s: the client of its cluster: %w", actorWorkloadsKey, err)
+		}
+		for i, grant := range block.Workloads.Grants {
+			key := fmt.Sprintf("%s.grants[%d]", actorWorkloadsKey, i)
+			rc, _, err := restConfigOf(grant.Kubeconfig, grant.Context, key)
+			if err != nil {
+				return actorReads{}, err
+			}
+			client, err := kubernetes.NewForConfig(rc)
+			if err != nil {
+				return actorReads{}, fmt.Errorf("%s: the client of cluster %s: %w", key, grant.Cluster, err)
+			}
+			if reads.grants == nil {
+				reads.grants = map[string]kubernetes.Interface{}
+			}
+			reads.grants[grant.Cluster] = client
 		}
 	}
 	return reads, nil
@@ -287,8 +303,9 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		ClaimProcess: func(ctx context.Context, token claim.Token) (actors.StoredProcess, bool, error) {
 			return storedProcess(st.ReadClaim(ctx, token))
 		},
-		RoleApps:  f.roleApps,
-		Workloads: f.reads.workloads,
+		RoleApps:     f.roleApps,
+		Workloads:    f.reads.workloads,
+		GrantClients: f.reads.grants,
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns

@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "cleanup.go",
         "github.go",
+        "grants.go",
         "names.go",
         "optional.go",
         "owners.go",
@@ -58,6 +59,7 @@ go_library(
         "@io_k8s_client_go//listers/batch/v1:batch",
         "@io_k8s_client_go//listers/core/v1:core",
         "@io_k8s_client_go//tools/cache",
+        "@io_k8s_client_go//util/retry",
     ],
 )
 
@@ -66,6 +68,8 @@ go_test(
     size = "small",
     srcs = [
         "cleanup_test.go",
+        "grants_race_test.go",
+        "grants_test.go",
         "names_test.go",
         "owners_fake_test.go",
         "policy_test.go",
@@ -113,6 +117,7 @@ go_test(
         "@io_k8s_api//core/v1:core",
         "@io_k8s_api//rbac/v1:rbac",
         "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/api/meta",
         "@io_k8s_apimachinery//pkg/api/resource",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_apimachinery//pkg/runtime",
@@ -122,9 +127,12 @@ go_test(
         "@io_k8s_client_go//kubernetes",
         "@io_k8s_client_go//kubernetes/fake",
         "@io_k8s_client_go//kubernetes/scheme",
+        "@io_k8s_client_go//kubernetes/typed/rbac/v1:rbac",
+        "@io_k8s_client_go//rest",
         "@io_k8s_client_go//testing",
         "@io_k8s_client_go//tools/cache",
         "@io_k8s_client_go//tools/clientcmd",
+        "@io_k8s_client_go//tools/clientcmd/api",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//credentials/insecure",
