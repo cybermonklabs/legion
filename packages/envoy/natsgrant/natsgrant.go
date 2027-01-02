@@ -186,6 +186,12 @@ func DispatchEndpointsReplyPrefix(machineID string) string {
 	return DispatchReplyPrefix(machineID) + ".endpoints"
 }
 
+// DispatchPublisherReplyPrefix is where the stream acknowledges what Dispatch's own publisher stores
+// (envoybus.ConnectPublisher).
+func DispatchPublisherReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".publisher"
+}
+
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -951,7 +957,7 @@ func StepDown() Permissions {
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + native.MailboxStream + ".>",
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
 	}
-	streams := []string{native.MailboxStream, native.RoleMailboxStream}
+	streams := []string{native.MailboxStream}
 	for n := range topology.RoleMailStreams {
 		streams = append(streams, n.Name())
 	}

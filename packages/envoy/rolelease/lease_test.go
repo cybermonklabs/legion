@@ -26,7 +26,7 @@ func seeing(projects ...string) rolelease.Visibility {
 
 func heldBy(change ...func(*rolelease.Lease)) rolelease.Lease {
 	l := rolelease.Lease{Role: architect, Epoch: oldEpoch, Holder: &rolelease.Holder{
-		Session: "s1", Process: "p1", Principal: "ann", Context: ctxA, Owner: "watch-1", Sees: seeing("ACME"), ClaimedAt: ago(time.Hour),
+		Session: "s1", Process: "p1", Principal: "ann", Context: ctxA, Sees: seeing("ACME"), ClaimedAt: ago(time.Hour),
 	}}
 	for _, c := range change {
 		c(&l)

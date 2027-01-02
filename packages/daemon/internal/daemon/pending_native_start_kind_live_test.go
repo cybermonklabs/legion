@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -68,6 +69,7 @@ const pendingNativeWait = 3 * time.Minute
 
 //nolint:paralleltest // The authenticated scratch rig sets the test process's environment.
 func TestInstalledAddedAgentAcrossRestart(t *testing.T) {
+	fixtureenv.Live(t)
 	for _, name := range []string{"lost-pending-start", "no-restart", "restart", "no-room-restart", "lost-notification-restart", "already-issued-restart"} {
 		t.Run(name, func(t *testing.T) {
 			newPendingNativeProof(t, name).run()
