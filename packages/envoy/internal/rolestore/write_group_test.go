@@ -3,6 +3,9 @@ package rolestore_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -95,11 +99,14 @@ func TestAGroupsRecordIsWrittenOutsideAMove(t *testing.T) {
 	t.Run("a change that names the number", func(t *testing.T) { changeNamesTheNumber(t, r) })
 	t.Run("a change where each store has a later time", func(t *testing.T) { changeKeepsTheLaterTimes(t, r) })
 	t.Run("a change that would move a role", func(t *testing.T) { changeMovesNoRole(t, r) })
+	t.Run("a change of the list where the places differ", func(t *testing.T) { changeWaitsForThePlaces(t, r) })
 	t.Run("a change while a move is not finished", func(t *testing.T) { changeDuringAMove(t, r) })
 	t.Run("a change where no record counts", func(t *testing.T) { changeOfNothing(t, r) })
+	t.Run("a list after a loss", func(t *testing.T) { listAfterALoss(t, r) })
 	t.Run("a change where a lower number lies over the highest", func(t *testing.T) { changeOverALowerNumber(t, r) })
 	t.Run("a replace", func(t *testing.T) { replaceKeepsNothing(t, r) })
 	t.Run("two writers at one moment", func(t *testing.T) { twoWriters(t, r) })
+	t.Run("another writer is first in the second store", func(t *testing.T) { anotherIsFirstInTheSecond(t, r) })
 	t.Run("the clocks differ", func(t *testing.T) { clocksDiffer(t, r) })
 	t.Run("the second store does not take the write", func(t *testing.T) { secondStoreIsBehind(t, r) })
 	t.Run("a store that cannot be read", func(t *testing.T) { storeCannotBeRead(t, r) })
@@ -152,7 +159,10 @@ func changeKeepsTheRest(t *testing.T, r *rig) {
 	s := newWriterScene(t, r)
 	lost, restored := time.UnixMilli(1_798_000_000_123).UTC(), time.UnixMilli(1_798_000_500_456).UTC()
 	ahead := s.began + 1000
-	record := roles.Group{Side: roles.GroupListener, Roles: []string{"ACME.reviewer"}, LeasesLostAt: lost, Number: ahead}
+	record := roles.Group{
+		Side: roles.GroupListener, Roles: []string{"ACME.reviewer"}, LeasesLostAt: lost, Number: ahead,
+		Place: rolelease.Place{Number: 812, At: lost, Void: []string{strings.Repeat("2", 64), strings.Repeat("1", 64)}},
+	}
 	s.writesBoth(roles.Group{Side: roles.GroupListener, Number: 1})
 	s.writes(firstBucket, small, record)
 	s.opens()
@@ -214,6 +224,79 @@ func changeKeepsTheLaterTimes(t *testing.T, r *rig) {
 	}
 }
 
+func changeWaitsForThePlaces(t *testing.T, r *rig) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	young, old := now.Add(-71*time.Hour), now.Add(-73*time.Hour)
+	at := func(record roles.Group, number uint64, at time.Time) roles.Group {
+		record.Place = rolelease.Place{Number: number, At: at}
+		return record
+	}
+	for what, row := range map[string]struct {
+		small, rest roles.Group
+		waits       bool
+	}{
+		"both have one place":                             {at(onListener(1), 5, young), at(onListener(1), 5, young), false},
+		"two places, the later one younger than 72 hours": {at(onListener(1), 5, old), at(onListener(1), 9, young), true},
+		"two places, both older than 72 hours":            {at(onListener(1), 5, old.Add(-time.Hour)), at(onListener(1), 9, old), false},
+		"the small group alone has a place":               {at(onListener(1), 5, young), onListener(1), true},
+		"the rest alone has a place":                      {onListener(1), at(onListener(1), 5, young), true},
+		"two places, and both groups at the service":      {at(onService(1), 5, old), at(onService(1), 9, young), true},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newWriterScene(t, r)
+			for _, bucket := range bothBuckets {
+				s.writes(bucket, small, row.small)
+				s.writes(bucket, bus.RoleGroupRest, row.rest)
+			}
+			list := rolestore.GroupChange{Roles: []string{"ACME.tester"}}
+			if row.waits {
+				s.refuses("another list", s.changes(list), r.cluster.URL(), nil)
+				from := young.Add(72*time.Hour + time.Second - time.Nanosecond).Truncate(time.Second).Format(time.RFC3339)
+				if _, err := s.changes(list)(testwait.Context(t), r.cluster.URL()); err == nil || !strings.Contains(err.Error(), from) {
+					t.Errorf("the refusal is %v, want one that names %s", err, from)
+				}
+				list = rolestore.GroupChange{RestoredAt: now}
+				row.small.RestoredAt = now
+			}
+			row.small.Roles = list.Roles
+			s.wrote("a change that is taken", s.changes(list), row.small, rolestore.CopyWritten)
+		})
+	}
+}
+
+func listAfterALoss(t *testing.T, r *rig) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	young, old := now.Add(-71*time.Hour), now.Add(-73*time.Hour)
+	at := func(record roles.Group, at time.Time) roles.Group {
+		record.Place = rolelease.Place{Number: 5, At: at}
+		return record
+	}
+	for what, row := range map[string]struct {
+		first, second, rest roles.Group
+		uncompared          bool
+		from                time.Time
+	}{
+		"the other group has a young place":     {rest: at(onListener(1), young), uncompared: true, from: young.Add(72 * time.Hour)},
+		"the other group has an old place":      {rest: at(onListener(1), old), uncompared: true},
+		"no group has a place":                  {rest: onListener(1), uncompared: true},
+		"the small group still has a young one": {first: at(onListener(4), young), second: at(onService(4), young), rest: onListener(1), uncompared: true, from: young.Add(72 * time.Hour)},
+		"a record of the small group counts":    {first: at(onListener(4), young), second: at(onListener(4), young), rest: at(onListener(1), young)},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newWriterScene(t, r)
+			for bucket, record := range map[string]roles.Group{firstBucket: row.first, copyBucket: row.second} {
+				if s.writes(bucket, bus.RoleGroupRest, row.rest); record.Side != "" {
+					s.writes(bucket, small, record)
+				}
+			}
+			got, err := s.changes(rolestore.GroupChange{Side: roles.GroupListener, Roles: []string{}})(testwait.Context(t), r.cluster.URL())
+			if err != nil || got.ListUncompared != row.uncompared || !got.OtherListFrom.Equal(row.from) {
+				t.Errorf("ChangeGroup = %+v, %v; want the list uncompared: %t, and another one from %s on", got, err, row.uncompared, row.from)
+			}
+		})
+	}
+}
+
 func changeMovesNoRole(t *testing.T, r *rig) {
 	at := time.UnixMilli(1_798_000_000_000).UTC()
 	list := rolestore.GroupChange{Roles: []string{"ACME.tester"}}
@@ -261,17 +344,21 @@ func changeDuringAMove(t *testing.T, r *rig) {
 
 func changeOfNothing(t *testing.T, r *rig) {
 	lost, restored := time.UnixMilli(1_798_000_000_123).UTC(), time.UnixMilli(1_798_000_500_456).UTC()
+	one, two := strings.Repeat("1", 64), strings.Repeat("2", 64)
 	for what, row := range map[string]struct {
-		puts func(s *writerScene)
-		kept time.Time
+		puts  func(s *writerScene)
+		kept  time.Time
+		place rolelease.Place
 	}{
 		"no record":     {puts: func(*writerScene) {}},
 		"a spoiled one": {puts: func(s *writerScene) { s.put(s.T, firstBucket, small, []byte(`{"v":1}`)) }},
-		"two that do not agree": {kept: lost, puts: func(s *writerScene) {
-			record := onService(4)
-			record.LeasesLostAt = lost
-			s.writes(firstBucket, small, record)
-			s.writes(copyBucket, small, onListener(4))
+		"two that do not agree": {kept: lost, place: rolelease.Place{Number: 700, At: lost, Void: []string{one, two}}, puts: func(s *writerScene) {
+			first, second := onService(4), onListener(4)
+			first.LeasesLostAt = lost
+			first.Place = rolelease.Place{Number: 812, At: restored, Void: []string{one}}
+			second.Place = rolelease.Place{Number: 700, At: lost, Void: []string{two}}
+			s.writes(firstBucket, small, first)
+			s.writes(copyBucket, small, second)
 		}},
 	} {
 		for list, named := range map[string][]string{"a list": {"ACME.reviewer"}, "an empty list": {}} {
@@ -282,11 +369,28 @@ func changeOfNothing(t *testing.T, r *rig) {
 				s.refuses("a list without a side", s.changes(rolestore.GroupChange{Roles: named}), r.cluster.URL(), nil)
 				s.refuses("a side without a list", s.changes(rolestore.GroupChange{Side: roles.GroupListener}), r.cluster.URL(), nil)
 				s.refuses("a side that moves", s.changes(rolestore.GroupChange{Side: roles.GroupMoving, Roles: named}), r.cluster.URL(), nil)
-				whole := roles.Group{Side: roles.GroupListener, Roles: named, LeasesLostAt: row.kept, RestoredAt: restored}
+				whole := roles.Group{Side: roles.GroupListener, Roles: named, LeasesLostAt: row.kept, RestoredAt: restored, Place: row.place}
 				s.wrote("a side, a list and a restore", s.changes(rolestore.GroupChange{Side: roles.GroupListener, Roles: named, RestoredAt: restored}), whole, rolestore.CopyWritten)
 			})
 		}
 	}
+	t.Run("two that do not agree, with more void copies than a record takes", func(t *testing.T) {
+		s := newWriterScene(t, r)
+		first, second := onService(4), onListener(4)
+		first.Place, second.Place = rolelease.Place{Number: 700, At: lost}, rolelease.Place{Number: 700, At: lost}
+		for i := range roles.GroupVoidMax {
+			first.Place.Void = append(first.Place.Void, fmt.Sprintf("%064x", i))
+			second.Place.Void = append(second.Place.Void, fmt.Sprintf("%064x", i+3))
+		}
+		s.writes(firstBucket, small, first)
+		s.writes(copyBucket, small, second)
+		whole := rolestore.GroupChange{Side: roles.GroupListener, Roles: []string{}}
+		written, err := rolestore.ChangeGroup(testwait.Context(t), r.asWriter(t, r.cluster.URL()), small, whole)
+		kept, all := written.Record.Place.Void, slices.Compact(slices.Sorted(slices.Values(slices.Concat(first.Place.Void, second.Place.Void))))
+		if got := slices.Sorted(slices.Values(slices.Concat(kept, written.LeftOut))); err != nil || len(kept) != roles.GroupVoidMax || !slices.Equal(got, all) {
+			t.Errorf("ChangeGroup keeps %d void copies and leaves out %q, %v; want %d kept, and each other one named", len(kept), written.LeftOut, err, roles.GroupVoidMax)
+		}
+	})
 	s := newWriterScene(t, r)
 	written, err := rolestore.ChangeGroup(testwait.Context(t), r.asWriter(t, r.cluster.URL()), bus.RoleGroupRest, rolestore.GroupChange{Side: roles.GroupService})
 	if err != nil {
@@ -301,7 +405,8 @@ func changeOfNothing(t *testing.T, r *rig) {
 
 func changeOverALowerNumber(t *testing.T, r *rig) {
 	lost := time.UnixMilli(1_798_000_000_123).UTC()
-	highest := roles.Group{Side: roles.GroupService, LeasesLostAt: lost, Number: uint64(time.Now().Add(time.Hour).Unix())}
+	place := rolelease.Place{Number: 812, At: lost, Void: []string{strings.Repeat("1", 64)}}
+	highest := roles.Group{Side: roles.GroupService, LeasesLostAt: lost, Number: uint64(time.Now().Add(time.Hour).Unix()), Place: place}
 	covered := func(t *testing.T, record roles.Group) *writerScene {
 		s := newWriterScene(t, r)
 		s.writes(firstBucket, small, record)
@@ -315,7 +420,7 @@ func changeOverALowerNumber(t *testing.T, r *rig) {
 		tooLow := whole
 		tooLow.Number = highest.Number
 		s.refuses("a number that was read already", s.changes(tooLow), r.cluster.URL(), nil)
-		got := s.wrote("a side and a list", s.changes(whole), roles.Group{Side: roles.GroupListener, LeasesLostAt: lost}, rolestore.CopyWritten)
+		got := s.wrote("a side and a list", s.changes(whole), roles.Group{Side: roles.GroupListener, LeasesLostAt: lost, Place: place}, rolestore.CopyWritten)
 		if got.Number != highest.Number+1 {
 			t.Errorf("the record gets number %d, want %d: one more than the highest that the store has", got.Number, highest.Number+1)
 		}
@@ -402,6 +507,51 @@ func twoWriters(t *testing.T, r *rig) {
 	}
 }
 
+func anotherIsFirstInTheSecond(t *testing.T, r *rig) {
+	for what, row := range map[string]struct {
+		brings func(ours roles.Group) roles.Group
+		want   rolestore.GroupCopy
+		fails  bool
+	}{
+		"the same record":     {brings: func(ours roles.Group) roles.Group { return ours }, want: rolestore.CopyWritten},
+		"an older record":     {brings: func(roles.Group) roles.Group { return onListener(2) }, want: rolestore.CopyBehind},
+		"a newer record":      {brings: func(ours roles.Group) roles.Group { return onListener(ours.Number + 1) }, fails: true},
+		"another of its rank": {brings: func(ours roles.Group) roles.Group { return onService(ours.Number) }, fails: true},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newWriterScene(t, r)
+			s.writesBoth(onListener(1))
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+copyBucket+"."+small)
+			held := make(chan struct{})
+			relay.HoldNext(held)
+			type answer struct {
+				got rolestore.GroupWrite
+				err error
+			}
+			late := make(chan answer, 1)
+			ctx := testwait.Context(t)
+			go func() {
+				got, err := s.changes(rolestore.GroupChange{RestoredAt: time.Now()})(ctx, relay.URL())
+				late <- answer{got, err}
+			}()
+			testwait.Eventually(t, "the write into the second store to be under way", func() bool { return relay.Sent() == 1 })
+			ours, err := roles.DecodeGroup(small, []byte(s.stored(firstBucket, small)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.writes(copyBucket, small, row.brings(ours))
+			close(held)
+			a := testwait.Receive(t, "the answer", late)
+			if (a.err != nil) != row.fails || a.got.Copy != row.want || (a.got.CopyError != nil) != (row.want == rolestore.CopyBehind) {
+				t.Errorf("the writer hears %+v, %v; want the copy %d, and an error %t", a.got, a.err, row.want, row.fails)
+			}
+			if row.fails != (a.got.Record.Side == "") {
+				t.Errorf("the writer hears of the record %+v", a.got.Record)
+			}
+		})
+	}
+}
+
 func clocksDiffer(t *testing.T, r *rig) {
 	s := newWriterScene(t, r)
 	s.writesBoth(onListener(1))
@@ -467,7 +617,7 @@ func storeCannotBeRead(t *testing.T, r *rig) {
 func recordOfALaterRelease(t *testing.T, r *rig) {
 	for _, bucket := range bothBuckets {
 		s := newWriterScene(t, r)
-		s.put(t, bucket, small, []byte(`{"v":2,"side":"service"}`))
+		s.put(t, bucket, small, []byte(`{"v":3,"side":"service"}`))
 		for what, form := range s.each() {
 			s.refuses(what+" over a record of a later release in "+bucket, form, r.cluster.URL(), roles.ErrNewerGroup)
 		}

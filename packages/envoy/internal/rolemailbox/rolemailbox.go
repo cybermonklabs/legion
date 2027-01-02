@@ -17,6 +17,8 @@ import (
 	"unique"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The errors of a Box and of a Store. Each error of a Store is one of them.
@@ -30,6 +32,9 @@ var (
 	ErrGone = errors.New("role mailbox: the copy is gone")
 	// ErrThere is the answer of a Store to a put on a subject that holds a message already. Nothing was stored.
 	ErrThere = errors.New("role mailbox: a message with this id is there already")
+	// ErrCutOff is the answer of a Store to a put whose Cutoff is not the last one of its group any more, or that could
+	// not be compared in time. Nothing was stored, and nothing of that put will be.
+	ErrCutOff = errors.New("role mailbox: another cutoff stands, or is on its way")
 	// ErrTooLarge says that a copy can never be stored, or never be handed out, at its size.
 	ErrTooLarge = errors.New("role mailbox: the copy is too large")
 	// ErrUnreadable says that a copy is stored and that the store cannot read it. Only a repair
@@ -91,6 +96,15 @@ type Copy struct {
 	Body  []byte
 }
 
+// Cutoff is the last cutoff of a group of roles in the part of a mailbox. Number is the one of the move that wrote
+// it, 0 for an empty one, for a message that no mover wrote, and where none stands. Sequence is where it is stored, 0
+// where none stands.
+type Cutoff struct {
+	Group    contracts.CutoffGroup
+	Number   uint64
+	Sequence uint64
+}
+
 // Page holds copies in stored order. Next is the sequence of the last copy that it looked at, hidden ones
 // included. More is false only where the page reached the end.
 type Page struct {
@@ -106,8 +120,8 @@ type Waits struct {
 	Note  string
 }
 
-// Mailbox is a mailbox that holds a copy. Due says that Expire has work in it. Foreign counts the messages that
-// were no copies, which are deleted already.
+// Mailbox is a mailbox that holds a copy. Due says that Expire or FinishEnds can have work in it. Foreign
+// counts the messages that were no copies, which are deleted already.
 type Mailbox struct {
 	Name       Name
 	Copies     []Waits
@@ -177,8 +191,10 @@ type Ender interface {
 // the leader of the part, and a call ends within five seconds while there is none. A part that stands still for
 // three seconds makes a call late and does nothing twice. rolemailboxtest holds the cases that each Store passes.
 //
-// Identity is a random value that names the mailbox's part since it was made or restored. Put stores a message
-// if its subject holds none, and is ErrThere if it holds one, which stays as it is. Subjects lists the copies of a
+// Identity is a random value that names the mailbox's part since it was made or restored. Cutoff reads the last cutoff
+// of a group in the mailbox's part. Put stores a message if its subject holds none, and is ErrThere if it holds one,
+// which stays as it is. It stores none once the cutoff is another one than the caller has read, however late the put
+// arrives, and that is ErrCutOff. Subjects lists the copies of a
 // mailbox, and Parts all copies and all strays, each list in the order of the text. End deletes the message of one
 // subject, unless the message there now has a higher sequence. It is ErrGone if there was nothing to delete. A
 // subject that Parse refuses is ErrInvalid, and so is an End with a sequence of 0: that request could empty every
@@ -186,7 +202,8 @@ type Ender interface {
 // if there is none.
 type Store interface {
 	Identity(ctx context.Context, of Name) (string, error)
-	Put(ctx context.Context, subject string, meta map[string]string, body []byte) error
+	Cutoff(ctx context.Context, of Name, group contracts.CutoffGroup) (Cutoff, error)
+	Put(ctx context.Context, subject string, meta map[string]string, body []byte, read Cutoff) error
 	Read(ctx context.Context, subject string) (Copy, error)
 	Subjects(ctx context.Context, of Name) ([]string, error)
 	Parts(ctx context.Context) []Part
@@ -249,7 +266,7 @@ func (b *Box) Identity(ctx context.Context, of Name) (string, error) {
 // Put stores a copy once. A copy with the same id that is still there stays as it is, and that is a success if Find
 // reads it: Put gives it back, since its text can be another one. It is ErrTryAgain while a message that is no copy
 // stands there, until Waiting has deleted it.
-func (b *Box) Put(ctx context.Context, to Name, id ID, meta map[string]string, body []byte) (there *Copy, err error) {
+func (b *Box) Put(ctx context.Context, to Name, id ID, meta map[string]string, body []byte, read Cutoff) (there *Copy, err error) {
 	subject, err := subjectOf(to, id)
 	if err != nil {
 		return nil, err
@@ -257,7 +274,7 @@ func (b *Box) Put(ctx context.Context, to Name, id ID, meta map[string]string, b
 	if size := b.Fits(Copy{Ref: Ref{ID: id}, Meta: meta, Body: body}); size > b.PageBytes {
 		return nil, fmt.Errorf("%w: it takes %d bytes of a page of %d", ErrTooLarge, size, b.PageBytes)
 	}
-	if err := b.Store.Put(ctx, subject, meta, body); !errors.Is(err, ErrThere) {
+	if err := b.Store.Put(ctx, subject, meta, body, read); !errors.Is(err, ErrThere) {
 		return nil, err
 	}
 	found, err := b.Find(ctx, to, id)
@@ -694,13 +711,29 @@ func (b *Box) finishStanding(ctx context.Context, e Ender, subject string, c Cop
 // fails, and returns the first error at the end. A copy that the store or its owner cannot read stays and
 // counts as unreadable: nobody knows whom to tell.
 func (b *Box) Expire(ctx context.Context, of Name, e Ender) (unreadable int, err error) {
+	return b.ExpireBut(ctx, of, e, func(Copy) bool { return false })
+}
+
+// FinishEnds is Expire for a time at which no age counts: it finishes each end that Expire would finish, and a copy
+// without an end stays, however old it is.
+func (b *Box) FinishEnds(ctx context.Context, of Name, e Ender) (unreadable int, err error) {
+	return b.pass(ctx, of, e, nil)
+}
+
+// ExpireBut is Expire for a mailbox with copies whose age does not count now. Those that spared names are left as
+// FinishEnds leaves them.
+func (b *Box) ExpireBut(ctx context.Context, of Name, e Ender, spared func(c Copy) bool) (unreadable int, err error) {
+	return b.pass(ctx, of, e, func(c Copy) bool { return !spared(c) })
+}
+
+func (b *Box) pass(ctx context.Context, of Name, e Ender, ages func(c Copy) bool) (unreadable int, err error) {
 	subjects, err := b.Store.Subjects(ctx, of)
 	if err != nil {
 		return 0, err
 	}
 	now := b.Now()
 	for _, subject := range subjects {
-		switch failed := b.expire(ctx, e, subject, now); {
+		switch failed := b.passCopy(ctx, e, subject, now, ages); {
 		case failed == nil || errors.Is(failed, ErrGone):
 		case errors.Is(failed, ErrUnreadable):
 			unreadable++
@@ -711,8 +744,8 @@ func (b *Box) Expire(ctx context.Context, of Name, e Ender) (unreadable int, err
 	return unreadable, err
 }
 
-func (b *Box) expire(ctx context.Context, e Ender, subject string, now time.Time) error {
-	if m, known := b.memoOf(subject); known && !b.due(time.Unix(0, m.first), now) {
+func (b *Box) passCopy(ctx context.Context, e Ender, subject string, now time.Time, ages func(c Copy) bool) error {
+	if m, known := b.memoOf(subject); known && !(ages != nil && b.due(time.Unix(0, m.first), now)) {
 		if m.checked && !b.due(time.Unix(0, m.first), now.Add(b.Lead)) {
 			return nil
 		}
@@ -728,7 +761,7 @@ func (b *Box) expire(ctx context.Context, e Ender, subject string, now time.Time
 	switch {
 	case err != nil:
 		return err
-	case !b.due(c.First, now):
+	case ages == nil || !b.due(c.First, now) || !ages(c):
 		return b.finishStanding(ctx, e, subject, c)
 	}
 	_, err = b.end(ctx, e, subject, c, End{Expired: true})

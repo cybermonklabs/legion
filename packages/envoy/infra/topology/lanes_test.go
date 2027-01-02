@@ -67,7 +67,7 @@ func TestTopologyJudgesTheLogByTheNamedLanes(t *testing.T) {
 	require.Empty(t, absent.stdout)
 	require.Contains(t, absent.stderr, "added no lane to stream ENVOY_NOTIFICATIONS: the hub has no such stream")
 
-	addNotifications(t, h.admin)
+	addUnmade(t, h.admin)
 	watch.take(t)
 	require.Equal(t, missing, h.run(t, "check", alone...))
 	t.Setenv(addLanes, "")

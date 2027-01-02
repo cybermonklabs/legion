@@ -17,7 +17,7 @@ func TestStoreContractBehind(t *testing.T) {
 	const ended, later = mailboxAB + ".ended", mailboxAB + ".later"
 	put := func(subject string) rolemailbox.Ref {
 		t.Helper()
-		if err := store.Put(t.Context(), subject, nil, []byte("x")); err != nil {
+		if err := store.Put(t.Context(), subject, nil, []byte("x"), rolemailbox.Cutoff{}); err != nil {
 			t.Fatal(err)
 		}
 		c, err := store.Read(t.Context(), subject)

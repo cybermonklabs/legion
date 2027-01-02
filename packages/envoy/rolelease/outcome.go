@@ -19,7 +19,8 @@ import (
 // first end written there stands, so a receipt, a refusal and the copy's age never both end one copy. A
 // repeat of a confirmed message hears its first answer, and a repeat of one that ended otherwise hears
 // that it ended. Words is WordsOf the message. It is empty where the text was unreadable, and then nobody knows
-// its words. An answer whose text was unreadable also has no event id.
+// its words. An answer whose text was unreadable also has no event id. Sent is nil for a refusal, and where nobody
+// knows whom to tell of the end.
 type Outcome struct {
 	Answer   SendAnswer
 	Mailbox  string
@@ -27,6 +28,7 @@ type Outcome struct {
 	Sequence uint64
 	EndedAt  time.Time
 	Words    string
+	Sent     *Sent
 }
 
 // WordsOf is the digest of what makes two messages under one id the same one, as a listener compares them: the
@@ -44,12 +46,12 @@ func (o Outcome) repeat() SendAnswer {
 
 // EndOutcome is end, the outcome of a message whose copy has ended, with the answer that its sender heard. A copy
 // without an outcome, or with a refusal, is one whose answer was lost: the copy itself shows that it was stored,
-// under the event id in end's answer.
+// under the event id in end's answer. Sent is the one of the copy where end brings it.
 func EndOutcome(prev *Outcome, end Outcome) Outcome {
 	stored := end.Answer.EventID
 	end.Answer = SendAnswer{Result: SendStored}
 	if prev != nil && prev.Mailbox == end.Mailbox && prev.Answer.Result != SendRefused {
-		end.Answer = prev.Answer
+		end.Answer, end.Sent = prev.Answer, cmp.Or(end.Sent, prev.Sent)
 	}
 	end.Answer.EventID = cmp.Or(end.Answer.EventID, stored)
 	return end
@@ -95,6 +97,17 @@ type outcomeHolderWire struct {
 	Epoch   uint64             `json:"epoch"`
 }
 
+type sentWire struct {
+	DedupeKey     string     `json:"dedupe_key"`
+	SourceEventID string     `json:"source_event_id,omitempty"`
+	Kind          CallerKind `json:"sender_kind"`
+	Principal     *string    `json:"sender_principal"`
+	Session       *string    `json:"sender_session"`
+	NoticeTo      *string    `json:"notice_to"`
+	NoticeID      string     `json:"notice_id"`
+	NoticeEventID string     `json:"notice_event_id"`
+}
+
 type outcomeWire struct {
 	V        int                `json:"v"`
 	Result   string             `json:"result"`
@@ -106,6 +119,7 @@ type outcomeWire struct {
 	EndedAt  *int64             `json:"ended_at"`
 	Words    string             `json:"words,omitempty"`
 	EventID  string             `json:"event_id,omitempty"`
+	Sent     *sentWire          `json:"sent,omitempty"`
 }
 
 var sendRefusals = []string{
@@ -122,6 +136,8 @@ func (o Outcome) check() error {
 		return fmt.Errorf("%q is no reason for %s", a.Reason, a.Result)
 	case refused && a.EventID != "":
 		return fmt.Errorf("a message that was %s has the event id %q", a.Result, a.EventID)
+	case refused && o.Sent != nil:
+		return fmt.Errorf("a message that was %s has an end to tell of", a.Result)
 	case o.Mailbox == "":
 		return errors.New("it names no mailbox")
 	case o.Ended != "" && (refused || o.Ended != EndExpired && o.Ended != EndRefused && o.Ended != EndConfirmed):
@@ -134,6 +150,11 @@ func (o Outcome) check() error {
 	}
 	if digest, err := hex.DecodeString(o.Words); o.Words != "" && (err != nil || len(digest) != sha256.Size) {
 		return fmt.Errorf("%q is no digest of words", o.Words)
+	}
+	if o.Sent != nil {
+		if err := o.Sent.check(); err != nil {
+			return err
+		}
 	}
 	if h := a.Holder; h != nil {
 		if h.State != native.HolderLive && h.State != native.HolderUnresponsive && h.State != native.HolderGone || h.Epoch == 0 || h.Epoch > maxEpoch {
@@ -154,6 +175,13 @@ func EncodeOutcome(o Outcome) ([]byte, error) {
 	if h := o.Answer.Holder; h != nil {
 		wire.Holder = new(outcomeHolderWire(*h))
 	}
+	if s := o.Sent; s != nil {
+		wire.Sent = &sentWire{
+			DedupeKey: s.DedupeKey, SourceEventID: s.SourceEventID,
+			Kind: s.From.Kind, Principal: orNull(s.From.Principal), Session: orNull(s.From.Session),
+			NoticeTo: orNull(s.NoticeTo), NoticeID: s.NoticeID, NoticeEventID: s.NoticeEventID,
+		}
+	}
 	return encodeRecord("an outcome", o.check(), wire)
 }
 
@@ -166,6 +194,13 @@ func DecodeOutcome(raw []byte) (Outcome, error) {
 		}
 		if wire.Holder != nil {
 			o.Answer.Holder = new(AnswerHolder(*wire.Holder))
+		}
+		if s := wire.Sent; s != nil {
+			o.Sent = &Sent{
+				DedupeKey: s.DedupeKey, SourceEventID: s.SourceEventID,
+				From:     Sender{Kind: s.Kind, Principal: orZero(s.Principal), Session: orZero(s.Session)},
+				NoticeTo: orZero(s.NoticeTo), NoticeID: s.NoticeID, NoticeEventID: s.NoticeEventID,
+			}
 		}
 		return o
 	}, EncodeOutcome)
