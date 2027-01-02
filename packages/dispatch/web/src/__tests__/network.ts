@@ -1,14 +1,20 @@
 import type { WhoamiUser } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-import type { MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactV2, MeInboxEntry, PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
-import { ApiError, api, type MyInboxRead } from "../api/client";
+import {
+  ApiError,
+  api,
+  isArtifactDeleted,
+  isArtifactNotFound,
+  type MyInboxRead,
+} from "../api/client";
 import { rowLabelsOf } from "../api/inbox-one-read";
 import type { ReadMember } from "../features/refs/reference-reads-together";
-import { pageOfRows } from "./document-rows";
+import { namedRow, pageOfRows } from "./document-rows";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -138,6 +144,25 @@ function singleReadOf(read: string): SingleRead | undefined {
     : { path: path.map((segment) => decodeURIComponent(segment)), route, url };
 }
 
+async function listHolding(named: Promise<ArtifactV2>, slug: string): Promise<PageOfArtifactV2> {
+  try {
+    return pageOfRows(await named);
+  } catch (error) {
+    if (isArtifactNotFound(error)) return pageOfRows();
+    if (!(error instanceof ApiError) || !isArtifactDeleted(error)) throw error;
+    const { deletedAt = "2026-09-11T00:00:00Z", deletedBy } = error;
+    return pageOfRows(
+      namedRow({
+        deleted_at: deletedAt,
+        ...(deletedBy === undefined ? {} : { deleted_by: deletedBy }),
+        id: `deleted-${slug}`,
+        name: slug,
+        slug,
+      })
+    );
+  }
+}
+
 async function answerSingleRead(read: string): Promise<ReadMember> {
   const named = singleReadOf(read);
   if (named === undefined) {
@@ -166,9 +191,9 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
       case "v1/projects/*/architecture":
         return api.getArchitecture(second);
       case "v2/agents/*/artifacts":
-        return pageOfRows(await api.getAgentArtifact(second, slug));
+        return listHolding(api.getAgentArtifact(second, slug), slug);
       case "v2/projects/*/artifacts":
-        return pageOfRows(await api.getProjectArtifact(second, slug));
+        return listHolding(api.getProjectArtifact(second, slug), slug);
     }
   };
   try {

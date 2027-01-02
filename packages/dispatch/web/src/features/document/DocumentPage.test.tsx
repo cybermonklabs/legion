@@ -25,6 +25,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { useDraftUpload } from "../artifacts/ArtifactUpload";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
@@ -74,15 +75,20 @@ const artifact: Artifact = {
   ],
 };
 
-function renderDocumentPage(
-  beside: ReactNode = null,
-  address = "/projects/CORE/documents/design-notes"
-) {
-  const runtime = fakeDocumentRuntime({ text: "# Design notes" });
+function pageClient() {
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  return queryClient;
+}
+
+function renderDocumentPage(
+  beside: ReactNode = null,
+  address = "/projects/CORE/documents/design-notes",
+  queryClient = pageClient()
+) {
+  const runtime = fakeDocumentRuntime({ text: "# Design notes" });
   const view = render(
     <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
@@ -841,6 +847,72 @@ test("an agent's file compares two versions of which neither is the newest, and 
     expect(screen.getByRole("img", { name: "search-runs.png version 3" })).toBeVisible();
   } finally {
     view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+function UploadToAgent({ onUploaded }: { readonly onUploaded: () => void }): ReactNode {
+  const upload = useDraftUpload(onUploaded);
+  const file = new File(["png"], agentFile.name, { type: "image/png" });
+  return (
+    <button onClick={() => upload.take([file], { session: "ses-1" })} type="button">
+      Upload
+    </button>
+  );
+}
+
+test("an agent's file that is opened again after two uploads of it lists each of its versions", async () => {
+  const user = userEvent.setup();
+  let saved = 1;
+  const file = () => ({ ...agentFile, versions: (agentFile.versions ?? []).slice(0, saved) });
+  const mocks = [
+    spyOn(api, "getAgentArtifact").mockImplementation(async () => documentRow(file())),
+    spyOn(api, "listArtifactVersions").mockImplementation(async (_id, offset) =>
+      versionsPage(file(), offset)
+    ),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
+    spyOn(api, "uploadArtifact").mockImplementation(async () => {
+      saved += 1;
+      return { artifact: file(), version: savedVersion(saved) };
+    }),
+  ];
+  const queryClient = pageClient();
+
+  try {
+    const first = renderDocumentPage(null, AGENT_FILE, queryClient);
+    await screen.findByRole("img", { name: "search-runs.png version 1" });
+    first.view.unmount();
+
+    let uploaded = 0;
+    const conversation = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <UploadToAgent
+            onUploaded={() => {
+              uploaded += 1;
+            }}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    for (const count of [1, 2]) {
+      await user.click(screen.getByRole("button", { name: "Upload" }));
+      await waitFor(() => expect(uploaded).toBe(count));
+    }
+    conversation.unmount();
+
+    const again = renderDocumentPage(null, AGENT_FILE, queryClient);
+    await screen.findByRole("img", { name: "search-runs.png version 3" });
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    const from = await openList(user, "Compare search-runs.png from");
+    for (const number of [1, 2, 3]) {
+      expect(
+        await within(from).findByRole("option", { name: new RegExp(`^Version ${number},`, "u") })
+      ).toBeVisible();
+    }
+    again.view.unmount();
+  } finally {
     queryClient.clear();
     for (const mock of mocks) mock.mockRestore();
   }

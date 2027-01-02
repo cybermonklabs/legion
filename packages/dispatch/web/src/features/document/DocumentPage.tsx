@@ -8,6 +8,7 @@ import { usePageAddress } from "../../lib/page-address";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
+import { useComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { unsubscribeFailure } from "../issue/unsubscribe-words";
@@ -67,7 +68,8 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   usePageReadsPending(row.isPending);
   const highlightTerm = firstHighlightTerm(new URLSearchParams(search).get("q") ?? "");
   const { item, project, slug, version } = route;
-  const { artifact, comparison, unread } = useDocumentVersions(row.data, version);
+  const { artifact, older, unread } = useDocumentVersions(row.data, version);
+  const comparison = useComparison(artifact, version, older);
   useDocumentTitle(
     artifact === undefined ? "Document · Dispatch" : `${artifact.name} · ${project} · Dispatch`
   );

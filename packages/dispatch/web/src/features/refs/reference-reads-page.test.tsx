@@ -1192,7 +1192,7 @@ function issueSummaryRead(key: string): string {
 }
 
 function documentSummaryRead(slug: string): string {
-  return `/api/v2/projects/CORE/artifacts?include_deleted=true&issue=none&slug=${slug}`;
+  return `/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=${slug}`;
 }
 
 function namesRead(address: string): string {

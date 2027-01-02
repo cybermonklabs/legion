@@ -1245,7 +1245,7 @@ test("an agent's row lists its conversation's documents, and a document pick is 
   await waitFor(() =>
     expect(page.listArtifacts).toHaveBeenCalledWith(
       { session: "planner-session" },
-      { limit: 200, offset: 0 }
+      { limit: 100, sort: "-created_at" }
     )
   );
   await waitFor(() =>
@@ -1274,7 +1274,7 @@ test("ArrowRight on an agent's row lists its documents, and Enter takes one", as
   await waitFor(() =>
     expect(page.listArtifacts).toHaveBeenCalledWith(
       { session: "planner-session" },
-      { limit: 200, offset: 0 }
+      { limit: 100, sort: "-created_at" }
     )
   );
   await waitFor(() =>
@@ -1301,7 +1301,7 @@ test("an agent whose conversation holds no file says so when its documents are o
   await waitFor(() =>
     expect(page.listArtifacts).toHaveBeenCalledWith(
       { session: "planner-session" },
-      { limit: 200, offset: 0 }
+      { limit: 100, sort: "-created_at" }
     )
   );
   await waitFor(() =>

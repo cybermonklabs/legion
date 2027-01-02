@@ -15,7 +15,7 @@ import { lateEndings } from "../../__tests__/late-endings";
 import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, type ArtifactFilters, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -79,6 +79,8 @@ function uploadResponse() {
   return { artifact, version };
 }
 
+const titleAsked = ({ reference }: ArtifactFilters<{ project: string }>) => reference;
+
 function renderList(
   artifacts: ArtifactV2[],
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -86,9 +88,9 @@ function renderList(
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(async (_owner, query) => {
     const offset = query.offset ?? 0;
     const limit = query.limit ?? 50;
+    const title = titleAsked(query);
     const matching = artifacts.filter(
-      ({ id, name, slug }) =>
-        query.reference === undefined || [id, name, slug].includes(query.reference)
+      ({ id, name, slug }) => title === undefined || [id, name, slug].includes(title)
     );
     return {
       items: matching.slice(offset, offset + limit),
@@ -99,7 +101,7 @@ function renderList(
   });
   const pageReads = () =>
     listArtifacts.mock.calls.flatMap(([, query]) =>
-      query.reference === undefined ? [query.offset] : []
+      titleAsked(query) === undefined ? [query.offset] : []
     );
   const view = render(
     <MemoryRouter>
@@ -645,7 +647,7 @@ test("Cancel during a title check makes no document, and the next title is check
     });
     await user.click(screen.getByRole("button", { name: "Creating…" }));
     expect(uploadArtifact).not.toHaveBeenCalled();
-    expect(listArtifacts.mock.calls.slice(1).map(([, query]) => query.reference)).toEqual([
+    expect(listArtifacts.mock.calls.slice(1).map(([, query]) => titleAsked(query))).toEqual([
       "First title",
       "Second title",
     ]);
@@ -675,7 +677,7 @@ test("leaving the page during a title check makes no document", async () => {
     const check = Promise.withResolvers<Awaited<ReturnType<typeof api.listArtifacts>>>();
     listArtifacts.mockReturnValueOnce(check.promise);
     await user.click(screen.getByRole("button", { name: "Create" }));
-    expect(listArtifacts.mock.lastCall?.[1].reference).toBe("First title");
+    expect(titleAsked(listArtifacts.mock.lastCall?.[1] ?? {})).toBe("First title");
     view.unmount();
     check.resolve({ items: [], limit: 2, offset: 0, total: 0 });
     await afterFrameAndTasks();

@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { ApiError } from "../../api/client";
 import { usePageAddress } from "../../lib/page-address";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
+import { useComparison } from "../artifacts/VersionComparison";
 import { agentArtifactQuery } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { type AgentArtifactRoute, parseAgentArtifactPath } from "../refs/routes";
@@ -14,7 +15,8 @@ import { useDocumentVersions } from "./useDocumentVersions";
 
 function AgentFile({ route }: { readonly route: AgentArtifactRoute }): ReactNode {
   const row = useQuery(agentArtifactQuery(route.session, route.slug));
-  const { artifact, comparison, unread } = useDocumentVersions(row.data, route.version);
+  const { artifact, older, unread } = useDocumentVersions(row.data, route.version);
+  const comparison = useComparison(artifact, route.version, older);
   usePageReadsPending(row.isPending);
   useDocumentTitle(artifact === undefined ? "Artifact · Dispatch" : `${artifact.name} · Dispatch`);
 

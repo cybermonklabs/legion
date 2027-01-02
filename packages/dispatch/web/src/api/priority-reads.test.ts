@@ -9,8 +9,12 @@ import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 
 import { answerRequests } from "../__tests__/network";
-import { allArtifacts } from "./artifact-list";
-import { prioritiesQuery, priorityHistoryQuery, prioritySummaryQuery } from "./queries";
+import {
+  issueArtifactsQuery,
+  prioritiesQuery,
+  priorityHistoryQuery,
+  prioritySummaryQuery,
+} from "./queries";
 
 const queryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -282,7 +286,7 @@ function serveDocuments(
   let rows = stood;
   const asked: number[] = [];
   answerRequests(
-    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
+    http.get("/api/v2/issues/CORE-1/artifacts", ({ request }) => {
       const { searchParams } = new URL(request.url);
       asked.push(Number(searchParams.get("offset")));
       const answer = pageOf(rows, searchParams);
@@ -293,9 +297,10 @@ function serveDocuments(
   return asked;
 }
 
-const documentIds = async () => (await allArtifacts({ project: "CORE" })).map(({ id }) => id);
+const readDocuments = () => queryClient().fetchQuery(issueArtifactsQuery("CORE-1"));
+const documentIds = async () => (await readDocuments()).map(({ id }) => id);
 
-test("a project's documents hold every one that stays when one is deleted between two pages", async () => {
+test("an issue's documents hold every one that stays when one is deleted between two pages", async () => {
   const stood = documents(205);
   const left = stood.filter(({ id }) => id !== "d3");
   serveDocuments(stood, () => left);
@@ -303,7 +308,7 @@ test("a project's documents hold every one that stays when one is deleted betwee
   expect(await documentIds()).toEqual(left.map(({ id }) => id));
 });
 
-test("a project's documents are read once, each of them once, while one is added after every page", async () => {
+test("an issue's documents are read once, each of them once, while one is added after every page", async () => {
   const stood = documents(590);
   const asked = serveDocuments(stood, (_, read) => documents(590 + read));
 
@@ -313,7 +318,7 @@ test("a project's documents are read once, each of them once, while one is added
   expect(ids).toEqual(documents(592).map(({ id }) => id));
 });
 
-test("a project's documents hold one that is added as the last page fills", async () => {
+test("an issue's documents hold one that is added as the last page fills", async () => {
   const asked = serveDocuments(documents(399), (_, read) => documents(399 + read));
 
   const ids = await documentIds();
@@ -322,7 +327,7 @@ test("a project's documents hold one that is added as the last page fills", asyn
   expect(ids).toEqual(documents(401).map(({ id }) => id));
 });
 
-test("a project's documents are shown, each of them once, while one is deleted in every walk", async () => {
+test("an issue's documents are shown, each of them once, while one is deleted in every walk", async () => {
   const stood = documents(205);
   const asked = serveDocuments(stood, (rows, read) => (read % 2 === 1 ? rows.slice(1) : rows));
 
@@ -334,11 +339,11 @@ test("a project's documents are shown, each of them once, while one is deleted i
   expect(ids.at(-1)).toBe("d205");
 });
 
-test("a project's documents fail when a page of the last walk is refused", async () => {
+test("an issue's documents fail when a page of the last walk is refused", async () => {
   let rows = documents(205);
   let read = 0;
   answerRequests(
-    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
+    http.get("/api/v2/issues/CORE-1/artifacts", ({ request }) => {
       read += 1;
       if (read === 6)
         return Response.json({ code: "FORBIDDEN", error: "refused" }, { status: 403 });
@@ -348,6 +353,6 @@ test("a project's documents fail when a page of the last walk is refused", async
     })
   );
 
-  await expect(allArtifacts({ project: "CORE" })).rejects.toThrow("refused");
+  await expect(readDocuments()).rejects.toThrow("refused");
   expect(read).toBe(6);
 });

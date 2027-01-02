@@ -6,7 +6,6 @@ import { useMemo } from "react";
 import { versionsNewestFirst } from "../../api/artifact-version";
 import { ApiError } from "../../api/client";
 import { useVersionPages } from "../artifacts/useVersionPages";
-import { useComparison } from "../artifacts/VersionComparison";
 import { versionRead } from "../doc/live-text";
 
 const NO_VERSIONS: readonly Version[] = [];
@@ -41,10 +40,9 @@ export function useDocumentVersions(row: ArtifactV2 | undefined, version: number
     return versionsNewestFirst([...byNumber.values()]);
   }, [chosen.data, pages.versions, row]);
   const artifact = useMemo(() => row && { ...row, versions }, [row, versions]);
-  const comparison = useComparison(artifact, version, pages.older);
   const read = version === undefined ? pages.read : chosen;
   const answered =
     read?.data !== undefined ||
     (read?.error instanceof ApiError && read.error.code === "VERSION_NOT_FOUND");
-  return { artifact, comparison, unread: answered ? undefined : read };
+  return { artifact, older: pages.older, unread: answered ? undefined : read };
 }

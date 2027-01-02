@@ -96,7 +96,6 @@ export type {
   DispatchTokenScope,
   DisplayTree,
   DocumentRead,
-  DocumentReferenceSummary,
   DocumentRole,
   DuplicateCandidate,
   EditCommentInput,

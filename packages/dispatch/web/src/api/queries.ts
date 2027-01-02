@@ -25,7 +25,7 @@ import {
 } from "@tanstack/react-query";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-import { allArtifacts } from "./artifact-list";
+import { issueArtifacts } from "./artifact-list";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
@@ -52,7 +52,7 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
 import type { ShownArtifact } from "./read-shapes";
-import { WALKS, wholeList } from "./whole-list";
+import { LARGEST_PAGE, WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
 export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
@@ -302,7 +302,7 @@ export const issueArtifactsQuery = (key: string | undefined) =>
     queryKey: ["artifacts", key],
     queryFn: () => {
       if (key === undefined) throw new Error("An artifact list needs the issue's key.");
-      return allArtifacts({ issue: key });
+      return issueArtifacts(key);
     },
   });
 
@@ -745,8 +745,6 @@ export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
     initialPageParam: 0,
     getNextPageParam: (): number | undefined => undefined,
   });
-
-const LARGEST_PAGE = 200;
 
 const wholePriorityList = wholeList<PrioritiesV2, PriorityRow>({
   keptChanging: "The priorities kept changing while they were read. Try again.",

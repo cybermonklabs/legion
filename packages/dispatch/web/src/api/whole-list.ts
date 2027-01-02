@@ -2,6 +2,7 @@ import { claimAhead, readContext, readingAs } from "./read-purpose";
 
 const PAGES_IN_FLIGHT = 4;
 export const WALKS = 3;
+export const LARGEST_PAGE = 200;
 
 export interface PageRequest {
   readonly limit: number;

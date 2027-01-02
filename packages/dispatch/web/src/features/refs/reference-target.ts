@@ -179,6 +179,13 @@ export interface ReferenceReadOptions {
   readonly text: boolean;
 }
 
+type ListedRoute = Extract<DispatchReferenceRoute, { kind: "agent-artifact" | "document" }>;
+
+const listedDocumentQuery = (route: ListedRoute) =>
+  route.kind === "document"
+    ? documentSummaryQuery(route.project, route.slug)
+    : agentArtifactQuery(route.session, route.slug);
+
 export function prefetchReference(queryClient: QueryClient, route: DispatchReferenceRoute): void {
   const warmText = (
     artifact: Pick<ReferenceArtifact, "id" | "kind"> | undefined,
@@ -187,6 +194,12 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
     if (artifact?.kind === "doc") {
       void queryClient.prefetchQuery(artifactTextQuery(artifact.id, version));
     }
+  };
+  const warmListed = (listed: ListedRoute) => {
+    const query = listedDocumentQuery(listed);
+    void queryClient
+      .prefetchQuery(query)
+      .then(() => warmText(queryClient.getQueryData(query.queryKey), listed.version));
   };
   const block = blockReferenceOf(route);
   if (block !== undefined) {
@@ -202,13 +215,9 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
     return;
   }
   switch (route.kind) {
-    case "agent-artifact": {
-      const query = agentArtifactQuery(route.session, route.slug);
-      void queryClient
-        .prefetchQuery(query)
-        .then(() => warmText(queryClient.getQueryData(query.queryKey), route.version));
+    case "agent-artifact":
+      warmListed(route);
       return;
-    }
     case "message":
       void queryClient.prefetchQuery(commentReferenceQuery(route.id));
       return;
@@ -227,10 +236,7 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
         void queryClient.prefetchQuery(commentReferenceQuery(route.item.id));
         return;
       }
-      const query = documentSummaryQuery(route.project, route.slug);
-      void queryClient
-        .prefetchQuery(query)
-        .then(() => warmText(queryClient.getQueryData(query.queryKey), route.version));
+      warmListed(route);
       return;
     }
     case "artifact": {
@@ -814,20 +820,11 @@ export function watchPicturePath(
   onPicture: (path: string | undefined) => void
 ): () => void {
   const named = referencedArtifact(route);
-  if (named !== undefined && route.kind === "document") {
+  if (named !== undefined && (route.kind === "document" || route.kind === "agent-artifact")) {
     return observePicturePath(
       queryClient,
-      documentSummaryQuery(route.project, route.slug),
-      (summary) => summary,
-      named,
-      onPicture
-    );
-  }
-  if (named !== undefined && route.kind === "agent-artifact") {
-    return observePicturePath(
-      queryClient,
-      agentArtifactQuery(route.session, route.slug),
-      (artifact) => artifact,
+      listedDocumentQuery(route),
+      (document) => document,
       named,
       onPicture
     );
@@ -855,9 +852,8 @@ export async function fetchArtifactID(
       return artifactAtAddress(issue.documents, route.slug)?.id;
     }
     case "document":
-      return (await queryClient.fetchQuery(documentSummaryQuery(route.project, route.slug))).id;
     case "agent-artifact":
-      return (await queryClient.fetchQuery(agentArtifactQuery(route.session, route.slug))).id;
+      return (await queryClient.fetchQuery(listedDocumentQuery(route))).id;
     default:
       return undefined;
   }

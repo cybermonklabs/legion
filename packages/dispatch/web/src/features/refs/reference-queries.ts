@@ -23,8 +23,16 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useContext } from "react";
-import { allArtifacts } from "../../api/artifact-list";
-import { ApiError, api, documentAt, isNoRoute, isNotOfferedYet } from "../../api/client";
+import {
+  ApiError,
+  type ArtifactFilters,
+  type ArtifactOwner,
+  api,
+  artifactListRead,
+  documentAt,
+  isNoRoute,
+  isNotOfferedYet,
+} from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import { owesRefresh } from "../../api/query-refresh";
@@ -81,15 +89,14 @@ export const REFERENCE_READ = {
 
 interface SingleReadMarks {
   readonly enables?: true;
-  /** Takes the row that the reader keeps out of the list that the route answers. */
   readonly row?: (list: unknown) => unknown;
   readonly unannounced?: true;
 }
 
 export function singleRead(
   pattern: string,
-  params: Readonly<Record<string, string | undefined>>,
-  query?: Readonly<Record<string, string | undefined>>,
+  params: object,
+  query?: object,
   { enables, row, unannounced }: SingleReadMarks = {}
 ): {
   meta?: {
@@ -213,23 +220,23 @@ export const issueSummaryQuery = (key: string | undefined) =>
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
-const rowAt =
-  (slug: string | undefined, owner: string | undefined) =>
-  (list: unknown): ArtifactV2 =>
-    documentAt((list as PageOfArtifactV2).items ?? [], slug ?? "", owner ?? "");
+function listedDocumentRead<Owner extends ArtifactOwner>(
+  owner: Owner,
+  filters: ArtifactFilters<Owner> & { readonly slug: string },
+  marks?: Pick<SingleReadMarks, "unannounced">
+) {
+  const { params, pattern, query } = artifactListRead(owner, filters);
+  const [name = ""] = Object.values(owner);
+  const row = (list: unknown): ArtifactV2 =>
+    documentAt((list as PageOfArtifactV2).items ?? [], filters.slug, name);
+  return singleRead(pattern, params, query, { ...marks, row });
+}
 
 export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["doc-summary", project, slug],
     queryFn: () => api.getProjectArtifact(project ?? "", slug ?? ""),
-    ...singleRead(
-      "/api/v2/projects/{key}/artifacts",
-      { key: project },
-      // Without its deleted documents the list answers no row for one, and the card would say that
-      // it was never there.
-      { include_deleted: "true", issue: "none", slug },
-      { row: rowAt(slug, project) }
-    ),
+    ...listedDocumentRead({ project: project ?? "" }, { include_deleted: true, slug: slug ?? "" }),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
@@ -238,18 +245,21 @@ export const agentArtifactQuery = (session: string | undefined, slug: string | u
   queryOptions({
     queryKey: ["agent-artifacts", session, slug],
     queryFn: () => api.getAgentArtifact(session ?? "", slug ?? ""),
-    ...singleRead(
-      "/api/v2/agents/{session_id}/artifacts",
-      { session_id: session },
-      { slug },
-      { row: rowAt(slug, session), unannounced: true }
-    ),
+    ...listedDocumentRead({ session: session ?? "" }, { slug: slug ?? "" }, { unannounced: true }),
   });
+
+const AGENT_FILES_LISTED = 100;
 
 export const agentArtifactsQuery = (session: string | undefined) =>
   queryOptions({
     queryKey: ["agent-artifacts", session],
-    queryFn: async () => (await allArtifacts({ session: session ?? "" })).reverse(),
+    queryFn: async () => {
+      const { items } = await api.listArtifacts(
+        { session: session ?? "" },
+        { limit: AGENT_FILES_LISTED, sort: "-created_at" }
+      );
+      return items ?? [];
+    },
   });
 
 export const artifactTextQuery = (id: string | undefined, version: number | undefined) =>

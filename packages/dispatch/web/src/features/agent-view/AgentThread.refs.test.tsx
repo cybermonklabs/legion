@@ -407,7 +407,7 @@ test("an agent's row opens its conversation's documents, and a pick is the docum
   await waitFor(() =>
     expect(pane?.listArtifacts).toHaveBeenCalledWith(
       { session: "planner-session" },
-      { limit: 200, offset: 0 }
+      { limit: 100, sort: "-created_at" }
     )
   );
   await waitFor(() =>
@@ -462,7 +462,7 @@ test("an agent whose conversation holds no file says so when its documents are o
   await waitFor(() =>
     expect(pane?.listArtifacts).toHaveBeenCalledWith(
       { session: "planner-session" },
-      { limit: 200, offset: 0 }
+      { limit: 100, sort: "-created_at" }
     )
   );
   expect(await screen.findByText("No documents.")).toBeInTheDocument();
