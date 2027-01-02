@@ -2987,6 +2987,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
   `native` is the layout of servers that start with it and hold the mail, the role stores, fan-out's state and the session records, without the notification stream.
   Such servers hold no stream yet, so they can start with sessions, programs and stores in accounts of their own, which a server with streams reaches only in steps.
+  Programs that follow topics under their own name stand at `native` in `PROGRAMS`, apart from the sessions, so a right to send that they get later brings no crossing to a session.
+  The two steps of the move have no place for them.
   What this document says of a layout step, of the first hold or of the containment cut is about the two steps of that move, `first-hold` and `containment`, unless it names `native`.
   Its crossings follow from the rights in `natsgrant`: each entry that reaches a store there becomes an import from that store's account, and an entry that no store of any server takes stops the declaration with the entry's name.
   It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
@@ -3011,6 +3013,8 @@ The six share one module, which pins their dependency versions, and one image; t
   At `native` it refuses a layout whose logins or crossings are not those that `reviewed` lists, a right on a store that nothing carries there, and a crossing that no right needs.
   It also refuses what would let the server's answer to a request reach a store that the request names as its reply address, or a session's live mail and its answers from the read service and the role service.
   What Dispatch sends a session for the live view crosses as streams, and a stream can carry such an answer.
+  One subject may reach an account from two others only for the read service's calls and answers, from `SESSION` and `PROGRAMS`.
+  So each answer of the read service reaches both accounts, and only the grants there keep a session from a program's answer, and a program from a session's.
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
   It reads the accounts alone for `natsproof`, with what each server said of itself before its first answer and after its last.
@@ -4496,6 +4500,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A program that is too old for its session's path may only subscribe there, to the session's deliver subject and Dispatch's control subject, and publishes nothing.
   `natsgrant.NativeSession` does not build on `natsgrant.Session`, which holds the deliver subject of `legacy`, since a session takes its mail by one path alone.
   Both take the rights for Dispatch's live view and the ACP relay from one helper, `viewers`, so a right added there reaches both paths, and one added to `natsgrant.Session` alone reaches no session on `native`.
+
+- A program that follows topics has the name that `program.Name` makes from the account and the issuer of its token, and the rights of `program.Rights`, which are the same for every program but for that name.
+  So its sign-in and the program itself work out both from one token, and no setting, store or question holds them.
+  The name stands where a session has its id, and the read service and fan-out treat it as one.
+  An account that several programs can run as gets no name, since they would share one list of topics.
+
+- `natsgrant.Program` is what `natsgrant.NativeSession` holds for the read service, from one helper, and no more: a program sends no message, reaches no role and calls no store.
+  The auth service gives it to nobody yet.
+  The call `read` brings the full text of a message that came for the program, and also stored messages of a topic that it does not follow, since NATS sees one subject for both; the read service judges each message by the stated rights.
+  A program has no consumer of its own on the log, because a private project's messages stand on the same topics as all others, and nats-server checks a login's denies for a message that is sent live, never for a stored one that a consumer delivers.
 
 - Every grant built from `natsgrant` that the auth service issues or a hub renders denies each protected consumer call its allow reaches unless the owner list keeps that call.
   The inventory is built from the stack's project list and listener machine ids; the auth service starts only with both lists, and a hub requires them beside a static user that it builds from `natsgrant` with a grant that names protected consumers by wildcard.
