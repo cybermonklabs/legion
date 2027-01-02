@@ -45,7 +45,16 @@ function readingOf(block: string, text: string, at: string): DecisionReadingRead
   };
 }
 
-function agentDecision(readings: DecisionEntry["readings"]): DecisionEntry {
+const ARCHITECT: DecisionEntry["decided_by"] = {
+  id: AGENT.id,
+  kind: "session",
+  title: "Architect",
+};
+
+function agentDecision(
+  readings: DecisionEntry["readings"],
+  decider: DecisionEntry["decided_by"] = ARCHITECT
+): DecisionEntry {
   return {
     ...entryOf(
       decision("store", {
@@ -159,6 +168,25 @@ test("an answered ask draws none of its readings", async () => {
     await waitFor(() => expect(item.querySelector("[data-decision-card]")).not.toBeNull());
     expect(item.querySelector("[data-decision-reading]")).toBeNull();
     expect(item.textContent).not.toContain("Reads the answer as a yes.");
+  } finally {
+    restore();
+  }
+});
+
+test("a decision block a person decided draws none of its readings", async () => {
+  const { restore } = drawn([
+    agentDecision(
+      [readingOf("reading-4", "Reads it as the person's call.", "2026-11-10T13:00:00Z")],
+      {
+        id: "alice",
+        kind: "person",
+      }
+    ),
+  ]);
+  try {
+    const item = await itemOf("Store notices in a table");
+    expect(item.querySelector("[data-decision-reading]")).toBeNull();
+    expect(item.textContent).not.toContain("Reads it as the person's call.");
   } finally {
     restore();
   }
