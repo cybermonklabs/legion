@@ -13,7 +13,7 @@
 
 **Not proven:** the programs do not call these addresses yet. That is the next pull request of INFRA-10582, which merges once production serves them.
 
-Chain: this stands on #22696 (`INFRA-10463/internal-operations` at `6bace8aa50a8c4eec9ff06bff587418afa79514b`), which brings the mount of `/api/internal` on Huma. Once that is on `main`, the base of this one becomes `main`.
+Chain: this stands on #22696 (`INFRA-10463/internal-operations` at `79da1a88ab76f30d5b0619bd77688e1b063b3f0f`), which brings the mount of `/api/internal` on Huma. Once that is on `main`, the base of this one becomes `main`.
 
 ## Contract change census
 
