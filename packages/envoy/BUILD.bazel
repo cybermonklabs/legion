@@ -425,6 +425,7 @@ with_tools_test(
 static_binaries(
     name = "dispatch_e2e_binaries",
     binaries = {
+        "//packages/envoy/cmd/cipher-fake": "cipher-fake",
         "//packages/envoy/cmd/cipherd": "broker",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain": "dispatch",
@@ -558,6 +559,7 @@ go_srcs(
     name = "pi_legion_go_srcs",
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [
+        "//packages/envoy/cmd/cipher-fake",
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
