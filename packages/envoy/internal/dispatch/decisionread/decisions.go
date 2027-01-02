@@ -339,7 +339,7 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 	return links, rows.Err()
 }
 
-const RequirementType = "requirement"
+const RequirementType = "no-requirement"
 
 func Citations(ctx context.Context, q store.Queryer, who model.Actor, asks []string) (map[string][]displaymodel.DecisionLink, error) {
 	cited := map[string][]displaymodel.DecisionLink{}
