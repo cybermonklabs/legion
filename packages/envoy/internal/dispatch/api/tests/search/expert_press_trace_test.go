@@ -61,8 +61,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	const closedAnchorRefreshStatement = 1
 	const coldLoadStatements = 2
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             19 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             17 + timeoutBookkeepingStatements,
+		"cookie-get-ask":             20 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             18 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,

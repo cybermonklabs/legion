@@ -7,5 +7,8 @@ all_files()
 sh_binary(
     name = "gofmt",
     srcs = ["//bazel/go:gofmt-check.sh"],
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
