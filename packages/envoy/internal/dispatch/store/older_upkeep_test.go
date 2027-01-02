@@ -217,13 +217,21 @@ func TestContentWrittenAfterTheRunnersLookFailsTheFirstFile(t *testing.T) {
 	t.Parallel()
 	store := openStoreWithTheOlderUpkeep(t)
 	seedSwitchProject(t, store)
-	insertSwitchIssue(t, store.Pool, 1, "Written after the look")
 	first := shippedMigrations(t)[slices.IndexFunc(shippedMigrations(t), func(m pgmigrate.Migration) bool { return m.Version == firstOlderUpkeepMigration })]
-	err := runScript(t.Context(), store, first.SQL)
-	if !ReadSQLState(err).Is(pgerrcode.RaiseException) {
-		t.Fatalf("the first file over content: %v, want SQLSTATE %s", err, pgerrcode.RaiseException)
+	requireFailed := func(when, state string) {
+		t.Helper()
+		if err := runScript(t.Context(), store, first.SQL); !ReadSQLState(err).Is(state) {
+			t.Errorf("the first file %s: %v, want SQLSTATE %s", when, err, state)
+		}
+		requireSwitchText(t, store.Pool, "the switch record", "false", upkeepSwitched)
 	}
-	requireSwitchText(t, store.Pool, "the switch record", "false", upkeepSwitched)
+	save := beginSwitchTx(t, store)
+	insertSwitchIssue(t, save, 1, "Written after the look")
+	requireFailed("beside a save that is still open", pgerrcode.LockNotAvailable)
+	if err := save.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireFailed("over content", pgerrcode.RaiseException)
 }
 
 func TestARunThatStoppedBetweenItsFilesIsRefusedOnceContentIsWritten(t *testing.T) {
