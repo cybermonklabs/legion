@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -81,17 +82,9 @@ func (c *Comparisons) tie(ctx context.Context, tx store.Tx, tie Tie) (*Tied, err
 	return c.write(ctx, tx, tie, r)
 }
 
-const endStanding = `
-	update near_copy_checks
-	set outcome = case when $5 or outcome = '` + outcomeRefused + `' then '` + outcomeNotMade + `' else outcome end,
-		reason = case when $5 or outcome = '` + outcomeRefused + `' then '` + reasonUnread + `' else reason end,
-		detail = detail - 'question' || jsonb_build_object('ask', $4::text)
-	where id = $1 and kind = 'ask' and actor_kind = $2 and actor_id = $3 and outcome <> '` + outcomeForced + `' and not detail ? 'ask'
-	returning outcome, coalesce(reason, ''), project_key, detail`
-
 func (c *Comparisons) endStanding(ctx context.Context, tx store.Tx, id string, tie Tie) (*Tied, error) {
 	r := row{id: id}
-	err := tx.QueryRow(ctx, endStanding, id, tie.Who.Kind, tie.Who.ID, tie.Ask, tie.Unread).
+	err := tx.QueryRow(ctx, issues.TieNearCopyCheck, id, tie.Who.Kind, tie.Who.ID, tie.Ask, tie.Unread).
 		Scan(&r.outcome, &r.reason, &r.project, &r.detail)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

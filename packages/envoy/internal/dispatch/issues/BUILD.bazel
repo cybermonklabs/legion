@@ -6,6 +6,7 @@ go_library(
         "issue_reads.go",
         "near_copy_checks.go",
         "projects_name_repository.go",
+        "task_counts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issues",
     visibility = ["//packages/envoy:__subpackages__"],

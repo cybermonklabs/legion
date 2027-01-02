@@ -314,6 +314,7 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore/conversationnodes",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
+        "//packages/envoy/internal/dispatch/inbox/threads",
         "//packages/envoy/internal/dispatch/issues",
         "//packages/envoy/internal/dispatch/issuetree",
         "//packages/envoy/internal/dispatch/itemblocks",

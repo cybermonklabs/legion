@@ -445,13 +445,10 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 	}
 	// Stamp only the generation visible before reading normalized CI. A later commit
 	// leaves a different generation owing even if another build consumes its ordinary mark.
-	reviewReads, err := tx.Exec(ctx, `
-		update workflow_run_reports r set review_check_generation = owed.generation
-		from workflow_review_checks_owed owed where owed.issue_key = $1 and r.id = owed.receipt`, issue)
+	waitingReview, err := workflowstore.AdvanceReviewChecks(ctx, tx, issue)
 	if err != nil {
 		return settled, fmt.Errorf("advance the review check evidence generation of %s: %w", issue, err)
 	}
-	waitingReview := reviewReads.RowsAffected() != 0
 	if taskWorkflow && !waitingReview && len(marks) != 0 && len(taskHeads) == 0 && !restamp {
 		if err := tx.QueryRow(ctx, `select exists (
 			select 1 from workflow_run_reports
