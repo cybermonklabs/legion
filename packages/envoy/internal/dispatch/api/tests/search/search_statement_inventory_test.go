@@ -22,6 +22,9 @@ var embeddingsAlias = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:public\.)?emb
 
 func readsAVectorOfEmbeddings(statement string) bool {
 	lowered := strings.ToLower(statement)
+	if !strings.Contains(lowered, "embeddings") {
+		return false
+	}
 	if strings.Contains(lowered, "embeddings.embedding") {
 		return true
 	}
@@ -53,28 +56,53 @@ func identifierByte(b byte) bool {
 }
 
 func functionsReadingAVectorOfEmbeddings(statements []string, definitions map[string][]string) (map[string]bool, []string) {
-	lowered := make([]string, len(statements))
-	for i, statement := range statements {
-		lowered[i] = strings.ToLower(statement)
+	calls := map[string]bool{}
+	for _, statement := range distinctStatements(statements) {
+		lowered := strings.ToLower(statement)
+		for at := 0; at < len(lowered); {
+			if !identifierByte(lowered[at]) {
+				at++
+				continue
+			}
+			end := at
+			for end < len(lowered) && identifierByte(lowered[end]) {
+				end++
+			}
+			next := end
+			for next < len(lowered) && strings.IndexByte(" \t\n\f\r", lowered[next]) >= 0 {
+				next++
+			}
+			if next < len(lowered) && lowered[next] == '(' {
+				calls[lowered[at:end]] = true
+			}
+			at = end
+		}
 	}
 	called, read := map[string]bool{}, []string{}
 	for name, bodies := range definitions {
-		call := regexp.MustCompile(`\b` + regexp.QuoteMeta(strings.ToLower(name)) + `\s*\(`)
-		for _, statement := range lowered {
-			if !strings.Contains(statement, strings.ToLower(name)) || !call.MatchString(statement) {
-				continue
+		if !calls[strings.ToLower(name)] {
+			continue
+		}
+		called[name] = true
+		for _, body := range bodies {
+			if readsAVectorOfEmbeddings(body) {
+				read = append(read, name)
+				break
 			}
-			called[name] = true
-			for _, body := range bodies {
-				if readsAVectorOfEmbeddings(body) {
-					read = append(read, name)
-					break
-				}
-			}
-			break
 		}
 	}
 	return called, read
+}
+
+func distinctStatements(statements []string) []string {
+	seen, kept := map[string]bool{}, []string{}
+	for _, statement := range statements {
+		if !seen[statement] {
+			seen[statement] = true
+			kept = append(kept, statement)
+		}
+	}
+	return kept
 }
 
 // TestNoSearchStatementReadsAVectorOfEmbeddings: no statement of a search reads a vector of the table embeddings. Every
@@ -124,7 +152,7 @@ func TestNoSearchStatementReadsAVectorOfEmbeddings(t *testing.T) {
 	}
 	inventory = append(inventory, searchkit.RelatedMeaningPlainForTest, searchkit.RelatedMeaningExcludingForTest,
 		searchkit.RelatedOtherProjectsBoundSQLForTest, searchkit.NearestAsksSQLForTest)
-	for _, statement := range inventory {
+	for _, statement := range distinctStatements(inventory) {
 		if readsAVectorOfEmbeddings(statement) {
 			t.Errorf("a search statement reads a vector of embeddings: %.300s", strings.Join(strings.Fields(statement), " "))
 		}
@@ -165,23 +193,18 @@ func TestNoSearchStatementReadsAVectorOfEmbeddings(t *testing.T) {
 	apitest.WantStatus(t, "the related-item check", apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/projects/"+project+"/related",
 		map[string]any{"title": "Rig the schooner", "text": searchAtCutQuery}, "alice"), http.StatusOK)
 
-	sent := 0
-	for _, event := range trace.Recorded()[start:] {
-		if event.Ended {
-			continue
-		}
-		sent++
-		if readsAVectorOfEmbeddings(event.Sql) {
-			t.Errorf("a search sent a statement that reads a vector of embeddings: %.300s", strings.Join(strings.Fields(event.Sql), " "))
-		}
-	}
-	if sent == 0 {
-		t.Fatal("the trace holds no statement of a search, so the test shows nothing")
-	}
 	var searched []string
 	for _, event := range trace.Recorded()[start:] {
 		if !event.Ended {
 			searched = append(searched, event.Sql)
+		}
+	}
+	if len(searched) == 0 {
+		t.Fatal("the trace holds no statement of a search, so the test shows nothing")
+	}
+	for _, statement := range distinctStatements(searched) {
+		if readsAVectorOfEmbeddings(statement) {
+			t.Errorf("a search sent a statement that reads a vector of embeddings: %.300s", strings.Join(strings.Fields(statement), " "))
 		}
 	}
 	definitions := map[string][]string{}
