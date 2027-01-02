@@ -33,7 +33,7 @@ func TestAnArchitectThatDiesHoldingATaskOfItsOwnTakesNoDeathRelaunch(t *testing.
 			c := tc.claim()
 			h, _ := refusingHarness(t, c, func(h *harness) {
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return exact.Load() && token == c.Token, nil }
-				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.TaskStartDue = func(Claim, func()) {}
 			})
 			h.reach(StateIdle)
 			h.must(RequestDeliver{Claim: h.token, ID: "operator-1", Task: "Carry on with the plan.", Reason: "the operator's task"})

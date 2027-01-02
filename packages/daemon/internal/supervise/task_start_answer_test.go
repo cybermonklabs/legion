@@ -18,7 +18,7 @@ func askingHarness(t *testing.T) (*harness, *atomic.Int32) {
 	asks := &atomic.Int32{}
 	h, _ := refusingHarness(t, queuedClaim(), func(h *harness) {
 		h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
-		h.deps.TaskStartDue = func(Claim) { asks.Add(1) }
+		h.deps.TaskStartDue = func(Claim, func()) { asks.Add(1) }
 	})
 	return h, asks
 }
@@ -107,7 +107,7 @@ func TestAHandedBackStartTriedAgainGoesThroughTheTaskGate(t *testing.T) {
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
 					return exact.Load() && token == testToken, nil
 				}
-				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.TaskStartDue = func(Claim, func()) {}
 				h.deps.RetireBoundReports = func(context.Context, Claim) (ReportRetirement, error) {
 					if failReports.CompareAndSwap(true, false) {
 						return ReportRetirement{}, errBoom
@@ -172,7 +172,7 @@ func TestAHandedBackStartThatWaitsStartsOnceAfterTheWait(t *testing.T) {
 			h, _ := refusingHarness(t, tc.claim(), func(h *harness) {
 				windowLimits(&h.deps)
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
-				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.TaskStartDue = func(Claim, func()) {}
 			})
 			h.rt.ScriptSpawn(tc.spawns...)
 			h.m.mu.Lock()
@@ -236,7 +236,7 @@ func TestAHandedBackStartAnsweredAgainWhileItsLaunchWaitsIsMadeOnce(t *testing.T
 			h, _ := refusingHarness(t, tc.claim(), func(h *harness) {
 				windowLimits(&h.deps)
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
-				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.TaskStartDue = func(Claim, func()) {}
 			})
 			h.rt.ScriptSpawn(tc.spawns...)
 			h.m.mu.Lock()
@@ -288,7 +288,7 @@ func TestAHandedBackStartEndsWithTheWaitingLaunchThatTheMachineEnds(t *testing.T
 		store.memStore = h.store
 		h.deps.Store = store
 		h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
-		h.deps.TaskStartDue = func(Claim) {}
+		h.deps.TaskStartDue = func(Claim, func()) {}
 	})
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: fmt.Errorf("launch %s: %w", testToken, runtime.ErrAwaitingPodRound)})
 	h.m.mu.Lock()
@@ -347,7 +347,7 @@ func TestAHandedBackStartWhoseLaunchWaitsForItsWakeTurnStartsOnce(t *testing.T) 
 				d.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
 					return exact.Load() && token == testToken, nil
 				}
-				d.TaskStartDue = func(Claim) {}
+				d.TaskStartDue = func(Claim, func()) {}
 			})
 			if tc.dead {
 				h.reach(StateIdle)
@@ -439,7 +439,7 @@ func TestADeadWorkersStartWithATaskOfItsOwnWhoseLaunchWaitsForItsWakeTurnStartsO
 				d.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
 					return exact.Load() && token == testToken, nil
 				}
-				d.TaskStartDue = func(Claim) {}
+				d.TaskStartDue = func(Claim, func()) {}
 			})
 			h.reach(StateIdle)
 			exact.Store(true)
@@ -511,7 +511,7 @@ func TestATaskWorkerThatDiesHoldingItsOwnTaskStartsOnceWhenThePacingHoldsItsRela
 				d.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
 					return exact.Load() && token == testToken, nil
 				}
-				d.TaskStartDue = func(Claim) {}
+				d.TaskStartDue = func(Claim, func()) {}
 			})
 			h.reach(StateIdle)
 			exact.Store(true)
@@ -584,7 +584,7 @@ func TestTheRostersStartOfAWorkerWhoseDeathRelaunchWaitsStartsItOnce(t *testing.
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
 					return exact.Load() && token == testToken, nil
 				}
-				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.TaskStartDue = func(Claim, func()) {}
 				h.deps.RetireBoundReports = func(context.Context, Claim) (ReportRetirement, error) {
 					if failReports.CompareAndSwap(true, false) {
 						return ReportRetirement{}, errBoom
@@ -617,7 +617,7 @@ func TestTheRostersStartOfAWorkerWhoseDeathRelaunchWaitsStartsItOnce(t *testing.
 					"and the relaunch armed", failReports.Load(), launchesOf(h)-before, dead.State, dead.Locator, dead.ProcessEndedAt(), armed)
 			}
 			if tc.roster {
-				if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+				if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); err != nil {
 					t.Fatalf("the premise: the roster's start of the worker: %v", err)
 				}
 				if launchesOf(h) != before+1 {
@@ -667,7 +667,7 @@ func TestAnEndWhileAHandedBackStartWaitsLeavesNoStandingAsk(t *testing.T) {
 			h, _ := refusingHarness(t, tc.claim(), func(h *harness) {
 				windowLimits(&h.deps)
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
-				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.TaskStartDue = func(Claim, func()) {}
 			})
 			h.rt.ScriptSpawn(tc.spawns...)
 			h.m.mu.Lock()
@@ -818,7 +818,7 @@ func TestAnEndOfAQueuedClaimOwedABootRelaunchEndsTheStartTheMachineAskedFor(t *t
 			asks := &atomic.Int32{}
 			h, _ := refusingHarness(t, c, func(h *harness) {
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
-				h.deps.TaskStartDue = func(Claim) { asks.Add(1) }
+				h.deps.TaskStartDue = func(Claim, func()) { asks.Add(1) }
 			})
 			h.m.mu.Lock()
 			h.m.claim.LastStartRow = 42
@@ -1009,7 +1009,7 @@ func TestAStartRowWaitsForADroppedLaunchUntilTheMachineDecidesIt(t *testing.T) {
 			}
 			h, _ := refusingHarness(t, c, func(h *harness) {
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
-				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.TaskStartDue = func(Claim, func()) {}
 			})
 			built := h.claim()
 			if built.State != StateLaunching || built.ProcessEndedAt().IsZero() || built.DeathCharged {
@@ -1106,7 +1106,7 @@ func TestABootLookAtTheRecordedEndOfADroppedLaunchsProcessCountsNothing(t *testi
 			reported := &atomic.Int32{}
 			h, _ := refusingHarness(t, c, func(h *harness) {
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
-				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.TaskStartDue = func(Claim, func()) {}
 				h.deps.RoleFailed = func(RoleFailure) { reported.Add(1) }
 			})
 			built := h.claim()
@@ -1191,7 +1191,7 @@ func TestTheRegistrationDeadlineOfADroppedLaunchCountsNothingForTheEndItWasWritt
 			h, _ := refusingHarness(t, c, func(h *harness) {
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
 				h.deps.TaskProcessHeld = func(context.Context, Claim) (bool, error) { return true, nil }
-				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.TaskStartDue = func(Claim, func()) {}
 				h.deps.RoleFailed = func(RoleFailure) { reported.Add(1) }
 			})
 			built := h.claim()
@@ -1274,7 +1274,7 @@ func TestAFailedTaskClaimReadAtTheDeadlineOfADroppedLaunchKeepsItsStartRowWaitin
 					}
 					return token == testToken, nil
 				}
-				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.TaskStartDue = func(Claim, func()) {}
 			})
 			built := h.claim()
 			if built.State != StateLaunching || built.ProcessEndedAt().IsZero() || built.DeathCharged {
@@ -1377,7 +1377,7 @@ func TestAProcessStartEndsTheStartTheRosterWasAskedFor(t *testing.T) {
 		dies  bool
 	}{
 		{name: "the roster's pass starts the process", dies: true, start: func(h *harness) {
-			if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+			if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); err != nil {
 				h.t.Fatalf("the roster's start of the claim's task process: %v", err)
 			}
 		}},

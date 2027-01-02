@@ -116,7 +116,6 @@ import {
   DEFAULT_TMUX_PLACE_CACHE_MS,
   MIN_PASS_DEADLINE_MS,
   type PathServers,
-  pathServers,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
 } from "@legion/envoy-client/envoy-settings";
@@ -169,6 +168,12 @@ import {
 } from "@legion/envoy-client/host/identity";
 import { decideCommand, queuedCommand } from "@legion/envoy-client/host/legacy-takeover";
 import {
+  type NativeBuild,
+  nativeWayServers,
+  releasedNative,
+  signInOnDemand,
+} from "@legion/envoy-client/host/native-build";
+import {
   createNativeRegistry,
   type NativeRegistry,
 } from "@legion/envoy-client/host/native-registry";
@@ -208,14 +213,23 @@ import {
   takeFollowsOfEnvoyAgent,
 } from "@legion/envoy-client/host/saved-follows";
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
-import type { HandedOn, SessionMailHarness } from "@legion/envoy-client/host/session-mail-host";
+import type {
+  HandedOn,
+  SessionMailHarness,
+  StoppedMessage,
+} from "@legion/envoy-client/host/session-mail-host";
 import { wishesOnRelay } from "@legion/envoy-client/host/session-mail-news";
 import { createToldSilences } from "@legion/envoy-client/host/session-outage";
 import type {
   RegistrationAnswer,
   SessionRegistry,
 } from "@legion/envoy-client/host/session-registry";
-import type { NativeSession, SessionTransport } from "@legion/envoy-client/host/session-transport";
+import type {
+  NativeRemovalHost,
+  NativeSession,
+  SessionTransport,
+} from "@legion/envoy-client/host/session-transport";
+import { noPathYet, relayAlone } from "@legion/envoy-client/host/transport-path";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import {
   type InboundUnavailable,
@@ -225,7 +239,6 @@ import {
 } from "@legion/envoy-client/inbound-outage";
 import { connectListenerRelay } from "@legion/envoy-client/listener-relay";
 import { machineID, machineLabel } from "@legion/envoy-client/machine";
-import { brokerSignIn } from "@legion/envoy-client/native/broker-sign-in";
 import { systemClock } from "@legion/envoy-client/native/clock";
 import {
   clientBuild,
@@ -432,7 +445,11 @@ import {
   joinActorWork,
   watchActorWork,
 } from "../src/actor-work";
-import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
+import {
+  AdmissionGate,
+  type AdmissionStatus,
+  serveAdmissionSocket,
+} from "../src/admission-socket";
 import {
   endsEval,
   PLAN_REREAD_MS,
@@ -538,7 +555,7 @@ import {
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { bindServiceRequester } from "../src/service-requester";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
-import { recordBeside } from "../src/session-record";
+import { recordBeside, wasOnNative } from "../src/session-record";
 import {
   deregisterAndDrain,
   SHUTDOWN_DEADLINE_MS,
@@ -550,7 +567,7 @@ import {
   passiveTimeout,
   plainTimers,
 } from "../src/session-timers";
-import { type NativeBuild, openSessionWay, relayLease, type SessionWay } from "../src/session-way";
+import { openSessionWay, relayLease, type SessionWay } from "../src/session-way";
 import { sideTurn } from "../src/side-turn";
 import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
@@ -1327,7 +1344,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
 }
 
 interface EnvoyExtensionSetup {
-  readonly nativePath: NativeBuild | undefined;
+  readonly nativePath: NativeBuild;
   readonly pi: PiApi;
   readonly logger: typeof scrubbedHostLogger;
   readonly notify: (
@@ -1440,6 +1457,7 @@ async function dispatchConfigForSession(session: BrokerSessionName): Promise<Act
     await sessionDispatchSettings(CONFIG_FILE, process.env, {
       cwd: process.cwd(),
       session,
+      namesPath: true,
     })
   ).dispatch;
   const config = activeDispatchSettings(resolution);
@@ -1458,7 +1476,7 @@ function askNudgeSettingFor(): SessionSwitchSetting | Promise<SessionSwitchSetti
 
 export default async function envoyExtension(
   hostApi: PiApi,
-  nativePath?: NativeBuild
+  nativePath: NativeBuild = releasedNative
 ): Promise<void> {
   const pi = scrubbedHost(hostApi);
   const vars = newEnvoyExtensionState();
@@ -1472,9 +1490,20 @@ export default async function envoyExtension(
   };
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
+  const later = {} as EnvoyExtensionLater;
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
+    relayAlone: relayAlone({
+      tell(text) {
+        if (!vars.shuttingDown) later.unwritten.sendNotice(envoyNoticeText({ notice: text }));
+      },
+      async wasNative() {
+        const manager = vars.activeSessionContext?.sessionManager;
+        return manager !== undefined && (await wasOnNative(manager));
+      },
+      waits: false,
+    }),
   });
   const { envoy } = atStart;
   const dispatchConfigFor = (session: BrokerSessionName) => dispatchConfigForSession(session);
@@ -1498,7 +1527,6 @@ export default async function envoyExtension(
       logger.warn("envoy: turn admission could not hold or let go", { error: messageFor(error) })
     ),
   };
-  const later = {} as EnvoyExtensionLater;
   const askNudgeSettingsPart = installAskNudgeSettings(setup);
   const envoyClientPart = installEnvoyClient(setup, vars);
   const askAwarenessPart = installAskAwareness(vars);
@@ -1786,7 +1814,7 @@ function installAskNudgeSettings(scope: EnvoyExtensionSetup) {
 type AskNudgeSettingsPart = ReturnType<typeof installAskNudgeSettings>;
 
 function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
-  const { nativePath, logger, envoy } = scope;
+  const { logger, envoy } = scope;
   const serverClock = new ServerClock(() => Date.now());
   const active = envoy.enabled
     ? {
@@ -1814,12 +1842,12 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
     return active;
   };
   const inbound = active?.settings.inbound;
-  const brokerServers = nativePath && pathServers(inbound);
+  const brokerServers = nativeWayServers(inbound);
   const lacksRelay = (): boolean => brokerServers !== undefined && vars.way?.relay === undefined;
   const sessionRegistry = (): SessionRegistry => {
     if (!lacksRelay()) return requireEnvoy().client;
     const native = nativeOf(vars);
-    if (native === undefined) throw new LoggableError(NO_PATH_YET);
+    if (native === undefined) throw withoutPath(vars);
     return native.registry;
   };
   const passDeadlineMs = (): number => active?.settings.passDeadlineMs ?? MIN_PASS_DEADLINE_MS;
@@ -3994,14 +4022,13 @@ interface SubagentMailOwner {
 
 interface NativeMail extends SubagentMailOwner {
   readonly earlier: { readonly cards: HandledIdentity[] };
-  readonly unnamedStops: Set<string>;
   readonly session: NativeSession;
   readonly registry: NativeRegistry;
+  isAttached: boolean;
 }
 
 const LIST_HAS_GAPS =
   "A session that is missing from this list can still be live: the listener does not know every session.";
-const NO_PATH_YET = "this session has no path to Envoy yet";
 const NO_RELAY = "this session's messages do not come over the relay";
 
 function nativeOf({ way, nativeMail }: EnvoyExtensionState): NativeMail | undefined {
@@ -4010,6 +4037,10 @@ function nativeOf({ way, nativeMail }: EnvoyExtensionState): NativeMail | undefi
     way.transport.native() === nativeMail.session
     ? nativeMail
     : undefined;
+}
+
+function withoutPath({ way }: EnvoyExtensionState): LoggableError {
+  return noPathYet(way?.transport.status());
 }
 
 function mailOwner(vars: EnvoyExtensionState): SubagentMailOwner | undefined {
@@ -6073,24 +6104,12 @@ function installDelivery(
       ? removalRequest(frame, vars.sessionID, (line) => logger.warn(`envoy: ${line}`))
       : undefined;
 
-  const removalHost = (
-    id: string,
-    records: RecordRuntime,
-    signal: AbortSignal,
-    followsBack: Promise<void>
-  ): RemovalHost => ({
-    sessionID: id,
-    signal,
-    followsBack,
+  const nativeRemovals = (id: string): NativeRemovalHost => ({
     dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
     followed,
     turns: topicTurns,
     isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
     isFollowedAfter: (topic, askedAt) => topicTurns.isFollowedAfter(topic, askedAt),
-    async claim(request, isKept) {
-      await ledgerFollowedChanged();
-      return await records.claimRemoval(request, isKept);
-    },
     async takeOut(topics, named, askedAt) {
       for (const topic of topics) dropFollow(topic);
       for (const target of openTargets()) {
@@ -6114,7 +6133,6 @@ function installDelivery(
         .then(() => registerSession())
         .catch(() => undefined);
     },
-    save: (removal) => records.saveRemoval(removal),
     inTurn: (topics, ask) =>
       inTopicTurns(
         topics,
@@ -6124,6 +6142,24 @@ function installDelivery(
         },
         later.sharedInterestTurns
       ),
+    log: (line) => logger.warn(`envoy: ${line}`),
+  });
+
+  const removalHost = (
+    id: string,
+    records: RecordRuntime,
+    signal: AbortSignal,
+    followsBack: Promise<void>
+  ): RemovalHost => ({
+    ...nativeRemovals(id),
+    sessionID: id,
+    signal,
+    followsBack,
+    async claim(request, isKept) {
+      await ledgerFollowedChanged();
+      return await records.claimRemoval(request, isKept);
+    },
+    save: (removal) => records.saveRemoval(removal),
     async unfollow(topics) {
       if (!sessionOpen(id)) return "unanswered";
       const { answer } = await releaseAtListener(id, topics, undefined, {
@@ -6138,7 +6174,6 @@ function installDelivery(
         throw new Error("the session could neither show nor save the notice of a refusal");
       }
     },
-    log: (line) => logger.warn(`envoy: ${line}`),
   });
 
   const transcriptSessionID = (): string | undefined => {
@@ -6699,6 +6734,20 @@ function installDelivery(
     },
   });
 
+  const stopsUntoldIn = (
+    session: string,
+    records: RecordRuntime,
+    owner: () => SubagentMailOwner
+  ): UntoldWithdrawals =>
+    untoldStops({
+      ...untoldHost(session, records, owner),
+      view: records.view,
+      now: () => Date.now(),
+      wasUnnamed: ({ id, attempt }) =>
+        vars.way?.unnamedStops.has(handledAttemptKey(id, attempt)) === true,
+      notKnown: OMP_STOP_NOT_KNOWN,
+    });
+
   let savesUntoldLogged = false;
   const createRelay = (
     id: string,
@@ -6866,11 +6915,14 @@ function installDelivery(
       missing: undefined,
       isMoved: false,
       attachedEpoch: undefined,
-      tellUntold: untoldWithdrawals(
-        view,
-        Date.now(),
-        untoldHost(id, records, () => owner)
-      ),
+      tellUntold:
+        view.native.connectedAt === undefined
+          ? untoldWithdrawals(
+              view,
+              Date.now(),
+              untoldHost(id, records, () => owner)
+            )
+          : stopsUntoldIn(id, records, () => owner),
     };
     return owner;
   };
@@ -7068,7 +7120,8 @@ function installDelivery(
     saveRelayFollows,
     saveRepeatedFollows,
     handOnNative,
-    untoldHost,
+    nativeRemovals,
+    stopsUntoldIn,
     createRelay,
     tellUntold,
     subscribeRelay,
@@ -7245,12 +7298,18 @@ interface StopWithdrawal {
 
 const NOTHING_WITHDRAWN: WithdrawnAttempts = { attempts: [], names: [] };
 
-function withdrawnAttempts({ owner, pressedAt, saved }: StopWithdrawal): WithdrawnAttempts {
-  const attempts = saved.filter(
-    ({ id, attempt }) => owner?.seen.get(id)?.get(attempt)?.copiesNotWithdrawn === 0
-  );
+function withdrawnAttempts(
+  seen: SeenAttempts | undefined,
+  { pressedAt, saved }: Pick<StopWithdrawal, "pressedAt" | "saved">,
+  onNative: readonly StoppedMessage[]
+): WithdrawnAttempts {
+  const attempts = [
+    ...withdrawnNatively(onNative).attempts,
+    ...saved.filter(({ id, attempt }) => seen?.get(id)?.get(attempt)?.copiesNotWithdrawn === 0),
+  ];
   const isNewest = ({ id, attempt }: DispatchDelivery): boolean =>
-    ![...(owner?.seen.get(id) ?? [])].some(
+    !onNative.some(({ delivery }) => delivery.id === id && delivery.attempt > attempt) &&
+    ![...(seen?.get(id) ?? [])].some(
       ([other, { madeAt }]) => other > attempt && isBeforeStop(madeAt, pressedAt)
     );
   const named = new Set(attempts.filter(isNewest).map(({ id }) => id));
@@ -8308,25 +8367,41 @@ function installAgentStream(
           if (hasEnded || context?.isIdle?.() === true) settleAgentStreamTurn();
         });
     };
-    const native = nativeOf(vars);
-    if (native !== undefined) {
-      let isAborted = true;
-      const stopped = native.session.stop().then(
+    let isAborted = true;
+    const unnamedStops = vars.way?.unnamedStops;
+    const stoppedNatively = (
+      ends: Promise<readonly StoppedMessage[]>,
+      teller: SubagentMailOwner | undefined
+    ): Promise<readonly StoppedMessage[]> =>
+      ends.then(
         (messages) => {
-          const { attempts, names } = withdrawnNatively(messages);
-          stop.withdrawn = () => ({ attempts, names: isAborted ? names : [] });
           const unsure = messages.filter(({ end }) => end === "not-known");
           for (const { delivery } of unsure) {
-            native.unnamedStops.add(handledAttemptKey(delivery.id, delivery.attempt));
+            unnamedStops?.add(handledAttemptKey(delivery.id, delivery.attempt));
           }
-          if (unsure.length > 0) tellUntold(native);
+          if (unsure.length > 0 && teller !== undefined) tellUntold(teller);
+          return messages;
         },
-        (error: unknown) =>
+        (error: unknown) => {
           logger.warn("envoy: a Stop could not take this session's messages back", {
             error: messageFor(error),
             sessionID: session,
-          })
+          });
+          return [];
+        }
       );
+    const namesIfAborted = (withdrawn: WithdrawnAttempts): WithdrawnAttempts =>
+      isAborted ? withdrawn : { ...withdrawn, names: [] };
+    const native = nativeOf(vars);
+    if (native !== undefined) {
+      const pressedAt = Date.now();
+      const seen = native.records.view().then(seenAttemptsOf, (): SeenAttempts => new Map());
+      const ends = stoppedNatively(native.session.stop(), native);
+      const stopped = ends.then(async (messages) => {
+        if (messages.every(({ end }) => end === "not-known")) return;
+        const withdrawn = withdrawnAttempts(await seen, { pressedAt, saved: [] }, messages);
+        stop.withdrawn = () => namesIfAborted(withdrawn);
+      });
       try {
         abortTurn();
         void stopped.then(closeWithdrawal);
@@ -8336,9 +8411,16 @@ function installAgentStream(
       }
       return;
     }
+    const unfinished = vars.way?.transport.stopUnfinished();
     const withdrawal = withdrawForStop(context, turn);
     const { owner, pressedAt } = withdrawal;
-    stop.withdrawn = () => withdrawnAttempts(withdrawal);
+    stop.withdrawn = () => withdrawnAttempts(owner?.seen, withdrawal, []);
+    const onNative =
+      unfinished &&
+      stoppedNatively(unfinished, owner).then((messages) => {
+        stop.withdrawn = () =>
+          namesIfAborted(withdrawnAttempts(owner?.seen, withdrawal, messages));
+      });
     const taking = [...pendingInputsIn({ owner })].filter(
       (input) => input.state === "reserved" && input.takeEnded === undefined
     );
@@ -8361,9 +8443,11 @@ function installAgentStream(
       if (owner !== undefined) for (const input of taking) void saveStop(owner, input, pressedAt);
       const cards = unwritten.cardsStopped(session, stopSaver(owner, pressedAt));
       const { removed, unplaced } = withdrawal;
-      if (removed.length + unplaced.length + cards.length === 0) closeWithdrawal();
-      else void Promise.all([saved, ...cards]).then(closeWithdrawal);
+      if (onNative === undefined && removed.length + unplaced.length + cards.length === 0)
+        closeWithdrawal();
+      else void Promise.all([saved, onNative, ...cards]).then(closeWithdrawal);
     } catch (error) {
+      isAborted = false;
       void finishStopWithdrawal(turn, withdrawal, false);
       for (const input of taking) delete input.takeEnded;
       failStop(error);
@@ -9043,7 +9127,7 @@ function installRegistration(
     if (vars.shuttingDown) return Promise.reject(new RegistrationStoppingError());
     const native = nativeOf(vars);
     if (native !== undefined) return registerNative(native, sent);
-    if (lacksRelay()) return Promise.reject(new LoggableError(NO_PATH_YET));
+    if (lacksRelay()) return Promise.reject(withoutPath(vars));
     const place = tmuxPlaces.place();
     const registeringFor = vars.sessionID;
     const visit = registrations.visit();
@@ -9378,11 +9462,11 @@ function installMailHarness(
       unwritten,
       showsEveryEvent: isController,
       requireHere() {
-        if (!later.sessionOpen(session)) throw new LoggableError(NO_PATH_YET);
+        if (!later.sessionOpen(session)) throw withoutPath(vars);
       },
       handOn(message) {
         const mail = native();
-        if (mail === undefined) throw new LoggableError(NO_PATH_YET);
+        if (mail === undefined) throw withoutPath(vars);
         return handOnNative(mail, message);
       },
       post: (delivery, result, client) =>
@@ -9395,7 +9479,7 @@ function installMailHarness(
         acceptUnlessStopped({
           actorId: session,
           checkRecipient: () => {
-            if (native() === undefined) throw new LoggableError(NO_PATH_YET);
+            if (native() === undefined) throw withoutPath(vars);
           },
           dispatch,
           frame: undefined,
@@ -9477,7 +9561,7 @@ function installMailHarness(
           return { kind: "answered-command", shown: false, answer: records.answered(delivery) };
         });
         const heard = await Promise.race([reply.promise, answer.then(() => undefined)]);
-        if (heard === undefined) throw new LoggableError(NO_PATH_YET);
+        if (heard === undefined) throw withoutPath(vars);
         answers.delete(answerKey(address));
         return heard;
       },
@@ -9530,7 +9614,8 @@ function installSessionWays(
     closeRelay,
     enterAgentStream,
     takeNativeOrders,
-    untoldHost,
+    nativeRemovals,
+    stopsUntoldIn,
     roleTopicFollows,
     registrationState,
     tmuxPlaces,
@@ -9671,17 +9756,11 @@ function installSessionWays(
       sessionID,
       records,
       session,
+      isAttached: false,
       earlier: { cards: [] },
-      unnamedStops: new Set(),
       directMail: new Map(),
       passOver: async () => undefined,
-      tellUntold: untoldStops({
-        ...untoldHost(sessionID, records, () => mail),
-        view: records.view,
-        now: () => Date.now(),
-        wasUnnamed: ({ id, attempt }) => mail.unnamedStops.has(handledAttemptKey(id, attempt)),
-        notKnown: OMP_STOP_NOT_KNOWN,
-      }),
+      tellUntold: stopsUntoldIn(sessionID, records, () => mail),
       registry: createNativeRegistry({
         sessionID,
         clientInstanceID: registrationState.clientInstanceID,
@@ -9763,6 +9842,16 @@ function installSessionWays(
         takes: sideTurn(context) === undefined ? CAPABILITIES_WITHOUT_BTW : DELIVERY_CAPABILITIES,
       },
       harness: harnessFor(sessionID, records),
+      removals: nativeRemovals(sessionID),
+      turnAdmission: {
+        get closed() {
+          return scope.admission.closed;
+        },
+        enter() {
+          vars.lastInputAt = process.hrtime.bigint();
+          return scope.admission.closed ? scope.admission.wait() : undefined;
+        },
+      },
       told: toldIn(sessionID),
       clock: systemClock,
       clockOffset: () => serverClock.offset(),
@@ -9778,7 +9867,7 @@ function installSessionWays(
             },
           }),
       signIn: (tokens, chosen) =>
-        brokerSignIn({
+        signInOnDemand({
           env: process.env,
           session: () => sessionID,
           ...(tokens === undefined ? {} : { tokens }),
@@ -9790,6 +9879,12 @@ function installSessionWays(
       presence: (takes) => presenceOf(sessionID, takes),
       opened(session) {
         const mail = nativeMailOf({ sessionID, records }, session);
+        void session.ready.then(
+          () => {
+            mail.isAttached = true;
+          },
+          () => undefined
+        );
         vars.nativeMail = mail;
         vars.nativeSessions.add(sessionID);
         drainingFollows.clear();
@@ -9885,7 +9980,7 @@ function installSessionWays(
     context: SessionContext,
     handle: TaskHandle
   ): Promise<SessionWay | undefined> => {
-    if (nativePath === undefined || brokerServers === undefined) return undefined;
+    if (brokerServers === undefined) return undefined;
     const host = context.sessionManager.getSessionId();
     const { way } = vars;
     if (way === undefined || way.sessionID !== host || way.hasLeft) {
@@ -10051,8 +10146,9 @@ function installReconcile(
       if (vars.shuttingDown) return;
       if (context.sessionManager.getSessionId() === "") return;
       writeHeartbeatTitle(context);
-      const native = nativeOf(vars);
-      if (native !== undefined) tellUntold(native);
+      const owesTelling = vars.way !== undefined && vars.way.unnamedStops.size > 0;
+      const teller = nativeOf(vars) ?? (owesTelling ? vars.relay : undefined);
+      if (teller !== undefined) tellUntold(teller);
       if (healing) {
         const refreshMs = requireEnvoy().settings.heartbeatMs;
         if (refreshing || registrationState.registrationFresherThan(vars.sessionID, refreshMs))
@@ -12939,7 +13035,7 @@ type PendingWorkContext = SessionContext & { readonly pendingWork?: () => HostPe
 /**
  * Serves turn admission at `AGENT_ADMISSION_SOCKET` from the top-level session. A subagent
  * session's instance reports its own work to it instead: Envoy starts a subagent's turns only
- * through the top-level relay, so closing that relay's intake holds them too.
+ * through the mail of the top-level session, so holding that mail holds them too.
  */
 function installAdmissionSocket(
   scope: EnvoyExtensionSetup &
@@ -12969,6 +13065,13 @@ function installAdmissionSocket(
   let leave: (() => void) | undefined;
 
   const mailboxAttached = (): boolean => {
+    const native = nativeOf(vars);
+    if (native !== undefined)
+      return (
+        native.isAttached &&
+        native.session.hasRights() &&
+        vars.way?.transport.status().kind === "connected"
+      );
     const { relay: owner, connection } = vars;
     return (
       owner !== undefined &&
@@ -12987,6 +13090,7 @@ function installAdmissionSocket(
   const envoyBusy = (): boolean =>
     heldSessions.size > 0 ||
     (vars.relay?.delivery.unsettled() ?? 0) > 0 ||
+    (nativeOf(vars)?.session.unsettled() ?? 0) > 0 ||
     unwritten.waiting() > 0 ||
     askCheckBusy() ||
     admission.waiting > 0;

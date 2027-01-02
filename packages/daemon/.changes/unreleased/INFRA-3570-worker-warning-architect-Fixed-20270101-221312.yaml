@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Warnings about a worker's overdue call, unsaved conversation, or unanswered report go to the architect of the team that ran the worker.
+  When that role is vacant, the warning waits for the next holder. Warnings for teams without an architect still go to an ancestor's architect.
+time: 2027-01-01T22:13:12Z
+custom:
+    Issue: INFRA-3570

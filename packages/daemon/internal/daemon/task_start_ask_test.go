@@ -32,12 +32,14 @@ import (
 )
 
 // rosterAsks stands in for the task issue queue that the daemon's Deps.TaskStartDue (workflowRuntime.taskStartDue)
-// offers a read of the claim's issue to, whose reconcile runs the task roster pass (applyTaskSnapshot, passRoster). It
-// passes each ask to the daemon's taskStartDue, which has no queue here, and records it; answer runs one roster pass
-// for each, after the machine's decision has returned, as the queue's read runs on its own goroutine.
+// wakes the claim's issue in, whose reconcile runs the task roster pass (applyTaskSnapshot, passRoster). It passes
+// each ask to the daemon's taskStartDue, which wakes no issue here (the rig's daemon has no life), and records it;
+// answer runs one roster pass for each, after the machine's decision has returned, as the queue's read runs on its
+// own goroutine, and then calls the ask's passed once, as the daemon does when that pass has ended.
 type rosterAsks struct {
 	mu       sync.Mutex
 	claims   []claim.Token
+	passed   []func()
 	answered int
 	daemon   *workflowRuntime
 	logs     *syncBuffer
@@ -79,13 +81,14 @@ func (a *rosterAsks) log() string {
 	return "the supervisor's log, last lines:\n" + strings.Join(lines, "\n")
 }
 
-func (a *rosterAsks) ask(c supervise.Claim) {
+func (a *rosterAsks) ask(c supervise.Claim, passed func()) {
 	a.mu.Lock()
 	a.claims = append(a.claims, c.Token)
+	a.passed = append(a.passed, passed)
 	daemon := a.daemon
 	a.mu.Unlock()
 	if daemon != nil {
-		daemon.taskStartDue(c)
+		daemon.taskStartDue(c, passed)
 	}
 }
 
@@ -106,8 +109,8 @@ func (a *rosterAsks) answer(rig *readyWorkerRig, stage string) int {
 	return ran
 }
 
-// answerFailing runs one roster pass for each ask it has not answered yet, and returns how many passes it ran and
-// the error of each pass that failed.
+// answerFailing runs one roster pass for each ask it has not answered yet, calls the ask's passed after its pass, and
+// returns how many passes it ran and the error of each pass that failed.
 func (a *rosterAsks) answerFailing(rig *readyWorkerRig, stage string) (int, []error) {
 	rig.t.Helper()
 	ran := 0
@@ -118,7 +121,7 @@ func (a *rosterAsks) answerFailing(rig *readyWorkerRig, stage string) (int, []er
 			a.mu.Unlock()
 			return ran, errs
 		}
-		token := a.claims[a.answered]
+		token, passed := a.claims[a.answered], a.passed[a.answered]
 		a.answered++
 		a.mu.Unlock()
 		if token != rig.token {
@@ -130,6 +133,7 @@ func (a *rosterAsks) answerFailing(rig *readyWorkerRig, stage string) (int, []er
 		if err := rig.passRoster(); err != nil {
 			errs = append(errs, err)
 		}
+		passed()
 	}
 }
 
