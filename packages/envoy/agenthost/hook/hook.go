@@ -38,6 +38,9 @@ type Process struct {
 	Now     func() time.Time
 	Getppid func() int
 	Self    []string
+	// ProcRoot is where the process table is read, /proc unless a test moves it; a directory that
+	// does not exist acts as a host with no /proc.
+	ProcRoot string
 }
 
 func (p *Process) fill() {
@@ -70,6 +73,9 @@ func (p *Process) fill() {
 	if p.Getppid == nil {
 		p.Getppid = os.Getppid
 	}
+	if p.ProcRoot == "" {
+		p.ProcRoot = "/proc"
+	}
 }
 
 // Env is the value of the variable name, or "" when it is unset.
@@ -87,6 +93,12 @@ type Run struct {
 	Held    hookkit.Held
 	stdin   []byte
 }
+
+// SinceStart is the time since this process started, as performance.now() counts it in Bun.
+func (r *Run) SinceStart() time.Duration { return r.Now().Sub(processStart) }
+
+// ProcessStarted is when this process started.
+func ProcessStarted() time.Time { return processStart }
 
 // Duty is one hook. Hosts lists the hosts whose hooks.json start it, and Run does its work and
 // gives the exit code.

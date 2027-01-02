@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"strings"
 	"unicode"
@@ -18,15 +17,15 @@ func ParseJSON(raw []byte) (any, error) {
 	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
 	trimmed := bytes.TrimFunc(raw, unicode.IsSpace)
 	if len(trimmed) == 0 {
-		return nil, errors.New("JSON Parse error: Unexpected EOF")
+		return nil, jscError(raw)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	var value json.RawMessage
 	if err := decoder.Decode(&value); err != nil {
-		return nil, jsonParseError(trimmed, err)
+		return nil, jscError(raw)
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errors.New("JSON Parse error: Unable to parse JSON string")
+		return nil, jscError(raw)
 	}
 	return decodeShallow(value)
 }
@@ -55,30 +54,6 @@ func decodeShallow(value json.RawMessage) (any, error) {
 	}
 }
 
-func jsonParseError(raw []byte, err error) error {
-	var syntax *json.SyntaxError
-	if errors.Is(err, io.ErrUnexpectedEOF) || (errors.As(err, &syntax) && strings.Contains(syntax.Error(), "unexpected end")) {
-		if bytes.Count(raw, []byte(`"`))%2 == 1 {
-			return errors.New("JSON Parse error: Unterminated string")
-		}
-		if raw[0] == '{' && !bytes.Contains(raw, []byte(":")) {
-			return errors.New("JSON Parse error: Expected '}'")
-		}
-		return errors.New("JSON Parse error: Unexpected EOF")
-	}
-	if r := raw[0]; (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
-		end := 0
-		for end < len(raw) && ((raw[end] >= 'a' && raw[end] <= 'z') || (raw[end] >= 'A' && raw[end] <= 'Z') || (raw[end] >= '0' && raw[end] <= '9') || raw[end] == '_' || raw[end] == '$') {
-			end++
-		}
-		return fmt.Errorf("JSON Parse error: Unexpected identifier %q", string(raw[:end]))
-	}
-	if raw[0] == '{' {
-		return errors.New("JSON Parse error: Expected '}'")
-	}
-	return errors.New("JSON Parse error: Unable to parse JSON string")
-}
-
 // JSONString is raw as a string when it is a JSON string.
 func JSONString(raw json.RawMessage) (string, bool) {
 	trimmed := bytes.TrimFunc(raw, unicode.IsSpace)
@@ -97,11 +72,33 @@ func JSONIsNull(raw json.RawMessage) bool {
 	return string(bytes.TrimFunc(raw, unicode.IsSpace)) == "null"
 }
 
-// MessageFor is an error's text as the plugins' messageFor prints it; the caller's writer withholds
-// held secrets.
+// DispatchFailure is an error that Dispatch answered with. MessageFor puts its code before its text,
+// unless the text already starts with the code, and its hint after it.
+type DispatchFailure interface {
+	error
+	DispatchCode() string
+	DispatchHint() string
+}
+
+// MessageFor is an error's text as the plugins' messageFor gives it, before the scrub of held
+// secrets (Held.MessageFor adds the scrub).
 func MessageFor(err error) string {
 	if err == nil {
 		return ""
 	}
+	var failure DispatchFailure
+	if errors.As(err, &failure) {
+		message := failure.Error()
+		if code := failure.DispatchCode(); code != "" && !strings.HasPrefix(message, code) {
+			message = code + ": " + message
+		}
+		if hint := failure.DispatchHint(); hint != "" {
+			message += "; " + hint
+		}
+		return message
+	}
 	return err.Error()
 }
+
+// MessageFor is MessageFor(err) with h's secrets withheld, as the plugins' messageFor scrubs.
+func (h *Held) MessageFor(err error) string { return h.Scrub(MessageFor(err)) }

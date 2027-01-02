@@ -4,9 +4,7 @@
 package hookkit
 
 import (
-	"bytes"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -41,103 +39,6 @@ func EncodeURIComponent(value string) string {
 		fmt.Fprintf(&out, "%%%02X", b)
 	}
 	return out.String()
-}
-
-// JSONStringify is JSON.stringify(value) for a value decoded from JSON, and "undefined" for a value
-// that is absent (nil json.RawMessage).
-func JSONStringify(raw json.RawMessage) string {
-	if raw == nil {
-		return "undefined"
-	}
-	var value any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&value); err != nil {
-		return string(raw)
-	}
-	return stringifyValue(value)
-}
-
-// StringifyValue is JSON.stringify of a Go value built from JSON types.
-func StringifyValue(value any) string { return stringifyValue(value) }
-
-func stringifyValue(value any) string {
-	var out strings.Builder
-	writeJS(&out, value)
-	return out.String()
-}
-
-func writeJS(out *strings.Builder, value any) {
-	switch v := value.(type) {
-	case nil:
-		out.WriteString("null")
-	case bool:
-		out.WriteString(strconv.FormatBool(v))
-	case json.Number:
-		if f, err := v.Float64(); err == nil {
-			out.WriteString(FormatJSNumber(f))
-		} else {
-			out.WriteString(v.String())
-		}
-	case float64:
-		out.WriteString(FormatJSNumber(v))
-	case int:
-		out.WriteString(strconv.Itoa(v))
-	case int64:
-		out.WriteString(strconv.FormatInt(v, 10))
-	case string:
-		out.WriteString(QuoteJS(v))
-	case []any:
-		out.WriteByte('[')
-		for i, item := range v {
-			if i > 0 {
-				out.WriteByte(',')
-			}
-			writeJS(out, item)
-		}
-		out.WriteByte(']')
-	case map[string]any:
-		out.WriteByte('{')
-		for i, key := range orderedKeys(v) {
-			if i > 0 {
-				out.WriteByte(',')
-			}
-			out.WriteString(QuoteJS(key))
-			out.WriteByte(':')
-			writeJS(out, v[key])
-		}
-		out.WriteByte('}')
-	case orderedObject:
-		out.WriteByte('{')
-		for i, member := range v {
-			if i > 0 {
-				out.WriteByte(',')
-			}
-			out.WriteString(QuoteJS(member.Key))
-			out.WriteByte(':')
-			writeJS(out, member.Value)
-		}
-		out.WriteByte('}')
-	default:
-		raw, _ := json.Marshal(v)
-		out.Write(raw)
-	}
-}
-
-type member struct {
-	Key   string
-	Value any
-}
-
-type orderedObject []member
-
-func orderedKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	sortJSKeys(keys)
-	return keys
 }
 
 func sortJSKeys(keys []string) {

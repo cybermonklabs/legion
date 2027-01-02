@@ -776,15 +776,30 @@ func runScenarioWith(t *testing.T, sc *scenarioFile, record bool, onRoot func(ro
 	return box.normaliser(sc, result.pid).outcome(got, sc.Ignore)
 }
 
-var crashPattern = regexp.MustCompile(`(?m)^(?:[A-Z][A-Za-z]*Error|error): .*$`)
+var crashHeader = regexp.MustCompile(`^(?:[A-Z][A-Za-z]*Error|error|E[A-Z]+): `)
 
-// crashLine reduces a crash's stderr to its "<Name>: <message>" line, the part a Go hook can match
-// of Bun's report of an uncaught error with its source excerpt and stack.
+// crashLine reduces a crash's stderr to its "<Name>: <message>" block, the part a Go hook can match
+// of Bun's report of an uncaught error: the last line that starts with an error name, up to the
+// first blank or stack line.
 func crashLine(stderr string) string {
-	if found := crashPattern.FindAllString(stderr, -1); len(found) > 0 {
-		return found[len(found)-1] + "\n"
+	lines := strings.Split(stderr, "\n")
+	start := -1
+	for i, line := range lines {
+		if crashHeader.MatchString(line) {
+			start = i
+		}
 	}
-	return stderr
+	if start < 0 {
+		return stderr
+	}
+	var block []string
+	for _, line := range lines[start:] {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "at ") {
+			break
+		}
+		block = append(block, line)
+	}
+	return strings.Join(block, "\n") + "\n"
 }
 
 func TestHookParity(t *testing.T) {
