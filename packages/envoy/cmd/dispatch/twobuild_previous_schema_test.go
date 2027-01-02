@@ -60,12 +60,14 @@ func TestRoleFailureReceiverUpgradeAndRollback(t *testing.T) {
 	t.Parallel()
 	forEachEarlierBuild(t, func(t *testing.T, build previousBuild) {
 		dispatchSlots.reserve(t, 2)
-		b := newTwoBuildsOf(t, build)
-		old := b.startPrevious(t, nil)
+		earlierDatabase := previousOnlyDatabase(t, build)
 		var earlierHasOccurrences bool
-		if err := b.database.Pool.QueryRow(t.Context(), `select to_regclass('public.issue_role_failure_occurrences') is not null`).Scan(&earlierHasOccurrences); err != nil {
+		if err := earlierDatabase.Pool.QueryRow(t.Context(), `select to_regclass('public.issue_role_failure_occurrences') is not null`).Scan(&earlierHasOccurrences); err != nil {
 			t.Fatalf("read earlier Dispatch's failure occurrence schema: %v", err)
 		}
+		t.Logf("earlier Dispatch %s has failure occurrences: %t", build.commit, earlierHasOccurrences)
+		b := newTwoBuildsOf(t, build)
+		old := b.startPrevious(t, nil)
 		current := b.startCurrent(t, nil)
 		const project = "FAILURE"
 		old.createProject(t, project, "An issue's agent failure records")
