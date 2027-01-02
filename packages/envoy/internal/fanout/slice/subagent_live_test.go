@@ -4,7 +4,9 @@ package slice
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -166,6 +168,42 @@ func TestAMoveTellsNoGapForItsSubagentsMail(t *testing.T) {
 			if row, _ := rig.row(parent); row.SubagentBeforeList != nil {
 				t.Errorf("after the move the row still notes %+v", row.SubagentBeforeList)
 			}
+		})
+	}
+}
+
+func TestAListThatIsNoFirstOneTellsItsGapWithoutWaitingForMail(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run("moved_"+strconv.FormatBool(moved), func(t *testing.T) {
+			rig := newRig(t)
+			parent := rig.name(0)
+			from := look.Known{LogID: rig.logID, Seq: rig.mail(rig.foreign(), "where the session moves")}
+			list := func() uint64 { return rig.list(parent) }
+			if moved {
+				list = func() uint64 { return rig.moved(parent, 2, from) }
+			}
+			run := rig.served(rig.take("first"), nil)
+			run.begin()
+			list()
+			before := rig.mail(parent, "before the absence")
+			rig.untilEntries(parent, jsonNumber(before))
+			rig.passed(before)
+			run.stop()
+			row, _ := rig.row(parent)
+			row.List.StoredAt = time.Now().Add(-73 * time.Hour).UnixNano()
+			rig.put(rig.rowKey(parent), row)
+			rig.keeping.Lock()
+			for i := range rig.stored {
+				rig.stored[i].Entry.StoredAt = row.List.StoredAt
+			}
+			rig.keeping.Unlock()
+			rig.served(rig.take("second"), nil).begin()
+			rig.passed(rig.publish(childOf(parent), "a reply while its agent is away"))
+			if noted, _ := rig.row(parent); noted.SubagentBeforeList == nil {
+				t.Fatal("the place passed a reply after the parent's list had ended, and the row notes none")
+			}
+			rig.passed(list())
+			rig.untilEntries(parent, jsonNumber(before), native.FanoutGapRowLost, native.FanoutGapSubagentMailBeforeList)
 		})
 	}
 }

@@ -79,11 +79,32 @@ type Lead struct {
 
 // ReadInfo reads a stream's Info without a reader.
 func ReadInfo(ctx context.Context, js jetstream.JetStream, stream string) (Info, error) {
-	handle, err := unanswered.Ask(ctx, js.Options().DefaultTimeout, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, stream) })
-	if err != nil {
-		return Info{}, err
+	return named(stream)(unanswered.Ask(ctx, js.Options().DefaultTimeout, stateOf(js, stream)))
+}
+
+// AwaitInfo is ReadInfo for a slice's start, which can come before the store has its new leader: it asks again each
+// second within the time of one request.
+func AwaitInfo(ctx context.Context, js jetstream.JetStream, stream string) (Info, error) {
+	return named(stream)(unanswered.Read(ctx, js.Options().DefaultTimeout, stateOf(js, stream)))
+}
+
+func stateOf(js jetstream.JetStream, stream string) func(context.Context) (Info, error) {
+	return func(ctx context.Context) (Info, error) {
+		handle, err := js.Stream(ctx, stream)
+		if err != nil {
+			return Info{}, err
+		}
+		return InfoOf(handle.CachedInfo(), stream)
 	}
-	return InfoOf(handle.CachedInfo(), stream)
+}
+
+func named(stream string) func(Info, error) (Info, error) {
+	return func(info Info, err error) (Info, error) {
+		if err != nil {
+			err = fmt.Errorf("read the state of %s: %w", stream, err)
+		}
+		return info, err
+	}
 }
 
 // InfoOf takes an answer about stream only where the stream's leader gave it: a server that has just started

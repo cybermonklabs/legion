@@ -550,6 +550,7 @@ func (c *core) message(m route.Message) error {
 		c.listRead(s, list, m, work)
 		work.open++
 		c.rowOwed(s, due{work: work})
+		c.send(s)
 	}
 	for _, name := range verdict.BeforeList {
 		if s := c.session(name); s.row.SubagentBeforeList == nil {
@@ -678,5 +679,14 @@ type storeInfo struct {
 
 func storeOf(ctx context.Context, js jetstream.JetStream, stream string) (storeInfo, error) {
 	info, err := logread.ReadInfo(ctx, js, stream)
-	return storeInfo{id: info.LogID, first: info.First, last: info.Last, at: info.At, config: info.Config}, err
+	return storeBy(info), err
+}
+
+func awaitStore(ctx context.Context, js jetstream.JetStream, stream string) (storeInfo, error) {
+	info, err := logread.AwaitInfo(ctx, js, stream)
+	return storeBy(info), err
+}
+
+func storeBy(info logread.Info) storeInfo {
+	return storeInfo{id: info.LogID, first: info.First, last: info.Last, at: info.At, config: info.Config}
 }
