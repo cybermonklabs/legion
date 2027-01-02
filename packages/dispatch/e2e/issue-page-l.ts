@@ -4,16 +4,14 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createProject,
   getArtifact,
   recordCheckResult,
 } from "./api";
 import { untilRoutesSeeRequests } from "./held-press";
 import { marginShell } from "./issue-page";
-import { focusRow, READER, recorderActor, rowAct } from "./issue-page-g";
+import { focusRow, recorderActor, rowAct } from "./issue-page-g";
 import { focusedNodeId, onScreen } from "./issue-page-i";
-import { daemonOf } from "./issue-page-m";
 
 export function composer(page: Page): Locator {
   return page.getByTestId("issue-composer");
@@ -139,11 +137,6 @@ const PROJECT = "BOX";
 
 const WRITER = "bob";
 
-const AGENT = {
-  actor: { id: "e2e-box-asker", kind: "session" as const },
-  as: "agent" as const,
-};
-
 export interface FortyCommentsSeed {
   readonly comments: readonly string[];
   readonly key: string;
@@ -260,37 +253,4 @@ export async function seedResultAfterAct(): Promise<ResultAfterActSeed> {
     { actor: recorderActor, as: "agent" }
   );
   return { comment: comment.id, key: issue.key };
-}
-
-export interface SeededEntry {
-  readonly id: string;
-  readonly words: string;
-}
-
-export interface HistoryTurnsSeed {
-  readonly agent: SeededEntry;
-  readonly daemon: SeededEntry;
-  readonly key: string;
-  readonly own: SeededEntry;
-}
-
-export async function seedHistoryTurns(): Promise<HistoryTurnsSeed> {
-  await createProject({ key: PROJECT, name: "The box at the foot" });
-  const issue = await createIssue({
-    force: true,
-    project: PROJECT,
-    title: "The panel's history holds turns a reply can answer",
-  });
-  const daemonWords = "The planner's session was replaced; its claim moves to the new one.";
-  const daemon = await createMessage(issue.key, { body: daemonWords }, daemonOf(PROJECT));
-  const agentWords = "Status: the plan is drafted and waits on its review.";
-  const agent = await createComment(issue.key, { body: agentWords }, AGENT);
-  const ownWords = "A comment of the reader's own, which its writer alone edits.";
-  const own = await createComment(issue.key, { body: ownWords }, { login: READER });
-  return {
-    agent: { id: agent.id, words: agentWords },
-    daemon: { id: daemon.id, words: daemonWords },
-    key: issue.key,
-    own: { id: own.id, words: ownWords },
-  };
 }
