@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
-import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
@@ -158,10 +158,10 @@ test.each([
 });
 
 test.each([
-  ["the page lands", "to its first row", false],
-  ["Dispatch refuses it", "to the error's place", true],
+  ["the page lands", "goes to its first row", false],
+  ["Dispatch refuses it", "stays on Retry", true],
 ] as const)(
-  "Load older keeps the list and the focus when its read gets no answer, and once %s after longer than a press lasts, the focus goes %s",
+  "Load older keeps the list and the focus when its read gets no answer, and once %s after longer than a press lasts, the focus %s",
   async (_ending, _landing, refused) => {
     jest.useFakeTimers();
     const user = userOnFakeClock();
@@ -200,17 +200,18 @@ test.each([
       drawEnd = true;
       await act(async () => (refused ? last.reject(refusal()) : last.resolve([message(200)])));
       await tick(300, 100);
-      expect(older.isConnected).toBe(false);
       if (refused) {
-        expectReplaced("Could not load the activity.");
+        expect(older).toHaveAccessibleName("Retry");
+        expect(older).toHaveFocus();
       } else {
+        expect(older).not.toBeInTheDocument();
         expect(document.activeElement).toHaveAccessibleName("Pin");
         expect(
           document.activeElement?.closest("[data-event-seq]")?.getAttribute("data-event-seq")
         ).toBe("200");
       }
-      expect(screen.queryByText("Could not load the activity.") !== null).toBe(refused);
-      expect(screen.queryByRole("list", { name: "Issue activity" }) === null).toBe(refused);
+      expect(screen.queryByText("Could not load older activity.") !== null).toBe(refused);
+      expect(screen.getByRole("list", { name: "Issue activity" })).toBeVisible();
     } finally {
       view.unmount();
       stop();
@@ -222,7 +223,7 @@ test.each([
 );
 
 for (const by of ["key", "click"] as const) {
-  test(`Load older pressed by ${by} while the list is refreshed for longer than a press lasts, then refused, hands the focus to the error's place`, async () => {
+  test(`Load older pressed by ${by} while the list is refreshed for longer than a press lasts, then refused, keeps the list and the focus on Retry, and the list goes once the whole of it is refused`, async () => {
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const newest = Array.from({ length: 200 }, (_, index) => message(200 - index));
@@ -254,7 +255,14 @@ for (const by of ["key", "click"] as const) {
       expect(getIssueEvents.mock.lastCall?.[1]?.before).toBe(1);
       await act(async () => older.reject(refusal()));
       await tick(300, 100);
-      expectReplaced("Could not load the activity.");
+      expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+      expect(screen.getByRole("list", { name: "Issue activity" })).toBeVisible();
+
+      getIssueEvents.mockRejectedValue(refusal());
+      await act(() => queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] }));
+      await tick(300, 100);
+      expect(screen.getByText("Could not load the activity.")).toBeVisible();
+      expect(screen.queryByRole("list", { name: "Issue activity" })).toBeNull();
     } finally {
       view.unmount();
       stop();
@@ -783,13 +791,13 @@ test("rows that Load older adds leave the focus where the reader moved it during
   });
 });
 
-test("a page of older events that Dispatch refuses for now after a scroll alone puts the error in place of the list, and its Retry reads that page again", async () => {
+test("a page of older events that Dispatch refuses for now after a scroll alone leaves the list above its error, whose Retry reads that page again", async () => {
   await withOlderRead(async ({ getIssueEvents, pinOf, refuse, user }) => {
     const elsewhere = screen.getByRole("button", { name: "Watch" });
     act(() => elsewhere.focus());
     await refuse();
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the activity.");
-    expect(screen.queryByRole("list", { name: "Issue activity" })).toBeNull();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load older activity.");
+    expect(screen.getByRole("list", { name: "Issue activity" })).toBeVisible();
     expect(elsewhere).toHaveFocus();
     const before = getIssueEvents.mock.calls.length;
     getIssueEvents.mockResolvedValueOnce([message(0)]);

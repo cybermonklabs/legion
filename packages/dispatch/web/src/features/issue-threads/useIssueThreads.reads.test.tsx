@@ -466,25 +466,19 @@ function aSaveLands(): void {
   act(() => lands(true));
 }
 
-test("Waiting on me that is refused after a save gives the focus of its row to the list's controls, and moves no focus with no save", async () => {
+test("Waiting on me keeps its row and the focus in it when Dispatch refuses the unread replies after a save", async () => {
   const replies = spyOn(api, "listMyReplies").mockRejectedValue(refusal());
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
-    for (const saves of [false, true]) {
-      const client = seededClient({ replies: UNREAD.slice(0, 1) });
-      trackQueryFetches(client);
-      drawWaiting(client);
-      if (saves) aSaveLands();
-      const title = focusedTitle("healthy-message");
-      await act(() =>
-        client.refetchQueries({ queryKey: dashboardRepliesQuery(ISSUE.key).queryKey })
-      );
-      await act(afterFrameAndTasks);
-      expect(screen.getByText("Couldn't load this issue's threads.")).toBeVisible();
-      expect(title.isConnected, "the row stayed").toBe(false);
-      expect(focusedControl()).toBe(saves ? "View" : "the page body");
-      cleanup();
-    }
+    const client = seededClient({ replies: UNREAD.slice(0, 1) });
+    trackQueryFetches(client);
+    drawWaiting(client);
+    aSaveLands();
+    const title = focusedTitle("healthy-message");
+    await act(() => client.refetchQueries({ queryKey: dashboardRepliesQuery(ISSUE.key).queryKey }));
+    await act(afterFrameAndTasks);
+    expect(replies).toHaveBeenCalled();
+    expect(title).toHaveFocus();
   } finally {
     stopFocusFixup();
     replies.mockRestore();

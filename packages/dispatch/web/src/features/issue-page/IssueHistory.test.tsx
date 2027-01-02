@@ -4989,7 +4989,7 @@ test.each(HISTORY_PARTS)(
 );
 
 test.each(HISTORY_PARTS)(
-  "a history whose $what Dispatch refuses after it read them gives them up and says that they did not load",
+  "a history whose $what Dispatch refuses after it read them keeps the events alone and says that they did not load",
   async (part) => {
     const { draw, end, read, succeeds } = drawHistoryPart(part);
     succeeds();
@@ -5011,7 +5011,7 @@ test.each(HISTORY_PARTS)(
           : history.getByRole("heading", { name: CONTROL_LABELS.history })
       );
       expect(history.queryByText(part.notRefreshed)).toBeNull();
-      expect(drawnIds()).not.toContain(part.entry);
+      expect(drawnIds()).toEqual(["event:2", "event:1"]);
     } finally {
       end();
     }

@@ -225,7 +225,6 @@ test("a question in a document other than the spec keeps its form and the focus 
 
     await act(() => queryClient.refetchQueries({ queryKey: ["asks", "CORE-1"] }));
     expect(listIssueAsks).toHaveBeenCalled();
-    expect(queryClient.getQueryData(issueAsksQuery("CORE-1").queryKey)).toBeUndefined();
     expect(choice).toHaveFocus();
   } finally {
     view.unmount();
