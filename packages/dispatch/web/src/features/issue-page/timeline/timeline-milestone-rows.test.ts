@@ -297,3 +297,22 @@ test("a milestone lists the questions it waits for in their order with the numbe
   expect(byId("none").asks).toEqual([]);
   expect(byId("none").asksMore).toBe(0);
 });
+
+test("a milestone names the current claim task by its bare ID and leaves earlier runs outside", () => {
+  const claimed = timelineTask("claim/build", {
+    claim: { started_at: null, state: "not_started", steps: [], task_id: "build" },
+    label: "build",
+  });
+  const other = timelineTask("claim/ship", {
+    claim: { started_at: null, state: "not_started", steps: [], task_id: "ship" },
+    label: "ship",
+  });
+  const earlier = timelineTask("build", { done: true });
+  const tasks = [earlier, claimed, other];
+  const items = itemsOf(tasks, [milestone("first", 0, ["build"])]);
+  expect(
+    items.map((item) => [item.standing.found.map((task) => task.key), item.standing.unseen])
+  ).toEqual([[["claim/build"], 0]]);
+  expect(items[0]?.tasks.map((task) => task.key)).toEqual(["claim/build"]);
+  expect(outsideMilestones(tasks, items).map((task) => task.key)).toEqual(["build", "claim/ship"]);
+});

@@ -4,10 +4,10 @@
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
   "counts": {
-    "event_types": 99,
+    "event_types": 100,
     "production_recordings": 249,
-    "additional_recordings": 193,
-    "total_recordings": 442
+    "additional_recordings": 194,
+    "total_recordings": 443
   },
   "copied_recordings": [
     {
@@ -2757,6 +2757,13 @@
       "source_symbol": "Server.putClaimPlan"
     },
     {
+      "file": "issue.claim_step_changed-writer.json",
+      "event_type": "issue.claim_step_changed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/claim_steps.go",
+      "source_symbol": "Server.putClaimStep"
+    },
+    {
       "file": "issue.claimed-writer.json",
       "event_type": "issue.claimed",
       "construction": "manually_constructed_from_writer",
@@ -5058,6 +5065,11 @@
       "payload_members": []
     },
     {
+      "event_type": "issue.claim_step_changed",
+      "files": ["issue.claim_step_changed-writer.json"],
+      "payload_members": ["step", "task", "unfinished_needs"]
+    },
+    {
       "event_type": "issue.claimed",
       "files": [
         "issue.claimed-10427.json",
@@ -5984,7 +5996,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 173,
+    "manually_constructed_from_writer": 174,
     "retired_shape": 5,
     "manually_constructed_from_struct": 15
   }

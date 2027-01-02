@@ -232,35 +232,38 @@ send that path as the text; the refusal names the twin, such as `--question-file
 
 ## Record steps on an issue outside Legion
 
-Use a Dispatch server with the claim plan route.
-Your credential must prove the session that currently holds the issue's ordinary claim.
-No plan document or Legion grant is required.
+The session that holds the issue's ordinary claim can save an outline and record progress.
+Put the tasks in `steps.md`. Each task starts with its short ID in a heading or a top-level list item.
+Indent any named steps and `needs:` entries under the task.
 
-First run `dispatch api --path "/api/v2/issues/$ISSUE/runs"` with `ISSUE` set to the issue key.
-If `claim_tasks` already has a plan, send `claim_plan.id` as `id` even if an earlier holder wrote it.
-Send its `claim_plan.version` as `previous_version`, the next `version`, and the full task list.
-If no plan exists, choose a new UUID for `id` and save the following body as `claim-plan.json`.
+```markdown
+## prepare
 
-```json
-{
-  "id": "d1143036-08ea-4c92-9882-94cc688fda8f",
-  "previous_version": 0,
-  "version": 1,
-  "tasks": [
-    { "id": "prepare", "steps": ["planner"], "needs": [] },
-    { "id": "deliver", "steps": ["implementer", "reviewer"], "needs": ["prepare"] }
-  ]
-}
+## deliver
+
+  - needs: prepare
+  - implementer
+  - reviewer
 ```
+
+A task without named steps, such as `prepare`, is itself a step.
+For a task with named steps, give the name or its number, starting at 1.
+Set `ISSUE` to your issue key.
 
 ```sh
-dispatch api --method PUT --path "/api/v2/issues/$ISSUE/claim-plan" --body-file claim-plan.json
-dispatch api --path "/api/v2/issues/$ISSUE/runs"
+dispatch steps --issue "$ISSUE" --file steps.md
+dispatch steps start prepare --issue "$ISSUE"
+dispatch steps done prepare --issue "$ISSUE"
+dispatch steps start deliver implementer --issue "$ISSUE"
+dispatch steps done deliver implementer --issue "$ISSUE"
+dispatch steps drop deliver reviewer --issue "$ISSUE"
+dispatch steps --issue "$ISSUE"
 ```
 
-Save any revision as `claim-plan.json` and use the same commands.
-In the browser, open the issue's Plan tab and find **Claim plan**.
-Saving this plan records the outline for readers. Legion uses its own plan if it later takes the issue.
+To revise the outline, edit the file and save it again. Dispatch keeps the recorded times for steps that still match.
+Starting before a dependency is done prints a warning and records the start. You can record `done` without a start or use
+`start` to reopen a completed or dropped step. Dropped steps leave the issue's progress count.
+The Plan tab shows the current outline. The timeline shows each recorded step, and History keeps earlier changes.
 
 ## Reading delivery rank
 

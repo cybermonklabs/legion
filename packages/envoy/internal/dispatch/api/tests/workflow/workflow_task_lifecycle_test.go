@@ -12,11 +12,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -343,11 +346,12 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 	read := rig.RequestFor(t, http.MethodGet, "", person, nil)
 	read.URL.RawQuery = "include=timeline,progress"
 	issue := apitest.DecodeBody[struct {
-		Progress *model.IssueProgress
+		Progress *model.IssueProgressV2
 		Timeline *struct{ Tasks []struct{ Key string } }
 	}](t, apitest.WantStatus(t, "read the timeline and progress", rig.Serve(read), http.StatusOK))
-	if issue.Timeline == nil || len(issue.Timeline.Tasks) != 0 || issue.Progress == nil || issue.Progress.Tasks != nil {
-		t.Fatalf("a display-only claim plan changed timeline tasks or spec progress: %+v", issue)
+	if issue.Timeline == nil || len(issue.Timeline.Tasks) != 3 || issue.Progress == nil || issue.Progress.Tasks != nil ||
+		issue.Progress.ClaimSteps == nil || *issue.Progress.ClaimSteps != (model.ProgressCount{Total: 4}) {
+		t.Fatalf("expected the claim timeline and claim progress beside unchanged spec progress: %+v", issue)
 	}
 	apitest.WantStatus(t, "release the original claim", rig.Call(t, http.MethodDelete, "/claim", holder, map[string]any{}), http.StatusOK)
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder, body(2, design, prepare, join)), http.StatusForbidden, "STEP_WRITER", "ordinary claim")
@@ -472,9 +476,11 @@ func TestClaimPlanDoesNotAdoptOrReorderEarlierRuns(t *testing.T) {
 	}
 }
 
-func TestClaimPlanNeedsTheReadersProjectAccess(t *testing.T) {
+func TestClaimPlanAndStepsNeedTheReadersProjectAccess(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewTaskWorkflowRig(t)
+	roles := new(storetest.RequestRoles)
+	tour := testserver.NewRouteTourServing(t, testserver.BesideRequests(t, func() *storetest.RequestRoles { return roles }, storetest.Request, api.RegisterForTest))
+	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: tour.Issue(t)}
 	person := testserver.TourPerson("alice")
 	holder := rig.Worker(t, "private-plan-holder")
 	apitest.WantStatus(t, "take the ordinary claim", rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
@@ -483,20 +489,36 @@ func TestClaimPlanNeedsTheReadersProjectAccess(t *testing.T) {
 		"tasks": []map[string]any{{"id": "hidden-work", "steps": []string{"tester"}}}}
 	apitest.WantStatus(t, "write a plan in the private project",
 		rig.Call(t, http.MethodPut, claimPlanPath, holder, input), http.StatusOK)
+	storetest.TurnRowSecurityOn(t, rig.Database)
+	const statePath = "/claim-steps/hidden-work/state"
+	change := map[string]string{"action": "done", "step": "tester"}
+	roles = new(storetest.RequestRoles)
+	apitest.WantStatus(t, "the claim holder can complete a step in its private project",
+		rig.Call(t, http.MethodPut, statePath, holder, change), http.StatusOK)
+	roles.Require(t, "record a claim step", store.RequestRole)
 	read := apitest.DecodeBody[struct {
 		ClaimTasks []model.StepTask `json:"claim_tasks"`
-	}](t, apitest.WantStatus(t, "the reader with access sees plan tasks", rig.Call(t, http.MethodGet, "/runs", person, nil), http.StatusOK))
-	if len(read.ClaimTasks) != 1 || read.ClaimTasks[0].Task != "hidden-work" {
-		t.Fatalf("the reader with project access did not see the claim task: %+v", read.ClaimTasks)
+	}](t, apitest.WantStatus(t, "the reader with access sees the completed step", rig.Call(t, http.MethodGet, "/step-tasks", person, nil), http.StatusOK))
+	if len(read.ClaimTasks) != 1 || read.ClaimTasks[0].Task != "hidden-work" ||
+		len(read.ClaimTasks[0].ClaimSteps) != 1 || read.ClaimTasks[0].ClaimSteps[0].State != model.ClaimStepDone {
+		t.Fatalf("the reader with project access did not see the completed claim step: %+v", read.ClaimTasks)
 	}
 	events := apitest.DecodeBody[struct{ Items []apitest.FeedEvent }](t,
 		apitest.WantStatus(t, "the reader with access sees its events", rig.Call(t, http.MethodGet, "/events", person, nil), http.StatusOK))
-	if !slices.ContainsFunc(events.Items, func(e apitest.FeedEvent) bool { return e.Type == "issue.claim_plan_changed" }) {
-		t.Fatalf("the private issue's member did not see the plan event: %+v", events.Items)
+	kinds := []string{model.IssueClaimPlanChangedEventType, model.IssueClaimStepChangedEventType}
+	for _, kind := range kinds {
+		if !slices.ContainsFunc(events.Items, func(e apitest.FeedEvent) bool { return e.Type == kind }) {
+			t.Fatalf("the private issue's member did not see its %s event: %+v", kind, events.Items)
+		}
+		if quiet := apitest.CountRows(t, rig.Database, `select count(*) from events
+			where issue_key = $1 and type = $2 and not notify`, rig.Issue.Key, kind); quiet != 1 {
+			t.Fatalf("the issue should have one quiet %s event, got %d", kind, quiet)
+		}
 	}
 	other := testserver.TourPerson("bob")
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, claimPlanPath, other, input), http.StatusNotFound, "ISSUE_NOT_FOUND")
-	for _, path := range []string{"/step-tasks", "/steps", "/runs", "/events"} {
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, statePath, other, change), http.StatusNotFound, "ISSUE_NOT_FOUND")
+	for _, path := range []string{"/step-tasks", "/steps", "/runs", "/events", "?include=timeline,progress"} {
 		apitest.RequireRefused(t, rig.Call(t, http.MethodGet, path, other, nil), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	}
 	const globalPath = "/api/v2/events?after=0"
@@ -504,19 +526,19 @@ func TestClaimPlanNeedsTheReadersProjectAccess(t *testing.T) {
 		return apitest.DecodeBody[core.LogPage[apitest.FeedEvent]](t, apitest.WantStatus(t, "read the global events",
 			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, globalPath, nil, login), http.StatusOK)).Items
 	}
-	hasPlan := func(events []apitest.FeedEvent) bool {
-		return slices.ContainsFunc(events, func(event apitest.FeedEvent) bool {
-			return event.Type == "issue.claim_plan_changed" && event.IssueKey != nil && *event.IssueKey == rig.Issue.Key
-		})
-	}
-	apitest.AwaitHorizonRead(t, rig.Database, globalPath, func() []apitest.FeedEvent { return global("alice") }, hasPlan,
-		func([]apitest.FeedEvent) string {
-			return "the private issue's claim plan event did not reach its member"
-		})
-	if slices.ContainsFunc(global("bob"), func(event apitest.FeedEvent) bool {
-		return event.Type == "issue.claim_plan_changed"
-	}) {
-		t.Fatal("the global feed disclosed a private issue's claim plan event")
+	for _, kind := range kinds {
+		hasEvent := func(events []apitest.FeedEvent) bool {
+			return slices.ContainsFunc(events, func(event apitest.FeedEvent) bool {
+				return event.Type == kind && event.IssueKey != nil && *event.IssueKey == rig.Issue.Key
+			})
+		}
+		apitest.AwaitHorizonRead(t, rig.Database, globalPath, func() []apitest.FeedEvent { return global("alice") }, hasEvent,
+			func([]apitest.FeedEvent) string {
+				return "the private issue's " + kind + " event did not reach its member"
+			})
+		if hasEvent(global("bob")) {
+			t.Fatalf("the global feed disclosed a private issue's %s event", kind)
+		}
 	}
 }
 

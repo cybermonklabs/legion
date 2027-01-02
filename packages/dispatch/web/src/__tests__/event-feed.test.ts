@@ -478,6 +478,22 @@ interface Rule {
   readonly spares: readonly ReadName[];
 }
 
+const claimStepChanged = event(
+  "issue.claim_step_changed",
+  {
+    task: "prepare",
+    step: {
+      step: 1,
+      name: "prepare",
+      state: "done",
+      started_at: null,
+      ended_at: "2027-01-02T04:58:45Z",
+    },
+    unfinished_needs: [],
+  },
+  { notify: false }
+);
+
 const rules: Record<string, Rule> = {
   "a retitle refreshes the issue, its summary, the lists and pages showing its title, and every ancestor's children":
     {
@@ -882,6 +898,11 @@ const rules: Record<string, Rule> = {
   },
   "a claim plan write refreshes the issue and its steps without moving the inbox": {
     event: event("issue.claim_plan_changed", {}, { notify: false }),
+    refreshes: ["detail", "log", "projectList", "steps"],
+    spares: ["otherSteps", "inbox"],
+  },
+  "a claim step change refreshes its issue and steps without moving the inbox": {
+    event: claimStepChanged,
     refreshes: ["detail", "log", "projectList", "steps"],
     spares: ["otherSteps", "inbox"],
   },
@@ -2690,7 +2711,105 @@ test.each(["comment.created", "comment.edited", "decision.kept", "issue.updated"
   }
 );
 
-test.each(["child.added", "child.removed", "child.status"] as const)(
+test.each([
+  ["issue.updated", "added"],
+  ["issue.updated", "removed"],
+  ["issue.closed", "removed"],
+] as const)(
+  "a %s with the Legion label %s refreshes the claim views of the issue and its descendants",
+  (type, change) => {
+    const client = new QueryClient();
+    const own = ["steps", "timeline", "milestones"].map((member) => ["issue", "CORE-1", member]);
+    const child = ["full", "steps", "timeline", "milestones"].map((member) => [
+      "issue",
+      "CORE-2",
+      member,
+    ]);
+    const parent = ["issue", "ROOT-1", "timeline"];
+    const other = ["issue", "OTHER-1", "timeline"];
+    for (const key of [...own, ...child]) {
+      client.setQueryData(key, key[2] === "timeline" ? { child_issues: [] } : {});
+    }
+    client.setQueryData(["issue", "CORE-2", "full"], { parent: "CORE-3", project: "CORE" });
+    client.setQueryData(["issue", "CORE-3"], { parent: "CORE-1", project: "CORE" });
+    client.setQueryData(["issue", "ROOT-1"], { parent: null, project: "CORE" });
+    client.setQueryData(["issue", "OTHER-1"], { parent: null, project: "OTHER" });
+    client.setQueryData(parent, {
+      child_issues: [],
+      tasks: [{ key: "CORE-1/claim/alpha" }],
+    });
+    client.setQueryData(other, { child_issues: [] });
+    const incoming = event(type, {
+      ancestors: ["ROOT-1"],
+      changed: ["labels"],
+      key: "CORE-1",
+      legion_label_change: change,
+    });
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    const again = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated;
+    expect([...own, ...child, parent].map(again)).toEqual(Array(8).fill(true));
+    expect(again(other)).toBe(false);
+    client.clear();
+  }
+);
+
+test("a Legion label refreshes a moved child's timeline while its ancestry is reloading", async () => {
+  const client = new QueryClient();
+  const detailKey = ["issue", "CORE-2"];
+  const timelineKey = ["issue", "CORE-2", "timeline"];
+  const heldDetail = Promise.withResolvers<{ parent: string; project: string }>();
+  const heldTimeline = Promise.withResolvers<{ child_issues: []; tasks: unknown[] }>();
+  client.setQueryData(detailKey, { parent: null, project: "CORE" });
+  client.setQueryData(timelineKey, { child_issues: [], tasks: [] });
+  refreshQueries(
+    client,
+    eventRefreshTargets(
+      event(
+        "issue.updated",
+        { ancestors: ["CORE-1"], changed: ["parent"], key: "CORE-2", parent: "CORE-1" },
+        {
+          issue_key: "CORE-2",
+        }
+      ),
+      "alice"
+    )
+  );
+  const detail = client.fetchQuery({ queryKey: detailKey, queryFn: () => heldDetail.promise });
+  const timeline = client.fetchQuery({
+    queryKey: timelineKey,
+    queryFn: () => heldTimeline.promise,
+  });
+  try {
+    refreshQueries(
+      client,
+      eventRefreshTargets(
+        event("issue.updated", {
+          ancestors: [],
+          changed: ["labels"],
+          key: "CORE-1",
+          legion_label_change: "added",
+        }),
+        "alice"
+      )
+    );
+    heldTimeline.resolve({ child_issues: [], tasks: [{ key: "claim/alpha" }] });
+    await timeline;
+    expect(client.getQueryData<{ parent: string | null }>(detailKey)?.parent).toBeNull();
+    expect(client.getQueryState(timelineKey)?.isInvalidated).toBe(true);
+  } finally {
+    heldDetail.resolve({ parent: "CORE-1", project: "CORE" });
+    await detail;
+    client.clear();
+  }
+});
+
+test.each([
+  "child.added",
+  "child.removed",
+  "child.status",
+  "issue.claim_plan_changed",
+  "issue.claim_step_changed",
+] as const)(
   "a %s refreshes its issue's timeline and each timeline that lists its issue as a child",
   (type) => {
     const targets = eventRefreshTargets(eventsByType[type], "alice");
@@ -3090,6 +3209,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     version: 2,
   }),
   "issue.claim_plan_changed": event("issue.claim_plan_changed", {}, { notify: false }),
+  "issue.claim_step_changed": claimStepChanged,
   "issue.claimed": event("issue.claimed", { key: "CORE-1" }),
   "issue.closed": event("issue.closed", issue({ status: "done" })),
   "issue.created": event("issue.created", issue()),
@@ -3344,6 +3464,7 @@ test.each([
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
   "issue.claim_plan_changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
+  "issue.claim_step_changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
   "issue.eligibility_changed": ["detail", "labelledProjectList", "log", "projectList"],
   "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
   "node.changed": ["conversationTree", "detail", "labelledProjectList", "log", "projectList"],

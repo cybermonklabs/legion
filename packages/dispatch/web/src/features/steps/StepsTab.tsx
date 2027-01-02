@@ -30,7 +30,14 @@ import {
 import { AgentName } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { type StepsCatchUpStart, useStepsCatchUp } from "./steps-catch-up";
-import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
+import type {
+  ClaimStep,
+  PlannedStep,
+  ShownState,
+  StepCommits,
+  StepRow,
+  StepTaskRows,
+} from "./steps-model";
 
 const COLUMNS = [
   "Step",
@@ -170,6 +177,32 @@ function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   return <StateLabel shown={step} />;
 }
 
+function ClaimStepState({ step }: { step: ClaimStep }): ReactNode {
+  const label =
+    step.state === "running" ? (
+      <StateLabel shown={{ state: step.state }} />
+    ) : (
+      <span className={step.state === "done" ? `font-medium ${successText}` : textMutedOnSurface}>
+        {step.state}
+      </span>
+    );
+  return (
+    <>
+      {label}
+      {step.started_at === null ? null : (
+        <span className={`ml-2 ${textMutedOnSurface}`}>
+          Started <Time at={step.started_at} />
+        </span>
+      )}
+      {step.ended_at === null ? null : (
+        <span className={`ml-2 ${textMutedOnSurface}`}>
+          Ended <Time at={step.ended_at} />
+        </span>
+      )}
+    </>
+  );
+}
+
 export function taskNeedsLine({
   needs,
   planned,
@@ -211,14 +244,23 @@ export function RunAgent({
   );
 }
 
-function PlannedSteps({ planned, task }: Pick<StepTaskRows, "planned" | "task">): ReactNode {
-  return planned.length === 0 ? null : (
+function PlannedSteps({
+  claimSteps,
+  planned,
+  task,
+}: Pick<StepTaskRows, "claimSteps" | "planned" | "task">): ReactNode {
+  const steps = claimSteps ?? planned;
+  return steps.length === 0 ? null : (
     <ol aria-label={plannedStepsName(task)} className="flex flex-wrap gap-2 text-xs">
-      {planned.map((step) => (
+      {steps.map((step) => (
         <li className={`rounded-md border px-2 py-1 ${card}`} key={step.step}>
-          <span className={`tabular-nums ${textMutedOnSurface}`}>{step.step}</span>{" "}
-          <span className={`font-medium ${textPrimaryOnSurface}`}>{step.name}</span>{" "}
-          <PlannedState step={step} />
+          {claimSteps?.length !== 1 || step.name !== task ? (
+            <>
+              <span className={`tabular-nums ${textMutedOnSurface}`}>{step.step}</span>{" "}
+              <span className={`font-medium ${textPrimaryOnSurface}`}>{step.name}</span>{" "}
+            </>
+          ) : null}
+          {"started_at" in step ? <ClaimStepState step={step} /> : <PlannedState step={step} />}
         </li>
       ))}
     </ol>
@@ -231,13 +273,13 @@ export function ClaimPlanOutline({ tasks }: { tasks: readonly StepTaskRows[] }):
     <section aria-label="Claim plan" className="space-y-3">
       <h2 className="text-sm font-semibold">Claim plan</h2>
       <ol className="space-y-2">
-        {tasks.map(({ task, needs, planned }) => (
-          <li className={`space-y-1 rounded-lg p-3 ${card}`} key={task}>
-            <h3 className="text-sm font-medium">{task}</h3>
-            {needs !== null && needs.length > 0 ? (
-              <p className={`text-xs ${textSecondaryOnCanvas}`}>Needs {needs.join(", ")}</p>
+        {tasks.map((row) => (
+          <li className={`space-y-1 rounded-lg p-3 ${card}`} key={row.task}>
+            <h3 className="text-sm font-medium">{row.task}</h3>
+            {row.needs !== null && row.needs.length > 0 ? (
+              <p className={`text-xs ${textSecondaryOnCanvas}`}>Needs {row.needs.join(", ")}</p>
             ) : null}
-            <PlannedSteps planned={planned} task={task} />
+            <PlannedSteps {...row} />
           </li>
         ))}
       </ol>

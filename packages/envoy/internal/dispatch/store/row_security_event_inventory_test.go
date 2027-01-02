@@ -126,6 +126,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "github_repository.invalidated", sample: events.GitHubRepositoryInvalidatedEventPayload{}, repoHandling: "does not follow a repository row; holds only GitHub numeric repository_ids and every_repository flag and copies no row"},
 	{kind: "handoff.recorded", sample: model.HandoffRecordedEventPayload{}},
 	{kind: model.IssueClaimPlanChangedEventType, sample: struct{}{}},
+	{kind: model.IssueClaimStepChangedEventType, sample: model.ClaimStepChange{}},
 	{kind: "issue.claimed", sample: model.IssueClaimEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
 	{kind: "issue.closed", sample: model.IssueEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
 	{kind: "issue.created", sample: model.IssueEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},

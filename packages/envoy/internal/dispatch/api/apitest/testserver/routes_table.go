@@ -46,6 +46,8 @@ func RouteProbeBodyAs(route core.ApiRouteForTest, session string) string {
 	case "PUT /api/v2/issues/{key}/claim-plan":
 		body, _ := json.Marshal(TourClaimPlanBody())
 		return string(body)
+	case "PUT /api/v2/issues/{key}/claim-steps/{task}/state":
+		return `{"action":"start"}`
 	}
 	if probe, _, _, union := UnionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": session}}); union {
 		return probe
