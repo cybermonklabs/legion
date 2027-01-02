@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -557,6 +559,18 @@ func deletedAnswerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
 	return deletedReadAnswer{status: response.Code, ids: slices.Compact(ids), body: response.Body.String()}
 }
 
+func requireDeletedSubject(t *testing.T, route, what string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if deletedDocumentAnswers[route] != answerNodeDeleted {
+		apitest.RequireDeletedAnswer(t, what, response)
+		return
+	}
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+	if response.Code != http.StatusGone || refusal.Code != apicode.NodeDeleted.Name() || !strings.Contains(refusal.Error, " was deleted by user alice at ") {
+		t.Errorf("%s: status=%d body=%s, want 410 %s naming user alice and when", what, response.Code, response.Body.String(), apicode.NodeDeleted.Name())
+	}
+}
+
 func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 	t.Parallel()
 	f := newDeletedFixture(t, "DELW")
@@ -604,8 +618,8 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 			response := walk.Send(t, route, f, subject)
 			what := route + " for the deleted " + subject.name
 			switch deletedDocumentAnswers[route] {
-			case answer410:
-				apitest.RequireDeletedAnswer(t, what, response)
+			case answer410, answerNodeDeleted:
+				requireDeletedSubject(t, route, what, response)
 			case answerLive:
 				was, now := before[route+" "+subject.name], deletedAnswerOf(response)
 				if now.status != was.status {
@@ -661,14 +675,14 @@ func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
 	}
 	held := map[core.ApiVersionForTest]int{}
 	for _, route := range slices.Sorted(maps.Keys(deletedRoutes)) {
-		if deletedDocumentAnswers[route] != answer410 {
+		if answer := deletedDocumentAnswers[route]; answer != answer410 && answer != answerNodeDeleted {
 			continue
 		}
-		row, walk := testserver.TableRoute(t, route), deletedRoutes[route]
+		row, walk := apptest.TableRoute(t, route), deletedRoutes[route]
 		for _, subject := range f.subjects(walk.kinds) {
 			response := walk.Send(t, route, f, subject)
-			apitest.RequireDeletedAnswer(t, route+" for the deleted "+subject.name, response)
-			if row.Version == core.ApiV2ForTest {
+			requireDeletedSubject(t, route, route+" for the deleted "+subject.name, response)
+			if row.Version == core.ApiV2ForTest && deletedDocumentAnswers[route] == answer410 {
 				contracts[row.Version].Hold(t, row, response)
 			} else {
 				contracts[row.Version].HoldStatusOrDefault(t, row, response)
