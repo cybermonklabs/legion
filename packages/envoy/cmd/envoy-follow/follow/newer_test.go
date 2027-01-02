@@ -49,10 +49,12 @@ func TestNewerCopy_WhatACopyHandsOnAfterEachWord(t *testing.T) {
 				"a gap in the mail, which has no topic":  {nativeclient.Item{Mail: &nativeclient.SessionItem{Gap: &nativeclient.SessionGap{}}}, 0, run.others},
 				"a message that is given a second time":  {again(mailOn(ownPush, "e-1")), 10 * time.Second, run.own},
 				"a message of a topic below the own one": {mailOn(ownPush+".main.extra", "e-1"), 10 * time.Second, run.own},
+				"a message of a topic above the own one": {mailOn(strings.TrimSuffix(pushes, ".>"), "e-1"), 0, run.others},
 				"a message of an own topic's newer form": {mailOn(newsOfIt, "e-1"), 10 * time.Second, run.own},
 			} {
 				synctest.Test(t, func(t *testing.T) {
 					l := newLibrary(t, pushes, issue)
+					l.host.Save(t.Context(), nativeclient.SessionNews{List: listOf(pushes, issue)}, func(error) {})
 					synctest.Wait()
 					var asked []time.Duration
 					l.mu.Lock()

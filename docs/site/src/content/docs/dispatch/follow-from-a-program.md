@@ -164,16 +164,21 @@ the program keeps refusing one, the command names it in its output.
 **A message can come twice,** for example when the command stops before Envoy has heard that the message
 is handled. A program that must not act on it twice keeps the `event_id` of what it has handled.
 
-**A `gap` says: look once at everything that you watch.** It comes at the first start of a new program,
-after more than 72 hours away, since Envoy keeps messages for that long, and for a single message that
-cannot be read or whose text Envoy does not have any more.
+**A `gap` says: look once at everything that you watch.** It comes
+
+- at the first start of a new program
+- each time a topic comes onto the program's list, for example with a new version that follows one more
+- after more than 72 hours away, since Envoy keeps messages for that long
+- for a single message that cannot be read or whose text Envoy does not have any more
 
 Two gaps are not told:
 
 - Where a project was private for a time and is public again, the messages of that time do not come. If a topic names
   that project, start the command again.
-- While an old and a new copy of the program run together, messages of a topic that only the new one follows can be
-  missing, or go to the old one. [Run one copy](#run-one-copy) says how to avoid that.
+- Where the command ends after a new topic is on the list, and before the program has taken the `gap` for it, that `gap`
+  does not come at the next start. So a program that adds a topic looks once at what the topic is about when it starts.
+  An old copy that still runs takes the topic off the list once it has noticed that end, and the next start after that
+  brings the `gap`. It notices a normal end within about two minutes, and a kill after about five.
 
 ## What it can follow
 
@@ -191,14 +196,14 @@ way for a topic that you took out still comes.
 
 Run one copy of the program at a time, as `replicas: 1` and `strategy: Recreate` above do. Two copies under one account
 share one list and one place in it. So of two copies only the one that started last hands on messages. The older one
-says `a newer copy of this program runs`, and ends with an error after ten minutes.
+says `a newer copy of this program runs`, at its next message or within two minutes, and ends with an error after ten.
 
 **To roll out a new version, start it as you started the old one.** The old copy can stop first, as with `Recreate`: what
 is sent in between waits for the new copy. Or the new copy can start first: the old one then stops handing on messages by
 itself, within about ten seconds. In those seconds a message can go to both.
 
-**If the new version follows a topic that the old one does not, let the old copy stop first.** While both run, messages of
-that topic can be missing, or go to the old version alone. The new version gets no `gap` for them.
+**If the new version follows a topic that the old one does not, let the old copy stop first,** as with `Recreate`. While
+both run, messages of that topic can be missing, or go to the old version alone. The new version gets a `gap` after them.
 
 If the new copy ends within those ten minutes, the old one goes on with its own list of topics. It can hand on again what
 the new one has handed on already. Where the new copy is killed and cannot say goodbye, that takes five minutes.

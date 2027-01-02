@@ -57,11 +57,10 @@ func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nati
 	i.topic, i.eventID, i.body = bodyOf(given.Mail)
 	switch m := given.Mail; {
 	case m.Message != nil:
-		mail := m.Message.Mail
-		i.project, i.isAlone, i.isOwn = mail.OriginProject, m.Message.GivenAt != 0, h.list.names(mail.OriginSubject)
+		i.isAlone = m.Message.GivenAt != 0
+		h.judges(i, m.Message.Mail)
 	case m.Unreadable != nil:
-		mail := m.Unreadable.Mail
-		i.project, i.isOwn = mail.OriginProject, h.list.names(mail.OriginSubject)
+		h.judges(i, m.Unreadable.Mail)
 	}
 	if line := gapLine(given.Mail); line != "" {
 		h.say(line)
@@ -70,9 +69,21 @@ func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nati
 	return nil
 }
 
+func (h *host) judges(i *item, mail native.SessionMailCopy) {
+	i.project = mail.OriginProject
+	if i.isOwn = h.list.names(mail.OriginSubject); i.isOwn {
+		return
+	}
+	i.isHeld = func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.list.mayBelongToAnotherCopy(mail)
+	}
+}
+
 func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(error)) {
 	h.mu.Lock()
-	h.list.takes(n)
+	hasBegun := h.list.takes(n)
 	report, isSettled, isEmpty, isDue := h.list.report(h.program), h.list.isSettled(), h.list.isEmpty(), h.list.isDue()
 	isNews := isSettled && report != h.shown
 	var refusals []string
@@ -93,6 +104,9 @@ func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(e
 	}
 	if isSettled && isEmpty {
 		h.fails(errNoTopic)
+	}
+	if hasBegun && n.Gap == nil {
+		n.Missing = append(slices.Clip(n.Missing), nativeclient.MissingMail{})
 	}
 	h.handsOnGaps(n, stored)
 }
@@ -212,7 +226,7 @@ func (h *host) Tell(w nativeclient.Word) {
 		h.out.takeBack(w.Project)
 		h.say("a project has become private, so its messages do not come any more")
 	case nativeclient.WordMailStill:
-		h.say("Envoy has not answered since " + since + ", so no message comes")
+		h.say("Envoy has not answered since " + since + ", so messages can be late")
 	case nativeclient.WordMailMoves:
 		h.say("Envoy answers again")
 	case nativeclient.WordTopicsWait:

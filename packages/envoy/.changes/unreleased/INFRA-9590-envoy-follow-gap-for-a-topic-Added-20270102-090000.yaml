@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-follow` hands its program a `gap` each time a topic comes onto the program's list, for example with a new version that follows one more topic. What was sent on that topic before did not come, so the program looks once at what it watches. An older copy that still runs hands on no message of a topic that only the newer one follows until the topic is off the list. If the command ends before the program has taken the `gap`, that `gap` does not come again.
+time: 2027-01-02T09:00:00Z
+custom:
+    Issue: INFRA-9590

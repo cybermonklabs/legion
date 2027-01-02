@@ -67,15 +67,10 @@ func startEnvoy(t *testing.T) *envoy {
 		t.Fatal(err)
 	}
 	e.letsIn(t, keys)
-	e.stopReading = mailservices.Start(t, e.services(t, clock.Real()), privateProject)
+	_, fanOut := testnatscallout.ServiceToken(t, fanoutAccount, time.Now())
+	_, reads := testnatscallout.ServiceToken(t, readAccount, time.Now())
+	e.stopReading = mailservices.Start(t, mailservices.Settings{Servers: e.urls, Admin: e.admin, FanOutToken: fanOut, ReadToken: reads}, privateProject)
 	return e
-}
-
-func (e *envoy) services(t *testing.T, c clock.Clock) mailservices.Settings {
-	t.Helper()
-	_, fanOut := testnatscallout.ServiceToken(t, fanoutAccount, c.Now())
-	_, reads := testnatscallout.ServiceToken(t, readAccount, c.Now())
-	return mailservices.Settings{Servers: e.urls, Admin: e.admin, FanOutToken: fanOut, ReadToken: reads}
 }
 
 func accountOf(token string) (string, time.Time, time.Time, error) {
@@ -169,7 +164,8 @@ func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed in
 		t.Fatal(err)
 	}
 	later := clocktest.Ahead(clock.Real(), d)
-	e.stopReading = mailservices.Read(t, e.services(t, later), later)
+	_, token := testnatscallout.ServiceToken(t, readAccount, later.Now())
+	e.stopReading = mailservices.Read(t, e.urls, token, later)
 }
 
 func (e *envoy) mailOf(t *testing.T, program string) (numbers []uint64) {
