@@ -67,12 +67,11 @@ func ReaderAccount(storeAccount string) string { return readerAccountPrefix + st
 // request that long after it.
 const CatchupSessionResponseThreshold = 30 * time.Minute
 
-// The occupant kinds a placement names beside natsgrant's: every static user of a hub's render,
-// every session, and whoever copies the stores of one account.
+// The occupant kinds a placement names beside natsgrant's: every static user of a hub's render and
+// every session.
 const (
 	KindStatic  = "static"
 	KindSession = "session"
-	KindBackup  = "backup"
 )
 
 // LiveSubjects are the live subjects of every session: the store of its mail repeats each message there, and
@@ -345,6 +344,15 @@ func JSReadUsers() []string {
 	users := make([]string, len(nativeStoreAccounts))
 	for i, account := range nativeStoreAccounts {
 		users[i] = readerUser(account)
+	}
+	return users
+}
+
+// BackupUsers are the CONNECT users of the backup at StepNative, one in each account with stores.
+func BackupUsers() []string {
+	users := make([]string, len(nativeStoreAccounts))
+	for i, account := range nativeStoreAccounts {
+		users[i] = natscred.BackupUserPrefix + AccountWord(account)
 	}
 	return users
 }

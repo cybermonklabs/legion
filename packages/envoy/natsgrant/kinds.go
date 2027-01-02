@@ -31,6 +31,7 @@ const (
 	KindCaptureRead       = natscred.CaptureReadUser
 	KindRoleService       = natscred.RoleServiceUser
 	KindRoleStorage       = natscred.RoleStorageUser
+	KindBackup            = "backup"
 	KindAuditRead         = "audit-read"
 	KindAuditDrill        = natscred.AuditDrillUser
 	KindAuditDrillControl = natscred.AuditDrillControlUser

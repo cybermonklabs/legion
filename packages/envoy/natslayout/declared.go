@@ -597,7 +597,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
-		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
+		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories, natsgrant.KindBackup,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}

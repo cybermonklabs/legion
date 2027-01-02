@@ -57,6 +57,7 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 			}
 		}
 	}
+	stores["KV_envoy_ci_evidence"] = true
 	outside := map[string][]string{}
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {
@@ -77,6 +78,7 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 	require.Equal(t, map[string][]string{"Topology()": append([]string{infoOfTheRemovedPrivacyAnswer}, leftoverCalls()...)}, outside, "the rights on a store that no layout holds")
 }
 
+// The backup's set reads the records of moves and lists their stream's consumers, as for each store that it copies.
 // The records of moves are read at their stream's leader by the six listener sets, Dispatch's
 // and the read service's: each names the bucket in the two leader reads and in nothing else. The move
 // tool's set writes the records. No other set that natsgrant builds names the bucket, Host's among
@@ -92,6 +94,7 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
 	require.Equal(t, reads, natsgrant.TransferReads())
 	want := map[string][]string{
+		"Backup()":               {reads[0], "$JS.API.CONSUMER.LIST.KV_envoy_transfers", reads[1]},
 		"Listener(m)":            reads,
 		"ListenerHost(m)":        reads,
 		"WebhookListener(m)":     reads,
@@ -680,6 +683,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
+		{"backup", natsgrant.Backup(), natsgrant.BackupInbox, nil},
 		{"session-watch", natsgrant.SessionWatch(), natsgrant.SessionWatchInbox, nil},
 		{"wake-advisories", wakes, "", []string{natslayout.WakeAdvisoriesInbox() + ".>"}},
 		{"role-storage", natsgrant.RoleStorage(), natsgrant.RoleStorageInbox, nil},

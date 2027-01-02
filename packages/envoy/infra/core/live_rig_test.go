@@ -255,6 +255,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindCatchupStore, "catchup-store/-/*", natscred.CatchupStoreUser, natsgrant.CatchupStoreInbox},
 	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, natsgrant.CatchupAnswerInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
+	{natsgrant.KindBackup, "backup/-/*", natscred.ServiceUser, natsgrant.BackupInbox},
 	{natsgrant.KindSessionWatch, "session-watch/-/*", natscred.ServiceUser, natsgrant.SessionWatchInbox},
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},

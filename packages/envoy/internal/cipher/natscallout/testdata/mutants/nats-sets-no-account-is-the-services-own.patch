@@ -13,4 +13,4 @@
 +	return account, true
  }
  
- // placeOfReader is placeOf for the diagnostic reader of one store account, which only StepNative has: on
+ // placeByStoreAccount is placeOf for the diagnostic reader and the backup, of which StepNative alone has one

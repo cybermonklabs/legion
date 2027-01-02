@@ -186,7 +186,7 @@ func nativePlacements() []Placement {
 	for _, account := range nativeStoreAccounts {
 		p = append(p,
 			place(natsgrant.KindOperator, OperatorUser(account), account),
-			place(KindBackup, natscred.BackupUserPrefix+AccountWord(account), account),
+			place(natsgrant.KindBackup, natscred.BackupUserPrefix+AccountWord(account), account),
 			place(natsgrant.KindJSRead, readerUser(account), ReaderAccount(account)),
 		)
 	}

@@ -266,6 +266,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.FanoutAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
+	case config.NATSBackup:
+		return natsgrant.Backup()
 	case config.NATSRoleStorage:
 		return natsgrant.RoleStorage()
 	case config.NATSAuditRead:
@@ -842,8 +844,8 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 	switch entry.Kind {
 	case config.NATSConnectionCut:
 		account, placed = natslayout.SystemAccount, true
-	case config.NATSJSRead:
-		account, placed = placeOfReader(layout, user)
+	case config.NATSJSRead, config.NATSBackup:
+		account, placed = placeByStoreAccount(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	default:
 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	}

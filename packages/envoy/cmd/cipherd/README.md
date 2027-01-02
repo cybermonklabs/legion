@@ -105,6 +105,20 @@ To replace a durable that was created wrong, stop the watch,
 delete the durable as a hand-written `permissions` user of the hub whose allow holds `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake`
 (a hand-written user gets no protected deny), and start the watch, which creates it again.
 
+The `backup/-/*=<account>` kind admits the job that copies the stores with exactly `natsgrant.Backup()`.
+Of each store that the job copies, the grant reads the stream's info, its list of consumers and each stored message by its number, and nothing else.
+It makes no consumer, and none of its calls writes, changes or deletes anything.
+NATS does not check the reply address of a request, so the job could still aim an answer at a subject of a store in its own account: on today's servers any store that shares the account, on the servers of the native layout the stores of that one account.
+Whoever runs as its account can read every stored message of those stores, those of private projects among them.
+It receives answers under `_INBOX_envoy._backup`, which it sets as its connection's inbox prefix.
+It takes no machine ID and only the scope `*`, and its account must be a Kubernetes ServiceAccount.
+On today's servers the job signs in as `service`, and on servers with `accountLayout: native` as `backup-<account word>`, once for each account with stores.
+At the layout steps `first-hold` and `containment` its account does not reach the stores of the native path.
+
+An older broker refuses the whole of `BROKER_NATS_SERVICES` for this entry and does not start.
+So every auth service runs a release that knows the kind first, then the entry is added, and then the job starts.
+The way back is the other order: stop the job, remove the entry, and only then take an auth service back to an older release.
+
 The `dispatch-listener/<machine id>/*=<account>` kind admits the listener beside Dispatch with the rights that this listener uses (`natsgrant.DispatchListener`), and `dispatch/<machine id>/*` admits Dispatch itself.
 Both name one machine ID, Dispatch's.
 An older broker refuses this entry too: `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity", gives the order of the change.

@@ -51,6 +51,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 		"CatchupStore()":      CatchupStore(),
 		"CatchupAnswer()":     CatchupAnswer(),
 		"CaptureRead()":       CaptureRead(),
+		"Backup()":            Backup(),
 		"RoleService()":       RoleService(),
 		"RolePassListener()":  RolePassListener(),
 		"RoleStorage()":       RoleStorage(),

@@ -44,7 +44,16 @@ func programsOnNewServers() []program {
 	}
 	for _, account := range storeAccounts() {
 		word := strings.ToLower(account)
+		copied := slices.DeleteFunc(storesOf(account), func(stream string) bool {
+			return !slices.Contains([]string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout"}, stream)
+		})
+		backup := natsgrant.Backup()
+		backup.Publish = slices.DeleteFunc(backup.Publish, func(call string) bool {
+			return !slices.ContainsFunc(copied, func(stream string) bool { return strings.HasSuffix(call, "."+stream) })
+		})
 		programs = append(programs,
+			program{kind: config.NATSBackup, user: natscred.BackupUserPrefix + word, account: account, inbox: natsgrant.BackupInbox,
+				right: backup, describes: copied, reads: copied},
 			program{kind: config.NATSJSRead, user: natscred.ReaderUserPrefix + word, account: "READER_" + account, inbox: natsgrant.JSReadInbox, describes: storesOf(account)},
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
 	}
@@ -158,7 +167,7 @@ func TestProgramsSignInOnBothSets(t *testing.T) {
 
 func userOnTodaysServers(p program) string {
 	switch {
-	case p.kind == config.NATSJSRead:
+	case p.kind == config.NATSJSRead, p.kind == config.NATSBackup:
 		return natscred.ServiceUser
 	case strings.HasPrefix(p.user, natscred.OperatorUserPrefix):
 		return ""

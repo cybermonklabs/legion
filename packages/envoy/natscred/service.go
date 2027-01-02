@@ -80,14 +80,14 @@ const OperatorUserPrefix = "operator-"
 const ReaderUserPrefix = "jsread-"
 
 // BackupUserPrefix begins the CONNECT user that copies the stores of one store account on a server with the
-// tag envoy-layout-native, backup-<account word>.
+// tag envoy-layout-native, backup-<account word>. Elsewhere that job signs in as ServiceUser.
 const BackupUserPrefix = "backup-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
-// FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix or
-// ReaderUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is no
+// FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix,
+// ReaderUserPrefix or BackupUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is no
 // service's, so the auth service reads no platform token beside it. Which entry a user asks for, and
 // whether a step declares the store account such a user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
@@ -96,13 +96,14 @@ func IsServiceUser(user string) bool {
 		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser:
 		return true
 	}
-	word, named := strings.CutPrefix(user, OperatorUserPrefix)
-	if !named {
-		word, named = strings.CutPrefix(user, ReaderUserPrefix)
+	for _, prefix := range []string{OperatorUserPrefix, ReaderUserPrefix, BackupUserPrefix} {
+		if word, named := strings.CutPrefix(user, prefix); named {
+			return word != "" && !strings.ContainsFunc(word, func(r rune) bool {
+				return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
+			})
+		}
 	}
-	return named && word != "" && !strings.ContainsFunc(word, func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
-	})
+	return false
 }
 
 // ServiceRenewBefore is what a service's token must have left, and more, for its keeper to use it for
