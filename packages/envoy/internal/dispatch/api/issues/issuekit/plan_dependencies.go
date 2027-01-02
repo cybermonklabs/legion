@@ -431,7 +431,6 @@ func planRemovalWaiters(ctx context.Context, tx pgx.Tx, previous *workflowstore.
 type planRemovalNoticeRecipient struct {
 	NoticeIssue    string `json:"-" dispatch:"private"`
 	ArchitectIssue string `json:"-" dispatch:"private"`
-	WaiterVisible  bool   `json:"-" dispatch:"private"`
 }
 
 func ReadPlanRemovalNoticeRecipient(ctx context.Context, tx pgx.Tx, issue string) (planRemovalNoticeRecipient, error) {
@@ -441,20 +440,19 @@ func ReadPlanRemovalNoticeRecipient(ctx context.Context, tx pgx.Tx, issue string
 		return recipient, err
 	}
 	recipient.ArchitectIssue = holder.TeamIssue
-	project, private, err := core.IssueProject(ctx, tx, issue)
+	project, _, err := core.IssueProject(ctx, tx, issue)
 	if err != nil {
 		return recipient, err
 	}
-	teamProject, teamPrivate, err := core.IssueProject(ctx, tx, holder.TeamIssue)
+	teamProject, _, err := core.IssueProject(ctx, tx, holder.TeamIssue)
 	if err != nil {
 		return recipient, err
 	}
 	if project == "" || teamProject == "" {
 		return recipient, core.ErrReportStale
 	}
-	if project != teamProject && (private || teamPrivate) {
+	if project != teamProject {
 		recipient.NoticeIssue = holder.TeamIssue
-		recipient.WaiterVisible = !private
 	}
 	return recipient, nil
 }

@@ -33,25 +33,18 @@ func (s *Server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 		if recipient.NoticeIssue != waiter.NoticeIssue {
 			return nil, core.ErrReportStale
 		}
-		dependencyProject, dependencyPrivate, err := core.IssueProject(ctx, tx, selected.Issue)
+		dependencyProject, _, err := core.IssueProject(ctx, tx, selected.Issue)
+		if err != nil {
+			return nil, err
+		}
+		noticeProject, _, err := core.IssueProject(ctx, tx, recipient.NoticeIssue)
 		if err != nil {
 			return nil, err
 		}
 		role := legionkit.LegionRoleTokenOf(recipient.ArchitectIssue, "architect")
-		subject := "This issue"
-		dependencyVisible := dependencyProject != "" && !dependencyPrivate
-		if dependencyPrivate {
-			noticeProject, _, err := core.IssueProject(ctx, tx, recipient.NoticeIssue)
-			if err != nil {
-				return nil, err
-			}
-			dependencyVisible = dependencyProject == noticeProject
-		}
+		subject, workflow := "This issue", "The workflow of this issue"
 		if recipient.NoticeIssue != issue {
-			subject = "Work held by this team"
-			if recipient.WaiterVisible {
-				subject = "dispatch://" + issue
-			}
+			subject, workflow = "Work held by this team", "The workflow of the waiting issue"
 		}
 		for _, need := range waiter.Needs {
 			if selected.TaskByKey(need.TaskKey) != nil {
@@ -64,11 +57,11 @@ func (s *Server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 			}) {
 				continue
 			}
-			dependency := "a task it depends on"
-			if dependencyVisible {
-				dependency = need.Reference
+			dependency, whereNamed := need.Reference, ""
+			if dependencyProject == "" || dependencyProject != noticeProject {
+				dependency, whereNamed = "a task it depends on", " "+workflow+" names the task to readers who may see it."
 			}
-			body := fmt.Sprintf("dispatch://role/%s The selected plan removed %s. %s still waits for that task's result.", role, dependency, subject)
+			body := fmt.Sprintf("dispatch://role/%s The selected plan removed %s. %s still waits for that task's result.%s", role, dependency, subject, whereNamed)
 			created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.NoticeIssue, actor, body, conversationkit.MentionForTarget("role:"+role, "steer"))
 			if err != nil {
 				return nil, err

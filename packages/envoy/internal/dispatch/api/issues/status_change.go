@@ -357,9 +357,13 @@ func movesLeftOutLine(count int) string {
 	return fmt.Sprintf("- and %d more, each with a comment of its own", count)
 }
 
-func (run *StatusChangeRun) because(named string, options ...string) string {
-	return fmt.Sprintf("because %s's status change of %s passed `%s`. %s",
-		run.CallerName, named, strings.Join(options, "` and `"), issuekit.StatusChangeRuleSentence)
+func (run *StatusChangeRun) because(commentProject string, options ...string) string {
+	change := run.CallerName + "'s status change"
+	if commentProject != core.LegionProjectOf(run.Key) {
+		change = "a status change"
+	}
+	return fmt.Sprintf("because %s of %s passed `%s`. %s",
+		change, core.IssueBelowForComment(commentProject, run.Key), strings.Join(options, "` and `"), issuekit.StatusChangeRuleSentence)
 }
 
 func (run *StatusChangeRun) NamedComment() string {
@@ -395,7 +399,7 @@ func (run *StatusChangeRun) NamedComment() string {
 	if left > 0 {
 		lines.WriteString("\n" + movesLeftOutLine(left))
 	}
-	return "Dispatch changed the issues below, " + run.because(run.Key, options...) + "\n" + lines.String()
+	return "Dispatch changed the issues below, " + run.because(core.LegionProjectOf(run.Key), options...) + "\n" + lines.String()
 }
 
 func (run *StatusChangeRun) finish(issue model.Issue) error {
@@ -468,9 +472,10 @@ func (run *StatusChangeRun) Call(step core.StatusChangeStep, fence *core.IssueWr
 		return call
 	}
 	call.Comment = &core.IssueComment{Author: core.ParentStatusRuleActor.After(run.Writer.Actor)}
-	named := core.IssueBelowForComment(core.LegionProjectOf(step.Key), run.Key)
+	commentProject := core.LegionProjectOf(step.Key)
+	named := core.IssueBelowForComment(commentProject, run.Key)
 	status := run.Change.Status
-	because := run.because(named, step.Option)
+	because := run.because(commentProject, step.Option)
 	call.Step.Moved = func(before model.Issue) core.StatusChangeMove {
 		move := core.StatusChangeMove{Key: step.Key, Option: step.Option}
 		if !step.Reparent {
