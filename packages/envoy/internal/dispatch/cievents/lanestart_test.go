@@ -692,3 +692,75 @@ func TestReceiptsOwedBeforeDeliverySettlementIsTheViewBeforeIt(t *testing.T) {
 		t.Errorf("receiptsOwedBeforeDeliverySettlement reads\n%s\nwhere 20270101091002's ci_receipt_uncovered reads\n%s", got, want)
 	}
 }
+
+// Serve locks, with nowait, only the receipt reader's row of ci_event_positions
+// (dispatch-ci-receipts, worker 0): another transaction that holds every other row of the table, the
+// receipt durable's worker 1 and the copy intake's row included, leaves serve free to select event
+// evidence, and the same hold on the receipt reader's row refuses serve at once, leaving legacy
+// evidence selected.
+// Mutants: serve locks the whole table with nowait (the first serve is refused; fails).
+func TestServeLocksOnlyTheReceiptReadersPosition(t *testing.T) {
+	t.Parallel()
+	pool, ctx := bareTestPool(t)
+	if err := control(t, pool, contracts.LaneActivate, 1, "only-the-reader", 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update schema_migrations
+		set applied_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)
+		where version = 20270101091000`); err != nil {
+		t.Fatal(err)
+	}
+	const receiptEpoch, created = int64(700), int64(900)
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions
+		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at, consumer_created,
+			ledger_from, ledger_checked_epoch, ledger_checked_consumer_created, ledger_checked_seq)
+		values ($1, 0, $2, 10, now(), now(), 0, null, null, null, null),
+			($3, 0, $4, 1, now(), now(), $5, 0, $4, $5, 1),
+			($3, 1, $4, 1, now(), now(), $5, 0, $4, $5, 1),
+			('dispatch-ci-copies', 0, $2, 10, now(), now(), 0, null, null, null, null)`,
+		cievidence.NotificationsDurable, testEpoch, cievidence.ReceiptsDurable, receiptEpoch, created); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordFullBackfill(ctx, pool, 1, cievidence.NotificationsDurable); err != nil {
+		t.Fatal(err)
+	}
+	streams := &ledgerStreams{
+		stream: envoybustest.NotificationStreamState{Epoch: receiptEpoch, FirstSeq: 1, LastSeq: 1},
+		consumer: envoybustest.CIConsumerState{Exists: true, Created: created, AckFloorStreamSeq: 1, Config: natsgo.ConsumerConfig{
+			FilterSubject: cievidence.ReceiptsSubjects, DeliverPolicy: natsgo.DeliverAllPolicy, AckPolicy: natsgo.AckExplicitPolicy,
+		}},
+	}
+	serveHolding := func(rows string) (time.Duration, error) {
+		t.Helper()
+		holder, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(ctx) }()
+		tag, err := holder.Exec(ctx, `update ci_event_positions set last_commit_at = now() where `+rows, cievidence.ReceiptsDurable)
+		if err != nil || tag.RowsAffected() == 0 {
+			t.Fatalf("hold the rows %s: %d rows, %v", rows, tag.RowsAffected(), err)
+		}
+		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		start := time.Now()
+		err = ReadingReceipts(streams).SetServing(bounded, pool, 1, true)
+		return time.Since(start), err
+	}
+	if _, err := serveHolding(`not (durable = $1 and worker = 0)`); err != nil {
+		t.Errorf("serve while another transaction holds every position row but the receipt reader's returned %v; want event evidence selected", err)
+	}
+	if serving, err := Serving(ctx, pool); err != nil || !serving {
+		t.Errorf("after that serve serving=%t, %v; want event evidence", serving, err)
+	}
+	if err := SetServing(ctx, pool, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	took, err := serveHolding(`durable = $1 and worker = 0`)
+	if !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "receipt intake's position is busy") || took > 3*time.Second {
+		t.Errorf("serve while another transaction holds the receipt reader's row returned %v after %s; want a busy refusal at once", err, took)
+	}
+	if serving, err := Serving(ctx, pool); err != nil || serving {
+		t.Errorf("the refused serve left serving=%t, %v; want legacy", serving, err)
+	}
+}

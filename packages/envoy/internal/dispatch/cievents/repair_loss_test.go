@@ -820,7 +820,7 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 // taken (copy 9 replaces 5; fails); a lower bound refused while the read is claimed (the debt keeps
 // copy 7 after the claim is given back; fails); a lower bound refused once answered (the debt keeps
 // copy 5; fails); an answered delivery given no debt in a replaced copy stream (fails); its debt
-// there left owed (fails); the move applied to a notification stream copy (fails).
+// there left owed (fails); its debt there stored without the delivery's settlement (fails); the move applied to a notification stream copy (fails).
 func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -872,6 +872,14 @@ func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 	}
 	if debts != 2 || uncovered {
 		t.Fatalf("a receipt into a replaced copy stream after the repair answered the delivery left %d debts, uncovered %t; want the answered debt and a settled one in the new stream", debts, uncovered)
+	}
+	var settled bool
+	if err := pool.QueryRow(t.Context(), `select delivery_settled_at is not null from ci_receipt_debts
+		where delivery_guid = 'bounded' and stream_epoch = 702`).Scan(&settled); err != nil {
+		t.Fatal(err)
+	}
+	if !settled {
+		t.Fatalf("the debt of the answered delivery in the replaced copy stream was stored without the delivery's settlement (delivery_settled_at)")
 	}
 	apply(splitReceipt(t, 96, "claimed", 700, 7, 6, 901))
 	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set claimed_through = 7 where delivery_guid = 'claimed'`); err != nil {
