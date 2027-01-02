@@ -1,3 +1,4 @@
+import { openMilestoneWaitLabels } from "../milestone-waits";
 import type { MilestoneStanding } from "./milestone-standing";
 import type { Frame } from "./TimelineRows";
 import type { MilestoneItem } from "./timeline-milestone-rows";
@@ -74,10 +75,18 @@ export function datePieces(item: MilestoneItem, frame: MilestoneFrame): readonly
     estimate === undefined &&
     item.members.length === 0 &&
     item.membersMore === 0 &&
-    item.waitsFor.length === 0 &&
+    item.waitsForIssues.length === 0 &&
+    item.waitsForMilestones.length === 0 &&
     item.waitsMore === 0 &&
     standing.due === undefined
   ) {
+    const waits = item.milestone.waits_for;
+    if (
+      (waits?.omitted_milestones ?? 0) > 0 ||
+      openMilestoneWaitLabels(waits).some((label) => label.issueKey !== undefined)
+    ) {
+      return [];
+    }
     return [{ text: TIMELINE_WORDS.milestone_empty }];
   }
   const due = dueDayOf(standing, frame);

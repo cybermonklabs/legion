@@ -1,6 +1,7 @@
 import type { IssueTimeline, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 
 import { isNotOfferedYet } from "../../api/client";
+import { type MilestoneWaitLabel, openMilestoneWaitLabels } from "../issue-page/milestone-waits";
 import type { wallClock } from "../issue-page/plan-filter/gantt-time";
 import {
   asksForReader,
@@ -45,9 +46,11 @@ export interface MilestoneLine {
   readonly forYou: readonly MilestoneAsk[];
   readonly asksOthers: number;
   readonly waits: number;
+  readonly waitsForOtherMilestones: readonly MilestoneWaitLabel[];
   readonly waitsIssues: readonly string[];
   readonly waitsMilestones: readonly number[];
   readonly waitsMore: number;
+  readonly waitsMoreMilestones: number;
   readonly members: readonly MilestoneMember[];
   readonly membersMore: number;
   readonly forecast: undefined;
@@ -119,6 +122,10 @@ function lineOf(
     ...(milestone.issue_details ?? []).map((member) => member.key),
   ]);
   const waitIssues = (milestone.waits_for?.issues ?? []).filter((key) => !inside.has(key));
+  const waitsForOtherMilestones = done
+    ? []
+    : openMilestoneWaitLabels(milestone.waits_for).filter((label) => label.issueKey !== undefined);
+  const omittedMilestones = done ? 0 : (milestone.waits_for?.omitted_milestones ?? 0);
   return {
     asksOthers: done
       ? 0
@@ -139,7 +146,14 @@ function lineOf(
     name: milestone.name,
     order: milestone.order,
     sign,
-    waits: done ? 0 : item.waitsFor.length + item.waitsMore,
+    waits: done
+      ? 0
+      : item.waitsForMilestones.length +
+        item.waitsForIssues.length +
+        item.waitsMore +
+        waitsForOtherMilestones.length +
+        omittedMilestones,
+    waitsForOtherMilestones,
     waitsIssues: done ? [] : waitIssues,
     waitsMilestones: done
       ? []
@@ -147,7 +161,8 @@ function lineOf(
           const order = orders.get(id);
           return order === undefined ? [] : [order];
         }),
-    waitsMore: done || inside.size > 0 ? 0 : item.waitsMore,
+    waitsMore: done ? 0 : (inside.size > 0 ? 0 : item.waitsMore) + omittedMilestones,
+    waitsMoreMilestones: omittedMilestones,
   };
 }
 

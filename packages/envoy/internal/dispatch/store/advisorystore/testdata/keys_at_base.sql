@@ -952,4 +952,10 @@ begin;
 select pg_advisory_xact_lock_shared(1397052244, (hashtext('issues') & -1024) | (hashtext(:'issue') & 1023)) \g /dev/null
 select 'source-value', 'shared', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
 rollback;
+
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-milestone-waits'), 0) \g /dev/null
+\echo '# captured at 1f786b89e145 (standalone SQL capture of the milestone-wait key)'
+select 'milestone-waits', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
 \endif

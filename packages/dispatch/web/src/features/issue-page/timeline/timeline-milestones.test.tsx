@@ -283,6 +283,47 @@ test("a milestone heads its tasks: a band whose day lines and edge stay seen, th
 
 test("a milestone's opened details name the milestones and issues it waits for, and its issues with their state", async () => {
   const user = userEvent.setup();
+  const openWait = {
+    done_at: null,
+    due_date: null,
+    expected_at: null,
+    id: "review",
+    issue_closed_at: null,
+    issue_key: "OTHER-4",
+    issue_status: "in_progress",
+    issue_title: "External review",
+    missing: false,
+    name: "Approve the image",
+    ref: "OTHER-4/review",
+    status: "under_way",
+  } satisfies MilestoneRead["waits_for"]["milestone_details"][number];
+  const milestoneWaits = [
+    openWait,
+    {
+      ...openWait,
+      done_at: iso(-24),
+      issue_key: "OTHER-5",
+      name: "Finished review",
+      ref: "OTHER-5/review",
+    },
+    {
+      ...openWait,
+      issue_closed_at: iso(-24),
+      issue_key: "OTHER-6",
+      issue_status: "done" as const,
+      name: "Review from a closed issue",
+      ref: "OTHER-6/review",
+    },
+    {
+      ...openWait,
+      issue_key: "OTHER-7",
+      missing: true,
+      name: null,
+      ref: "OTHER-7/review",
+      status: null,
+    },
+    { ...openWait, issue_key: TIMELINE_KEY, ref: "m1", id: "m1", name: "First part" },
+  ];
   const tasks = [
     timelineTask("a", { estimate_minutes: 60 }),
     timelineTask("b", { estimate_minutes: 60, needs: ["a"] }),
@@ -296,6 +337,7 @@ test("a milestone's opened details name the milestones and issues it waits for, 
           closed_at: null,
           due_date: null,
           key: "OTHER-2",
+          started_at: null,
           status: "in_progress",
           title: "Sign the build",
         },
@@ -303,6 +345,7 @@ test("a milestone's opened details name the milestones and issues it waits for, 
           closed_at: new Date(TIMELINE_NOW - 24 * HOUR).toISOString(),
           due_date: null,
           key: "OTHER-3",
+          started_at: null,
           status: "done",
           title: "Ship the image",
         },
@@ -315,8 +358,10 @@ test("a milestone's opened details name the milestones and issues it waits for, 
       waits_for: {
         asks: [],
         issues: ["OTHER-9"],
-        milestones: [],
+        milestone_details: milestoneWaits,
+        milestones: milestoneWaits.map((wait) => wait.ref),
         omitted_asks: 0,
+        omitted_milestones: 1,
         omitted_issues: 2,
       },
     }),
@@ -326,11 +371,16 @@ test("a milestone's opened details name the milestones and issues it waits for, 
     const button = row?.querySelector<HTMLElement>("[data-timeline-milestone-name] button");
     if (button === null || button === undefined) throw new Error("no disclosure button");
     await user.click(button);
-    await waitFor(() =>
-      expect(row?.querySelector("[data-timeline-milestone-details]")?.textContent).toContain(
-        "Waits for First part, OTHER-9 and 2 more."
-      )
+    const link = await view.findByRole("link", { name: "OTHER-4" });
+    expect(row?.textContent).not.toContain("OTHER-4/review");
+    expect(link.getAttribute("href")).toBe("/issues/OTHER-4");
+    expect(link.closest("[data-milestone-wait-labels]")?.textContent).toBe(
+      "Needs First part · Needs OTHER-4: Approve the image and 1 more"
     );
+    expect(row?.textContent).toContain("Waits for OTHER-9 and 2 more.");
+    for (const excluded of ["OTHER-5", "OTHER-6", "OTHER-7", `Needs ${TIMELINE_KEY}`]) {
+      expect(row?.textContent).not.toContain(excluded);
+    }
     const members = [...(row?.querySelectorAll("[data-timeline-milestone-member]") ?? [])];
     expect(members.map((member) => member.textContent)).toEqual([
       `OTHER-2 Sign the build · ${statusText("in_progress")}`,
@@ -579,7 +629,15 @@ function askOf(id: string, state: "answered" | "open" | "resolved", recipient: s
 }
 
 function askWaits(asks: readonly string[], omitted = 0) {
-  return { asks: [...asks], issues: [], milestones: [], omitted_asks: omitted, omitted_issues: 0 };
+  return {
+    asks: [...asks],
+    issues: [],
+    milestones: [],
+    milestone_details: [],
+    omitted_asks: omitted,
+    omitted_issues: 0,
+    omitted_milestones: 0,
+  };
 }
 
 function asReader(client: QueryClient): void {
@@ -680,6 +738,7 @@ test("an issue whose only work is its milestones, with member issues and no task
           closed_at: null,
           due_date: null,
           key: "OTHER-2",
+          started_at: null,
           status: "in_progress",
           title: "Build the image",
         },
@@ -817,7 +876,14 @@ test("a milestone with no tasks whose member issues are all closed is done and s
     milestone({
       due_date: "2026-11-23",
       issue_details: [
-        { closed_at: iso(-30), due_date: null, key: "OTHER-2", status: "done", title: "Build" },
+        {
+          closed_at: iso(-30),
+          due_date: null,
+          key: "OTHER-2",
+          started_at: null,
+          status: "done",
+          title: "Build",
+        },
       ],
       issues: ["OTHER-2"],
       omitted_issues: 0,
@@ -959,13 +1025,22 @@ test("an opened milestone counts the issues and questions it waits for and its m
   const view = renderWith(timelineRead(), [
     milestone({
       omitted_issues: 3,
-      waits_for: { asks: [], issues: [], milestones: [], omitted_asks: 2, omitted_issues: 2 },
+      waits_for: {
+        asks: [],
+        issues: [],
+        milestone_details: [],
+        milestones: [],
+        omitted_asks: 2,
+        omitted_issues: 2,
+        omitted_milestones: 2,
+      },
     } as Partial<MilestoneRead>),
   ]);
   try {
     await openMilestone(view, user);
     const details = view.container.querySelector("[data-timeline-milestone-details]");
     expect(details?.textContent).toContain("Waits for 2 issues not shown.");
+    expect(details?.querySelector("[data-milestone-wait-labels]")?.textContent).toBe("and 2 more");
     expect(details?.querySelector("[data-timeline-milestone-asks]")?.textContent).toBe(
       "Questions:2 questions not shown"
     );
@@ -1098,6 +1173,7 @@ test("a due-day reply from before the milestones were dropped does not fill the 
         closed_at: null,
         due_date: null,
         key: "PROJ-1",
+        started_at: null,
         status: "in_progress",
         title: "Example title",
       },
@@ -1177,6 +1253,7 @@ test("in the focused milestone row the due-day box, Clear and the links of its d
             closed_at: null,
             due_date: null,
             key: "OTHER-2",
+            started_at: null,
             status: "in_progress",
             title: "Sign the build",
           },
