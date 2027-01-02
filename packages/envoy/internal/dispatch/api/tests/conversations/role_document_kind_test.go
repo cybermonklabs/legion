@@ -59,7 +59,7 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 	}
 	handler, database, _ := testserver.NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "ROLE", "Role documents", apitest.RoleDocumentSpec)
-	uploads := api + "/issues/" + issue.Key + "/artifacts"
+	uploads := apitest.UploadsAt(api, "issues/"+issue.Key)
 	text := []byte("A plan, typed in an editor and saved as a text file.\n")
 	for _, upload := range []struct {
 		name, filename, contentType string
@@ -89,10 +89,10 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 	}
 
 	for _, control := range []struct{ owner, name string }{
-		{api + "/issues/" + issue.Key, "notes.txt"},
-		{api + "/projects/ROLE", "plan.md"},
+		{uploads, "notes.txt"},
+		{apitest.UploadsAt(api, "projects/ROLE"), "plan.md"},
 	} {
-		response := apitest.MultipartRequest(t, handler, control.owner+"/artifacts", map[string]string{"name": control.name}, "upload.txt", "text/plain", text, "alice")
+		response := apitest.MultipartRequest(t, handler, control.owner, map[string]string{"name": control.name}, "upload.txt", "text/plain", text, "alice")
 		answer := apitest.DecodeBody[struct {
 			Artifact roleArtifactRead `json:"artifact"`
 		}](t, response)
@@ -107,7 +107,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 	t.Helper()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	issue := apitest.CreateInteractionIssue(t, handler, "ROLE", "A plan stored as a file", apitest.RoleDocumentSpec)
-	uploads := api + "/issues/" + issue.Key + "/artifacts"
+	uploads := apitest.UploadsAt(api, "issues/"+issue.Key)
 	planText := []byte("The plan, typed in an editor and saved as plan.txt.\n")
 	const planType = "text/plain; charset=utf-8"
 	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", planType, planText)
@@ -210,7 +210,7 @@ func convertAVerificationDocumentStoredAsAPicture(t *testing.T, api string) {
 	picture := apitest.PngBytes("the Verification document, drawn")
 	verification := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "verification.md", "image", "image/png", picture)
 
-	converted := apitest.DispatchRequest(t, handler, http.MethodPost, api+"/issues/"+issue.Key+"/artifacts", map[string]string{
+	converted := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.UploadsAt(api, "issues/"+issue.Key), map[string]string{
 		"name": "verification.md", "content": apitest.CheckServing("k1", "dispatch://"+issue.Key+"/spec#b-r1"),
 	}, "alice")
 	answer := apitest.DecodeBody[struct {
@@ -274,7 +274,7 @@ func TestOnlyARoleFilesConversionNamesNoVersion(t *testing.T) {
 					file := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, role.name, "file", "text/plain; charset=utf-8", []byte("Typed in an editor.\n"))
 					upload := func(markdown string) *httptest.ResponseRecorder {
 						t.Helper()
-						return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/artifacts",
+						return apitest.DispatchRequest(t, handler, http.MethodPost, apitest.UploadsAt("/api/"+version, "issues/"+issue.Key),
 							map[string]any{"name": role.name, "content": markdown}, "alice")
 					}
 					converted := upload(role.markdown)

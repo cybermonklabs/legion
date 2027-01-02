@@ -228,7 +228,7 @@ func TestEveryApprovalShapeAnswersTheVersionItsApprovalCarries(t *testing.T) {
 						t.Fatalf("found %d ask.opened events for %s, want one", found, ask.ID)
 					}
 				case "upload":
-					uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+					uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 						"actor": apitest.SessionActor(), "name": "spec.md", "content": apitest.RestoreSpec + "\nA different requirement.\n",
 						"precondition": apitest.UploadBase(t, handler, spec),
 					})

@@ -395,7 +395,7 @@ func onAnotherIssue(t *testing.T, f testserver.CommandDocumentFixture) testserve
 
 func documentBeside(t *testing.T, f testserver.CommandDocumentFixture, name string) testserver.CommandDocumentFixture {
 	t.Helper()
-	created := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v1/issues/"+f.Issue+"/artifacts", map[string]any{"name": name, "content": testserver.CommandDocumentBefore}, "")
+	created := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/artifacts?issue="+f.Issue, map[string]any{"name": name, "content": testserver.CommandDocumentBefore}, "")
 	apitest.RequireCommandStatus(t, "create a document of the issue", created, http.StatusCreated)
 	return testserver.CommandDocumentFixture{CommandWitness: f.CommandWitness, Issue: f.Issue, Artifact: apitest.DecodeBody[struct {
 		Artifact struct{ ID string }

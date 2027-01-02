@@ -311,7 +311,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 							if target == "agents" {
 								column, owner = "session_id", uuid.NewString()
 							}
-							path := prefix + "/" + target + "/" + owner + "/artifacts"
+							path := apitest.UploadsAt(prefix, target+"/"+owner)
 							var response *httptest.ResponseRecorder
 							if !multipart {
 								response = apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{"name": sent, "content": "# Notes\n"}, "alice")

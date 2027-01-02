@@ -75,7 +75,7 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 		key := issue(t)
 		const name = "Plain notes"
 		slug := model.ArtifactSlug(name)
-		request(t, http.MethodPost, prefix+"/issues/"+key+"/artifacts", map[string]any{
+		request(t, http.MethodPost, apitest.UploadsAt(prefix, "issues/"+key), map[string]any{
 			"name": name, "content": "# Notes\n", "summary": sent,
 		}, http.StatusCreated, "upload the notes")
 		requireLineFeeds(t, "the upload's summary", stored(t, "the notes' first version's summary", `
@@ -167,7 +167,7 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 		write    func(t *testing.T, at string)
 	}{
 		{"POST /api/v1/issues/{key}/artifacts: summary", "/api/v1", upload},
-		{"POST /api/v2/issues/{key}/artifacts: summary", "/api/v2", upload},
+		{"POST /api/v2/artifacts: summary", "/api/v2", upload},
 		{"POST /api/v1/artifacts/{id}/versions: summary", "/api/v1", namedVersion},
 		{"POST /api/v2/artifacts/{id}/versions: summary", "/api/v2", namedVersion},
 		{"POST /api/v1/artifacts/{id}/edits: summary", "/api/v1", editSummary},

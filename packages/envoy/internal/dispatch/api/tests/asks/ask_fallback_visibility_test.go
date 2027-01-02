@@ -42,7 +42,7 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 	apitest.NamedPersonStatus(t, "create ask with the fallback", opened, http.StatusCreated)
 	ask := apitest.DecodeBody[model.Ask](t, opened)
 	path := "/api/v1/asks/" + ask.ID
-	document := f.Send(t, http.MethodPost, "/api/v1/projects/FALLBACK/artifacts",
+	document := f.Send(t, http.MethodPost, "/api/v2/artifacts?project=FALLBACK",
 		map[string]string{"name": "notes.md", "content": "# Review notes"}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create a standalone document", document, http.StatusCreated)
 	documentAsks := "/api/v1/artifacts/" + apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, document).Artifact.ID + "/asks"

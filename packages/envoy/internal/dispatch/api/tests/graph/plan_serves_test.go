@@ -58,15 +58,15 @@ func (r nodeOperationsRig) issueWithTwoRequirements(title string) (key, first, s
 // as login.
 func (r nodeOperationsRig) uploadDocument(api, login, issue, name, markdown string) *httptest.ResponseRecorder {
 	r.t.Helper()
-	return apitest.DispatchRequest(r.t, r.handler, http.MethodPost, "/api/"+api+"/issues/"+issue+"/artifacts", map[string]any{
+	return apitest.DispatchRequest(r.t, r.handler, http.MethodPost, apitest.UploadsAt("/api/"+api, "issues/"+issue), map[string]any{
 		"name": name, "content": markdown,
-		"precondition": apitest.UploadBaseNamed(r.t, r.handler, "/api/v1/issues/"+issue+"/artifacts", name),
+		"precondition": apitest.UploadBaseNamed(r.t, r.handler, "/api/v2/artifacts?issue="+issue, name),
 	}, login)
 }
 
 func (r nodeOperationsRig) planID(issue string) string {
 	r.t.Helper()
-	return apitest.ArtifactIDNamed(r.t, r.handler, "/api/v1/issues/"+issue+"/artifacts", "plan.md")
+	return apitest.ArtifactIDNamed(r.t, r.handler, "/api/v2/artifacts?issue="+issue, "plan.md")
 }
 
 // editPlan applies ops to the issue's plan.md through api, v1 or v2, as alice.

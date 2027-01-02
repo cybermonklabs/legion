@@ -469,7 +469,7 @@ func TestAgentUploadRejectsInvalidKeyWithoutReadingBody(t *testing.T) {
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = apitest.AgentSession
 	rig.Broker.Says(token, answer)
-	target := "/api/v2/agents/" + apitest.AgentSession + "/artifacts"
+	target := "/api/v2/artifacts?agent=" + apitest.AgentSession
 	content := apitest.PngBytes(strings.Repeat("x", (1<<20)+1))
 	body, contentType, err := apitest.MultipartUpload(map[string]string{
 		"name": "invalid-key.png", "actor": `{"kind":"session","id":"` + apitest.AgentSession + `"}`,
@@ -1219,9 +1219,9 @@ func TestTheLargeRepeatOfAnAgentsUploadTakesRoom(t *testing.T) {
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = apitest.AgentSession
 	rig.Broker.Says(token, answer)
-	target := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	target := "/api/v2/artifacts?agent=" + apitest.AgentSession
 	key := uuid.NewString()
-	apitest.HoldKeyInFlight(t, rig.Database, apitest.BrokerTestPerson, key, target, "the digest of another upload")
+	apitest.HoldKeyInFlight(t, rig.Database, apitest.BrokerTestPerson, key, "/api/v2/artifacts", "the digest of another upload")
 	body := `{"name":"notes.md","content":"` + strings.Repeat("a", 2*core.LargeBodyBytes) + `"}`
 	send := func(t *testing.T, contentType, body string, ending func(io.Reader) io.Reader) *httptest.ResponseRecorder {
 		t.Helper()

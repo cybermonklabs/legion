@@ -243,7 +243,7 @@ func TestANamedVersionOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T
 		{what: "a named version of the retired notes.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
 		{what: "a named version of the retired decisions.md by its id", route: "/api/v2/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
 		{what: "a named version of the retired decisions.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/decisions-md/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
-		{what: "a named version of the retired project document by its slug", route: "/api/v1/projects/CORE/artifacts/" + design.Slug + "/versions", body: named, document: design.ID, code: "DOCUMENT_RETIRED"},
+		{what: "a named version of the retired project document by its id", route: "/api/v2/artifacts/" + design.ID + "/versions", body: named, document: design.ID, code: "DOCUMENT_RETIRED"},
 	})
 }
 

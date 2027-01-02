@@ -1482,7 +1482,7 @@ func newPendingRewrite(t *testing.T, question string, refusal error) *pendingRew
 			apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait."))}}},
 	})
 	markdown := strings.Replace(apitest.RewriteDocument("Wait."), apitest.RewriteQuestion, plainPendingQuestion, 1)
-	upload := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts", map[string]any{
+	upload := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts?issue="+rig.Issue, map[string]any{
 		"name": "rollout.md", "content": markdown, "actor": map[string]any{"kind": "session", "id": apitest.AskWriter},
 	}, "agent-token")
 	if upload.Code != http.StatusCreated {

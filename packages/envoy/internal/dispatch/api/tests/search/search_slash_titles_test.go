@@ -375,7 +375,7 @@ func TestAnAuthorsSearchFindsHisTitlesOfAWordBetweenSlashes(t *testing.T) {
 	seed(1000, "alice", append(crowd, "Ledger/quillon/notes")...)
 	document := func(author, name string) string {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/AUSL/artifacts", map[string]string{"name": name, "content": "Nothing of note."}, author)
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=AUSL", map[string]string{"name": name, "content": "Nothing of note."}, author)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create the document %s: status=%d body=%s", name, response.Code, response.Body.String())
 		}

@@ -105,7 +105,7 @@ func requirePointerIndexedBetweenTheTwoReads(t *testing.T, besideOwed bool) {
 	// The write of another issue holds no lock that the pass over the spec needs.
 	child := apitest.CreateChildIssue(t, rig.Handler, "OWED", rig.Issue, "# Scope\n")
 	upload := func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+child.Key+"/artifacts",
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts?issue="+child.Key,
 			map[string]any{"name": "checks.md", "content": content}, "alice")
 	}
 	rig.RequireOwed("the upload while the spec owes its index", upload())
@@ -205,7 +205,7 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 		return ":::plan_task{#" + id + " needs=\"" + ref + "\"}\nUse the part.\n:::\n"
 	}
 	upload := func(owner, content string) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/"+owner+"/artifacts",
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.UploadsAt("/api/v2", owner),
 			map[string]any{"name": "pointers.md", "content": content}, "alice")
 	}
 	absent := refs.BlockRef("dispatch://"+rig.Issue+"/artifact/absent-md", "r1")
@@ -223,9 +223,9 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 	}
 	replace := func(name, content string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
-			return rig.Post("/artifacts", map[string]any{
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts?issue="+rig.Issue, map[string]any{
 				"name": name, "content": content,
-				"precondition": apitest.UploadBaseNamed(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/artifacts", name),
+				"precondition": apitest.UploadBaseNamed(t, rig.Handler, "/api/v2/artifacts?issue="+rig.Issue, name),
 			}, "alice")
 		}
 	}
@@ -320,7 +320,7 @@ func TestAnOutOfScopePointerIntoAnOwedDocumentTheCallerMayNotSeeNamesNoDocument(
 		":::requirement{#r1}\nEvery write is idempotent.\n:::\n\n:::plan_task{#b1}\nBuild the part.\n:::\n")
 	child := apitest.CreateChildIssue(t, rig.Handler, "OWED", rig.Issue, "# Scope\n")
 	upload := func(owner, content string) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/"+owner+"/artifacts",
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.UploadsAt("/api/v2", owner),
 			map[string]any{"name": "pointers.md", "content": content}, "bob")
 	}
 	apitest.WithHiddenDocument(t, rig.Database, rig.RefKey, func() {

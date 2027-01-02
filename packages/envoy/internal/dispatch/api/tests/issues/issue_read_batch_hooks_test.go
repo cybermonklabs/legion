@@ -65,7 +65,7 @@ func TestTheIssueReadWithoutExcludeKeepsItsArtifacts(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, target+"/artifacts", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?issue="+fixture.Key, nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list the artifacts of %s: status=%d body=%s", fixture.Key, listed.Code, listed.Body.String())
 	}

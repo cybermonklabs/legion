@@ -83,7 +83,7 @@ func TestMovedApprovalRequestComesFromTheReplaceRoute(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	state := openMovedApprovalRequest(t, handler, "UPMOVED", "Moved by an upload")
 
-	replaced := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+state.key+"/artifacts", map[string]any{
+	replaced := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+state.key, map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"name":  "verification.md", "content": "# Verification\n\nOne, rewritten.\n",
 		"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, handler, state.verification).Token},
@@ -110,7 +110,7 @@ func TestMovedApprovalRequestRidesTheUploadAdviceWhenIssueAdviceFails(t *testing
 	handler, _ := testserver.NewFailingAdviceHandler(t, "session_writes_since_human", 0)
 	state := openMovedApprovalRequest(t, handler, "UPFAILED", "Moved by an upload whose issue advice failed")
 
-	replaced := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+state.key+"/artifacts", map[string]any{
+	replaced := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+state.key, map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"name":  "verification.md", "content": "# Verification\n\nOne, rewritten.\n",
 		"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, handler, state.verification).Token},

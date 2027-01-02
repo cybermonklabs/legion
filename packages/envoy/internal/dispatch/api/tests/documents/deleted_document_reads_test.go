@@ -724,8 +724,8 @@ func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 	apitest.MarkDeleted(t, database, notes.ID, 1)
 
 	for _, read := range []struct{ target, member string }{
-		{issueOwner + "/artifacts", ""}, {"/api/v2/issues/" + issue.Key + "/artifacts", "items"},
-		{projectOwner + "/artifacts", ""}, {"/api/v2/projects/DELL/artifacts", "items"},
+		{issueOwner + "/artifacts", ""}, {"/api/v2/artifacts?issue=" + issue.Key, "items"},
+		{projectOwner + "/artifacts", ""}, {"/api/v2/artifacts?project=DELL", "items"},
 		{issueOwner, "artifacts"}, {"/api/v2/issues/" + issue.Key, "artifacts"}, {issueOwner + "/summary", "documents"},
 	} {
 		listed := listedIDs(t, handler, read.target, read.member)
@@ -735,20 +735,20 @@ func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 		if _, held := listed[notes.ID]; held {
 			t.Errorf("GET %s lists the deleted notes.md", read.target)
 		}
-		if _, held := listed[kept.ID]; !held && !strings.HasPrefix(read.target, projectOwner) && !strings.HasPrefix(read.target, "/api/v2/projects") {
+		if _, held := listed[kept.ID]; !held && !strings.HasPrefix(read.target, projectOwner) && !strings.Contains(read.target, "project=") {
 			t.Errorf("GET %s leaves out the live kept.md", read.target)
 		}
 	}
 
 	v1 := listedIDs(t, handler, issueOwner+"/artifacts?include_deleted=true", "")
 	requireListedDeleted(t, "the /api/v1 issue list with include_deleted=true", v1[design.ID])
-	v2 := listedIDs(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts?include_deleted=true&include=text", "items")
+	v2 := listedIDs(t, handler, "/api/v2/artifacts?issue="+issue.Key+"&include_deleted=true&include=text", "items")
 	requireListedDeleted(t, "the /api/v2 issue list with include_deleted=true&include=text", v2[design.ID])
 	if text, ok := v2[kept.ID]["markdown"].(string); !ok || !strings.Contains(text, "The kept text.") {
 		t.Errorf("the /api/v2 issue list with include=text gives the live kept.md %v, want its text", v2[kept.ID])
 	}
 	for _, read := range []struct{ target, member string }{
-		{projectOwner + "/artifacts?include_deleted=true", ""}, {"/api/v2/projects/DELL/artifacts?include_deleted=true", "items"},
+		{projectOwner + "/artifacts?include_deleted=true", ""}, {"/api/v2/artifacts?project=DELL&include_deleted=true", "items"},
 	} {
 		listed := listedIDs(t, handler, read.target, read.member)
 		requireListedDeleted(t, "GET "+read.target+" of design.md", listed[design.ID])
@@ -756,7 +756,7 @@ func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 	}
 	for _, read := range []struct{ target, member string }{
 		{projectOwner + "/artifacts?include_deleted=true&unlinked=true", ""},
-		{"/api/v2/projects/DELL/artifacts?include_deleted=true&issue=none", "items"},
+		{"/api/v2/artifacts?project=DELL&include_deleted=true&issue=none", "items"},
 	} {
 		listed := listedIDs(t, handler, read.target, read.member)
 		requireListedDeleted(t, "GET "+read.target+" of notes.md", listed[notes.ID])
@@ -766,10 +766,10 @@ func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 	}
 	for _, list := range []string{
 		issueOwner + "/artifacts", projectOwner + "/artifacts",
-		"/api/v2/issues/" + issue.Key + "/artifacts", "/api/v2/projects/DELL/artifacts",
+		"/api/v2/artifacts?issue=" + issue.Key, "/api/v2/artifacts?project=DELL",
 	} {
 		for _, value := range []string{"", "1", "yes", "TRUE", "true&include_deleted=x", "true&include_deleted=true"} {
-			target := list + "?include_deleted=" + value
+			target := apitest.WithQuery(list, "include_deleted="+value)
 			refused := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
 				t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_QUERY", target, refused.Code, refused.Body.String())
@@ -956,9 +956,9 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 				t.Errorf("GET %s at a cut %s: status=%d body=%s, want the document live", target, step.name, response.Code, response.Body.String())
 			}
 		}
-		listed := listedIDs(t, handler, testserver.WithAsOf(t, owner+"/artifacts", step.at), "")
+		listed := listedIDs(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts?issue="+issue.Key, step.at), "items")
 		if _, held := listed[design.ID]; held == step.deleted {
-			t.Errorf("GET %s/artifacts at a cut %s lists design.md %t, want %t", owner, step.name, held, !step.deleted)
+			t.Errorf("GET /api/v2/artifacts?issue=%s at a cut %s lists design.md %t, want %t", issue.Key, step.name, held, !step.deleted)
 		}
 	}
 }
@@ -973,16 +973,16 @@ func TestAnUploadUnderADeletedNameIsRefused(t *testing.T) {
 	apitest.MarkDeleted(t, database, projectDoc.ID, 1)
 	for _, upload := range []struct {
 		document model.Artifact
-		owners   []string
+		targets  []string
 	}{
-		{issueDoc, []string{"/api/v1/issues/" + issue.Key, "/api/v2/issues/" + issue.Key}},
-		{projectDoc, []string{"/api/v1/projects/DELU", "/api/v2/projects/DELU"}},
+		{issueDoc, []string{"/api/v1/issues/" + issue.Key + "/artifacts", "/api/v2/artifacts?issue=" + issue.Key}},
+		{projectDoc, []string{"/api/v1/projects/DELU/artifacts", "/api/v2/artifacts?project=DELU"}},
 	} {
-		for _, owner := range upload.owners {
+		for _, target := range upload.targets {
 			for _, name := range []string{upload.document.Name, upload.document.Slug} {
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts",
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, target,
 					map[string]any{"name": name, "content": "A text under a deleted name.\n"}, "alice")
-				apitest.RequireDeletedAnswer(t, "POST "+owner+"/artifacts under "+name, response)
+				apitest.RequireDeletedAnswer(t, "POST "+target+" under "+name, response)
 			}
 		}
 		if versions := specVersionCount(t, database, upload.document.ID); versions != 1 {
@@ -1138,7 +1138,7 @@ func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) 
 	issue := apitest.CreateSpecIssue(t, handler, "DELK", "A spec to decide about.\n")
 	upload := func(name, words string) model.Artifact {
 		t.Helper()
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 			"name": name, "actor": apitest.SessionActor(), "content": ":::decision{#d1}\n" + words + "\n:::\n",
 		})
 		apitest.RequireAgentWrite(t, "the agent's "+name, uploaded, http.StatusCreated)

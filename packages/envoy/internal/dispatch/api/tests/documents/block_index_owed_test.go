@@ -579,7 +579,7 @@ func TestAPointerIntoAnOwedDocumentTheCallerMayNotSeeIsRefusedAsBefore(t *testin
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
 	upload := func(login string) *httptest.ResponseRecorder {
-		return rig.Post("/artifacts", map[string]any{"name": "checks.md", "content": apitest.CheckServing("c1", rig.Address("r1"))}, login)
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts?issue="+rig.Issue, map[string]any{"name": "checks.md", "content": apitest.CheckServing("c1", rig.Address("r1"))}, login)
 	}
 	apitest.WithHiddenDocument(t, rig.Database, rig.RefKey, func() {
 		requireNoDocumentHolds(t, "bob's upload serving r1 of the spec alice keeps to herself", upload("bob"), "INVALID_MARKDOWN", rig.Address("r1"))

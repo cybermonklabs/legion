@@ -271,11 +271,12 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 
 	const agentVersionSession = "01a1058e-f14f-7684-87eb-3dc885955561"
 	image := apitest.PngBytes("version block ids")
-	if upload := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+agentVersionSession+"/artifacts",
-		map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice"); upload.Code != http.StatusCreated {
+	upload := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?agent="+agentVersionSession,
+		map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
+	if upload.Code != http.StatusCreated {
 		t.Fatalf("upload the conversation's picture: status=%d body=%s", upload.Code, upload.Body.String())
 	}
-	file := apitest.TreesRequest(t, handler, "/api/v1/agents/"+agentVersionSession+"/artifacts/shot-png/versions/1", true)
+	file := apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+apitest.DecodeBody[apitest.Uploaded](t, upload).Artifact.ID+"/versions/1", true)
 	if !bytes.Equal(file.Body.Bytes(), image) || strings.Contains(file.Header().Get("Content-Type"), "application/json") {
 		t.Errorf("the conversation's version answers %d bytes of %s, want the picture's own bytes",
 			file.Body.Len(), file.Header().Get("Content-Type"))
@@ -368,7 +369,7 @@ func TestAnEmptyVersionAnswersNoTree(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 		map[string]any{"name": "Launch notes"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("make the empty document: status=%d body=%s", created.Code, created.Body.String())
@@ -456,7 +457,7 @@ func BenchmarkAPastVersionReadWithTrees(b *testing.B) {
 		bytes int
 		seed  int64
 	}{{name: "150KB", bytes: 150_000, seed: 1}, {name: "400KB", bytes: 400 << 10, seed: 2}} {
-		upload := apitest.DispatchRequest(b, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
+		upload := apitest.DispatchRequest(b, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 			map[string]any{"name": size.name + ".md", "content": realSizeMarkdown(size.bytes, size.seed)}, "alice")
 		if upload.Code != http.StatusCreated {
 			b.Fatalf("upload the %s document: status=%d body=%s", size.name, upload.Code, upload.Body.String())

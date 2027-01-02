@@ -21,7 +21,7 @@ func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 			artifact := testserver.CreateCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
 			versionsBefore := apitest.UploadedVersionCount(t, database, artifact.ID)
 
-			refused := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts",
+			refused := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key,
 				map[string]string{"name": "repair.md", "precondition": `{"document":"sha256:` + strings.Repeat("a", 64) + `"}`},
 				"repair.md", "text/markdown", []byte("repaired\n"), "alice")
 			if refused.Code != http.StatusConflict {
@@ -40,7 +40,7 @@ func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 			if after := apitest.UploadedVersionCount(t, database, artifact.ID); after != versionsBefore {
 				t.Fatalf("the refused repair wrote: %d versions, want the %d standing before it", after, versionsBefore)
 			}
-			repaired := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"},
+			repaired := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "repair.md"},
 				"repair.md", "text/markdown", []byte("repaired\n"), "alice")
 			if repaired.Code != http.StatusCreated {
 				t.Fatalf("the repair naming no base after the refusal = %d (want 201), body=%s", repaired.Code, repaired.Body.String())

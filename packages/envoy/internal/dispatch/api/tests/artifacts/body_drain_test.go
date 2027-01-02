@@ -253,7 +253,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 		if early.key != "" {
 			header.Set(contracts.IdempotencyKeyHeader, early.key)
 		}
-		target := "/api/v2/issues/" + early.issue + "/artifacts"
+		target := "/api/v2/artifacts?issue=" + early.issue
 		assertAnswer := func(t *testing.T, status int, answer []byte) {
 			t.Helper()
 			var refusal struct {
@@ -408,7 +408,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		return with
 	}
 	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
-	toClosed := "/api/v2/issues/" + closed.Key + "/artifacts"
+	toClosed := "/api/v2/artifacts?issue=" + closed.Key
 	message := "/api/v1/issues/" + open.Key + "/messages"
 	otherLogin := map[string]string{"Content-Type": "application/json", contracts.DispatchLoginHeader: "bob"}
 	jsonBody := map[string]string{"Content-Type": "application/json"}
@@ -668,10 +668,10 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	toOpen := "/api/v2/issues/" + open.Key + "/artifacts"
-	toClosed := "/api/v2/issues/" + closed.Key + "/artifacts"
+	toOpen := "/api/v2/artifacts?issue=" + open.Key
+	toClosed := "/api/v2/artifacts?issue=" + closed.Key
 	message := "/api/v1/issues/" + open.Key + "/messages"
-	apitest.HoldKeyInFlight(t, database, "alice", "held", toOpen, "digest")
+	apitest.HoldKeyInFlight(t, database, "alice", "held", "/api/v2/artifacts", "digest")
 	apitest.HoldKeyInFlight(t, database, "alice", "held-message", message, "digest")
 	const multipart, jsonBody = "multipart/form-data; boundary=x", "application/json"
 	const jsonLimit = int(core.MaxJSONRequestBytesForTest)
@@ -755,13 +755,13 @@ func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	toOpen := "/api/v2/issues/" + open.Key + "/artifacts"
-	apitest.HoldKeyInFlight(t, database, "alice", "held", toOpen, "digest")
+	toOpen := "/api/v2/artifacts?issue=" + open.Key
+	apitest.HoldKeyInFlight(t, database, "alice", "held", "/api/v2/artifacts", "digest")
 	for _, early := range []struct {
 		name, target, key, contentType, login, code string
 	}{
 		{
-			name: "an upload to a closed issue", target: "/api/v2/issues/" + closed.Key + "/artifacts",
+			name: "an upload to a closed issue", target: "/api/v2/artifacts?issue=" + closed.Key,
 			contentType: "multipart/form-data; boundary=x", code: "ISSUE_CLOSED",
 		},
 		{
