@@ -64,16 +64,11 @@ type artifactVersionStats struct {
 func readArtifactVersionStats(t *testing.T, pool *store.Pool) artifactVersionStats {
 	t.Helper()
 	ctx := t.Context()
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire connection for artifact_versions statistics: %v", err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+	if _, err := pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
 		t.Fatalf("flush connection statistics: %v", err)
 	}
 	var got artifactVersionStats
-	if err := conn.QueryRow(ctx, `
+	if err := pool.QueryRow(ctx, `
 		select coalesce((select sum(idx_tup_read) from pg_stat_user_indexes where relid = version_stats.relid), 0),
 		       version_stats.seq_tup_read + coalesce(version_stats.idx_tup_fetch, 0)
 		from pg_stat_user_tables version_stats
@@ -294,6 +289,25 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 	}, nil
 }
 
+func countIssueReadStatements(t *testing.T, sent *storetest.SentStatements, mark int) int {
+	t.Helper()
+	if blind := sent.Blind(); len(blind) > 0 {
+		t.Fatalf("SentStore was blind to %d event(s): %v", len(blind), blind)
+	}
+	count := 0
+	for _, stmt := range sent.StatementsSince(mark) {
+		sql := strings.TrimSpace(stmt.SQL)
+		if sql == storetest.PoolPing || stmt.ConnectHook() {
+			continue
+		}
+		count++
+	}
+	if count == 0 {
+		t.Fatal("SentStore recorded no statement for the issue read")
+	}
+	return count
+}
+
 func readIssueCostStatements(t *testing.T, handler http.Handler, sent *storetest.SentStatements, path string) (http.Header, []byte, int) {
 	t.Helper()
 	mark := sent.StatementCount()
@@ -330,6 +344,12 @@ var (
 // so each shape is compared with the same two. The reads of version 990 compare large with deep,
 // and the project's document list compares medium with large and with wide. A path that a case
 // reads only at sizes that it does not seed runs in the other case.
+//
+// Each case measures every read on one connection, because the counters of artifact_versions
+// need one: PostgreSQL can flush the counters of another connection late, into a later
+// measurement. Its last subtest reads each measured path once more on a store of normal size,
+// where late counters change nothing: at the largest shape that the path reads, and each cut
+// read. There each read must send as many statements of its request as on one connection.
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
 	checkIssueReadCost(t, smallCostShape, mediumCostShape, largeCostShape, deepCostShape)
@@ -432,10 +452,14 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 	if warm := apitest.DispatchRequest(t, handler, http.MethodGet, warmPath, nil, "alice"); warm.Code != http.StatusOK {
 		t.Fatalf("warm-up read on SentStore: status=%d body=%s", warm.Code, warm.Body.String())
 	}
+	singleCounts := map[string]int{}
 	measure := func(t *testing.T, path string) (http.Header, []byte, int, artifactVersionStats) {
 		t.Helper()
 		before := readArtifactVersionStats(t, single.Pool)
-		header, body, statements := readIssueCostStatements(t, handler, sent, path)
+		mark := sent.StatementCount()
+		header, body, requested := readIssueCostStatements(t, handler, sent, path)
+		singleCounts[path] = requested
+		statements := countIssueReadStatements(t, sent, mark)
 		delta := readArtifactVersionStats(t, single.Pool).sub(before)
 		return header, body, statements, delta
 	}
@@ -746,11 +770,6 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 		return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?%s", c.issue.deepestID, c.version, q.Encode())
 	}
 
-	// The counters of artifact_versions need one connection: PostgreSQL can flush the counters of
-	// another connection late, into a later measurement. So every measurement runs on one connection,
-	// and the last subtest reads each measured path once more on a store of normal size, where late
-	// counters change nothing: at the largest shape that the path reads, and each cut read.
-	singleCounts := map[string]int{}
 	for _, row := range rows {
 		row := row
 		issues := resolveIssues(row.sizes)
@@ -761,9 +780,7 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 			var baselineCount int
 			var baselineSize string
 			for index, issue := range issues {
-				path := row.path(issue)
-				header, body, statements, stats := measure(t, path)
-				singleCounts[path] = statements
+				header, body, statements, stats := measure(t, row.path(issue))
 				t.Logf("%-36s size=%-6s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
 					row.name, issue.shape.name, statements, stats.indexEntries, stats.tableRows)
 
@@ -792,9 +809,7 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 
 	for _, tc := range cutCases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := cutPath(tc)
-			header, body, statements, stats := measure(t, path)
-			singleCounts[path] = statements
+			header, body, statements, stats := measure(t, cutPath(tc))
 			t.Logf("%-62s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
 				tc.name, statements, stats.indexEntries, stats.tableRows)
 			if stats.indexEntries > tc.maxIdx || stats.tableRows > tc.maxRows {
