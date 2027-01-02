@@ -35,7 +35,7 @@ function configMapOf({ spec }: Deployment): string | undefined {
 function runtimeOf(config: unknown): string {
   const { runtime } = config as { runtime?: unknown };
   const names = typeof runtime === "object" && runtime ? Object.keys(runtime) : [runtime ?? "tmux"];
-  return names.join(" and ");
+  return names.join(" and ") || "none";
 }
 
 function read(projects: string[], daemons: Daemon[]): { lines: string[]; exit: number } {
@@ -44,11 +44,14 @@ function read(projects: string[], daemons: Daemon[]): { lines: string[]; exit: n
   const lines = projects.map((project) => {
     const own = daemons.filter(({ config }) => (config as { project?: string }).project === project);
     const [daemon] = own;
-    const runtime = daemon && own.length === 1 ? runtimeOf(daemon.config) : "";
-    if (!daemon || !(runtime in suspends)) {
+    if (!daemon || own.length > 1) {
       unread.push(project);
-      if (runtime) return `${project}: ${daemon?.name} has the unknown runtime ${runtime}`;
       return `${project}: ${own.length} daemons, want 1`;
+    }
+    const runtime = runtimeOf(daemon.config);
+    if (!Object.hasOwn(suspends, runtime)) {
+      unread.push(project);
+      return `${project}: ${daemon.name} has the unknown runtime ${runtime}`;
     }
     if (suspends[runtime]) able.push(project);
     const word = suspends[runtime] ? "can suspend a pod" : "cannot suspend a pod";
@@ -101,6 +104,7 @@ function selfTest() {
   want("a daemon is missing", [a], 2, "UNKNOWN nobody can read B");
   want("a project has two", [a, a, daemon("B", "tmux")], 2, "UNKNOWN nobody can read A");
   want("a runtime is new", [a, daemon("B", { later: {} })], 2, "UNKNOWN nobody can read B");
+  want("a runtime is empty", [a, daemon("B", {})], 2, "UNKNOWN nobody can read B");
   const mounted = {
     metadata: { name: "d" },
     spec: {
@@ -133,7 +137,10 @@ else if (!values.context || !values.namespace || positionals.length === 0) {
   console.error(usage);
   process.exit(64);
 } else {
-  const { lines, exit } = read(positionals, await daemonsIn(values.context, values.namespace));
+  const { lines, exit } = await daemonsIn(values.context, values.namespace).then(
+    (daemons) => read(positionals, daemons),
+    (error) => ({ lines: [`UNKNOWN nobody can read the cluster: ${error.stderr ?? error}`], exit: 2 })
+  );
   console.log([`read at ${new Date().toISOString()}`, ...lines].join("\n"));
   process.exitCode = exit;
 }
