@@ -38,7 +38,11 @@ afterAll(() => {
 test("each role has its row, the skills of the dispatch command and its task agents for each program", () => {
   const table = readSkillTable(REPO_ROOT);
   expect(readdirSync(staged).sort()).toEqual(Object.keys(table).sort());
-  const shared = [...pluginSkills(join(REPO_ROOT, "skills"), "pi-dispatch"), "agent-secrets"];
+  const shared = [
+    ...pluginSkills(join(REPO_ROOT, "skills"), "pi-dispatch"),
+    "agent-secrets",
+    "envoy",
+  ];
   const agents = readdirSync(join(REPO_ROOT, "packages", "pi-legion", "agents")).sort();
   for (const [role, row] of Object.entries(table)) {
     expect(readdirSync(join(staged, role)).sort(), role).toEqual(HOSTS);

@@ -8,11 +8,11 @@ out=$1
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 community=$root/packages/pi-legion/node_modules
 
-# Every role works with the dispatch command and may need a key from the broker.
+# Every role works with the dispatch and envoy commands and may need a key from the broker.
 shared=$(mktemp -d)
 trap 'rm -rf "$shared"' EXIT
 "$root/scripts/pi-plugin-prepack.sh" --stage-skills @sjawhar/pi-dispatch "$shared"
-cp -R "$root/skills/agent-secrets" "$shared/agent-secrets"
+cp -R "$root/skills/agent-secrets" "$root/skills/envoy" "$shared/"
 
 roles=$(jq -r 'del(."//") | keys[]' "$root/packages/pi-shared/src/role-skills.json")
 for role in $roles; do

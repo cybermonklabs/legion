@@ -29,7 +29,7 @@ It carries:
 
 - what each role starts with, at `/opt/legion/role-files/<role>/<program>`:
   its `skills` for Oh My Pi (`omp`), Claude Code (`claude`) and Codex (`codex`), and its task `agents` for the first two.
-  The skills are the role's row of `packages/pi-shared/src/role-skills.json`, the skills of `@sjawhar/pi-dispatch` and `agent-secrets`.
+  The skills are the role's row of `packages/pi-shared/src/role-skills.json`, the skills of `@sjawhar/pi-dispatch`, `agent-secrets` and `envoy`.
   `scripts/stage-role-files.sh` makes these files from the same commit's sources in the build's `role-files` stage.
   At an agent's start the launcher runs `/opt/legion/bin/activate-role`, which links the files of that role to where its program reads them.
   The image holds no Legion or Envoy plugin.
