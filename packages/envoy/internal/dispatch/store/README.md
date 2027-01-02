@@ -660,6 +660,7 @@ The migration of this release takes these steps in one transaction and in this o
 
 4. Make a trigger on each table, `after insert or update of <value columns> or delete`, that makes the same change in the other one.
    It does nothing if the other one has the change already.
+   Its name sorts before the name of each other `after` trigger of its table: PostgreSQL runs them by name, and where another one changed the row first, this one would write the row as it was before that change over it, in both tables.
    For an update, it first updates the row in the other table, and inserts only if there is none.
    An insert runs the `before insert` triggers of that table also where it meets a stored row, and one of them can lock a parent, as the stamp of the project keys does (`zz_row_security_stamp`).
    The plain update of an older build, which nobody can change, holds the row in old by then, and deadlocks with a move or a delete of that parent.
@@ -672,8 +673,9 @@ The migration of this release takes these steps in one transaction and in this o
    for i in 1..100 loop
      perform from <old> where <key> = new.<key> for update;
      exit when found;
-     insert into <old> (…) values (…) on conflict (<key>) do nothing returning * into made;
+     insert into <old> (…) values (…) on conflict (<key>) do nothing;
      if found then
+       select * into made from <old> where <key> = new.<key>;
        new.<filled column> := made.<filled column>;
        exit;
      end if;
@@ -682,6 +684,7 @@ The migration of this release takes these steps in one transaction and in this o
    ```
 
    `made` has the type of a row of old, and the function takes from it each value column that a trigger of old sets at an insert.
+   It reads the row again for that, because `returning` gives the row as it was before the `after` triggers.
    Such a trigger fills the row in old alone: without the copy, the row in new has no value there, and step 4 writes that over the value in old with no error.
 
    The key is the one that the save names in its own `on conflict`.
@@ -710,7 +713,7 @@ The migration of this release takes these steps in one transaction and in this o
    So without this step the delete can take new before old, and deadlock with a save.
    Making the trigger locks the parent in `share row exclusive` mode: for a busy parent, such as `issues` or `comments`, it is a migration of its own, before this one.
    A save that needs the parent again after it holds a row still deadlocks with the delete of that parent, as it does without a merge: one that writes a row twice, deletes a row and inserts it again, or adds another row of the same parent.
-   Where a trigger of old sets a value column before an update, a save of the new build writes its row twice, because step 4 brings that value back to new.
+   Where a trigger of old sets a value column at an update, a save of the new build writes its row twice, because step 4 brings that value back to new.
    Such a save locks the parent `for key share` before it asks the function of step 6, and saves nothing if the parent is gone.
    So does each save that inserts, an upsert too, where a trigger of the table locks the parent at an insert, as `zz_row_security_stamp` does.
    Without that lock, the save holds the row in old when the trigger asks for the parent, while a move or a delete of that parent holds the parent and waits for the row.
@@ -927,6 +930,7 @@ Only the trigger from new to old waits for the comparison, because only that one
    For an update, it only updates the row in new, and does nothing if there is none.
    The pass brings that row later with its newest value, because it locks the row in old before it reads it.
    An insert here would lock the parent while the row in old is held, and deadlock with a move (step 4 of the first release).
+   Its name sorts first, as in step 4 of the first release.
    It names the columns, because on every update it would also run when the key fill writes keys, and the fill stops where a trigger writes another table.
 
 2. A release pass (`cmd/dispatch/release_passes.go`) copies in batches, in the order of the key, each batch in its own transaction.
