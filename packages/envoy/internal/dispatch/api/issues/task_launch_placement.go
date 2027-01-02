@@ -521,7 +521,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			return nil, core.ErrReportStale
 		}
 		place.Repository, place.PullRequest, place.Revision = placementRepository, assigned.Number, currentHead
-		place.RepositoryID, place.PullID = assigned.RepositoryID, assigned.PullID
+		place.RepositoryID, place.PullID = 0, 0
 	} else if reviewInputs {
 		pull := workflow.ReviewInputPull(a, place)
 		if input.PullRequest != 0 && (pull == nil || input.PullRequest != pull.Number) {
