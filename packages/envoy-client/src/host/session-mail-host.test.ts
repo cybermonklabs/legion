@@ -4766,7 +4766,9 @@ describe("what a start gives back", () => {
   const holdAsksOf = (world: World, ...topics: readonly string[]) => {
     const isAsk = (batch: readonly HostRecord[]) =>
       batch.some((record) =>
-        newsOf(record)?.changes?.some(({ topic, kind }) => kind === "follow" && topics.includes(topic))
+        newsOf(record)?.changes?.some(
+          ({ topic, kind }) => kind === "follow" && topics.includes(topic)
+        )
       );
     const holds: PromiseWithResolvers<void>[] = [];
     world.holdWrite = (batch) => {
@@ -4836,15 +4838,17 @@ describe("what a start gives back", () => {
     await world.settle();
     await registry.sync();
     expect({ asked, ended, saved: await topicsOf(world), read: world.read }).toEqual({
-      asked: [...(row.between === "leave" ? ["unfollow deploys"] : []), ...(row.stays ? ["follow deploys"] : [])],
+      asked: [
+        ...(row.between === "leave" ? ["unfollow deploys"] : []),
+        ...(row.stays ? ["follow deploys"] : []),
+      ],
       ended: row.stays ? [] : ["deploys"],
       saved: row.stays ? ["alerts", "deploys"] : ["alerts"],
       read: row.stays ? [] : [refusedWords(byPerson("deploys"))],
     });
     const { options } = (await world.start()).mail;
-    expect(options.changes.some(({ topic, kind }) => topic === "deploys" && kind === "follow")).toBe(
-      row.stays
-    );
+    const isAskedFor = options.changes.some(({ kind }) => kind === "follow");
+    expect(isAskedFor).toBe(row.stays);
   });
 
   test("an ask of more topics leaves out each one that Envoy takes off while it is saved, and saves the others", async () => {

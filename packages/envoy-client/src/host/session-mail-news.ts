@@ -401,19 +401,25 @@ export function stepOfNews(
     : step(payload, follows);
 }
 
-export type TopicWish = Pick<TopicChange, "topic" | "kind"> & { readonly wasSaved?: boolean };
+export type TopicWish = Pick<TopicChange, "topic" | "kind"> & {
+  readonly wasSaved?: boolean;
+  readonly askedAt?: number;
+};
 
-export function withoutTakenOff(
+export function withoutTakenOff<Wish extends TopicWish>(
   view: RecordView,
-  wishes: readonly TopicWish[]
-): readonly TopicWish[] {
-  const { state, leftSinceListed } = savedFollows(view);
+  wishes: readonly Wish[]
+): readonly Wish[] {
+  const { state, leftAt, leftSinceListed } = savedFollows(view);
   const followed = new Set(state?.topics);
-  return wishes.filter(
-    ({ topic, wasSaved }) =>
-      wasSaved !== true ||
-      formsOf(topic).some((form) => followed.has(form) || leftSinceListed.has(form))
-  );
+  return wishes.filter(({ topic, wasSaved, askedAt = Infinity }) => {
+    const forms = formsOf(topic);
+    const isOlder = forms.some((form) => askedAt < (leftAt.get(form) ?? 0));
+    return (
+      (wasSaved !== true && !isOlder) ||
+      forms.some((form) => followed.has(form) || leftSinceListed.has(form))
+    );
+  });
 }
 
 export function stepOfWishes(

@@ -953,6 +953,34 @@ describe("a person's unsubscribe on the native path", () => {
   );
 
   test(
+    "ends a topic of the relay that Envoy takes off while the agent asks for it again, and the answer says so",
+    inRow(async () => {
+      const { host: relayed } = await start("ended-relay", new StandInEnvoy("legacy"));
+      await relayed.follow(TEAM);
+      await settle();
+      const kept = await killed(relayed);
+      const { host, envoy } = await start("ended", new StandInEnvoy(), {}, kept);
+      const journal = host.journal();
+      journal.hold((each) => JSON.stringify(each).includes(AT.write));
+      const { library } = envoy;
+      const listed = library.save({ list: { topics: [], leavesOut: [], at: AT } });
+      const ended = library.save({ takenOff: [{ topic: TEAM, reason: "person" }] });
+      await settle();
+      const asked = host.callTool("envoy_subscribe", { topics: [TEAM] });
+      await settle();
+      journal.release();
+      const [answer] = await Promise.all([asked, listed, ended]);
+      await settle();
+      expect({
+        asks: asksOf(envoy),
+        saved: followsIn(host.journal().rows)?.topics,
+        isListed: JSON.stringify(await host.callTool("envoy_list", {})).includes(TEAM),
+        isRefused: JSON.stringify(answer).includes("no longer holds it"),
+      }).toEqual({ asks: [], saved: [], isListed: false, isRefused: true });
+    })
+  );
+
+  test(
     "that Dispatch lists at a start is carried out there",
     inRow(async () => {
       const { dispatch, open } = requestingDispatch();
