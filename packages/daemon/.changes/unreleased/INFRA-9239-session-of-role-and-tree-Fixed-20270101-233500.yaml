@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Each task starts in a session of its own role, model and tree. A review task of an agent that had
+  worked as the implementer ran with the implementer's prompt and GitHub App, and a worker could get a
+  task in the tree that its issue had left. A start that waits for its pod's update round now starts
+  when that round ends. A child whose architect was started in the old tree, or in a pod that never
+  came up, no longer waits for up to an hour. Where the start of a turn already waits in a worker's
+  inbox, a move and a task of another role let that turn run to its end before they stop the worker.
+time: 2027-01-01T23:35:00Z
+custom:
+  Issue: INFRA-9239
