@@ -39,6 +39,7 @@ const AT = "2026-12-01T00:00:00Z";
 const attempt = { resource: "comment", id: MESSAGE, attempt: 1, mode: "steer" } as const;
 
 interface ShownDelivery {
+  readonly target?: string;
   readonly attempt?: number;
   readonly session_id?: string;
   readonly state?: string;
@@ -51,10 +52,12 @@ interface ShownDelivery {
 const thread = (
   delivery: ShownDelivery,
   body = "Ship it?",
-  retries: readonly ShownDelivery[] = []
+  retries: readonly ShownDelivery[] = [],
+  issueKey: string | null = null
 ) => ({
   comment: {
     id: MESSAGE,
+    issue_key: issueKey,
     body,
     deliveries: [delivery, ...retries].map((sent, index) => ({
       attempt: index + 1,
@@ -776,6 +779,21 @@ test("a direct post's withdrawal is told at its comment, and a mention's is not 
     },
   ]);
   expect(run.saved).toEqual(["stop-not-known"]);
+});
+
+test("the withdrawal of a message on an issue, which an older build saved, is told at its comment on the issue", async () => {
+  const told: DispatchDelivery[] = [];
+  const run = start(
+    completions({ outcome: withdrawn }),
+    () => thread({ target: "role:quay" }, undefined, [], "CORE-1"),
+    async (delivery) => {
+      told.push(delivery);
+    }
+  );
+  await run.settle();
+  expect(told.map(({ issueKey, direct, replyFields }) => [issueKey, direct, replyFields])).toEqual([
+    ["CORE-1", undefined, { target: "role:quay" }],
+  ]);
 });
 
 test("a withdrawal that Dispatch itself told of is not asked for at a later start", async () => {

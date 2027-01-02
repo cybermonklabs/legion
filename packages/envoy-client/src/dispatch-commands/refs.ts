@@ -101,11 +101,18 @@ export function replyBlockProblem(
   return undefined;
 }
 
+export function messageRefProblem(value: string): string | undefined {
+  return parseDispatchRef(value)?.kind === "message"
+    ? `${value} names a message, which is a comment with the same id now; name it ${value.replace("/message/", "/comment/")}`
+    : undefined;
+}
+
 export function replyToProblem(value: string): string | undefined {
   const problem = replyBlockProblem("reply_to", "comment", value);
   if (problem !== undefined) return problem;
   if (!value.startsWith("dispatch://") || commentRefOf(value) !== undefined) return undefined;
   return (
+    messageRefProblem(value) ??
     itemRefProblem(value) ??
     "reply_to must be a comment id (a whole uuid, or a unique start of at least 8 hex characters), " +
       "a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<document>/comment/<id> reference, " +

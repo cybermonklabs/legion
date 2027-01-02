@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
-import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
+import { MessageEventPayloadSchema, MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { type ConsumerGapNotice, gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import {
   type DeliveryReplyArgs,
@@ -160,14 +160,15 @@ function owedToMessage(view: RecordView, { envelope }: RenderInboundResult) {
   }
   const { resource, id, attempt, mode } = post
   const { issue_key: issueKey } = event
+  const message = MessageEventPayloadSchema.safeParse(event.payload).data
   const delivery: DispatchDelivery = {
     resource,
     id,
     attempt,
     mode,
-    replyFields: {},
+    replyFields: message?.target == null ? {} : { target: message.target },
     issueKey,
-    body: "",
+    body: message?.body ?? "",
     ...(issueKey === null ? { direct: true as const } : {}),
   }
   return { identity: held.identity, delivery, owed: held }
