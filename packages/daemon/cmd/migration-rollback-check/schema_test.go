@@ -821,47 +821,62 @@ func TestATemporaryRelationEndsWithThePreviousMigrationThatMadeIt(t *testing.T) 
 // previous release has claims in public. Once a DROP TABLE, with no schema or in pg_temp, DISCARD TEMP
 // or DISCARD ALL ends the temporary table, or a rename gives it another name, scratch names a table of
 // another schema on the search path, such as one before public, where the index then hides the
-// previous release's claims. So the index refuses with its finding. In the controls the index is on a
+// previous release's claims. So the index refuses with its finding. A DROP TABLE and a rename of a
+// table refuse in any migration, with no finding, so there the migration refuses anyway; after a
+// DISCARD that a record accepts, the index is its only refusal. In the controls the index is on a
 // temporary table: one of the name that the rename gave, one that the migration makes again, one that
 // a DROP of public.scratch or DISCARD PLANS leaves in place, and one that SET SCHEMA cannot move, as
-// PostgreSQL moves no table out of pg_temp. Each passes.
+// PostgreSQL moves no table out of pg_temp. The index refuses in none of them.
 func TestAnIndexOnTheNameOfAnEndedTemporaryTableRefuses(t *testing.T) {
 	const (
 		previous = "create table claims (token text primary key);\n"
 		temp     = "create temp table scratch (token text);\n"
 		index    = "create index claims on scratch using hash (token);"
+		renamed  = "create index claims on scratch_new using hash (token);"
 		move     = "alter table scratch set schema side;"
 	)
-	refused := []refusal{{"INDEX", index, takesName("claims")}}
 	for _, tc := range []struct {
-		name, sql string
+		name, before, index string
 		// listed holds the kind and the text of the statement whose finding a record lists.
-		listed  [][2]string
-		refused []refusal
+		listed [][2]string
+		// changes holds the refusals, with no finding, of a DROP TABLE or a rename of a table.
+		changes []string
+		// refuses says that the index refuses with its finding.
+		refuses bool
 	}{
-		{"a hash index claims on the name of a temporary table that the migration dropped", temp + "drop table scratch;\n" + index, nil, refused},
-		{"a hash index claims on the name of a temporary table that the migration dropped as pg_temp.scratch", temp + "drop table pg_temp.scratch;\n" + index, nil, refused},
-		{"a hash index claims on the name of a temporary table that the migration renamed", temp + "alter table scratch rename to scratch_old;\n" + index, nil, refused},
-		{"a hash index claims on the name of a temporary table that DISCARD TEMP ended", temp + "discard temp;\n" + index, [][2]string{{"DISCARD", "discard temp;"}}, refused},
-		{"a hash index claims on the name of a temporary table that DISCARD ALL ended", temp + "discard all;\n" + index, [][2]string{{"DISCARD", "discard all;"}}, refused},
+		{"a hash index claims on the name of a temporary table that the migration dropped",
+			temp + "drop table scratch;\n", index, nil, []string{"drops public.scratch"}, true},
+		{"a hash index claims on the name of a temporary table that the migration dropped as pg_temp.scratch",
+			temp + "drop table pg_temp.scratch;\n", index, nil, []string{"drops pg_temp.scratch"}, true},
+		{"a hash index claims on the name of a temporary table that the migration renamed",
+			temp + "alter table scratch rename to scratch_old;\n", index, nil, []string{`renames public.scratch to "scratch_old"`}, true},
+		{"a hash index claims on the name of a temporary table that DISCARD TEMP ended",
+			temp + "discard temp;\n", index, [][2]string{{"DISCARD", "discard temp;"}}, nil, true},
+		{"a hash index claims on the name of a temporary table that DISCARD ALL ended",
+			temp + "discard all;\n", index, [][2]string{{"DISCARD", "discard all;"}}, nil, true},
 		{"control: a hash index claims on a temporary table by the name that a rename gave it",
-			temp + "alter table scratch rename to scratch_new;\ncreate index claims on scratch_new using hash (token);", nil, nil},
-		{"control: a hash index claims on a temporary table that the migration made again after a DROP", temp + "drop table scratch;\n" + temp + index, nil, nil},
-		{"control: a hash index claims on a temporary table after a DROP of public.scratch", temp + "drop table public.scratch;\n" + index, nil, nil},
-		{"control: a hash index claims on a temporary table after DISCARD PLANS", temp + "discard plans;\n" + index, [][2]string{{"DISCARD", "discard plans;"}}, nil},
-		{"control: a hash index claims on a temporary table after a SET SCHEMA of it", temp + move + "\n" + index, [][2]string{{"ALTER OBJECT SCHEMA", move}}, nil},
+			temp + "alter table scratch rename to scratch_new;\n", renamed, nil, []string{`renames public.scratch to "scratch_new"`}, false},
+		{"control: a hash index claims on a temporary table that the migration made again after a DROP",
+			temp + "drop table scratch;\n" + temp, index, nil, []string{"drops public.scratch"}, false},
+		{"control: a hash index claims on a temporary table after a DROP of public.scratch",
+			temp + "drop table public.scratch;\n", index, nil, []string{"drops public.scratch"}, false},
+		{"control: a hash index claims on a temporary table after DISCARD PLANS",
+			temp + "discard plans;\n", index, [][2]string{{"DISCARD", "discard plans;"}}, nil, false},
+		{"control: a hash index claims on a temporary table after a SET SCHEMA of it",
+			temp + move + "\n", index, [][2]string{{"ALTER OBJECT SCHEMA", move}}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			sql := tc.before + tc.index + "\n"
 			before := maps.Clone(claimsReader)
 			before[daemon+"/internal/store/migrations/20260101000000_previous.up.sql"] = previous
-			gitRepository(t, before, map[string]string{recordedProbe: tc.sql + "\n"})
+			gitRepository(t, before, map[string]string{recordedProbe: sql})
 			var records []acceptedMigration
 			if tc.listed != nil {
 				var findings []string
 				for _, listed := range tc.listed {
 					findings = append(findings, listed[0]+" sha256:"+fileSum(listed[1]))
 				}
-				records = append(records, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
+				records = append(records, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: []string{commitAt(t, "HEAD~1")},
 					findings: findings, reason: "the probe's audit"})
 			}
 			useRecords(t, records...)
@@ -872,13 +887,23 @@ func TestAnIndexOnTheNameOfAnEndedTemporaryTableRefuses(t *testing.T) {
 					t.Errorf("output = %q, want the record to accept %q", out.String(), want)
 				}
 			}
-			if len(tc.refused) == 0 {
-				if err != nil {
-					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
-				}
-				return
+			var got string
+			if err != nil {
+				got = err.Error()
 			}
-			assertRefusals(t, out.String(), err, tc.refused)
+			for _, change := range tc.changes {
+				if !strings.Contains(got, change) {
+					t.Errorf("check = %v with output %q, want the refusal %q", err, out.String(), change)
+				}
+			}
+			switch {
+			case tc.refuses:
+				assertRefusals(t, out.String(), err, []refusal{{"INDEX", tc.index, takesName("claims")}})
+			case strings.Contains(got, "INDEX sha256:"+fileSum(tc.index)):
+				t.Errorf("check = %v with output %q, want no refusal of %q", err, out.String(), tc.index)
+			case len(tc.changes) == 0 && err != nil:
+				t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+			}
 		})
 	}
 }
