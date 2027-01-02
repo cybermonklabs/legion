@@ -837,6 +837,7 @@ For a role that the role service serves, the lookup also has the service's time,
 A caller from whom nothing can be hidden gets a role's time unchanged: everybody while no project is private, a token that names every private project, and always Dispatch and a Legion daemon that asks by the role question.
 Only the first two can get the service's time: the lookup of a role of the service is refused to Dispatch (`callerForLookup`), and the role question reads the listener's own claims (`whoHolds`).
 Where the service gives no time, those two get that of the registration which stands for the holder's session, or else of the last one that the listener remembers, if the holder's process made it.
+For a holder on the native path they get the time of the session's last list entry instead, where that is newer.
 Every other caller gets the time of the registration that the rule judged, never the service's, and none where that registration is hidden or unknown (`privateHold.shownHolder`).
 For a role of the service, the rule counts a registration of another process than the holder's as unknown (`resolveAtService`).
 A Legion daemon that looks a role up over HTTP is such a caller, with its token's one project.

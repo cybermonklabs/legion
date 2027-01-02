@@ -359,11 +359,14 @@ func TestTheListenerKnowsTheHolderOfARoleWhoseProjectIsPrivate(t *testing.T) {
 	}
 }
 
-func TestTheLookupOfARoleWhoseHolderIsOnTheNewPathJudgesItByItsSessionList(t *testing.T) {
+func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)
 	addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
-	rig.deps.delivery.recipients = &nativeRecipients{client: rig.harness.client, clock: rig.deps.clk(), delivery: rig.deps.consumers, logger: rig.harness.config.logger}
+	edge := rig.edgeBeside(t, "INFRA")
+	for _, at := range []*sidesRig{rig, edge} {
+		at.deps.delivery.recipients = &nativeRecipients{client: at.harness.client, clock: at.deps.clk(), delivery: at.deps.consumers, logger: at.harness.config.logger}
+	}
 	lists := &sessionConsumerRig{harness: rig.harness, deps: rig.deps}
 	const shown, hidden = "ses_new_path_shown", "ses_new_path_hidden"
 	for _, holder := range []struct{ session, project, role string }{{shown, "INFRA", sidesRole}, {hidden, "PRIV", sidesFree}} {
@@ -375,25 +378,39 @@ func TestTheLookupOfARoleWhoseHolderIsOnTheNewPathJudgesItByItsSessionList(t *te
 	}
 	itself := signSidesSession(t, rig.broker, rig.caller.JKT(), shown, sidesPerson, native.TokenMemberFull, "INFRA")
 	another := rig.registerAs(t, sidesOther, sidesAnother, native.TokenMemberFull, "INFRA")
-	requireHolders := func(when string, want map[string]string) {
+	testwait.Eventually(t, "the edge listener to know the other session", func() bool {
+		_, err := edge.deps.sessions.Get(sidesOther)
+		return err == nil
+	})
+	requireHolders := func(where string, at *sidesRig, want map[string]string) {
 		t.Helper()
 		for role, holder := range want {
 			for who, token := range map[string]string{"the session of the first role": itself, "another session": another} {
-				answer := rig.call(t, http.MethodGet, token, "/v1/roles/"+role, "")
+				answer := at.call(t, http.MethodGet, token, "/v1/roles/"+role, "")
 				var held listenerwire.RoleHolder
 				if holder == "" {
-					if refused := roleRefusalOf(t, when+", the lookup of "+role+" by "+who, answer); refused.Reason != roles.Unclaimed || refused.Holder != "" {
-						t.Errorf("%s, %s hears %+v of %s, want a role that nobody holds", when, who, refused, role)
+					if refused := roleRefusalOf(t, where+", the lookup of "+role+" by "+who, answer); refused.Reason != roles.Unclaimed || refused.Holder != "" {
+						t.Errorf("%s, %s hears %+v of %s, want a role that nobody holds", where, who, refused, role)
 					}
 				} else if err := json.Unmarshal(answer.Body.Bytes(), &held); err != nil || answer.Code != http.StatusOK || held.Holder != holder || held.ClientInstanceID != "epoch-1" || held.ClaimRevision != 0 {
-					t.Errorf("%s, %s hears %d %s of %s (%v), want its holder %s", when, who, answer.Code, answer.Body, role, err, holder)
+					t.Errorf("%s, %s hears %d %s of %s (%v), want its holder %s", where, who, answer.Code, answer.Body, role, err, holder)
 				}
+			}
+			sent := at.publish(t, another, sidesOther, role, where+role)
+			var delivered listenerwire.PublishResponse
+			if err := json.Unmarshal(sent.Body.Bytes(), &delivered); err != nil || sent.Code != http.StatusOK || delivered.Holder != holder {
+				t.Errorf("%s, a send to %s is answered %d %s (%v), want its holder %q", where, role, sent.Code, sent.Body, err, holder)
+			}
+			claimed := at.claimRole(t, another, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role, "soft": true})
+			if named := holder != "" && strings.Contains(claimed.Body.String(), holder); claimed.Code != http.StatusConflict || named != (holder != "") || strings.Contains(claimed.Body.String(), hidden) && holder != hidden {
+				t.Errorf("%s, a soft claim of %s is answered %d %s, want a conflict that names its holder %q", where, role, claimed.Code, claimed.Body, holder)
 			}
 		}
 	}
-	requireHolders("with no private project", map[string]string{sidesRole: shown, sidesFree: hidden})
+	requireHolders("with no private project", rig, map[string]string{sidesRole: shown, sidesFree: hidden})
+	requireHolders("at an edge listener that serves one of the projects", edge, map[string]string{sidesRole: shown, sidesFree: ""})
 	rig.makePrivate(t, "PRIV")
-	requireHolders("with a private project that neither token names", map[string]string{sidesRole: shown, sidesFree: ""})
+	requireHolders("with a private project that neither token names", rig, map[string]string{sidesRole: shown, sidesFree: ""})
 }
 
 func TestACallForASessionThatIsHiddenFromTheCallerAnswersAsTodayAndReachesNobody(t *testing.T) {

@@ -1774,12 +1774,11 @@ func writeHolderUnchecked(w http.ResponseWriter, logger *logging.Logger, role, h
 }
 
 func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID string) (bool, error) {
-	named, err := edgeScopeOf(r, nil).namesHolderConfirmed(ctx, d.sessions, holderID)
-	if err != nil || !named || holderID == "" {
-		return named, err
+	scope := edgeScopeOf(r, nil)
+	if holderID == "" {
+		return scope.namesHolderConfirmed(ctx, d.sessions, holderID)
 	}
-	hidden, err := d.privateProjects.holdOf(r).hidesSession(d.sessions, d.known, holderID)
-	return !hidden, err
+	return sessionShown(ctx, d, scope, d.privateProjects.holdOf(r), holderID)
 }
 
 func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
