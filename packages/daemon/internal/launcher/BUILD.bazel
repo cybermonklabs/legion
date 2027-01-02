@@ -399,7 +399,7 @@ go_test(
 )
 
 # The warm pod's dial over TLS and its TCP companion need no user namespace, so they run apart from
-# launcher_test, which requires user namespaces and runs in Larger package tests / ci.
+# launcher_test, which requires user namespaces and runs in the required ci job and in Larger package tests / ci.
 go_test_part(
     name = "launcher_pool_wss_test",
     size = "small",
