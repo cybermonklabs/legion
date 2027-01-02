@@ -11,7 +11,8 @@
 import { expect } from "@playwright/test";
 import { agentIn, livePath, messageTurn, runCurrent, runId, seed, writer } from "./agent-name";
 import { setLiveSessions } from "./agents";
-import { createIssue, createMessage, createProject } from "./api";
+import { createComment, createIssue, createProject } from "./api";
+import { openedTurnThread } from "./editor";
 import { askCard, headMenu } from "./inbox-pane";
 import { knownMisses } from "./stub/known-misses";
 import { markIssuesRead } from "./stub/read-issues";
@@ -46,15 +47,17 @@ const longNameTest = stubbed(async () => {
   await createProject({ key: "AGT", name: "Agents" });
   const issue = await createIssue({ project: "AGT", title: "Long agent name" });
   await setLiveSessions([{ session_id: runId, title }]);
-  const root = await createMessage(issue.key, { body: "Root turn" }, writer(runId, title));
-  const reply = await createMessage(
+  const root = await createComment(issue.key, { body: "Root turn" }, writer(runId, title));
+  const reply = await createComment(
     issue.key,
-    { body: "Reply turn", in_reply_to: root.id },
+    { body: "Reply turn", reply_to: root.id },
     writer(runId, title)
   );
   await markIssuesRead([issue.key]);
   return { issue: issue.key, reply: reply.id, root: root.id, title };
 });
+
+longNameTest.use({ abortsUnanswered });
 
 // If this test fails because it is brittle, delete it.
 test("on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only", async ({
@@ -166,8 +169,9 @@ longNameTest(
     ]) {
       await page.setViewportSize({ height, width });
       await page.goto(`/issues/${scene.issue}/conversation`);
-      for (const id of [scene.root, scene.reply]) {
-        const agent = agentIn(messageTurn(page, id), runId);
+      const thread = await openedTurnThread(page, messageTurn(page, scene.root));
+      const authors = [agentIn(thread, runId), agentIn(thread.locator("li[data-reply]"), runId)];
+      for (const agent of authors) {
         await expect(agent).toHaveAttribute("data-agent-state", "running");
         await expect(agent.getByRole("link", { name: scene.title })).toBeVisible();
       }

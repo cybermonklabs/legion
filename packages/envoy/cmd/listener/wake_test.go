@@ -179,9 +179,9 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 		if payload["kind"] != report.Kind {
 			t.Errorf("the %s report's payload says kind %v", report.Kind, payload["kind"])
 		}
-		if item.EventID != id.Keyed(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
-			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
-				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
+		if want := id.Keyed(key); item.EventID != want || item.DedupeKey != want || message.Header.Get(nats.MsgIdHdr) != want {
+			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want %q, which is made of %q",
+				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), want, key)
 		}
 		if report.Kind == wakeKindFollowed && (payload["topic"] != report.Topic || payload["session"] != report.Session) {
 			t.Errorf("followed-topic payload = %v, want topic %s and session %s", payload, report.Topic, report.Session)
@@ -477,7 +477,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 				reportRoleWake(rig.deps, rig.deps.delivery.logger, role, false)
 				awaitNoWakeInFlight(t, rig.deps.wakes)
 				requireOneWakeOnEachSubject(t, role, storedWakeCopies(t, client, wakeKindRole, role),
-					wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
+					wakeRaised{kind: wakeKindRole, name: role}, wakeRowProjectSubject)
 			})
 		}
 	})
@@ -521,7 +521,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		reportClock.Set(retry)
 		awaitNoWakeInFlight(t, reporter)
 		requireOneWakeOnEachSubject(t, "the retried route report", storedWakeCopies(t, client, wakeKindRole, role),
-			wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
+			wakeRaised{kind: wakeKindRole, name: role}, wakeRowProjectSubject)
 	})
 
 	sentBackUntilStored := func(t *testing.T, cfg listenerDeliveryHandlerConfig, consumerOf string, item contracts.Envelope, kind, name string) {
