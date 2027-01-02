@@ -13,6 +13,7 @@ import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { artifactSign } from "../../artifacts/artifact-signs";
 import { GitHubLink, isPullRequestLink } from "../../issue/GitHubLink";
+import { RowFailureReport } from "../../issue/HeaderDetails";
 import {
   ADD_SOURCE_PATH,
   COMPONENT_CHIP,
@@ -20,7 +21,7 @@ import {
   componentChipIds,
   IssueComponentsLine,
 } from "../../issue/IssueComponentsLine";
-import { RepoControl, type RepoControlFailure } from "../../issue/RepoControl";
+import { RepoControl, type RepoControlFailure, type RepoSource } from "../../issue/RepoControl";
 import { buildIssuePath } from "../../refs/page-routes";
 import { DetailsErrorLine } from "../details-error";
 import { NoValue, useGroupListPages } from "../details-leaves";
@@ -30,8 +31,6 @@ import { PROPERTY_LABELS } from "../property-labels";
 import { firstUsable } from "../usable-control";
 import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
 import { OpensDetailsAt } from "./refusal-opens";
-
-type RepoSource = { readonly kind: "issue"; readonly key: string } | { readonly kind: "project" };
 
 function useRepoSource(issue: IssueDetails, reading: boolean): RepoSource | undefined {
   const client = useQueryClient();
@@ -84,6 +83,7 @@ export function CodeGroup({
   const componentChips = componentChipIds(issue.components).length;
   const repoValue = useRef<HTMLDivElement>(null);
   const repoSource = useRepoSource(issue, reading);
+  const [componentsFailure, setComponentsFailure] = useState<string | null>(null);
   const repoRetry = useRetryHandOff(() =>
     firstUsable(
       repoValue.current?.querySelector<HTMLElement>("input"),
@@ -175,15 +175,7 @@ export function CodeGroup({
         >
           <RepoControl
             disabled={isClosed}
-            inheritedWords={
-              repoSource === undefined ? undefined : repoSource.kind === "project" ? (
-                CONTROL_LABELS.repository_from_project
-              ) : (
-                <>
-                  {CONTROL_LABELS.repository_from} <span {...authorText}>{repoSource.key}</span>
-                </>
-              )
-            }
+            inheritedFrom={repoSource}
             inRow
             issueKey={issue.key}
             project={issue.project}
@@ -204,15 +196,17 @@ export function CodeGroup({
           ref={componentPages.list}
         >
           <div className="contents" data-node-words="">
-            <IssueComponentsLine
-              inRow
-              issue={issue}
-              limit={componentPages.drawn}
-              onAdd={componentPages.whole}
-              whenRefused={<OpensDetailsAt row="components" />}
-            >
-              {saySources}
-            </IssueComponentsLine>
+            <RowFailureReport onFailure={setComponentsFailure}>
+              <IssueComponentsLine
+                inRow
+                issue={issue}
+                limit={componentPages.drawn}
+                onAdd={componentPages.whole}
+              >
+                {saySources}
+              </IssueComponentsLine>
+            </RowFailureReport>
+            {componentsFailure === null ? null : <OpensDetailsAt row="components" />}
           </div>
           <ListMoreControl
             more={componentPages.more(componentChips, {

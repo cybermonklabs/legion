@@ -66,6 +66,11 @@ import { buildIssuePath, parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { buildDispatchReference } from "../../refs/routes";
 import { stoppedWriteNote } from "../../writes/keyed-write";
+import {
+  DetailsDrawerPane,
+  DetailsDrawerShell,
+  detailsDrawerClient,
+} from "../details-drawer-fixture";
 import { blockedByControlName } from "../details-names";
 import { emptyDetailsReads } from "../details-reads-fixture";
 import {
@@ -89,6 +94,7 @@ import {
   type MarginDrawer,
   type MarginDrawerCause,
   MarginSlotProvider,
+  useMarginDrawer,
   useMarginSlotFill,
 } from "../margin-slot";
 import { NoTooltips } from "../NoTooltips";
@@ -2580,6 +2586,97 @@ test("Repository's text on a row that inherits its repository opens the box, whi
     expect(box, "the refused name left the box").toHaveValue("acme");
   } finally {
     unmount();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
+const { happyDOM } = window as unknown as {
+  happyDOM: { setViewport(size: { width: number }): void };
+};
+
+function OpenDetails(): ReactNode {
+  const details = useMarginDrawer();
+  return (
+    <button onClick={() => details?.setOpen(true, "reader")} type="button">
+      Open Details
+    </button>
+  );
+}
+
+test("a repository typed in Details keeps its words, its selection and the focus while Details moves into the dock at 1280 px and out of it", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  const typedIssue = { ...advancesOnly, repo: null, resolved_repo: "acme/web" };
+  getIssue.mockResolvedValue(typedIssue);
+  const width = window.innerWidth;
+  happyDOM.setViewport({ width: 1279 });
+  const queryClient = detailsDrawerClient();
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, typedIssue);
+  queryClient.setQueryData(legionIssueQuery("CORE-1").queryKey, {
+    ...configuredFalse,
+    issue: "CORE-1",
+    project: "CORE",
+  });
+  const { unmount } = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <ReferenceNamesProvider>
+          <FollowingReaderActsProvider>
+            <NoTooltips>
+              <DetailsDrawerShell docked>
+                <OpenDetails />
+                <DetailsDrawerPane>
+                  <CachedIssue>
+                    {(details, state) => <Details issue={details} state={state} />}
+                  </CachedIssue>
+                </DetailsDrawerPane>
+              </DetailsDrawerShell>
+            </NoTooltips>
+          </FollowingReaderActsProvider>
+        </ReferenceNamesProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Open Details" }));
+    const shell = screen.getByTestId("desktop-margin-shell");
+    expect(shell, "Details was docked at 1279 px").not.toHaveAttribute("data-docked");
+    const text = await within(detailsRow(PROPERTY_LABELS.repository)).findByRole("button", {
+      name: repoTextControlName("CORE-1", { resolvedRepo: "acme/web", words: CONTROL_NAME_WORDS }),
+    });
+    await user.click(text);
+    const box = await screen.findByRole("combobox", { name: repoControlName("CORE-1") });
+    await waitFor(() => expect(box, "Repository's text put no focus in its box").toHaveFocus());
+    await user.keyboard("acme/wid");
+    act(() => (box as HTMLInputElement).setSelectionRange(2, 5));
+
+    for (const [to, docked] of [
+      [1280, true],
+      [1279, false],
+    ] as const) {
+      act(() => {
+        happyDOM.setViewport({ width: to });
+        window.dispatchEvent(new Event("resize"));
+      });
+      await waitFor(() =>
+        expect(shell.hasAttribute("data-docked"), `at ${to} px Details did not move`).toBe(docked)
+      );
+      expect(box, `at ${to} px the move took the repository's box away`).toBeInTheDocument();
+      expect(box, `at ${to} px the move lost the typed words`).toHaveValue("acme/wid");
+      expect(box, `at ${to} px the move took the focus out of the box`).toHaveFocus();
+      const field = box as HTMLInputElement;
+      expect(
+        [field.selectionStart, field.selectionEnd],
+        `at ${to} px the move lost the selected words`
+      ).toEqual([2, 5]);
+    }
+    expect(patchIssue, "the move wrote the typed repository").not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    happyDOM.setViewport({ width });
     priorities.mockRestore();
     restore();
   }
