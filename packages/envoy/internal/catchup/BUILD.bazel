@@ -237,6 +237,7 @@ _LIVE_PARTS = {
     "move_fanout": [
         "TestASessionGoesThereAndBackWhileMessagesArrive",
         "TestAnEndByAMoveStopsTheCopies",
+        "TestTheServiceGivesNoMailWhileTheOldSideStillServes",
     ],
     "needs_heartbeats": [
         "TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds",
