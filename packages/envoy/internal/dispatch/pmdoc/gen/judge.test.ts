@@ -114,6 +114,9 @@ const ofPage = (sent: DocumentNode, server: DocumentNode, editor: DocumentNode):
     written: wrote(editor),
   });
 
+const twoCodes = (one: string, two: string): DocumentNode =>
+  doc(paragraph(text(one, "inlineCode"), text("-"), text(two, "inlineCode")));
+
 const between = doc(paragraph(text("a")), paragraph(), paragraph(text("b")));
 const beside = doc(paragraph(text("a")), paragraph(text("b")));
 const both = ["server's text", "editor's text"];
@@ -869,6 +872,30 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     base: side(read, { doc: read, parsed: null, editor: null }),
     head: side(read, { doc: read, parsed: null, shown: null, display: null, version: null }),
     found: [],
+  },
+  {
+    change:
+      "the server keeps a line break of a page's document that both lost, the editor does not",
+    base: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c d"), twoCodes("a b", "c d")),
+    head: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c\nd"), twoCodes("a b", "c d")),
+    found: ["HELD editor's text"],
+  },
+  {
+    change:
+      "the editor keeps a line break of a page's document that both lost, the server does not",
+    base: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c d"), twoCodes("a b", "c d")),
+    head: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c d"), twoCodes("a b", "c\nd")),
+    found: ["HELD server's text"],
+  },
+  {
+    change: "the server loses a mark of a page's document, of which both lost a line break alone",
+    base: ofPage(twoCodes("a\nb", "c"), twoCodes("a b", "c"), twoCodes("a b", "c")),
+    head: ofPage(
+      twoCodes("a\nb", "c"),
+      doc(paragraph(text("a b", "inlineCode"), text("-"), text("c"))),
+      twoCodes("a b", "c")
+    ),
+    found: ["NEW server's text"],
   },
   {
     change: "the head repairs the fault",

@@ -228,43 +228,65 @@ function sourceOf(side: Side): string {
   return side.doc ? JSON.stringify(side.doc) : side.md;
 }
 
-function documentToWrite(side: Side): DocumentNode | null {
+function documentToWrite(side: Side, other?: Side): DocumentNode | null {
   const source = sourceOf(side);
   const sent = readingOf(side.editor, source) ?? side.stored;
-  return side.doc && sent ? closestResult(side, sent, source) : sent;
+  if (!side.doc || !sent) return sent;
+  const own = resultsOf(side);
+  const others = other ? resultsOf(other) : [];
+  return (
+    [...own, ...others].find((back) => same(sent, back, source)) ??
+    [...own, ...others].find((back) => keepsAllButEmptyEnds(sent, back, source)) ??
+    closestResult(sent, [...others, ...own])
+  );
 }
 
-function closestResult(side: Side, sent: DocumentNode, source: string): DocumentNode {
-  const keeps: ((back: DocumentNode) => boolean)[] = [
-    (back) => same(sent, back, source),
-    (back) => keepsAllButEmptyEnds(sent, back, source),
-    (back) => wordsAndLists(sent) === wordsAndLists(back),
-  ];
-  const results = [side.textStored, side.written?.stored].filter((back) => back != null);
-  for (const kept of keeps) {
-    const closest = results.find(kept);
-    if (closest) return closest;
+function resultsOf(side: Side): DocumentNode[] {
+  return [side.textStored, side.written?.stored].filter((back) => back != null);
+}
+
+function closestResult(sent: DocumentNode, results: DocumentNode[]): DocumentNode {
+  const before = wordsAndLists(sent);
+  let closest = sent;
+  let least = Number.POSITIVE_INFINITY;
+  for (const back of results) {
+    const after = wordsAndLists(back);
+    if (after.words !== before.words) continue;
+    const changed = before.places.filter((place, index) => place !== after.places[index]).length;
+    if (changed < least) [closest, least] = [back, changed];
   }
-  return sent;
+  return closest;
 }
 
-function wordsAndLists(document: DocumentNode): string {
-  const words: string[] = [];
+function wordsAndLists(document: DocumentNode): { words: string; places: string[] } {
+  const places: string[] = [];
+  let words = "";
   let lists = 0;
-  const walk = ({ type, attrs, text, content }: DocumentNode) => {
+  let space = "";
+  const walk = ({ type, attrs, text, marks, content }: DocumentNode, parents: string) => {
     const shown = type === "footnote_reference" ? `[^${attrs?.label}]` : text;
-    if (shown !== undefined) words.push(shown.replaceAll(/\s/g, ""));
+    const around = `${parents} ${(marks ?? []).map((mark) => mark.type).sort()}`;
+    for (const letter of shown ?? "") {
+      if (/\s/.test(letter)) {
+        space += `${letter}${around}`;
+        continue;
+      }
+      words += letter;
+      places.push(`${space} ${around}`);
+      space = "";
+    }
+    if (type === "hardbreak") space += type;
     if (type === "bullet_list" || type === "ordered_list") lists++;
-    content?.forEach(walk);
+    for (const child of content ?? []) walk(child, `${parents}/${type}`);
   };
-  walk(document);
-  return `${lists} ${words.join("")}`;
+  walk(document, "");
+  return { words: `${lists} ${words}`, places: [...places, space] };
 }
 
-export function judge(side: Side): string[] {
+export function judge(side: Side, other?: Side): string[] {
   const source = sourceOf(side);
   const kinds = side.doc ? [] : judgeReadings(side, readingOf(side.editor, source));
-  if (side.stored) kinds.push(...judgeTexts(side, side.stored, source));
+  if (side.stored) kinds.push(...judgeTexts(side, side.stored, source, other));
   if (side.stored && side.parseRefusal && !refusesDefinitions.test(side.parseRefusal)) {
     kinds.push(refusedByParse);
   }
@@ -304,10 +326,10 @@ interface Result {
   back: (DocumentNode | null | undefined)[];
 }
 
-function judgeTexts(side: Side, stored: DocumentNode, source: string): string[] {
+function judgeTexts(side: Side, stored: DocumentNode, source: string, other?: Side): string[] {
   const kinds: string[] = [];
   const results: Result[] = [];
-  const held = documentToWrite(side) ?? stored;
+  const held = documentToWrite(side, other) ?? stored;
   if (!side.textStored && !side.textRefusal) kinds.push(missing.writer);
   if (side.text === null) kinds.push("no text from the server");
   else {
@@ -386,13 +408,13 @@ function faultBefore(
   const kinds = writing ?? others(answersOnReading) ?? [];
   const was = before.find((other) => kinds.includes(other));
   if (was || !writing || !before.includes("reading")) return was;
-  const [one, other] = [head, base].map(documentToWrite);
+  const [one, other] = [head, base].map((side) => documentToWrite(side));
   return one && other && same(one, other, head.md) ? undefined : "reading";
 }
 
 export function verdicts(head: Side, base?: Side): Verdict[] {
   const faults = judge(head);
-  const before = base?.editor && faults.length > 0 ? judge(base) : [];
+  const before = base?.editor && faults.length > 0 ? judge(base, head) : [];
   const found = faults.map((kind): Verdict => {
     if (!base?.editor || missingAnswers.has(kind)) return { state: "FOUND", kind };
     const was = faultBefore(kind, before, head, base);
