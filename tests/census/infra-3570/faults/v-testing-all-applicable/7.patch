@@ -1,0 +1,11 @@
+Fault: a live tester report is passed whatever its recorded checks decide
+Expect: has stored decision "pass" at cursor [0-9]+, want "fail"
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092..271359cedb8 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -303,3 +303,3 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
+ 		}
+-		result.Decision, result.Serial, result.Tested = workflow.TestingDecision(a, placement, head)
++		_, result.Serial, result.Tested = workflow.TestingDecision(a, placement, head)
+ 		if facts.Verdict != "" {
