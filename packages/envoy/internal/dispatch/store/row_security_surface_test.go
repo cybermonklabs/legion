@@ -509,8 +509,7 @@ func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (a
 	return all, added
 }
 
-// protectionStoredNow also answers for a schema that a later migration gives more of the wanted columns.
-func protectionStoredNow(t *testing.T, database *Store, table string) (all, added, want []string) {
+func wantedProtectionColumns(t *testing.T, table string) []string {
 	t.Helper()
 	metadata := rowSecurityMetadataOf(t, table)
 	entry := RowSecurityClasses[table]
@@ -524,6 +523,17 @@ func protectionStoredNow(t *testing.T, database *Store, table string) (all, adde
 	if entry.Recipient != "" {
 		names = append(names, "recipient_person", "recipient_decided")
 	}
+	return names
+}
+
+func removableProtectionColumn(table, name string, required bool) bool {
+	return !required && (name != RowSecurityClasses[table].KeyColumn() || !statesItsOwnKey(table))
+}
+
+// protectionStoredNow also answers for a schema that a later migration gives more of the wanted columns.
+func protectionStoredNow(t *testing.T, database *Store, table string) (all, added, want []string) {
+	t.Helper()
+	names := wantedProtectionColumns(t, table)
 	rows, err := database.Pool.Query(context.Background(), `select attname::text, attnotnull from pg_attribute
 		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attname = any($2::text[]) order by attname`, table, names)
 	if err != nil {
@@ -533,7 +543,7 @@ func protectionStoredNow(t *testing.T, database *Store, table string) (all, adde
 	var required bool
 	if _, err := pgx.ForEachRow(rows, []any{&name, &required}, func() error {
 		all = append(all, name)
-		if !required && (name != entry.KeyColumn() || !statesItsOwnKey(table)) {
+		if removableProtectionColumn(table, name, required) {
 			added = append(added, name)
 		}
 		return nil

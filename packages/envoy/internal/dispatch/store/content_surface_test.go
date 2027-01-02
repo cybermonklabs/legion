@@ -675,8 +675,10 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 		if !found || !entry.Keyed() || entry.Unkeyed {
 			continue
 		}
-		_, stripped, _ := protectionStoredNow(t, database, name)
-		table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool { return slices.Contains(stripped, column.name) })
+		wanted := wantedProtectionColumns(t, name)
+		table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool {
+			return slices.Contains(wanted, column.name) && removableProtectionColumn(name, column.name, column.notNull)
+		})
 	}
 	for _, name := range []string{"asks", "comments", "ask_followers"} {
 		if table := needed[name]; table != nil {
