@@ -89,8 +89,8 @@ func TestAPassOverTheSearchPagesCutShortIsLeftToTheNext(t *testing.T) {
 		ended <- done
 	}()
 	testwait.Until(t, "the pass to wait for the lock of search_items", func() (int, bool) {
-		var waiting int
-		if err := gate.QueryRow(ctx, `select count(*) from pg_locks where relation = 'search_items'::regclass and not granted`).Scan(&waiting); err != nil {
+		waiting, err := searchItemsLockWaits(ctx, gate)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return waiting, waiting > 0
@@ -107,6 +107,49 @@ func TestAPassOverTheSearchPagesCutShortIsLeftToTheNext(t *testing.T) {
 		return read, done
 	}); read != blocks {
 		t.Errorf("the pass after the one that was stopped read %d pages, want %d", read, blocks)
+	}
+}
+
+// searchItemsLockWaits counts the sessions that wait for a lock of search_items. It reads the locks of its own database
+// alone: pg_locks holds those of every database on the server, and each copy of the template holds search_items under
+// the same oid.
+func searchItemsLockWaits(ctx context.Context, q store.Queryer) (waiting int, err error) {
+	err = q.QueryRow(ctx, `select count(*) from pg_locks where relation = 'search_items'::regclass and not granted
+		and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting)
+	return waiting, err
+}
+
+// TestTheSearchItemsWaitIsReadInItsOwnDatabase: every copy of the template holds search_items under the same oid, so a
+// wait for it in another database is no wait in this one. The control reads the same wait in the database where it is.
+func TestTheSearchItemsWaitIsReadInItsOwnDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	waits, quiet := storetest.Open(t), storetest.Open(t)
+	gate, err := waits.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.Background())
+	if _, err := gate.Exec(ctx, `lock table search_items in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := waits.Pool.Exec(ctx, `select count(*) from search_items`)
+		done <- err
+	}()
+	testwait.Until(t, "a second session of the first database to wait for search_items", func() (int, bool) {
+		waiting, err := searchItemsLockWaits(ctx, gate)
+		return waiting, err == nil && waiting > 0
+	})
+	if waiting, err := searchItemsLockWaits(ctx, quiet.Pool); err != nil || waiting != 0 {
+		t.Errorf("in the database where nobody waits, %d sessions wait for search_items (%v); want none", waiting, err)
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the waiting session's read", done); err != nil {
+		t.Fatalf("the waiting session: %v", err)
 	}
 }
 
