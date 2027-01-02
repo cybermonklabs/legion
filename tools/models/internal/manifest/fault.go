@@ -101,30 +101,27 @@ func (w GoWorkspace) FaultWorkspace(ctx context.Context, patch string) (GoWorksp
 // apply.whitespace=fix cannot move a hunk to another place.
 var GitApply = []string{"-c", "core.attributesFile=" + os.DevNull, "-c", "apply.ignoreWhitespace=no", "-c", "apply.whitespace=nowarn", "apply"}
 
-// GitApplyEnv makes env the environment of a fault patch's git apply in dir. It drops every GIT_
-// variable, such as a GIT_CONFIG_PARAMETERS or GIT_WORK_TREE inherited from a git hook, then gives
-// git no user or system config and no repository: a GIT_DIR that does not exist makes git treat dir
-// as plain files wherever dir is. (GIT_CEILING_DIRECTORIES cannot do this for every dir, since it
-// splits at a colon.)
-func GitApplyEnv(env map[string]string, dir string) {
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
+// GitApplyEnv makes env the environment of a fault patch's git apply. It drops every GIT_ variable,
+// such as a GIT_CONFIG_PARAMETERS or GIT_WORK_TREE inherited from a git hook, then gives git no user
+// or system config and no repository: a GIT_DIR under /dev/null, which cannot exist, makes git treat
+// its working directory as plain files wherever that is. (GIT_CEILING_DIRECTORIES cannot do this for
+// every directory, since it splits at a colon.)
+func GitApplyEnv(env map[string]string) {
 	maps.DeleteFunc(env, func(key, _ string) bool { return strings.HasPrefix(key, "GIT_") })
-	env["GIT_DIR"] = filepath.Join(dir, ".no-git-repository")
+	env["GIT_DIR"] = filepath.Join(os.DevNull, "no-git-repository")
 	env["GIT_CONFIG_GLOBAL"] = os.DevNull
 	env["GIT_CONFIG_NOSYSTEM"] = "1"
 }
 
-// gitApplyEnviron is the process environment made by GitApplyEnv for a git apply in dir.
-func gitApplyEnviron(dir string) []string {
+// gitApplyEnviron is the process environment made by GitApplyEnv.
+func gitApplyEnviron() []string {
 	env := map[string]string{}
 	for _, kv := range os.Environ() {
 		if key, value, ok := strings.Cut(kv, "="); ok {
 			env[key] = value
 		}
 	}
-	GitApplyEnv(env, dir)
+	GitApplyEnv(env)
 	environ := make([]string, 0, len(env))
 	for _, key := range slices.Sorted(maps.Keys(env)) {
 		environ = append(environ, key+"="+env[key])
@@ -135,7 +132,7 @@ func gitApplyEnviron(dir string) []string {
 func gitApply(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(GitApply), args...)...)
 	cmd.Dir = dir
-	cmd.Env = gitApplyEnviron(dir)
+	cmd.Env = gitApplyEnviron()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git apply %s: %s", strings.Join(args, " "), OneLine(string(out)))

@@ -32,11 +32,11 @@ for patch in "${patches[@]}"; do
 done
 scratch_root=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/proof-controls.XXXXXXXX")
 trap 'rm -rf -- "$scratch_root"' EXIT
-# Every git apply here runs with no inherited GIT_ variable, no repository (a GIT_DIR that does not
-# exist makes git treat each copy as plain files, wherever it is), no user or system config and no
+# Every git apply here runs with no inherited GIT_ variable, no repository (a GIT_DIR under /dev/null,
+# which cannot exist, makes git treat each copy as plain files, wherever it is), no user or system config and no
 # attributes file, as control-run.sh and the models runner apply the same patches.
 unset "${!GIT_@}"
-export GIT_DIR=$scratch_root/no-repository GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_DIR=/dev/null/no-git-repository GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 # Under bazel test each model file is a runfiles link, and every proof control runs in a copy made
 # with `cp -RL` (bazel/tools/with-tools.sh), so git there patches the file's content, as it does in
 # the copies below. Run anywhere else, git would patch a tracked symlink as a link, so refuse one.

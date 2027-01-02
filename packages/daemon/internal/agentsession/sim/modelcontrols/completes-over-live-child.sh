@@ -36,6 +36,7 @@ git archive "$commit" tests/models/agentsession | tar -x -C "$work"
 
 trace=$(ls "$work"/completesOverLiveChildRefusedTest_*.itf.json)
 "$jq" -c '.states |= map(select(has("log")) | . + {"mbt::actionTaken": "scripted", "mbt::nondetPicks": {}})' "$trace" |
-  "$biome" format --stdin-file-path="$out" >"$out"
+  "$biome" format --stdin-file-path="$out" >"$work/out.itf.json"
+cp -- "$work/out.itf.json" "$out"
 printf 'completes-over-live-child: %s at %s -> %s (%s states)\n' completesOverLiveChildRefusedTest "$commit" "$out" \
   "$("$jq" '.states|length' "$out")"

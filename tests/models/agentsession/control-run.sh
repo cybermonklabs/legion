@@ -7,8 +7,8 @@ out=${TEST_UNDECLARED_OUTPUTS_DIR:?the test must provide an output directory}
 [[ $PWD == "${LEGION_TEST_CHECKOUT:?apply controls only in a private checkout}" ]]
 export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
 # apply_patch PATCH applies PATCH as proof-controls-applies.sh checked it: to private copies of the
-# model files it names, with no inherited GIT_ variable, no git repository (a GIT_DIR that does not
-# exist, wherever the copies are), no user or system git config, no attributes file and whitespace
+# model files it names, with no inherited GIT_ variable, no git repository (a GIT_DIR under /dev/null,
+# which cannot exist, wherever the copies are), no user or system git config, no attributes file and whitespace
 # matched exactly, so neither git's settings nor the checkout's attributes can change where a hunk
 # lands. PATCH may name only regular model files reached through real directories, checked before
 # anything is copied. Every result is staged in a new file beside its target, then renamed over it,
@@ -25,14 +25,18 @@ refuse() {
 }
 git_apply() (
   unset "${!GIT_@}"
-  GIT_DIR=$tmp/no-repository GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c core.attributesFile=/dev/null \
+  GIT_DIR=/dev/null/no-git-repository GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c core.attributesFile=/dev/null \
     -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply "$@"
 )
-# put FROM FILE... copies each FROM/FILE to a new file beside FILE, then renames each over its FILE.
-# It returns nonzero on the first failure; cleanup removes whatever it staged.
+# put FROM FILE... checks that each FILE is still a regular model file, copies each FROM/FILE to a new
+# file beside FILE, then renames each over its FILE. It returns nonzero on the first failure; the
+# caller removes whatever it staged.
 put() {
   local from=$1 file stage stages=() i
   shift
+  for file in "$@"; do
+    model_file "$file" >&2 || return 1
+  done
   for file in "$@"; do
     stage=$(mktemp "${file%/*}/.control-run.XXXXXXXX") || return 1
     staged+=("$stage")
@@ -44,17 +48,31 @@ put() {
   done
   staged=()
 }
-apply_patch() {
-  local work file dir files=()
-  dir=.
-  for file in ${model//\// }; do
-    dir=$dir/$file
-    [[ -d $dir && ! -L $dir ]] || refuse "$dir is not a directory"
+# model_file FILE prints why FILE is not a regular model file reached through real directories, and
+# fails, or succeeds silently. put checks it again, since a run between apply and restore could
+# change what the path names.
+model_file() {
+  local dir=. part
+  [[ $1 == "$model"/* && ${1#"$model"/} =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.qnt$ ]] || {
+    printf '%s is not a model file\n' "$1"
+    return 1
+  }
+  for part in ${model//\// }; do
+    dir=$dir/$part
+    [[ -d $dir && ! -L $dir ]] || {
+      printf '%s is not a directory\n' "$dir"
+      return 1
+    }
   done
+  [[ -f $1 && ! -L $1 ]] || {
+    printf '%s is not a regular file\n' "$1"
+    return 1
+  }
+}
+apply_patch() {
+  local work file why files=()
   while IFS=$'\t' read -r _ _ file; do
-    [[ $file == "$model"/* && ${file#"$model"/} =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.qnt$ ]] ||
-      refuse "$1 names $file, which is not a model file"
-    [[ -f $file && ! -L $file ]] || refuse "$1 patches $file, which is not a regular file"
+    why=$(model_file "$file") || refuse "$1: $why"
     files+=("$file")
   done < <(git_apply --numstat -- "$1")
   (( ${#files[@]} > 0 )) || refuse "$1 names no file"
@@ -73,15 +91,20 @@ apply_patch() {
 restore_files() {
   (( ${#saved_files[@]} == 0 )) || put "$saved" "${saved_files[@]}"
 }
-cleanup() {
-  local status=$? stage
+remove_stages() {
+  local stage
   for stage in "${staged[@]}"; do
-    rm -rf -- "$stage"
+    rm -rf -- "$stage" || :
   done
   staged=()
+}
+cleanup() {
+  local status=$?
+  remove_stages
   if ! restore_files; then
-    printf 'control: could not restore the model files\n' >&2
-    status=1
+    remove_stages
+    printf 'control: could not restore the model files; their originals are in %s\n' "$saved" >&2
+    exit 1
   fi
   rm -rf -- "$tmp"
   exit "$status"
