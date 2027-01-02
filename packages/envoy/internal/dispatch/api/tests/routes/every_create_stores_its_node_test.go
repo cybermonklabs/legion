@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -56,7 +57,7 @@ func createsStoreTheirNodes(t *testing.T, calls map[string]createCall, inClass f
 	t.Helper()
 	storetest.SkipWithoutDatabase(t)
 	visits := apptest.VisitsOf(t, false, inClass)
-	rig := testserver.NewStoreWriterRigServing(t, apptest.RegisterModules)
+	rig := locksteps.NewStoreWriterRigServing(t, apptest.RegisterModules)
 	fixture := seedEveryKind(t, rig)
 	var blocks []string
 	for _, name := range slices.Sorted(maps.Keys(calls)) {
@@ -77,7 +78,7 @@ func createsStoreTheirNodes(t *testing.T, calls map[string]createCall, inClass f
 	}
 	asks := settledAskBlocks(t, rig, blocks)
 
-	incomplete, err := graphcensus.ProjectComplete(context.Background(), rig.Database.Pool)
+	incomplete, err := graphcensus.ProjectIncomplete(context.Background(), rig.Database.Pool, nil)
 	if err != nil {
 		t.Fatalf("read the rows whose node names no project: %v", err)
 	}
@@ -90,14 +91,14 @@ func createsStoreTheirNodes(t *testing.T, calls map[string]createCall, inClass f
 type everyKindFixture struct {
 	issue, project, document, documentSlug string
 	ask, comment, suggestion, message      string
-	unloadable                             string
+	directPost, unloadable                 string
 }
 
 const acceptedAskBlock = "every-create-accepted"
 
 const rebuiltAskBlock = "every-create-rebuilt"
 
-func seedEveryKind(t *testing.T, rig *testserver.StoreWriterRig) everyKindFixture {
+func seedEveryKind(t *testing.T, rig *locksteps.StoreWriterRig) everyKindFixture {
 	t.Helper()
 	fixture := everyKindFixture{issue: rig.Issue, project: "LOCK", document: rig.Document}
 	if err := rig.Database.Pool.QueryRow(context.Background(),
@@ -127,6 +128,14 @@ func seedEveryKind(t *testing.T, rig *testserver.StoreWriterRig) everyKindFixtur
 	}
 	fixture.message = apitest.DecodeBody[model.Message](t, direct).ID
 	rig.SettleIntents(t, fixture.message)
+	posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/s1/comments", map[string]any{
+		"body": "Which build is this?", "delivery": "btw",
+	}, "alice")
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("send the direct post: status=%d body=%s", posted.Code, posted.Body.String())
+	}
+	fixture.directPost = apitest.DecodeBody[model.Comment](t, posted).ID
+	rig.SettleIntents(t, fixture.directPost)
 	documents, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(rig.Direct).Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", api.ServerDepsForTest(rig.Direct).Docs)
@@ -183,6 +192,8 @@ func (f everyKindFixture) Path(pattern string) string {
 				return f.ask
 			case strings.HasSuffix(before, "/comments/") && strings.HasSuffix(pattern, "/accept"):
 				return f.suggestion
+			case strings.HasSuffix(before, "/comments/") && strings.HasSuffix(pattern, "/direct-replies"):
+				return f.directPost
 			case strings.HasSuffix(before, "/comments/"):
 				return f.comment
 			case strings.HasSuffix(before, "/messages/"):
@@ -224,7 +235,7 @@ func askBlockEdit(block, question string) postCall {
 	}}
 }
 
-func settledAskBlocks(t *testing.T, rig *testserver.StoreWriterRig, blocks []string) map[string]string {
+func settledAskBlocks(t *testing.T, rig *locksteps.StoreWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
 	documents, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(rig.Direct).Docs)
@@ -266,7 +277,9 @@ func settledAskBlocks(t *testing.T, rig *testserver.StoreWriterRig, blocks []str
 	return opened
 }
 
-var postCalls = map[string]postCall{
+var postCalls = maps.Clone(v1PostCalls)
+
+var v1PostCalls = map[string]postCall{
 	"POST /api/v1/issues":                       {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
 	"POST /api/v1/issues/{key}/artifacts":       {succeeds: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n"}},
 	"POST /api/v1/projects/{key}/artifacts":     {succeeds: true, body: map[string]any{"name": "Playbook.md", "content": "# Playbook\n"}},
@@ -277,11 +290,12 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/comments":      {succeeds: true, body: map[string]any{"body": "A remark on the document."}},
 	"POST /api/v1/issues/{key}/messages":        {succeeds: true, body: map[string]any{"body": "A message on the issue."}},
 	"POST /api/v1/agents/{session_id}/messages": {succeeds: true, body: map[string]any{"body": "Another direct message.", "delivery": "btw"}},
-	"POST /api/v1/broadcasts":                   {succeeds: true, body: map[string]any{"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"}}},
 	"POST /api/v1/comments/{id}/reply": {succeeds: true, session: true, body: map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Yes, it ships."}},
 	"POST /api/v1/messages/{id}/reply": {succeeds: true, session: true, body: map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "All green."}},
+	"POST /api/v1/comments/{id}/direct-replies": {succeeds: true, session: true, body: map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "The newest."}},
 	"POST /api/v1/artifacts/{id}/approval-requests": {succeeds: true, session: true, body: map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}},
 	"POST /api/v1/agents/{session_id}/artifacts":    {succeeds: true, upload: true},
 
@@ -297,12 +311,9 @@ var postCalls = map[string]postCall{
 
 	"POST /api/v1/issues/{key}/claim":                                      noObject,
 	"POST /api/v1/issues/{key}/results":                                    noObject,
-	"POST /api/v1/issues/{key}/result-carries":                             noObject,
-	"POST /api/v1/issues/{key}/result-carries/dry-run":                     noObject,
 	"POST /api/v1/issues/{key}/results/dry-run":                            noObject,
 	"POST /api/v1/issues/{key}/handoffs/{phase}":                           noObject,
 	"POST /api/v1/results/{id}/retract":                                    noObject,
-	"POST /api/v1/issues/{key}/lenses":                                     noObject,
 	"POST /api/v1/issues/{key}/risks":                                      noObject,
 	"POST /api/v1/issues/{key}/constraints":                                noObject,
 	"POST /api/v1/issues/{key}/nodes/{id}/findings":                        noObject,
@@ -314,7 +325,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/projects/{key}/architecture-sources/sync":                noObject,
 	"POST /api/v1/projects/{key}/architecture-source/sync":                 noObject,
 	"POST /api/v1/projects/{key}/related":                                  noObject,
-	"POST /api/v1/projects/{key}/delivery-rank":                            noObject,
 	"POST /api/v1/projects/{key}/results":                                  noObject,
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                   noObject,
 	"POST /api/v1/artifacts/{id}/reviews":                                  noObject,
@@ -323,9 +333,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
 	"POST /api/v1/asks/{id}/decline":                                       noObject,
-	"POST /api/v1/asks/{id}/rewrites":                                      noObject,
-	"POST /api/v1/asks/{id}/instructed-rewrites":                           noObject,
-	"POST /api/v1/definitions":                                             noObject,
 	"POST /api/v1/comments/{id}/resolve":                                   noObject,
 	"POST /api/v1/comments/{id}/reopen":                                    noObject,
 	"POST /api/v1/comments/{id}/deliveries":                                noObject,
@@ -338,21 +345,19 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/me/inbox/dismiss":                                        noObject,
 	"POST /api/v1/me/inbox/dismiss-by-type":                                noObject,
 	"POST /api/v1/projects":                                                noObject,
-	"POST /api/v1/priorities":                                              noObject,
-	"POST /api/v1/deploys":                                                 noObject,
-	"POST /api/v1/delivery-rank":                                           noObject,
 	"POST /api/v1/credential-requests/{id}/approve":                        noObject,
 	"POST /api/v1/credential-requests/{id}/deny":                           noObject,
 	"POST /api/v1/credential-requests/{id}/dismiss":                        noObject,
 	"POST /api/v1/credential-requests/machine-lookup":                      noObject,
 	"POST /api/v1/credential-grants/{id}/revoke":                           noObject,
-	"POST /api/v1/machine-logins/{id}/revoke":                              noObject,
-	"POST /api/v1/signins/{id}/revoke":                                     noObject,
-	"POST /api/v1/agents/{session_id}/interrupts":                          noObject,
-	"POST /api/v1/artifacts/{id}/restores":                                 noObject,
-	"POST /api/v1/issues/{key}/status-writes":                              noObject,
-	"POST /api/v1/me/push-subscriptions":                                   noObject,
-	"POST /api/v1/search-records/{id}/opened-hits":                         noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,
 	"POST /api/v1/markdown/file-round-trip":                                noObject,
+}
+
+func v1PostCall(route string) postCall {
+	call, held := v1PostCalls[route]
+	if !held {
+		panic("a row of v2CreateCalls copies the call of " + route + ", and v1PostCalls has no row of it")
+	}
+	return call
 }

@@ -214,14 +214,10 @@ func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			saved := stores
 			t.Cleanup(func() { stores = saved })
-			stores = stores[:0:0]
-			stores = append(stores, struct {
-				name, dir, former string
-				isNew             bool
-			}{"events", "new/schema", row.former, true}, struct {
-				name, dir, former string
-				isNew             bool
-			}{"other", "other/migrations", "", false})
+			stores = []migrationStore{
+				{name: "events", dir: "new/schema", former: row.former, isNew: true},
+				{name: "other", dir: "other/migrations"},
+			}
 			tree(t, map[string]string{"new/schema/0001_init.up.sql": text, "other/migrations/0001_init.up.sql": text})
 			state := changeBaseOf(t, map[string]string{row.held: text, "other/migrations/0001_init.up.sql": text})
 			var stdout, stderr bytes.Buffer
@@ -267,6 +263,53 @@ func TestADeclaredChangeOfAMergedDispatchMigrationPasses(t *testing.T) {
 			}
 			if named := strings.Contains(stdout.String(), "packages/envoy/internal/dispatch/store/README.md"); named != (row.status == 1) {
 				t.Errorf("exit %d and the rule on when to edit named: %t; want it named for a refused edit alone", status, named)
+			}
+		})
+	}
+}
+
+func TestAHeadRepairsABaseWithTwoMigrationsOfOneVersion(t *testing.T) {
+	const dir = "packages/envoy/internal/dispatch/store/migrations"
+	const first, second, down = "create table firsts (id int);\n", "create table seconds (id int);\n", "drop table seconds;\n"
+	set := func(parts ...map[string]string) map[string]string {
+		files := storeFiles()
+		for _, part := range parts {
+			for name, text := range part {
+				files[path.Join(dir, name)] = text
+			}
+		}
+		return files
+	}
+	base := map[string]string{"0002_first.up.sql": first, "0002_second.up.sql": second, "0002_second.down.sql": down}
+	for _, row := range []struct {
+		name       string
+		both, head map[string]string
+		status     int
+		want       string
+	}{
+		{name: "one renumbered", head: map[string]string{"0002_first.up.sql": first, "0003_second.up.sql": second, "0003_second.down.sql": down},
+			want: "edited-migrations: dispatch: NOT COMPARED: the base's 0002_second.up.sql, "},
+		{name: "one renumbered and the kept one changed", head: map[string]string{"0002_first.up.sql": second, "0003_second.up.sql": second},
+			status: 1, want: "edited-migrations: dispatch: REFUSED 0002_first.up.sql"},
+		{name: "the second deleted", head: map[string]string{"0002_first.up.sql": first},
+			status: 2, want: "share version 2: "},
+		{name: "the first deleted", head: map[string]string{"0002_second.up.sql": second, "0002_second.down.sql": down},
+			status: 2, want: "share version 2: "},
+		{name: "the first deleted beside another new migration", head: map[string]string{"0002_second.up.sql": second, "0003_third.up.sql": "create table thirds (id int);\n"},
+			status: 2, want: "share version 2: "},
+		{name: "the second deleted and its title at another version of both", both: map[string]string{"0003_second.up.sql": "create table thirds (id int);\n"},
+			head: map[string]string{"0002_first.up.sql": first}, status: 2, want: "share version 2: "},
+		{name: "both renumbered", head: map[string]string{"0003_first.up.sql": first, "0004_second.up.sql": second},
+			status: 2, want: "load the base's " + dir + ": "},
+		{name: "both kept", head: map[string]string{"0002_first.up.sql": first, "0002_second.up.sql": second},
+			status: 2, want: "load this tree's " + dir + ": "},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tree(t, set(row.both, row.head))
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"--base-state", changeBaseOf(t, set(row.both, base))}, &stdout, &stderr)
+			if status != row.status || !strings.Contains(stdout.String()+stderr.String(), row.want) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want %d and %q", status, stdout.String(), stderr.String(), row.status, row.want)
 			}
 		})
 	}

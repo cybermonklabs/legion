@@ -31,7 +31,7 @@ func (w *Writer) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, 
 		pending = append(pending, &pendingMutation{
 			suite: suite.SuiteID,
 			mutate: identified(suite.Repository, s.marked(byRead, func(st *State) bool {
-				applied, _ := s.applySuite(st, suite)
+				applied, _ := s.applyListedSuite(st, suite)
 				return applied
 			})),
 		})
@@ -54,7 +54,7 @@ func (w *Writer) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, 
 	defer cancel()
 	b := batch{pending: pending, changed: make([]bool, len(pending)), fitHeadEvidence: true}
 	err := s.write(ctx, State{Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, RunsWhole: true}, &b)
-	if b.created {
+	if b.mayHaveCreated {
 		s.takePendingJobs(ctx, head.Owner, head.Repo, head.Number, head.SHA)
 	}
 	return (err == nil || b.written) && slices.Contains(b.changed, true), errors.Join(invalid, err)
@@ -79,7 +79,7 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 	if err != nil {
 		return boundWrite{}, err
 	}
-	hash, generation := st.Hash(), st.Generation
+	before := s.evidenceOf(st)
 	for i, item := range b.pending {
 		if err := ctx.Err(); err != nil {
 			return boundWrite{}, err
@@ -95,17 +95,17 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 		if !one.apply(&st, true, existing) {
 			continue
 		}
-		buf, err := sealRecord(key, &st, existing, hash, generation)
+		buf, _, err := s.sealChanged(key, &st, existing, before)
 		if err == nil {
 			result.buf = buf
 			existing = true
-			hash, generation = st.Hash(), st.Generation
+			before = s.evidenceOf(st)
 			continue
 		}
 		if !errors.Is(err, bus.ErrTooLarge) {
 			return boundWrite{}, err
 		}
-		bounded, err := s.atBounds(key, accepted, existing, &one, false)
+		bounded, err := s.atBounds(key, accepted, existing, &one, err, false)
 		if err != nil {
 			return boundWrite{}, err
 		}
@@ -127,8 +127,6 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 				item:    slog.String("context", status), err: bounded.refusedFor,
 			})
 		}
-		result.trimmedSuites += bounded.trimmedSuites
-		result.trimmedRuns += bounded.trimmedRuns
 		result.dropped += bounded.dropped
 		if bounded.droppedFor != nil {
 			result.droppedFor = bounded.droppedFor
@@ -137,10 +135,10 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 		if err != nil {
 			return boundWrite{}, err
 		}
-		hash, generation = st.Hash(), st.Generation
+		before = s.evidenceOf(st)
 	}
 	if overflowed {
-		result.buf, err = encodeOverflowedRecord(st)
+		result.buf, err = encodeOverflowed(&st)
 		if err != nil {
 			return boundWrite{}, err
 		}

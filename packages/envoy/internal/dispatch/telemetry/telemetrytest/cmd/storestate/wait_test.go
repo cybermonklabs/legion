@@ -16,12 +16,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestStorestateReturnsDDLTransportErrorBeforeAnotherProbe(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requests.Add(1) != 1 {
@@ -42,7 +43,7 @@ func TestStorestateReturnsDDLTransportErrorBeforeAnotherProbe(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := telemetry.NewClient(server.URL, telemetrytest.Admin)
+	client := eventstoreaccess.NewClient(server.URL, telemetrytest.Admin)
 	err := settle(t.Context(), client, nil)
 	t.Logf("settle error=%v requests=%d", err, requests.Load())
 	if !errors.Is(err, io.EOF) || requests.Load() != 1 {
@@ -51,6 +52,7 @@ func TestStorestateReturnsDDLTransportErrorBeforeAnotherProbe(t *testing.T) {
 }
 
 func TestStorestateStartsBackoffAfterFailedProbeReturns(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var probes int
 		var failedAt time.Time
@@ -125,7 +127,7 @@ func TestStorestateReturnsWhenClickHouseEndsDuringDDLReadiness(t *testing.T) {
 		}
 	}))
 	defer endpoint.Close()
-	admin := telemetry.NewClient(endpoint.URL, telemetrytest.Admin)
+	admin := eventstoreaccess.NewClient(endpoint.URL, telemetrytest.Admin)
 	ctx := testwait.Context(t)
 	err = serve(launcher, []string{"PATH=/usr/bin:/bin", "GATE=" + gate}, log, endpoint.URL, func(ended <-chan error) error {
 		return settle(ctx, admin, ended)

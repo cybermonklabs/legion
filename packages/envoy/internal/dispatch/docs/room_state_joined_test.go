@@ -4,56 +4,18 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-type heardHead struct {
-	V int64
-	G int64
-	P string
-}
-
-func headsAnnouncedBefore(t *testing.T, heard <-chan documentHeadNotification, fence *announcementFence, artifactID, what string) []heardHead {
-	t.Helper()
-	if _, err := fence.persist.AppendUpdate(testwait.Context(t), fence.artifactID, paragraphUpdate()); err != nil {
-		t.Fatalf("%s: append the fence's change: %v", what, err)
-	}
-	var heads []heardHead
-	deadline := time.After(roomWait(t))
-	for {
-		select {
-		case got := <-heard:
-			if got.channel != documentHeadChannel {
-				continue
-			}
-			var announced documentHead
-			if err := json.Unmarshal([]byte(got.payload), &announced); err != nil {
-				t.Fatalf("%s: decode the head announcement %q: %v", what, got.payload, err)
-			}
-			switch announced.R {
-			case fence.artifactID:
-				return heads
-			case artifactID:
-				if announced.G == nil {
-					t.Fatalf("%s: the head announcement %q carries no generation", what, got.payload)
-				}
-				heads = append(heads, heardHead{V: announced.V, G: *announced.G, P: announced.P})
-			}
-		case <-deadline:
-			t.Fatalf("%s: the fence's announcement was not heard within %v", what, roomWait(t))
-		}
-	}
-}
 
 func roomStateOf(t *testing.T, database *store.Store, artifactID string) (generation, head int64, removed bool) {
 	t.Helper()
@@ -68,13 +30,12 @@ func roomStateOf(t *testing.T, database *store.Store, artifactID string) (genera
 // TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt: a transaction a
 // caller joined that appends to a document and rebuilds it, in either order, commits the history
 // the two leave and the room state row that records it - the generation the rebuild raised once
-// and the head that history stands at - and every head payload it sends for the document names a
+// and the head that history stands at - and every head signal it sends for the document names a
 // row that history stood at, in the order it stood there. Appended then rebuilt, that is the
 // rebuild's seed alone: the appended version went with the history the rebuild replaced, so the
 // commit neither writes nor announces it (Ledger.replacedHistory). Rebuilt then appended past the
-// seed, it is the seed and then the append's version. Both ledgers a transaction joins with run
-// each order: Join, which queues the transaction's writes for its commit, and joinAtOnce, which
-// runs each at once.
+// seed, it is the seed and then the append's version. The ledger a transaction joins with, Join,
+// which queues the transaction's writes for its commit, runs each order.
 func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(t *testing.T) {
 	t.Parallel()
 	ledgers := []struct {
@@ -83,7 +44,6 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 		loadedAfterAppend persistence.Version
 	}{
 		{name: "Join", join: (*Service).Join, loadedAfterAppend: 1},
-		{name: "joinAtOnce", join: (*Service).joinAtOnce, loadedAfterAppend: 2},
 	}
 	orders := []struct {
 		name        string
@@ -92,8 +52,7 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 		seedAt      int64
 		appendKept  bool
 		head        int64
-		heads       []heardHead
-		unowed      bool
+		heads       []int64
 	}{
 		{
 			name:        "append then rebuild",
@@ -102,7 +61,7 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 			seedAt:      3,
 			appendKept:  false,
 			head:        3,
-			heads:       []heardHead{{V: 3, G: 1}},
+			heads:       []int64{3},
 		},
 		{
 			name:        "rebuild then append past the seed",
@@ -111,31 +70,21 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 			seedAt:      2,
 			appendKept:  true,
 			head:        3,
-			heads:       []heardHead{{V: 2, G: 1}, {V: 3, G: 1}},
-		},
-		{
-			name:       "rebuild then unowed append past the seed",
-			appendAt:   3,
-			seedAt:     2,
-			appendKept: true,
-			head:       3,
-			heads:      []heardHead{{V: 2, G: 1}, {V: 3, G: 1}},
-			unowed:     true,
+			heads:       []int64{2, 3},
 		},
 	}
 	for _, ledger := range ledgers {
 		for _, order := range orders {
 			t.Run(ledger.name+"/"+order.name, func(t *testing.T) {
 				t.Parallel()
-				service, artifactID := newTestService(t)
-				service.settle = time.Hour
+				database := storetest.Open(t)
+				artifactID := createDocument(t, database, "# First")
+				service, sent := newRecordedService(t, database)
 				seedServiceText(t, service, artifactID, "Before.\n")
 				if generation, head, removed := roomStateOf(t, service.store, artifactID); generation != 0 || head != 1 || removed {
 					t.Fatalf("the text's row is (generation %d, head %d, removed %t), want (0, 1, false)", generation, head, removed)
 				}
-				fence := newAnnouncementFence(t, service.store)
-				heard := listenForDocumentChanges(t, service.store)
-				requireNoAnnouncement(t, service.store, heard, "before the joined transaction")
+				sent()
 
 				seed := rebuiltSeed(t, "Rebuilt.\n")
 				update := paragraphUpdate()
@@ -150,11 +99,7 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 				defer joinedLedger.Discard()
 				appendUpdate := func() {
 					t.Helper()
-					appendContext := joined
-					if order.unowed {
-						appendContext = withUnowedAppend(joined)
-					}
-					version, err := versioned.AppendUpdateTx(appendContext, tx, artifactID, update, true)
+					version, err := versioned.AppendUpdateTx(joined, tx, artifactID, update, true)
 					if err != nil {
 						t.Fatalf("append in the joined transaction: %v", err)
 					}
@@ -198,12 +143,12 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 				} else if want := (RoomHead{Generation: 1, Head: order.head, Recorded: true}); roomHead != want {
 					t.Errorf("ReadRoomHead = %+v, want %+v", roomHead, want)
 				}
-				wantHeads := slices.Clone(order.heads)
-				for index := range wantHeads {
-					wantHeads[index].P = service.ProcessID()
+				var want []roombus.Signal
+				for _, head := range order.heads {
+					want = append(want, sentHead(service, artifactID, 1, head))
 				}
-				if heads := headsAnnouncedBefore(t, heard, fence, artifactID, "the joined transaction's commit"); !slices.Equal(heads, wantHeads) {
-					t.Errorf("the transaction announced %+v for the document, want %+v", heads, wantHeads)
+				if got := sent(); !slices.Equal(got, want) {
+					t.Errorf("the transaction announced %+v for the document, want %+v", got, want)
 				}
 			})
 		}

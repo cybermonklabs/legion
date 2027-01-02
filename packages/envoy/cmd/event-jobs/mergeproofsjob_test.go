@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 const (
@@ -94,12 +94,13 @@ func TestMergeProofsJobReadsOnlyUnreadMerges(t *testing.T) {
 func TestMergeProofsJobReadsARepositoryOfEitherObjectFormat(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, origin, kept string
-		digits             int
+		name, origin, kept, removed string
+		digits                      int
 	}{
-		{"a SHA-1 repository", "sha1", "", 40},
-		{"a SHA-256 repository", "sha256", "", 64},
-		{"a SHA-256 repository whose kept clone is of SHA-1", "sha256", "sha1", 64},
+		{"a SHA-1 repository", "sha1", "", "", 40},
+		{"a SHA-256 repository", "sha256", "", "", 64},
+		{"a SHA-256 repository whose kept clone is of SHA-1", "sha256", "sha1", "", 64},
+		{"a repository whose kept clone lost its objects", "sha1", "sha1", "objects", 40},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -112,6 +113,11 @@ func TestMergeProofsJobReadsARepositoryOfEitherObjectFormat(t *testing.T) {
 			clone := filepath.Join(h.workDir, "merge-proofs-clones", strconv.Itoa(proofJobRepoID)+".git")
 			if tc.kept != "" {
 				h.remote.git(h.workDir, nil, "init", "-q", "--bare", "--object-format="+tc.kept, clone)
+			}
+			if tc.removed != "" {
+				if err := os.RemoveAll(filepath.Join(clone, tc.removed)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			a := h.commit(h.anchor, 1)
 			h.publish(a)
@@ -663,7 +669,7 @@ func (h *proofJobFixture) runWriter() error {
 		return err
 	}
 	ctx := h.t.Context()
-	store, err := newClickhouseGitStore(ctx, h.store.server.URL, telemetry.Login{User: "merge_proofs", Password: proofJobPassword})
+	store, err := newClickhouseGitStore(ctx, h.store.server.URL, eventstoreaccess.Login{User: "merge_proofs", Password: proofJobPassword})
 	if err != nil {
 		return err
 	}
@@ -807,7 +813,7 @@ func (h *proofJobFixture) finalRows() []proofJobWireRow {
 
 func (h *proofJobFixture) finalRowsFor(repository string) []proofJobWireRow {
 	h.t.Helper()
-	store := telemetry.NewClient(h.store.server.URL, telemetry.Login{User: "events_git", Password: proofJobPassword})
+	store := eventstoreaccess.NewClient(h.store.server.URL, eventstoreaccess.Login{User: "events_git", Password: proofJobPassword})
 	rows, err := rowsOf[proofJobWireRow](h.t.Context(), store, "SELECT * FROM events.git_merge_proofs FINAL WHERE repo = "+quote(repository)+" SETTINGS select_sequential_consistency = 1 FORMAT JSONEachRow")
 	if err != nil {
 		h.t.Fatal(err)

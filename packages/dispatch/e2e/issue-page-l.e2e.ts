@@ -1,9 +1,10 @@
 /** @stack real
  *  Each row writes from the box at the foot and then reads its own write: the comment, reply or
  *  read mark Dispatch stored, and the row the outline draws from the server's reads. */
-import type { Locator, Page } from "@playwright/test";
 
-import type { ArtifactBlock } from "../web/src/api/types";
+import type { ArtifactBlock } from "@legion/contracts";
+import type { Locator, Page } from "@playwright/test";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -18,19 +19,19 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createMessage,
   createProject,
+  deleteComment,
   getArtifactBlocks,
   getIssueEvents,
-  getMessage,
   getMyState,
   listComments,
   patchIssue,
 } from "./api";
 import { holdFirstRequest } from "./editor";
-import { updateBanner } from "./foot-floats";
+import { offerReload, serveNextBuild, updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
+import { afterPress, holdEnter } from "./held-press";
 import { seedReplyNesting } from "./issue-layout-seed";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import {
@@ -72,6 +73,7 @@ import {
   composerTarget,
   endPlace,
   expectSentLanded,
+  holdPostAnswers,
   outlineEnd,
   panelEntry,
   placesHolding,
@@ -90,18 +92,21 @@ import {
   sendWithKeys,
   wordsInField,
 } from "./issue-page-l";
-import { daemonOf, focusedNodeFacts, historyItem, historyPanel } from "./issue-page-m";
+import { daemonOf, focusedNodeFacts, historyItem, historyPanel, rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { loadThreads, recordEntry } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
-import { spendPageClock } from "./round-trips";
+import { expectClearPresses } from "./press-areas";
+import { spendPageClock, spendTwoDwells } from "./round-trips";
 import { expect, test } from "./test";
-import { type ApiRequests, watchApiRequests } from "./traffic";
+import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const PHONE_FORM_MAX = 760;
 
-const LINE_AT_REST = 26;
+const LINE_AT_REST = 24;
 const LINE_AT_MOST = 150;
 
 const CONTROL_LEAST = 24;
@@ -212,18 +217,19 @@ async function expectFormInset(page: Page, when: string): Promise<void> {
   const box = await formBox(page, when);
   const viewport = await page.evaluate(() => window.innerWidth);
   expect(
-    Math.abs(box.x - 10),
+    Math.abs(box.x - 8),
     `the form's left edge is ${box.x.toFixed(1)} px ${when}`
   ).toBeLessThanOrEqual(1);
   expect(
-    Math.abs(box.width - (viewport - 20)),
-    `the form is ${box.width.toFixed(1)} px wide, not ${viewport - 20} px, ${when}`
+    Math.abs(box.width - (viewport - 16)),
+    `the form is ${box.width.toFixed(1)} px wide, not ${viewport - 16} px, ${when}`
   ).toBeLessThanOrEqual(1);
 }
 
 async function oneRowHolding(page: Page, words: string, what: string): Promise<string> {
   const rows = nodeRows(page).filter({ hasText: words });
   await expect(rows, `${what} is not drawn as one row`).toHaveCount(1);
+  await expect(composerField(page), `the box still holds ${what}`).toHaveValue("");
   const id = (await rows.getAttribute("data-node-id")) ?? "";
   expect(
     (await placesHolding(page, words)).filter((place) => place !== id),
@@ -577,6 +583,60 @@ test("what the reader sends from the box is drawn, in view and focused, wherever
   });
 });
 
+// SLOW(>=2s): a seeded thread and three questions, and three writes whose answers wait for their rows
+// If this test fails because it is brittle, delete it.
+test("a row drawn before its send is answered takes the focus as the answer comes, and the box keeps the words until then", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedReplyNesting, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    const field = composerField(page);
+    const sendAnsweredLate = async (words: string, send: () => Promise<void>): Promise<void> => {
+      const release = await holdPostAnswers(page, `**/api/*/issues/${seeded.key}/*`);
+      await send();
+      const row = nodeRows(page).filter({ hasText: words });
+      await expect(row, `no live update drew "${words}" before its answer`).toHaveCount(1);
+      await expect(field, `the box let go of "${words}" before its answer`).toHaveValue(words);
+      const id = (await row.getAttribute("data-node-id")) ?? "";
+      release();
+      await expect(field, `the box still holds "${words}" after its answer`).toHaveValue("");
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: `the answer did not take the focus to the row that already held "${words}"`,
+          timeout: 5_000,
+        })
+        .toBe(id);
+    };
+
+    const comment = "A comment drawn before its answer.";
+    await sendAnsweredLate(comment, async () => {
+      await field.click();
+      await field.fill(comment);
+      await field.press("Enter");
+    });
+    const question = "Is a question drawn before its answer?";
+    await sendAnsweredLate(question, async () => {
+      await field.click();
+      await composerKind(page, "ask").click();
+      await field.fill(question);
+      await field.press("Enter");
+    });
+    await nodeRow(page, seeded.head)
+      .first()
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
+      .click();
+    await expect(
+      nodeRow(page, seeded.first),
+      "the thread stays folded, so no reply under it is drawn before its answer"
+    ).not.toHaveCount(0);
+    const reply = "A reply drawn before its answer.";
+    await sendAnsweredLate(reply, () => sendWithKeys(page, seeded.head, reply));
+  });
+});
+
 // SLOW(>=2s): a seeded thread and three questions, and a reply written from the box with the keys
 // If this test fails because it is brittle, delete it.
 test("a send with the keyboard leaves the focus on the reader's row of the outline", async ({
@@ -611,7 +671,7 @@ test("a send with the keyboard leaves the focus on the reader's row of the outli
 test.skip("what the reader sends from the box past the first 50 rows is drawn, in view and focused @owed", {
   annotation: {
     description:
-      "Owed on part T (decision 127): the outline draws a node's first 50 children and a control for the rest only once T pages it, so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main an outline of more than 50 top-level rows draws no control for the rest.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -641,16 +701,14 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
   });
 });
 
-async function replyToMessage(key: string, turn: string, words: string): Promise<string> {
+async function replyToPost(key: string, turn: string, words: string): Promise<string> {
   const read = async () =>
-    ((await getMessage(key, turn)).replies ?? []).find(
-      (one) => one.body === words && one.in_reply_to === turn
-    )?.id;
+    (await listComments(key)).find((one) => one.body === words && one.answers === turn)?.id;
   await expect
-    .poll(read, { message: `Dispatch holds no reply "${words}" to message ${turn}` })
+    .poll(read, { message: `Dispatch holds no reply "${words}" to post ${turn}` })
     .toBeDefined();
   const id = await read();
-  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to message ${turn}`);
+  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to post ${turn}`);
   return id;
 }
 
@@ -669,7 +727,7 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
     await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
     const words = "A reply to the daemon's turn, from the history.";
     await sendFromComposer(page, words);
-    const sent = await replyToMessage(seeded.key, seeded.daemon.id, words);
+    const sent = await replyToPost(seeded.key, seeded.daemon.id, words);
     const reply = historyItem(page, sent);
     await expect(reply, "the reply is not drawn in the panel's history").toBeVisible();
     await expect(
@@ -801,7 +859,7 @@ test("a reply to a turn of the history that lands after a live update took away 
     browser,
     async () => {
       const issue = await seedSendLanding();
-      const daemon = await createMessage(
+      const daemon = await createComment(
         issue.key,
         { body: "The planner's session was replaced; its claim moves to the new one." },
         daemonOf("CORE")
@@ -825,7 +883,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await expect(field, "the line at the foot took no caret").toBeFocused();
       const { held } = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${seeded.key}/messages(?:\\?|$)`),
+        new RegExp(`/api/v1/issues/${seeded.key}/comments(?:\\?|$)`),
         { method: "POST" }
       );
       await field.press("Enter");
@@ -847,7 +905,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await nextFrames(page);
       expect(await moves(), "the focus left the page's body before the reply landed").toEqual([]);
       await send.continue();
-      const sent = await replyToMessage(seeded.key, seeded.daemon, words);
+      const sent = await replyToPost(seeded.key, seeded.daemon, words);
       await expect(
         historyItem(page, sent),
         "the reply landed and the panel's history draws no turn of it"
@@ -980,8 +1038,7 @@ const GRAPH = "Graph";
 // If this test fails because it is brittle, delete it.
 test.skip("what the reader sends from the box as a reply written in Graph is drawn in Graph, in view and focused @owed", {
   annotation: {
-    description:
-      "Owed on part T (decision 127): Graph and its Reply come with part T, so this reading is skipped until T is under this part's head.",
+    description: "Owed on INFRA-1196: on main the issue page's presets bar draws no display menu.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1015,11 +1072,7 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     for (const size of [DESKTOP, PHONE]) {
       const at = `${size.width}x${size.height}`;
       const phone = size.width <= PHONE_FORM_MAX;
@@ -1043,8 +1096,7 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
         Math.round((foot?.y ?? 0) + (foot?.height ?? 0)),
         `the box does not stand at the foot of the screen at ${at}`
       ).toBe(size.height);
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(updateBanner(page), `the update banner does not show at ${at}`).toBeVisible();
+      await offerReload(page);
       const wrapper = await composer(page).locator("..").boundingBox();
       const reach = size.height - (wrapper?.y ?? size.height);
       await expect
@@ -1478,8 +1530,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
         })
         .toBe(seeded.own.id);
       if (size === PHONE) {
-        await page.keyboard.press("t");
-        await page.keyboard.press("t");
+        await pressChord(page, "t", "t");
       } else {
         await pickPreset(page, THREADS);
       }
@@ -1534,26 +1585,6 @@ async function seedReadMarks() {
       ":::requirement{#r-one}\nThe spec of this issue is read whole at its view.\n:::\n"
     ),
   };
-}
-
-async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
-  const ended = () => traffic.quietFor(0);
-  await expect
-    .poll(ended, { intervals: [20], message: "a request of the page never ended" })
-    .toBe(true);
-  for (const half of ["first", "second"] as const) {
-    await page.evaluate(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const probe = new IntersectionObserver(() => {
-        probe.disconnect();
-        resolve();
-      });
-      probe.observe(document.documentElement);
-      return promise;
-    });
-    if (half === "first") await page.clock.runFor(DWELL_MS);
-    else await spendPageClock(page, DWELL_MS, ended, true, "a request the span sent never ended");
-  }
 }
 
 // SLOW(>=2s): forty comments seeded and three issues opened, each mark read from the server.
@@ -1669,7 +1700,7 @@ test("the end of the outline on screen for a second marks the issue read", async
 test.skip("the end of the outline on screen for a second marks the issue read, and not where a control that shows more rows ends it @owed", {
   annotation: {
     description:
-      "Owed on part T (decision 127): the outline ends in a control that shows more rows only once T pages it, so this reading is skipped until T is under this part's head.",
+      "Owed on INFRA-1196: on main an outline of more than 50 top-level rows ends in no control that shows more rows.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1833,6 +1864,112 @@ async function commentOnStatement(
   ).not.toBe(statement);
 }
 
+// SLOW(>=2s): Seeds an issue with a comment whose writer fills the target line, and ends a reply to it by touch
+test("a touch just under the close button of a reply ends the reply, and sends nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A reply ended by touch" });
+  const comment = await createComment(
+    issue.key,
+    { body: "A comment by an agent with a long title." },
+    {
+      actor: {
+        id: "e2e-long-title",
+        kind: "session",
+        origin: { session_title: "An agent whose title fills the line ".repeat(6).trim() },
+      },
+      as: "agent",
+    }
+  );
+  await createComment(issue.key, { body: "A reply.", reply_to: comment.id }, { login: "bob" });
+  const alice = await asUser(browser, READER, {
+    hasTouch: true,
+    viewport: { height: 900, width: 900 },
+  });
+  await withIssuePage(alice, READER);
+  try {
+    const page = await alice.newPage();
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    const writes = watchWrites(page, "POST", `/api/v1/issues/${issue.key}/comments`);
+    await focusRow(page, comment.id);
+    await page.keyboard.press("r");
+    await expect(composerTarget(page)).toBeVisible();
+    const words = "Words that are not finished yet.";
+    await composerField(page).fill(words);
+
+    const close = composer(page).getByRole("button", { name: CONTROL_LABELS.write_on_issue });
+    const send = composer(page).getByRole("button", { exact: true, name: CONTROL_LABELS.send });
+    const above = await close.boundingBox();
+    const below = await send.boundingBox();
+    if (above === null || below === null) throw new Error("a control of the box is not drawn");
+    const left = Math.max(above.x, below.x);
+    const right = Math.min(above.x + above.width, below.x + below.width);
+    expect(right, "UNKNOWN: the close button does not stand over Send").toBeGreaterThan(left);
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "UNKNOWN: the window has no coarse pointer"
+    ).toBe(true);
+
+    await page.touchscreen.tap((left + right) / 2, above.y + above.height + 6);
+    await expect(composerTarget(page), "the reply did not end").toHaveCount(0);
+    await nextFrames(page);
+    expect(writes, "the touch sent the words").toHaveLength(0);
+    await expect(composerField(page)).toHaveValue(words);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Seeds an issue, then opens an edit whose comment cannot be read in the box at the foot and in Threads, each drawn by touch
+test("by touch at 1440 px no press area of Retry meets that of Save while an edited comment cannot be read, under Save in the box at the foot and over Save in Threads", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A comment that cannot be read" });
+  const comment = await createComment(issue.key, { body: "A comment to edit." }, { login: READER });
+  const alice = await asUser(browser, READER, {
+    hasTouch: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  await withIssuePage(alice, READER);
+  try {
+    const page = await alice.newPage();
+    const error = "Not now, while comments move to a new site.";
+    await page.route(`**/api/v2/comments/${comment.id}/body`, (route) =>
+      route.fulfill({ json: { code: "UNAVAILABLE", error }, status: 503 })
+    );
+    const expectRetryClearOfSave = async (box: Locator, where: string) => {
+      const retry = box
+        .getByRole("alert")
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+      const save = box.getByRole("button", { exact: true, name: CONTROL_LABELS.save });
+      await expect(retry).toBeVisible();
+      await expect(save).toBeVisible();
+      const [one, other] = [await retry.boundingBox(), await save.boundingBox()];
+      if (one === null || other === null) throw new Error(`Retry or Save is not drawn ${where}`);
+      expect(
+        Math.min(one.x + one.width, other.x + other.width) - Math.max(one.x, other.x),
+        `UNKNOWN: neither of Retry and Save stands over the other ${where}`
+      ).toBeGreaterThan(0);
+      await expectClearPresses(retry.or(save), where);
+    };
+
+    const facts = await rowFacts(page, issue.key, comment.id);
+    await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
+    await closeDetails(page);
+    await expectRetryClearOfSave(composer(page), "under Save in the box at the foot");
+
+    await loadThreads(page, issue.key, comment.id);
+    const entry = recordEntry(page, comment.id);
+    await entry.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
+    await expectRetryClearOfSave(entry, "over Save in Threads");
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): five writes from the box, each read back from the server and the outline.
 // If this test fails because it is brittle, delete it.
 test("r on a statement writes a comment on its text", async ({ browser }) => {
@@ -1905,8 +2042,7 @@ test("r on a statement writes a comment on its text", async ({ browser }) => {
 // If this test fails because it is brittle, delete it.
 test.skip("r on a statement writes a comment on its text, and its target line names the first author its node lists @owed", {
   annotation: {
-    description:
-      "Owed on part T (decision 127): a statement's node carries its author only once T's tree read gives it the first person its node lists, so this reading is skipped until T is under this part's head.",
+    description: "Owed on INFRA-1196: on main a statement's row names no author.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1967,18 +2103,10 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
   const context = await asUser(browser, READER);
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     await page.setViewportSize(DESKTOP);
     await page.goto(`/issues/${key}/conversation`);
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(
-      updateBanner(page),
-      "today's Conversation tab shows no update banner"
-    ).toBeVisible();
+    await offerReload(page);
     const docked = page.getByRole("form", { name: "Comment composer" });
     await expect(docked, "today's Conversation tab draws no docked composer").toBeVisible();
     const bottomOf = async () => {
@@ -2181,7 +2309,7 @@ test("the outline marks the current point of the conversation on one row, and th
 test.skip("the current point stays on the newest act past a result recorded after it, and rings the control for the rest that it stands behind @owed", {
   annotation: {
     description:
-      "Owed on part T (decision 127): the outline T moves onto its tree read draws a control for the rest of a node's children past its first 50, and the half of the current point that reads a result after the newest act waits on T's outline as well, so this reading is skipped until T is under this part's head.",
+      "Owed on INFRA-1196: on main an outline of more than 50 top-level rows draws no control for the rest.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -2504,4 +2632,35 @@ test("probe a held Reply caret yields after the reader's key on a parent link th
       }
     }
   );
+});
+
+// SLOW(>=2s): a thread seeded, then one load of Conversation for each of the two buttons.
+test("Use it here and Discard my draft pressed by key give the focus to the box at the foot", async ({
+  browser,
+}) => {
+  await phase(browser, seedReplyNesting, async (page, { key }) => {
+    await page.setViewportSize(DESKTOP);
+    for (const [name, words] of [
+      ["Use it here", "Half a reply"],
+      ["Discard my draft", ""],
+    ] as const) {
+      const left = await createComment(key, { body: `Left, then ${name}.` });
+      const next = await createComment(key, { body: `Answered next, then ${name}.` });
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await expectOpeningLanded(page);
+      await rowAct(await focusRow(page, left.id), "reply").click();
+      await composerField(page).fill("Half a reply");
+      await rowAct(await focusRow(page, next.id), "reply").click();
+      await expect(composerField(page), "the first reply is kept aside").toHaveValue("");
+      await deleteComment(left.id);
+      const offer = composer(page).getByRole("button", { exact: true, name });
+      await composer(page).getByRole("button", { name: CONTROL_LABELS.write_on_issue }).click();
+      await holdEnter(page, offer);
+      await expect(offer, `${name}: the kept reply goes with its button`).toHaveCount(0);
+      await afterPress(page);
+      await expect(composerField(page), `${name}: the box has the focus`).toBeFocused();
+      await expect(composerField(page), `${name}: the box holds what it should`).toHaveValue(words);
+      await composerField(page).fill("");
+    }
+  });
 });

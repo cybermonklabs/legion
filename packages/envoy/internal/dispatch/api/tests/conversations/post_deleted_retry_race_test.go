@@ -48,7 +48,7 @@ func readyRetryOfADeletedMention(t *testing.T, base testserver.RouteFixture) api
 	testserver.SettledCommentDeliveries(t, fixture.Database, comment.ID)
 	write := fixture.RouteWrite(t, "the delivery attempt it claims",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/deliveries",
 				map[string]any{"delivery": "steer"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -83,19 +83,19 @@ func readyRetryOfADeletedMessage(t *testing.T, base testserver.RouteFixture) api
 	}
 	write := fixture.RouteWrite(t, "the delivery attempt it claims",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries",
 				map[string]any{"delivery": "btw"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			refusedAsDeleted(t, "a message Retry the delete beat to the owner lock", answer)
-			if attempts := fixture.RowCount(t, `select count(*) from message_deliveries where message_id = $1`, message.ID); attempts != 1 {
+			if attempts := fixture.RowCount(t, `select count(*) from comment_deliveries where comment_id = $1`, message.ID); attempts != 1 {
 				t.Fatalf("the deleted message holds %d attempts after the Retry, want its one first attempt", attempts)
 			}
 		})
 	write.Meanwhile = func(t *testing.T, holder pgx.Tx) {
 		t.Helper()
 		if _, err := holder.Exec(t.Context(), `
-			update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb
+			update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb
 			where id = $1
 		`, message.ID); err != nil {
 			t.Fatalf("delete the message while the Retry waits: %v", err)

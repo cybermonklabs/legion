@@ -1,4 +1,8 @@
 {
+  "bot": {
+    "login": "legion-implementer[bot]",
+    "id": 343353655
+  },
   "synthetic": true,
   "repo": "acme/widgets",
   "expected_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -23,13 +27,6 @@
       "status": "queued",
       "conclusion": "",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/101"
-    },
-    {
-      "id": 3,
-      "name": "private-names",
-      "status": "queued",
-      "conclusion": "",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/103"
     },
     {
       "id": 4,

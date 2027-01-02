@@ -1,0 +1,23 @@
+# nats-loss-names-gone-before-the-rows: a look forgets the names of the ended tokens before it has written their rows, so a look that stops in between loses them.
+# package: ./cmd/cipherd/
+# must fail: TestALookWritesTheRowsOfAnEndedToken
+--- a/packages/envoy/cmd/cipherd/connection_cut.go
++++ b/packages/envoy/cmd/cipherd/connection_cut.go
+@@ -167,13 +167,16 @@
+ 		numbers[i] = right.Number
+ 		ended = append(ended, ends.End{Kind: right.Kind, Record: right.Record, Cause: right.Cause})
+ 	}
++	if err := l.rights.EndsWritten(ctx, losses); err != nil {
++		return err
++	}
+ 	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
+ 		return true, l.ends.WriteAll(ctx, tx, ended)
+ 	})
+ 	if err != nil {
+ 		return err
+ 	}
+-	return errors.Join(l.rights.EndsWritten(ctx, losses), l.rights.EndedRightsWritten(ctx, numbers))
++	return l.rights.EndedRightsWritten(ctx, numbers)
+ }
+ 
+ func (l *cutLooks) logEnded(err error) {

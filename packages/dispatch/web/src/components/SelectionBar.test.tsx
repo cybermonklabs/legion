@@ -264,26 +264,23 @@ test("phone overflow actions are only in More selection actions, and running one
       count={1}
       label="Selected rows"
       marked={tickedRows}
-      phone={{
-        overflowActions: [
-          {
-            id: "dismiss",
-            draw: (close) => (
-              <button
-                onClick={() => {
-                  close();
-                  presses++;
-                }}
-                type="button"
-              >
-                Dismiss selected threads
-              </button>
-            ),
-          },
-        ],
-      }}
+      phone={{ overflowActions: ["dismiss"] }}
     >
-      <button type="button">Clear selection</button>
+      {(place) =>
+        place.at === "overflow" ? (
+          <button
+            onClick={() => {
+              place.close();
+              presses++;
+            }}
+            type="button"
+          >
+            Dismiss selected threads
+          </button>
+        ) : (
+          <button type="button">Clear selection</button>
+        )
+      }
     </SelectionBar>
   );
   try {
@@ -315,29 +312,26 @@ test("a press that waits for More selection actions to open is dropped when More
       label="Selected rows"
       marked={tickedRows}
       phone={{
-        overflowActions: actions
-          ? [
-              {
-                id: "snooze",
-                draw: (close) => (
-                  <button
-                    data-test-snooze=""
-                    onClick={() => {
-                      close();
-                      presses++;
-                    }}
-                    type="button"
-                  >
-                    Snooze selected
-                  </button>
-                ),
-              },
-            ]
-          : [],
+        overflowActions: actions ? ["snooze"] : [],
         overflowRef,
       }}
     >
-      <button type="button">Clear selection</button>
+      {(place) =>
+        place.at === "overflow" ? (
+          <button
+            data-test-snooze=""
+            onClick={() => {
+              place.close();
+              presses++;
+            }}
+            type="button"
+          >
+            Snooze selected
+          </button>
+        ) : (
+          <button type="button">Clear selection</button>
+        )
+      }
     </SelectionBar>
   );
   const view = render(bar(true));
@@ -895,7 +889,7 @@ function PlacedList({
       <SelectionBar
         barRef={barRef}
         count={count}
-        countAction={!phone && selectAll ? <button type="button">Select all</button> : undefined}
+        countAction={!phone && selectAll ? { label: "Select all", run: () => {} } : undefined}
         label="Selected rows"
         marked={tickedRows}
         phone={phone ? {} : undefined}

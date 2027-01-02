@@ -1,0 +1,17 @@
+# nats-calls-move-by-the-last-opening: the opening of a later move that was given up is taken for the time of the change before it.
+# package: ./internal/catchup/calls/
+# must fail: TestEachRecordOfAMoveSaysWhereTheSessionIs/given_up_on_its_way_back
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -64,10 +64,7 @@
+ 	record := moveRecord{state: moveClosed, change: change.Place, onNewPath: change.Side == native.SideNative}
+ 	if start := change.Start; start != nil {
+ 		record.log, record.start, record.startKnown, record.topics = start.Log, start.Seq, start.Reason == "", start.Topics
+-		record.began = change.At
+-		if opened.Before(record.began) {
+-			record.began = opened
+-		}
++		record.began = opened
+ 		if !start.At.IsZero() {
+ 			record.began = start.At
+ 		}

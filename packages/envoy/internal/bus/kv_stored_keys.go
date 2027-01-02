@@ -29,11 +29,14 @@ var (
 )
 
 type subjectsPage struct {
+	Type    string                 `json:"type"`
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
 	Config  jetstream.StreamConfig `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Created time.Time              `json:"created"`
+	At      time.Time              `json:"ts"`
 }
 
 const (
@@ -63,13 +66,17 @@ func (e *UnreadKeysError) Error() string {
 func (e *UnreadKeysError) Is(target error) bool { return target == ErrUnreadableSubject }
 
 // Held is what a bucket holds: the leader's state that the listing started from, and the live entries in the
-// list's order. Deleted is the revision of each listed key whose newest message is a deletion. FromCopy names
-// the keys that the leader lists and did not give, and that another copy of the stream gave.
+// list's order. A deletion that the NATS server wrote deletes nothing, so it is among them, with its operation.
+// Deleted is the revision of each listed key whose newest message is any other deletion. FromCopy names the
+// keys that the leader lists and did not give, and that another copy of the stream gave. Another copy gives no
+// headers, so there each deletion counts.
 type Held struct {
 	State    StreamState
 	Entries  []nats.KeyValueEntry
 	Deleted  map[string]uint64
 	FromCopy []string
+
+	deletionBlocks map[string][]byte
 }
 
 // HeldEntries is HeldEntriesFrom the state that the stream's leader gives now.
@@ -101,14 +108,17 @@ func (kv KeyValue) HeldEntriesFrom(ctx context.Context, keys string, state Strea
 	}
 	entries, unread, err := kv.readListed(ctx, listed)
 	held := func() Held {
-		answer := Held{State: state, Deleted: map[string]uint64{}}
+		answer := Held{State: state, Deleted: map[string]uint64{}, deletionBlocks: map[string][]byte{}}
 		for _, entry := range entries {
 			switch {
 			case entry == nil:
-			case entry.Operation() == nats.KeyValuePut:
+			case entry.Operation() == nats.KeyValuePut, isServerWritten(entry):
 				answer.Entries = append(answer.Entries, entry)
 			default:
 				answer.Deleted[entry.Key()] = entry.Revision()
+				if block, given := leaderBlock(entry); given {
+					answer.deletionBlocks[entry.Key()] = block
+				}
 			}
 		}
 		return answer
@@ -254,9 +264,9 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	if reads, ok := kv.legacy.(StoredKeyReads); ok {
 		return reads.StoredKeys(ctx, keys, through)
 	}
-	ctx, cancel := kv.boundedRead(ctx)
-	defer cancel()
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
+		ctx, cancel := kv.boundedRead(ctx)
+		defer cancel()
 		return kv.subjectsPageAt(ctx, keys, offset)
 	})
 	if err != nil {
@@ -285,14 +295,14 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	return askLeader(ctx, kv, func(page subjectsPage, err error) bool {
+	return askLeader(ctx, kv.owner, func(page subjectsPage, err error) bool {
 		return err == nil && answeredByLeader(page.Cluster, page.Config.Replicas) == nil || err != nil && !notTheLeaders(err)
 	}, func(ctx context.Context) (subjectsPage, error) {
 		answer, err := kv.requestStream(ctx, subject, request)
 		if err != nil {
 			return subjectsPage{}, err
 		}
-		page, err := decodeSubjectsPage(answer.Data)
+		page, err := decodeSubjectsPage(answer.Data, "KV_"+kv.Bucket())
 		eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
 		return page, err
 	})
@@ -305,10 +315,13 @@ func (kv KeyValue) requestStream(ctx context.Context, subject string, request []
 	return RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
 }
 
-func decodeSubjectsPage(data []byte) (subjectsPage, error) {
+func decodeSubjectsPage(data []byte, stream string) (subjectsPage, error) {
 	var page subjectsPage
 	if err := json.Unmarshal(data, &page); err != nil {
 		return subjectsPage{}, fmt.Errorf("decode the stream's answer: %w", err)
+	}
+	if err := RefuseOtherStreamInfo(stream, page.Type, page.Config.Name, page.Error != nil); err != nil {
+		return subjectsPage{}, err
 	}
 	if page.Error != nil {
 		if page.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {

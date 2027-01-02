@@ -5,57 +5,38 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Snooze puts an ask off for a person until a time, or no longer where until is nil. It returns the
-// time as stored, with the event to publish, or none where nothing changed.
-func (a *Asks) Snooze(ctx context.Context, askID string, until *time.Time, who model.Actor) (time.Time, []model.Event, error) {
-	tx, err := a.Server.Begin(ctx)
-	if err != nil {
-		return time.Time{}, nil, err
-	}
-	defer tx.Rollback(ctx)
-	stored, change, err := a.SnoozeIn(ctx, tx, askID, until, who)
-	if err != nil {
-		return time.Time{}, nil, err
-	}
-	var events []model.Event
-	if change != nil {
-		event, err := a.Events.Append(ctx, tx, *change)
-		if err != nil {
-			return time.Time{}, nil, err
-		}
-		events = append(events, event)
-	}
-	return stored, events, tx.Commit(ctx)
-}
-
-// SnoozeIn is Snooze in the transaction of a larger change, which appends the event that it returns.
-func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *time.Time, who model.Actor) (stored time.Time, change *model.Event, err error) {
+// SnoozeIn puts an ask off for a person until a time, or no longer where until is nil, in the
+// transaction of a larger change. It returns the event for that change to append, or nil where
+// nothing changed.
+func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *time.Time, who model.Actor) (*model.Event, error) {
 	target, err := asks.SnoozeTargetUnchecked(ctx, tx, askID, until)
 	switch {
 	case err != nil:
-		return time.Time{}, nil, err
+		return nil, err
 	case until != nil && !target.Future:
-		return time.Time{}, nil, apicode.Refuse(apicode.SnoozeInput, "snoozed_until must be in the future")
+		return nil, apicode.Refuse(apicode.SnoozeInput, "snoozed_until must be in the future")
 	case until != nil && target.Project == nil:
-		return time.Time{}, nil, apicode.Refuse(apicode.NotFound, "no ask %s", askID)
+		return nil, apicode.Refuse(apicode.NotFound, "no ask %s", askID)
 	case target.Project == nil:
-		return time.Time{}, nil, nil
+		return nil, nil
 	}
 	project, login := *target.Project, model.CanonicalLogin(who.ID)
 	lock, err := store.HoldOwner(ctx, tx, store.ProjectOwner(project))
 	if err != nil {
-		return time.Time{}, nil, err
+		return nil, err
 	}
 	var changed bool
 	if until == nil {
 		changed, err = asks.Unsnooze(ctx, tx, lock, project, login, askID)
 	} else {
+		var stored time.Time
 		var previous *time.Time
 		stored, previous, err = asks.Snooze(ctx, tx, lock, project, login, askID, *until)
 		changed = previous == nil || !previous.Equal(stored)
@@ -64,11 +45,11 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 		err = apicode.Refuse(apicode.NotFound, "no ask %s", askID)
 	}
 	if err != nil || !changed {
-		return stored, nil, err
+		return nil, err
 	}
 	event := model.UserStateUpdated.New(model.Event{ProjectKey: &project}, who,
 		model.UserStateEventPayload{Login: login, Changed: []string{"snoozed"}})
-	return stored, &event, nil
+	return &event, nil
 }
 
 // Agreement is what a person's mark on an answer came to.
@@ -105,29 +86,24 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotCurrent,
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", answerEvent, askID)
 	}
-	mark := asks.Agreement{Login: model.CanonicalLogin(who.ID), AskID: askID, AnswerEvent: answerEvent, AnsweredAt: marked.At}
-	if act := who.Act; act != nil {
-		mark.TokenID, mark.TokenName, mark.Session = named(act.TokenID), named(act.TokenName), named(act.Session)
-	}
+	login, maker := model.CanonicalLogin(who.ID), agreements.MakerOf(who)
+	answer := agreements.Answer{AskID: askID, EventID: answerEvent, At: marked.At}
 	agreement := Agreement{Agreed: agreed}
 	if agreed {
-		stored, err := asks.Agree(ctx, tx, mark)
+		stored, _, err := agreements.Agree(ctx, tx, login, answer, maker)
 		if err != nil {
 			return Agreement{}, err
 		}
-		agreement.At, agreement.Token = &stored.At, stored.Token()
+		tokenName := ""
+		if stored.TokenID != nil {
+			tokenName = who.Act.TokenName
+		}
+		agreement.At, agreement.Token = &stored.At, asks.ThroughToken(agreements.Maker{TokenID: stored.TokenID, Session: stored.Session}, tokenName)
 	} else {
-		if agreement.At, err = asks.WithdrawAgreement(ctx, tx, mark); err != nil {
+		if _, agreement.At, err = agreements.TakeBack(ctx, tx, login, answer, maker); err != nil {
 			return Agreement{}, err
 		}
 		agreement.Agreed = agreement.At != nil
 	}
 	return agreement, tx.Commit(ctx)
-}
-
-func named(id string) *string {
-	if id == "" {
-		return nil
-	}
-	return &id
 }

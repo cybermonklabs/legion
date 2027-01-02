@@ -1,12 +1,13 @@
+import { unsubscribeArtifactRequest, unsubscribeIssueRequest } from "../../api/client";
+import { defineWriteKind } from "../writes/write-kind";
 import type { KeptWrite } from "../writes/write-storage";
-import { defineWriteKind } from "../writes/write-store";
 import {
   UNSUBSCRIBE_NOT_TAKEN,
   UNSUBSCRIBE_RETRY_WORDS,
   unsubscribeNameOfEarlierWrite,
 } from "./unsubscribe-words";
 
-const EARLIER_PATH = /^\/api\/v1(\/(?:artifacts|issues)\/([^/]+)\/subscribers\/[^/]+)$/u;
+const EARLIER_PATH = /^\/api\/v1\/(artifacts|issues)\/([^/]+)\/subscribers\/([^/]+)$/u;
 
 export function subscribersOf(id: string): string {
   return `subscribers:${id}`;
@@ -14,16 +15,18 @@ export function subscribersOf(id: string): string {
 
 function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
   if (kept.request?.method !== "DELETE") return undefined;
-  const [, subscriber, owner] = EARLIER_PATH.exec(kept.request.path) ?? [];
-  if (subscriber === undefined || owner === undefined) return undefined;
+  const [, owners, ...sent] = EARLIER_PATH.exec(kept.request.path) ?? [];
+  const [owner, session] = sent.map(decodeURIComponent);
+  if (owner === undefined || session === undefined) return undefined;
+  const requestOf = owners === "issues" ? unsubscribeIssueRequest : unsubscribeArtifactRequest;
   return {
     ...kept,
     carried: null,
     keyed: true,
     kind: "unsubscribe",
     label: unsubscribeNameOfEarlierWrite(kept.label),
-    request: { method: "DELETE", path: `/api/v2${subscriber}`, underKey: true },
-    subject: subscribersOf(decodeURIComponent(owner)),
+    request: requestOf(owner, session),
+    subject: subscribersOf(owner),
     ...(kept.sent ? { unseen: "elsewhere" } : {}),
   };
 }

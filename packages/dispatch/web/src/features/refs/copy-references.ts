@@ -1,8 +1,10 @@
 import type { ReferenceReading } from "@legion/contracts";
 
+import { AGENT_TIMESTAMP_ATTRIBUTE, AGENT_TIMESTAMP_SELECTOR } from "./agent-timestamps";
 import { markdownClassName } from "./markdown-engine";
 import type { ReferenceAnchor } from "./RefLink";
 import { buildDispatchReference } from "./routes";
+import { TIME_LINK_ATTRIBUTE, TIME_LINK_SELECTOR } from "./time-link";
 
 export interface CopiedReference {
   readonly address: string;
@@ -10,11 +12,28 @@ export interface CopiedReference {
   readonly reads: ReferenceReading;
 }
 
-const registered = new Map<HTMLElement, () => readonly CopiedReference[]>();
+interface CopiedTimestamp {
+  readonly element: Element;
+  readonly literal: string;
+}
+
+type CopiedWord = CopiedReference | CopiedTimestamp;
+
+const registered = new Map<HTMLElement, () => readonly CopiedWord[]>();
+const AVATAR_SELECTOR = "[data-person-avatar]";
+const TIMESTAMP_SELECTOR = `${AGENT_TIMESTAMP_SELECTOR}, ${TIME_LINK_SELECTOR}`;
+
+function writtenTimestamp(element: Element): string | undefined {
+  return (
+    element.getAttribute(AGENT_TIMESTAMP_ATTRIBUTE) ||
+    element.getAttribute(TIME_LINK_ATTRIBUTE) ||
+    undefined
+  );
+}
 
 export function registerCopiedReferences(
   root: HTMLElement,
-  read: () => readonly CopiedReference[]
+  read: () => readonly CopiedWord[]
 ): () => void {
   if (registered.size === 0) {
     document.addEventListener("copy", copyReferences);
@@ -32,13 +51,18 @@ export function registerBodyReferences(
   root: HTMLElement,
   references: readonly ReferenceAnchor[]
 ): () => void {
-  return registerCopiedReferences(root, () =>
-    references.map(({ anchor, reads, route }) => ({
+  return registerCopiedReferences(root, () => {
+    const copied: CopiedWord[] = references.map(({ anchor, reads, route }) => ({
       address: buildDispatchReference(route),
       element: anchor,
       reads,
-    }))
-  );
+    }));
+    for (const element of root.querySelectorAll(TIMESTAMP_SELECTOR)) {
+      const literal = writtenTimestamp(element);
+      if (literal !== undefined) copied.push({ element, literal });
+    }
+    return copied;
+  });
 }
 
 function copyReferences(event: ClipboardEvent): void {
@@ -55,21 +79,25 @@ function copyReferences(event: ClipboardEvent): void {
     return;
   }
   const range = selection.getRangeAt(0);
-  const copied = new Map<Element, CopiedReference>();
+  const copied = new Map<Element, CopiedWord>();
   const whole = range.cloneRange();
   for (const [root, read] of registered) {
     if (!range.intersectsNode(root)) {
       continue;
     }
-    for (const reference of read()) {
-      const { element } = reference;
-      if (!element.isConnected || element.hasAttribute("data-dispatch-missing")) {
+    for (const word of read()) {
+      const { element } = word;
+      if (
+        !element.isConnected ||
+        element.hasAttribute("data-dispatch-missing") ||
+        !range.intersectsNode(element)
+      ) {
         continue;
       }
       if (!holdsSelectedWords(range, element)) {
         continue;
       }
-      copied.set(element, reference);
+      copied.set(element, word);
       if (element.contains(range.startContainer)) {
         whole.setStartBefore(element);
       }
@@ -83,10 +111,17 @@ function copyReferences(event: ClipboardEvent): void {
   }
   data.setData(
     "text/plain",
-    renderedText(cloneSelected(whole, (element) => plainReference(copied.get(element))))
+    renderedText(withoutAvatars(cloneSelected(whole, (element) => plainWord(copied.get(element)))))
   );
   const markup = document.createElement("div");
-  markup.append(whole.cloneContents());
+  markup.append(withoutAvatars(whole.cloneContents()));
+  for (const time of markup.querySelectorAll(TIMESTAMP_SELECTOR)) {
+    const literal = writtenTimestamp(time);
+    if (literal === undefined) continue;
+    if (time.textContent !== "") time.textContent = literal;
+    time.removeAttribute(AGENT_TIMESTAMP_ATTRIBUTE);
+    if (time.hasAttribute(TIME_LINK_ATTRIBUTE)) time.setAttribute(TIME_LINK_ATTRIBUTE, "");
+  }
   data.setData("text/html", absoluteAddresses(markup).innerHTML);
   event.preventDefault();
 }
@@ -103,17 +138,23 @@ function holdsSelectedWords(range: Range, element: Element): boolean {
   return !words.collapsed && words.toString() !== "";
 }
 
-function plainReference(reference: CopiedReference | undefined): Node | undefined {
-  if (reference === undefined) {
+function plainWord(word: CopiedWord | undefined): Node | undefined {
+  if (word === undefined) {
     return undefined;
   }
-  const { address, element, reads } = reference;
+  if ("literal" in word) return document.createTextNode(word.literal);
+  const { address, element, reads } = word;
   if (reads === "name") {
     return document.createTextNode(address);
   }
   const words = document.createElement("span");
   words.append(...Array.from(element.childNodes, (node) => node.cloneNode(true)), ` (${address})`);
   return words;
+}
+
+function withoutAvatars(copy: DocumentFragment): DocumentFragment {
+  for (const avatar of copy.querySelectorAll(AVATAR_SELECTOR)) avatar.remove();
+  return copy;
 }
 
 function cloneSelected(

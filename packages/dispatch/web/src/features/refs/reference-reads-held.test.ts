@@ -1,19 +1,14 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { CommentRead, IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { ApiError, api } from "../../api/client";
-import type { CommentRead, IssueReferenceSummary } from "../../api/types";
 import { comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { issueSummaryQuery } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
-import {
-  commentQuery,
-  issueSummaryQuery,
-  useReferenceLabel,
-  useReferenceTarget,
-} from "./reference-target";
+import { commentQuery, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import type { DispatchReferenceRoute } from "./routes";
 
 beforeAll(async () => {

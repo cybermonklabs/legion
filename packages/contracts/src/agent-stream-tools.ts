@@ -88,6 +88,7 @@ export interface AgentStreamPlanChange {
 
 export interface AgentStreamToolChild {
   readonly id: string;
+  readonly seq: number;
   readonly title: string;
   readonly agent?: string;
   readonly state: AgentStreamSubagentState;
@@ -294,7 +295,7 @@ const planChange: Read = (value) => {
 };
 
 const child = record(
-  { id: line, state: member(AGENT_STREAM_SUBAGENT_STATES), title: line },
+  { id: line, seq: positive, state: member(AGENT_STREAM_SUBAGENT_STATES), title: line },
   { agent: line, transcriptCursor: cursor }
 );
 
@@ -308,6 +309,14 @@ export function readAgentStreamToolStatus(value: unknown): AgentStreamToolStatus
 
 export function readAgentStreamToolEnd(value: unknown): AgentStreamToolEnd | undefined {
   return value === "completed" || value === "failed" || value === "incomplete" ? value : undefined;
+}
+
+export type AgentStreamToolResultStatus = AgentStreamToolEnd | "in_progress";
+
+export function readAgentStreamToolResultStatus(
+  value: unknown
+): AgentStreamToolResultStatus | undefined {
+  return value === "in_progress" ? value : readAgentStreamToolEnd(value);
 }
 
 export function readAgentStreamToolTime(value: unknown): number | undefined {

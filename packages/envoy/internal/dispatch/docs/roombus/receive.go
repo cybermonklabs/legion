@@ -30,8 +30,9 @@ var receiveBounds = map[Kind]envoybus.QueueBound{
 // the work. Each other method has one goroutine for its kind; Queried has two, one for the
 // document's queries and one for the owner's.
 //
-// Queried reports false when this process holds no room of the document, and then nothing is
-// answered. A process that the query names as Owner reports true always: its asker waits for it.
+// Queried calls answer at most once, and can call it from another goroutine after it returned. It
+// never calls it when this process holds no room of the document, and then nothing is answered. A
+// process that the query names as Owner always calls it: its asker waits for it.
 //
 // QueryRefused gets each query but a probe to this process as the owner that came past the bound of
 // waiting queries, before its asker hears of the refusal. It can run beside Queried, and the bus can
@@ -44,7 +45,7 @@ type Receiver interface {
 	RelayDropped(room string)
 	Signalled(ctx context.Context, signal Signal)
 	AwarenessHeard(ctx context.Context, room string, body []byte)
-	Queried(ctx context.Context, query Query) (Answer, bool)
+	Queried(ctx context.Context, query Query, answer func(Answer))
 	QueryRefused(query Query)
 	Reread()
 }
@@ -74,9 +75,7 @@ func (b *Bus) Run(ctx context.Context, receiver Receiver) error {
 	counts := clock.NewTicker(b.clock, dropCountPeriod, false)
 	defer counts.Stop()
 	for {
-		if err := r.applyOwnerFault(ctx); err != nil {
-			return err
-		}
+		r.applyOwnerFault(ctx)
 		select {
 		case <-ctx.Done():
 			return nil
@@ -159,10 +158,7 @@ func (r *reception) handlers(ctx context.Context, kind Kind) (handle, dropped fu
 }
 
 func (b *Bus) decode(kind Kind, m envoybus.RoomMessage, into any) bool {
-	if b.faults.dropsReceived(kind) {
-		return false
-	}
-	if err := json.Unmarshal(m.Data, into); err != nil {
+	if err := b.faults.afterReceive(kind, json.Unmarshal(m.Data, into)); err != nil {
 		b.logger.Debug("dispatch: ignore a room bus message that does not parse", "kind", kind, "error", err)
 		return false
 	}
@@ -190,13 +186,11 @@ func (r *reception) answer(ctx context.Context, kind Kind, m envoybus.RoomMessag
 	if !ok {
 		return
 	}
-	var answer Answer
-	if query.Kind != queryProbe {
-		if answer, ok = r.receiver.Queried(ctx, query); !ok {
-			return
-		}
+	if query.Kind == queryProbe {
+		r.reply(m, query, wireAnswer{})
+		return
 	}
-	r.reply(m, query, wireAnswer{Answer: answer})
+	r.receiver.Queried(ctx, query, func(answer Answer) { r.reply(m, query, wireAnswer{Answer: answer}) })
 }
 
 func (r *reception) refuse(kind Kind, m envoybus.RoomMessage) {

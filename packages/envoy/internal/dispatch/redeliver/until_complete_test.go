@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -62,16 +64,16 @@ func (l leaseHolder) takeOver() error {
 		select pg_terminate_backend(pid) from pg_locks
 		where locktype = 'advisory' and granted and objsubid = 2
 		  and database = (select oid from pg_database where datname = current_database())
-		  and classid = $1::oid and objid = hashtext($2)::oid`, duty.LeaseNamespace, webhookRedeliveryLease); err != nil {
+		  and classid = $1::oid and objid = hashtext($2)::oid`, advisorystore.LeaseNamespace, webhookRedeliveryLease); err != nil {
 		return err
 	}
-	_, err := l.conn.Exec(testwait.Context(l.t), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, webhookRedeliveryLease)
+	_, err := l.conn.Exec(testwait.Context(l.t), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, webhookRedeliveryLease)
 	return err
 }
 
 func (l leaseHolder) giveBack() {
 	l.t.Helper()
-	if _, err := l.conn.Exec(l.t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, webhookRedeliveryLease); err != nil {
+	if _, err := l.conn.Exec(l.t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, webhookRedeliveryLease); err != nil {
 		l.t.Fatalf("give the lease back: %v", err)
 	}
 }
@@ -312,14 +314,11 @@ func TestARunThatLosesItsLeaseWhileItReadsTheLimitsAsksForNothing(t *testing.T) 
 			return
 		}
 		go func() {
-			waits := testwait.Holds(time.Minute, testwait.Poll, func() bool {
-				var waiting bool
-				err := next.conn.QueryRow(t.Context(), `select exists (select 1 from pg_locks
-					where relation = 'github_rate_limits'::regclass and not granted)`).Scan(&waiting)
+			if err := testwait.InHelper(t.Name(), "the run to read the limits after its claim", func() bool {
+				waiting, err := rateLimitsLockWaits(t.Context(), next.conn)
 				return err == nil && waiting
-			})
-			if !waits {
-				lost <- errors.Join(errors.New("nothing read the limits after the claim"), lock.Rollback(t.Context()))
+			}); err != nil {
+				lost <- errors.Join(err, lock.Rollback(t.Context()))
 				return
 			}
 			lost <- errors.Join(next.takeOver(), lock.Rollback(t.Context()))
@@ -341,5 +340,49 @@ func TestARunThatLosesItsLeaseWhileItReadsTheLimitsAsksForNothing(t *testing.T) 
 	}
 	if got := h.requests(); !slices.Equal(got, []int64{failed.ID}) {
 		t.Errorf("requests %v, want one of %d once the run held its lease again", got, failed.ID)
+	}
+}
+
+// rateLimitsLockWaits is whether a session waits for a lock of github_rate_limits. It reads the locks of its own database
+// alone: pg_locks holds those of every database on the server, and each copy of the template holds github_rate_limits
+// under the same oid.
+func rateLimitsLockWaits(ctx context.Context, q store.Queryer) (waiting bool, err error) {
+	err = q.QueryRow(ctx, `select exists (select 1 from pg_locks where relation = 'github_rate_limits'::regclass and not granted
+		and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting)
+	return waiting, err
+}
+
+// TestTheRateLimitsWaitIsReadInItsOwnDatabase: every copy of the template holds github_rate_limits under the same oid,
+// so a wait for it in another database is no wait in this one. The control reads the same wait in the database where
+// it is.
+func TestTheRateLimitsWaitIsReadInItsOwnDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	waits, quiet := storetest.Open(t), storetest.Open(t)
+	lock, err := waits.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background())
+	if _, err := lock.Exec(ctx, `lock table github_rate_limits in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := waits.Pool.Exec(ctx, `select count(*) from github_rate_limits`)
+		done <- err
+	}()
+	testwait.Eventually(t, "a second session of the first database to wait for github_rate_limits", func() bool {
+		waiting, err := rateLimitsLockWaits(ctx, lock)
+		return err == nil && waiting
+	})
+	if waiting, err := rateLimitsLockWaits(ctx, quiet.Pool); err != nil || waiting {
+		t.Errorf("in the database where nobody waits, a session waits for github_rate_limits: %t (%v); want none", waiting, err)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the waiting session's read", done); err != nil {
+		t.Fatalf("the waiting session: %v", err)
 	}
 }

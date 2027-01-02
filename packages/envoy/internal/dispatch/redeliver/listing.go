@@ -53,6 +53,7 @@ type deliveryCandidate struct {
 	first   time.Time
 	asked   bool
 	due     bool
+	closed  bool
 }
 
 func ciResult(event string) bool {
@@ -130,6 +131,7 @@ type sweepRun struct {
 	olderFirst, takeTurn   bool
 	headLast               string
 	budgetUnknown          bool
+	budgetHeldUntil        time.Time
 	progressKey            string
 	headBound              time.Time
 	headAdvanced           bool
@@ -184,7 +186,7 @@ func (r *sweepRun) maxDecisions() int {
 	return defaultDecisions
 }
 
-func (r *sweepRun) budgetHalted() bool {
+func (r *sweepRun) stopAtBudgetFloor() bool {
 	rate := r.report.AppRate
 	if !rate.HasRemaining || rate.Remaining >= rate.Limit/appBudgetReserve {
 		return false
@@ -195,6 +197,7 @@ func (r *sweepRun) budgetHalted() bool {
 		if rate.HasReset {
 			until = time.Unix(rate.Reset, 0)
 		}
+		r.budgetHeldUntil = until
 		r.s.Logger.Warn("webhook redelivery sweep stopped short of the App's budget floor, leaving the rest to the App's other calls; the next sweep takes up where it stopped",
 			append(r.s.hookAttrs(), "rate_resource", rate.Resource, "rate_limit", rate.Limit, "rate_remaining", rate.Remaining,
 				"floor", rate.Limit/appBudgetReserve, "until", until.UTC().Format(time.RFC3339))...)
@@ -223,7 +226,7 @@ func (s *Sweeper) holdForBudget(ctx context.Context, until time.Time) {
 }
 
 func (r *sweepRun) discoveryCapped() bool {
-	if r.budgetHalted() {
+	if r.stopAtBudgetFloor() {
 		return true
 	}
 	rate := r.report.AppRate
@@ -430,6 +433,7 @@ func (r *sweepRun) discover(delivery deliveryCandidate, delivered bool) (left bo
 	first := firstDeliveredAt(current, time.Time{})
 	delivery.first = firstDeliveredAt(current, delivery.first)
 	delivery.asked = current.asked()
+	delivery.closed = current.closed()
 	live := current.InFlight && r.s.now().Before(current.claimEndsAt())
 	rescheduled := current.open() && delivery.attempt.DeliveredAt.After(current.Delivery.DeliveredAt) &&
 		unprocessable(delivery.attempt) != unprocessable(current.Delivery)
@@ -512,7 +516,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		if r.decided[guid] {
 			continue
 		}
-		if (r.requests >= r.maxRequests() || r.budgetHalted()) && !expired(delivery) {
+		if (r.requests >= r.maxRequests() || r.stopAtBudgetFloor()) && !expired(delivery) {
 			r.report.Complete = false
 			r.report.Capped = r.report.Capped || delivery.due
 			continue
@@ -521,7 +525,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 			return limited, err
 		}
 	}
-	if !r.report.Complete && r.budgetHalted() {
+	if !r.report.Complete && r.stopAtBudgetFloor() {
 		r.report.Capped = false
 	}
 	return false, nil

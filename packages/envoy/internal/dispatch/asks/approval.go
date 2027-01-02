@@ -109,11 +109,11 @@ func RenewApproval(ctx context.Context, u *Unsent, lock store.OwnerLock, id stri
 		return Ask{}, nil, err
 	}
 	if err := u.queueOpen(ctx, "renew", id, `
-		update asks set question = $2, approval = $3, edited_at = $4 where id = $1 and state = 'open'
+		update asks set question = $2, approval = $3, edited_at = $4 where id = $1 and state = '`+rows.StateOpen+`'
 	`, next.ask.Question, approval, editedAt); err != nil {
 		return Ask{}, nil, err
 	}
-	changes, err := u.queueText(ctx, next.ask, &previous.Question, false, editedAt)
+	changes, index, err := u.planText(ctx, next.ask, &previous.Question, false, editedAt)
 	if err != nil {
 		return Ask{}, nil, fmt.Errorf("index the renewed request %s: %w", id, err)
 	}
@@ -121,7 +121,7 @@ func RenewApproval(ctx context.Context, u *Unsent, lock store.OwnerLock, id stri
 	payload := model.NewAskEditEventPayload(ask.Wire(), previous, who, changes, current.scope)
 	payload.Quiet = movesVersion(before, renewal.Documents) && (renewal.KeepsTurn || AwaitsHandBack(before))
 	u.change(next)
-	return ask, handOut(u, ask, model.AskEdited, who, payload, Event{stamps: true}), nil
+	return ask, handOut(u, ask, model.AskEdited, who, payload, Event{stamps: true, index: index}), nil
 }
 
 // HandBack gives an open approval request back to the person asked, about the versions that its

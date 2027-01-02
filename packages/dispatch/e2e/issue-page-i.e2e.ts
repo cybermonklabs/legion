@@ -35,6 +35,7 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProject,
   createProjectDocument,
@@ -47,7 +48,6 @@ import {
   getIssueResults,
   listComments,
   listIssueAsks,
-  listIssueMessages,
   listMyReplies,
   patchIssue,
   recordCheckResult,
@@ -56,7 +56,14 @@ import {
   retractCheckResult,
 } from "./api";
 import { PRESS_SQUARE } from "./design-audits";
-import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
+import {
+  barAction,
+  composer,
+  countDocumentSockets,
+  cursorLabel,
+  holdFirstRequest,
+  selectEditorText,
+} from "./editor";
 import {
   expectStillOnBody,
   nextFrames,
@@ -67,6 +74,8 @@ import {
   settledScrollTop,
 } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
+import { afterPress, holdEnter } from "./held-press";
+import { asSession } from "./inbox-threads";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -110,6 +119,7 @@ import {
   expectViewDrawn,
   focusRow,
   focusThePage,
+  longWords,
   nodeRow,
   nodeRows,
   PHONE,
@@ -162,6 +172,8 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { issueHeader } from "./issue-page-p";
+import { pressChord } from "./keyboard";
 import { onBody } from "./keyboard-issue";
 import { expectIssueReference } from "./reference-surfaces";
 import { rewriteScripts } from "./rewrite-scripts";
@@ -554,11 +566,6 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
     if (ask.state === "open") frontier.add(askNodeId(ask, slugOf));
   }
   for (const comment of await listComments(seeded.key)) add(comment.id, comment.body);
-  for (const thread of await listIssueMessages(seeded.key)) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
-      add(message.id, message.body);
-    }
-  }
   for (const requirement of (await getIssueCoverage(seeded.key)).requirements ?? []) {
     const id = blockNodeId(slug(seeded.specArtifactId), requirement.block_id);
     add(id, requirement.text);
@@ -619,9 +626,12 @@ function rowsOfTheWholeIssue(seeded: WholeIssueSeed): Record<string, number> {
     ask: 2,
     check: checks,
     child_issue: seeded.children.keys.length,
-    comment: seeded.comments.threads.length + seeded.comments.replies.length + 1,
+    comment:
+      seeded.comments.threads.length +
+      seeded.comments.replies.length +
+      1 +
+      Object.keys(seeded.messages).length,
     decision: seeded.decisions.length,
-    message: Object.keys(seeded.messages).length,
     plan_task: seeded.planTasks.length,
     requirement: seeded.requirements.length + 1,
     result: checks - 1,
@@ -637,7 +647,7 @@ function rowsByKind(rows: readonly DrawnRow[]): Record<string, number> {
   return kinds;
 }
 
-// SLOW(>=2s): the whole issue seeded and read back through seven API reads, one load waited out
+// SLOW(>=2s): the whole issue seeded and read back through six API reads, one load waited out
 test("with no filter the page is the conversation, each node edited once, folded to the frontier", async ({
   browser,
 }) => {
@@ -813,7 +823,7 @@ test("with no filter the page is the conversation, each node edited once, folded
 const ONE_LINE_WIDTHS = [320, 390, 760, 761, 768] as const;
 
 function branchMoreIndent(width: number): { readonly inset: number; readonly step: number } {
-  return width <= 760 ? { inset: 22, step: 17 } : { inset: 26, step: 23 };
+  return width <= 760 ? { inset: 40, step: 16 } : { inset: 44, step: 24 };
 }
 
 async function expectPhoneBulletGaps(page: Page, spec: string, where: string): Promise<void> {
@@ -1174,6 +1184,125 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
   });
 });
 
+async function seedBranchUnder(length: "long" | "short"): Promise<{ away: string; key: string }> {
+  await createProject({ key: "BRANCH", name: "Deep branches" });
+  const { key } = await createIssue({ project: "BRANCH", title: "Replies to replies" });
+  let above: string | undefined;
+  for (let level = 1; level <= 4; level += 1) {
+    const agents = level % 2 === 1;
+    const made = await createComment(
+      key,
+      {
+        body: agents && length === "long" ? longWords(`level${level}word`, 400) : `Level ${level}.`,
+        ...(above === undefined ? {} : { reply_to: above }),
+      },
+      agents ? asSession() : {}
+    );
+    above = made.id;
+  }
+  return { away: (await createComment(key, { body: "Another thread." })).id, key };
+}
+
+for (const length of ["short", "long"] as const) {
+  // SLOW(>=2s): a thread of four levels seeded, then a load for each way to press its line at two sizes.
+  test(`the line that counts a deeper branch under a ${length} row gives its focus to the first row it opens, which is in the window`, async ({
+    browser,
+  }) => {
+    await phase(
+      browser,
+      () => seedBranchUnder(length),
+      async (page, { away, key }) => {
+        const more = branchMoreRows(page);
+        const button = more.getByRole("button");
+        for (const size of [
+          { height: 844, width: 390 },
+          { height: 720, width: 1280 },
+        ]) {
+          await page.setViewportSize(size);
+          for (const by of ["f and Enter", "pointer"] as const) {
+            const at = `${by} at ${size.width} px`;
+            await gotoIssue(page, `/issues/${key}/conversation`);
+            await expectOpeningLanded(page);
+            const folds = nodeRows(page).getByRole("button", {
+              exact: true,
+              name: CONTROL_LABELS.unfold,
+            });
+            while ((await folds.count()) > 0) await folds.first().click();
+            await expect(button).toHaveCount(1);
+            await focusRow(page, away);
+            const above = await more.evaluate((line) =>
+              line.previousElementSibling?.getAttribute("data-node-id")
+            );
+            const opened = page.locator(`[data-node-id="${above}"] + [data-node-row]`);
+            if (by === "pointer") await button.click();
+            else {
+              await more.focus();
+              await page.keyboard.press("f");
+              await expect(button, `${at}: f reaches the line's button`).toBeFocused();
+              await page.keyboard.press("Enter");
+            }
+            await expect(button, `${at}: the line goes as its branch opens`).toHaveCount(0);
+            await afterPress(page);
+            await expect(opened, `${at}: the first new row has the focus itself`).toBeFocused();
+            await expect(opened, `${at}: the first new row is in the window`).toBeInViewport({
+              ratio: 1,
+            });
+          }
+        }
+      }
+    );
+  });
+}
+
+async function seedServedStatement() {
+  await createProject({ key: "SERVED", name: "Served statements" });
+  const { key } = await createIssue({
+    project: "SERVED",
+    spec: ":::requirement{#r1}\nThe rows are read.\n:::\n",
+    title: "A statement a task serves",
+  });
+  const { artifact } = await createIssueArtifact(key, {
+    content: `:::plan_task{#t1 serves="${specBlockRef(key, "r1")}"}\nRead the rows.\n:::\n`,
+    name: "plan.md",
+  });
+  return {
+    key,
+    plan: artifact.id,
+    statement: blockNodeId(await primarySlug(key), "r1"),
+    task: blockNodeId((await getArtifact(artifact.id)).slug, "t1"),
+  };
+}
+
+// SLOW(>=2s): a spec and a plan seeded, then one load of Conversation and an editor opened in a row.
+test("Enter held on the line that counts a deeper branch opens the branch and does not edit its first row", async ({
+  browser,
+}) => {
+  await phase(browser, seedServedStatement, async (page, { key, plan, statement, task }) => {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await gotoIssue(page, `/issues/${key}/conversation`);
+    await expectOpeningLanded(page);
+    await nodeRow(page, statement)
+      .first()
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
+      .click();
+    const before = await storedMarkdown(plan);
+    await branchMoreRows(page).focus();
+    await page.keyboard.press("f");
+    const button = branchMoreRows(page).getByRole("button");
+    await expect(button, "f reaches the line's button").toBeFocused();
+    await holdEnter(page, button);
+    await expect(
+      nodeRow(page, task).first(),
+      "the task's row has the focus itself, with no caret in its text"
+    ).toBeFocused();
+    expect(await storedMarkdown(plan), "the held key wrote in the plan").toBe(before);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => caretInNode(page), { message: "a new Enter did not put the caret in the task" })
+      .toBe(true);
+  });
+});
+
 // SLOW(>=2s): forty comments and a question written, then nine cold loads at three sizes, of this
 test("an open question is unfolded and on the first screen @phone", async ({ browser }) => {
   test.setTimeout(240_000);
@@ -1371,8 +1500,7 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
         await pickPreset(page, PRESET_NAMES.conversation);
       } else {
         await focusThePage(page);
-        await page.keyboard.press("t");
-        await page.keyboard.press("c");
+        await pressChord(page, "t", "c");
       }
       await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "conversation")}$`));
       await expectIssuePageDrawn(page);
@@ -1407,8 +1535,7 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
         `the answered question still waits on Dashboard at ${at}`
       ).toHaveCount(0);
       await focusThePage(page);
-      await page.keyboard.press("t");
-      await page.keyboard.press("c");
+      await pressChord(page, "t", "c");
       await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "conversation")}$`));
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
@@ -1578,6 +1705,66 @@ test("a row that edits a statement is no taller than the window, and the page ar
       )
       .toBeLessThanOrEqual(DESKTOP.height);
   });
+});
+
+// SLOW(>=2s): a spec written, one load of the issue, and its row's editor opened.
+test("the keys of priority and pin stay with a focused checkbox of a question about the spec", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: ["## Requirements", "", ":::requirement{#r-fox}", "The quick brown fox.", ":::", ""].join(
+      "\n"
+    ),
+    title: "A question about the spec",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const statement = blockNodeId(await primarySlug(issue.key), "r-fox");
+    await enterNode(page, issue.key, statement, "the statement", { enter: true });
+    await selectEditorText(page, "brown");
+    await barAction(page, "Ask");
+    const multiple = composer(page).getByRole("checkbox", { name: "Allow multiple" });
+    await multiple.focus();
+    await expect(multiple).toBeFocused();
+
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() === "PATCH" && pathname === `/api/v1/issues/${issue.key}`) {
+        writes.push("priority");
+      }
+      if (
+        request.method() === "PUT" &&
+        pathname === `/api/v1/me/issues/${issue.key}/state` &&
+        request.postDataJSON().pinned !== undefined
+      ) {
+        writes.push("pin");
+      }
+    });
+    await page.keyboard.press("1");
+    await page.keyboard.press("Shift+P");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
+    expect(writes, "a key pressed on the checkbox wrote to the issue").toEqual([]);
+
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await page.keyboard.press("1");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 1 });
+    await page.keyboard.press("Shift+P");
+    await expect.poll(() => writes).toEqual(["priority", "pin"]);
+    await expect(
+      issueHeader(page).locator('[data-issue-action="pin"]'),
+      "Shift+P did not pin the issue"
+    ).toHaveAccessibleName(CONTROL_LABELS.unpin_issue);
+  } finally {
+    await alice.close();
+  }
 });
 
 // SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
@@ -2345,8 +2532,7 @@ test("the children are one group of rows of the outline @phone", async ({ browse
     const blocked = seeded.children.blocked;
     const [firstChild = "", secondChild = ""] = seeded.children.keys;
     const toChildren = async (from: string, at: string) => {
-      await page.keyboard.press("t");
-      await page.keyboard.press("h");
+      await pressChord(page, "t", "h");
       await expect
         .poll(() => focusedNodeId(page), {
           message: `t h ${from} does not focus the group's first row at ${at}`,
@@ -2495,8 +2681,7 @@ test("the children are one group of rows of the outline @phone", async ({ browse
       await expect(keys).toBeHidden();
       await expect(tabStopRow(page)).toBeFocused();
       const before = await focusedNodeId(page);
-      await page.keyboard.press("t");
-      await page.keyboard.press("h");
+      await pressChord(page, "t", "h");
       await nextFrames(page);
       expect(await focusedNodeId(page), "t h moved the focus on an issue with no children").toBe(
         before
@@ -2533,14 +2718,12 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
     }
 
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "spec")}$`));
     await expect(outlineRows(page), "t s left the outline drawn under the Spec view").toHaveCount(
       0
     );
-    await page.keyboard.press("t");
-    await page.keyboard.press("c");
+    await pressChord(page, "t", "c");
     await expect
       .poll(() => outlineRows(page).count(), { message: "t c did not draw the outline again" })
       .toBeGreaterThan(0);
@@ -2971,8 +3154,14 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     const links = issuePage(page).locator(
       "a[href]:visible, [data-dispatch-ref]:visible, [data-dispatch-href]:visible"
     );
+    const firstLine = issueHeader(page).locator("[data-scrolled-title]");
     const linkCount = await links.count();
     for (let index = 0; index < linkCount; index += 1) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect(
+        firstLine,
+        "the head's first line still shows the title at the top"
+      ).toHaveAttribute("data-scrolled-title", "hidden");
       await links.nth(index).hover();
       await rest();
       expect(
@@ -4684,7 +4873,7 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded, then the row's editor opened twice, each waited
-test("Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
+test("Control+M and Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -4731,6 +4920,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
     };
 
     await enter();
+    await page.keyboard.press("Control+m");
     await page.keyboard.press("Tab");
     const afterTab = await focusAt();
     expect(
@@ -4746,6 +4936,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
     expect(await caretInNode(page), "a caret stayed in a row after Tab").toBe(false);
 
     await enter();
+    await page.keyboard.press("Control+m");
     await page.keyboard.press("Shift+Tab");
     await expect(row, "Shift+Tab from the row's editor did not go to the row").toBeFocused();
     await expect(editable, "Shift+Tab from the row's editor did not end the editing").toHaveCount(
@@ -4762,7 +4953,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
 });
 
 // SLOW(>=2s): the whole issue seeded with two more anchored comments and loaded, then the row's
-test("Tab from a row's editor stops at the references button of the node's own block, and at no other block's", async ({
+test("Control+M and Tab from a row's editor stops at the references button of the node's own block, and at no other block's", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -4803,6 +4994,7 @@ test("Tab from a row's editor stops at the references button of the node's own b
           message: "the row's editor draws no references button for each statement commented on",
         })
         .toBeGreaterThanOrEqual(3);
+      await page.keyboard.press("Control+m");
       await page.keyboard.press("Tab");
       const reached = await page.evaluate((block) => {
         const active = document.activeElement;
@@ -5312,8 +5504,7 @@ test("a held Conversation chord yields after the reader moves to a parent link t
       await nextFrames(page);
       await holdFrames(page);
       try {
-        await page.keyboard.press("t");
-        await page.keyboard.press("c");
+        await pressChord(page, "t", "c");
         await expect(page).toHaveURL(`/issues/${seeded.key}/conversation`);
         expect(await heldFrameCount(page), "the view chord queued no held frame").toBeGreaterThan(
           0

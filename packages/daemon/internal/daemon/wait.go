@@ -28,7 +28,11 @@ func (w *workflowRuntime) waitHolds(ctx context.Context, c supervise.Claim, d su
 }
 
 func (w *workflowRuntime) waitTaskCurrent(ctx context.Context, c supervise.Claim, id string) (bool, error) {
-	if c.Role == claim.RoleArchitect && strings.HasPrefix(id, personWaitPrefix) {
+	if strings.HasPrefix(id, personWaitPrefix) {
+		architect, err := claim.NewToken(c.Project, c.Issue, claim.RoleArchitect)
+		if err != nil || c.Token != architect {
+			return false, err
+		}
 		return currentPersonDelivery(ctx, w.dispatch, c.Issue, id, w.clockNow())
 	}
 	var current bool

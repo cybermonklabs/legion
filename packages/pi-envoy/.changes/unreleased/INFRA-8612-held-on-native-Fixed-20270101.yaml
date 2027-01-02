@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's live agent view also counts the messages of a person that wait for the session's own
+  records when an Oh My Pi session gets its messages on Envoy's native path. Before, only a session
+  on the relay told Dispatch that messages waited.
+time: 2027-01-01T17:50:00Z
+custom:
+  Issue: INFRA-8612

@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own credential for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower; following an ask the session already follows answers the same and writes nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+    "description": "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own credential for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower; following an ask the session already follows answers the same and writes nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller. A limited member, or an agent of theirs, can make only an agent a follower whose login names the project of the question or the thread, or, where that is in no project, one that they see. Any other id, one that no agent has included, is refused alike with 400 FOLLOWER_INPUT, also where that agent follows already.",
     "operationId": "putApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -69,7 +69,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -80,9 +80,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -103,6 +103,11 @@
             "schema": {
               "$ref": "#/components/schemas/AskFollower"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -118,14 +123,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -144,14 +149,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -200,6 +205,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -209,12 +215,13 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
     "operationId": "deleteApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -283,7 +290,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -294,9 +301,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -316,6 +323,11 @@
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/WriteEmptyResponse"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -344,14 +356,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -370,14 +382,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -427,6 +439,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -436,7 +449,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

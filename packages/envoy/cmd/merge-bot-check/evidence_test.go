@@ -3,7 +3,6 @@ package main
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
@@ -52,9 +52,9 @@ func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {
 				case "/repos/acme/widgets/actions/runs/201":
 					_, _ = fmt.Fprintf(w, `{"id":201,"run_attempt":%d,"status":"completed","conclusion":"success","head_sha":"staged-c"}`, tc.attempt)
 				case "/repos/acme/widgets/actions/runs/201/attempts/1":
-					_, _ = fmt.Fprint(w, `{"id":201,"run_attempt":1,"status":"completed","conclusion":"success","head_sha":"staged-c"}`)
+					_, _ = fmt.Fprint(w, `{"id":201,"run_attempt":1,"path":".github/workflows/ci.yaml","status":"completed","conclusion":"success","head_sha":"staged-c"}`)
 				case "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
-					_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":11,"name":"test-x86_64 (1)","status":"completed","conclusion":"success","check_run_url":"https://api.github.com/check-runs/11"}]}`)
+					_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":11,"name":"ci","status":"completed","conclusion":"success","check_run_url":"https://api.github.com/check-runs/11"}]}`)
 				case "/repos/acme/widgets/actions/runs/201/attempts/2":
 					_, _ = fmt.Fprint(w, `{"id":201,"run_attempt":2,"status":"completed","conclusion":"success","head_sha":"staged-c"}`)
 				case "/repos/acme/widgets/actions/runs/201/attempts/2/jobs":
@@ -66,7 +66,7 @@ func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {
 			}))
 			defer server.Close()
 			client := apiClient{http: server.Client(), github: server.URL}
-			e, err := client.evidence(t.Context(), "acme/widgets", 201, stagingRead{})
+			e, err := client.evidence(t.Context(), "acme/widgets", 201, *fixtureActions(t), "main", "", "", stagingRead{})
 			switch {
 			case tc.err != "":
 				if err == nil || err.Error() != tc.err || slices.ContainsFunc(paths, func(p string) bool { return strings.Contains(p, "/attempts/") }) {
@@ -95,7 +95,7 @@ func TestGoalEvidenceRefusesARunWithNoAttempt(t *testing.T) {
 	}))
 	defer server.Close()
 	client := apiClient{http: server.Client(), github: server.URL}
-	if _, err := client.evidence(t.Context(), "acme/widgets", 201, stagingRead{}); err == nil || err.Error() != "evidence run 201 gives no run_attempt" {
+	if _, err := client.evidence(t.Context(), "acme/widgets", 201, *fixtureActions(t), "main", "", "", stagingRead{}); err == nil || err.Error() != "evidence run 201 gives no run_attempt" {
 		t.Fatalf("evidence of a run with no run_attempt: %v; want an error naming it", err)
 	}
 }
@@ -110,29 +110,53 @@ func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 	}
 }
 
-// A landing's failed target that failed to build for a cause of infrastructure, or with no log
-// line, shows no failure main's record can hold, as FindCause names no member from it: the goal
-// reads it as unread, whatever input keys main's record holds. The same target failing on its
-// action's own error, with its log line, reads as the known failure it is.
+// A landing's failed target that failed to build for a cause of infrastructure an action's own work
+// can cause, or with no log line, shows no failure main's record can hold, as FindCause names no
+// member from it: the goal reads it as unread, whatever input keys main's record holds. A fault of
+// the build service, a remote cache's eviction, names no member only where no member's change
+// reaches its target, and the landed record holds no member change, so the goal reads it as unread
+// too, also where the target's rule can read a state no input shows and the file is complete for
+// every other target. A file marked for another fault, such as an out-of-memory kill, is unread
+// beside it, as the bot reads that mark as an unknown cause. So is a file that names no packages or
+// global files, whatever its targets, as the bot reads no target of it. The same target failing on
+// its action's own error, with its log line, reads as the known failure it is.
 func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
+	const kill = "the kernel's out-of-memory killer ended 1 process while the run lasted (/proc/vmstat oom_kill 3 to 4)"
 	for _, tc := range []struct {
 		name, class, log string
 		infrastructure   bool
+		defects          []string
+		mark             string
+		graphless        bool
 		unknown          bool
 	}{
-		{"an infrastructure class", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, true},
-		{"no log line", "spawn.NON_ZERO_EXIT", "", false, true},
-		{"control: the action's own error", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, false},
+		{"a fault of the build service", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, "", false, true},
+		{"a fault of the build service on a target that can read the network", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, []string{"requires-network"}, "", false, true},
+		{"a fault of the build service on a target that can read the network, in a file with no build graph", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, []string{"requires-network"}, "", true, true},
+		{"a fault of the build service beside an out-of-memory kill", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, kill, false, true},
+		{"an infrastructure class an action can cause", "worker.BORROW_FAILURE", "pkg/a.go:1: missing flagfile", true, nil, "", false, true},
+		{"no log line", "spawn.NON_ZERO_EXIT", "", false, nil, "", false, true},
+		{"control: the action's own error", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, nil, "", false, false},
+		{"the action's own error in a file with no build graph", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, nil, "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := goalWeekRecord(t)
 			goalKnownFailure(r)
-			target := &r.Landed[0].Evidence.FailedTargets["31"].Targets[0]
-			target.Status, target.Class, target.Log, target.Infrastructure = "FAILED_TO_BUILD", tc.class, tc.log, tc.infrastructure
+			file := r.Landed[0].Evidence.FailedTargets["31"]
+			target := &file.Targets[0]
+			target.Status, target.Class, target.Log, target.Infrastructure, target.Defects = "FAILED_TO_BUILD", tc.class, tc.log, tc.infrastructure, tc.defects
+			if len(tc.defects) > 0 {
+				file.Complete, file.LegDefects = false, &[]string{}
+			}
+			if tc.graphless {
+				file.GlobalNames = []string{}
+			}
+			file.Infrastructure = tc.mark
 			out := checkGoal(r, options{})
 			named := false
 			for _, line := range out.unknown {
-				named = named || strings.Contains(line, "evidence target //tests:new failed to build")
+				named = named || strings.Contains(line, "evidence target //tests:new failed to build") || tc.mark != "" && strings.Contains(line, tc.mark) ||
+					tc.graphless && strings.Contains(line, "evidence job test-x86_64 (2) has a failed-target file that names no packages or global files")
 			}
 			if named != tc.unknown {
 				t.Fatalf("unknown %q; want the build failure unread: %t", out.unknown, tc.unknown)
@@ -167,8 +191,6 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
 				case strings.Contains(r.URL.Path, "/rulesets/"):
 					_, _ = fmt.Fprint(w, `{}`)
-				case strings.Contains(r.URL.Path, "/contents/"):
-					_, _ = fmt.Fprintf(w, `{"path":".github/workflows/ci.yaml","sha":"ba154fdda5941261502365df99bc12b9557332ab","encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString([]byte("on: pull_request\njobs: {}\n")))
 				case strings.HasSuffix(r.URL.Path, "/rules/branches/main"):
 					_, _ = fmt.Fprint(w, `[]`)
 				case strings.HasSuffix(r.URL.Path, "/branches/main/protection"):
@@ -188,7 +210,8 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			args := []string{sub, "--repo", "acme/widgets", "--github-api", server.URL}
 			switch sub {
 			case "staging":
-				args = append(args, "--run", "101", "--sha", fixture.ExpectedSHA)
+				args = append(args, "--actions-config", "testdata/staging/actions.json", "--run", "101", "--sha", fixture.ExpectedSHA, "--shared-cache", "required")
+				args = append(args, legionBotFlags()...)
 			case "required-set":
 				args = append(args, "--profile", "cutover", "--before", filepath.Join("testdata", "required-set", "profile-cutover.json"))
 				args = append(args, legionRequiredSetFlags()...)
@@ -210,11 +233,11 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
-				map[string]any{"id": 10, "name": "ci-ok", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/10"},
-				map[string]any{"id": 20, "name": "test-arm64 (1)", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/20"},
+				map[string]any{"id": 10, "name": "ci-ok", "status": "completed", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/10"},
+				map[string]any{"id": 20, "name": "test-arm64 (1)", "status": "completed", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/20"},
 			}})
 		case strings.HasSuffix(r.URL.Path, "/actions/runs/1"), strings.HasSuffix(r.URL.Path, "/attempts/1"):
-			_, _ = fmt.Fprint(w, `{"id":1,"run_attempt":1}`)
+			_, _ = fmt.Fprint(w, `{"id":1,"run_attempt":1,"path":".github/workflows/ci.yaml","status":"completed","conclusion":"failure"}`)
 		case strings.HasSuffix(r.URL.Path, "/artifacts"):
 			_, _ = fmt.Fprint(w, `{"total_count":2,"artifacts":[{"id":10,"name":"bazel-failed-10"},{"id":20,"name":"bazel-failed-20"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/zip"):
@@ -230,7 +253,8 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 	}))
 	defer server.Close()
 	c := apiClient{http: server.Client(), github: server.URL}
-	evidence, err := c.evidence(t.Context(), "acme/widgets", 1, stagingRead{})
+	actions := stagingConfig{Workflow: "ci.yaml", VerdictJob: "ci-ok", SingleJob: "ci"}
+	evidence, err := c.evidence(t.Context(), "acme/widgets", 1, actions, "main", "", "", stagingRead{})
 	if err != nil || len(evidence.FailedTargets) != 1 || evidence.FailedTargets["20"] == nil ||
 		len(downloaded) != 1 || !strings.Contains(downloaded[0], "/20/zip") {
 		t.Fatalf("evidence=%+v downloads=%v err=%v; want only leg 20", evidence, downloaded, err)
@@ -318,7 +342,7 @@ func TestStagingCollectsOneJobBazelEvidence(t *testing.T) {
 			server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", tc.jobs, tc.artifacts, tc.entries...)
 			defer server.Close()
 			c := &apiClient{http: server.Client(), github: server.URL}
-			o := options{repo: "cybermonklabs/legion", run: 50944622511, sha: oneJobFixtureSHA}
+			o := options{repo: "cybermonklabs/legion", run: 50944622511, sha: oneJobFixtureSHA, actions: fixtureActions(t), botLogin: stagingBot.Login, botUserID: stagingBot.ID}
 			var evidence stagingRecord
 			err := collectStaging(t.Context(), c, o, &evidence)
 			if tc.collectError != "" {
@@ -372,7 +396,7 @@ func TestStagingSingleJobSharesBazelBEPValidation(t *testing.T) {
 		{"aborted build", oneJobAbortedBEP, "incomplete Bazel invocation evidence", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			invocation, err := runner.ReadBazelBEP(strings.NewReader(tc.stream))
+			invocation, err := mergebot.ReadBazelFailureStream(strings.NewReader(tc.stream))
 			if tc.code == 0 {
 				if err != nil || invocation.Command != "test" || invocation.ExitCode != 0 {
 					t.Fatalf("complete Bazel invocation = %+v, error = %v", invocation, err)
@@ -407,7 +431,8 @@ func TestStagingSingleJobSharesBazelBEPValidation(t *testing.T) {
 			defer server.Close()
 
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}
+			code := run(t.Context(), append(args, legionBotFlags()...), &stdout, &stderr)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 		})
 	}
@@ -446,7 +471,7 @@ func TestGoalReadsOneJobBazelEvidence(t *testing.T) {
 			server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", tc.jobs, tc.artifacts, tc.entries...)
 			defer server.Close()
 			c := &apiClient{http: server.Client(), github: server.URL}
-			e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, stagingRead{})
+			e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, *fixtureActions(t), "main", "", "", stagingRead{})
 			if err == nil || !strings.Contains(err.Error(), "job ci") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("evidence = %+v, error = %v; want job ci and %q", e, err, tc.want)
 			}
@@ -462,6 +487,7 @@ func TestGoalReplayDoesNotSkipFailedCI(t *testing.T) {
 	goalFailedJob(nil)(r)
 	e := &r.Landed[0].Evidence
 	e.Jobs[0].Name, e.Jobs[0].Status = "ci", "completed"
+	e.Jobs = e.Jobs[:1]
 	e.Run.Path = ".github/workflows/ci.yaml"
 	out := checkGoal(r, options{})
 	if !strings.Contains(strings.Join(out.failures, "\n"), "despite failed one-job CI") {
@@ -499,7 +525,7 @@ func TestStagingReadsCompletedOneJobBazelEvidence(t *testing.T) {
 	server := oneJobFailedTestServer(t)
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	o := options{repo: "cybermonklabs/legion", run: oneJobFailureRun, sha: oneJobFailureHead}
+	o := options{repo: "cybermonklabs/legion", run: oneJobFailureRun, sha: oneJobFailureHead, actions: fixtureActions(t), botLogin: stagingBot.Login, botUserID: stagingBot.ID}
 	var evidence stagingRecord
 	if err := collectStaging(t.Context(), c, o, &evidence); err != nil {
 		t.Fatal(err)
@@ -514,7 +540,7 @@ func TestGoalAttributesOneJobFailedTargetWithoutInventingAnInputKey(t *testing.T
 	server := oneJobFailedTestServer(t)
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	e, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, stagingRead{})
+	e, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, *fixtureActions(t), "main", "", "", stagingRead{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +578,7 @@ func TestGoalRejectsOneJobEvidenceReplacedDuringRead(t *testing.T) {
 	}))
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	got, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, stagingRead{})
+	got, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, *fixtureActions(t), "main", "", "", stagingRead{})
 	if err == nil || !strings.Contains(err.Error(), "attempt 2") || len(got.FailedTargets) != 0 {
 		t.Fatalf("evidence = %+v, error = %v; want a refusal to attribute a replaced artifact", got, err)
 	}
@@ -560,7 +586,9 @@ func TestGoalRejectsOneJobEvidenceReplacedDuringRead(t *testing.T) {
 
 func TestStagingRetainsLegEvidenceWhenCIOKIsPresent(t *testing.T) {
 	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
-	r.Jobs = append(r.Jobs, job{ID: 333, Name: "ci", Status: "completed", Conclusion: "success"})
+	r.Jobs = append(r.Jobs, job{ID: 333, Name: "ci", Status: "completed", Conclusion: "success",
+		Steps: ranStagingSteps("Collect the verdicts")})
+	r.JobsTotal = new(len(r.Jobs))
 	for i := range r.Jobs {
 		if r.Jobs[i].Name == "ci-ok" {
 			r.Jobs[i].Conclusion = "failure"
@@ -578,7 +606,7 @@ func TestGoalDoesNotReadAnAmbiguousCIJobLayout(t *testing.T) {
 	server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", jobs, "")
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, stagingRead{})
+	e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, *fixtureActions(t), "main", "", "", stagingRead{})
 	if err == nil || !strings.Contains(err.Error(), "not the only job") || len(e.Jobs) != 2 {
 		t.Fatalf("evidence = %+v, error = %v; want an ambiguous ci layout error", e, err)
 	}

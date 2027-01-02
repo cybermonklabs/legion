@@ -3,6 +3,7 @@ package graphstore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,10 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const (
-	treePlacedKinds = `'` + KindAsk + `', '` + KindComment + `', '` + KindMessage + `', '` + KindRequirement + `', '` + KindCheck + `', '` + KindConstraint + `'`
-	treeUnderKinds  = `'` + KindIssue + `', ` + treePlacedKinds
-)
+const treePlacedKinds = `'` + KindAsk + `', '` + KindComment + `', '` + KindRequirement + `', '` + KindCheck + `', '` + KindConstraint + `'`
+
+// TreeUnderKindsSQL lists, as SQL literals, the kinds IsTreeUnderKind names.
+const TreeUnderKindsSQL = `'` + KindIssue + `', '` + KindMessage + `', ` + treePlacedKinds
 
 // IsTreeUnderKind reports whether a part_of to a node of kind places a node in an issue's
 // conversation tree: one to the issue itself or to a node the tree places, and no part_of to a
@@ -30,16 +31,15 @@ func IsTreeUnderKind(kind string) bool {
 }
 
 func treeReplied(kind, id string) string {
-	return `(exists (select from comments c where c.id = ` + treePost(kind, id, KindComment) + `
-			and (c.answers is not null or c.reply_to is not null or c.ask_id is not null))
-		or exists (select from messages m where m.id = ` + treePost(kind, id, KindMessage) + ` and m.in_reply_to is not null))`
+	return `exists (select from comments c where c.id = ` + treePost(kind, id, KindComment) + `
+			and (c.answers is not null or c.reply_to is not null or c.ask_id is not null))`
 }
 
 func treePlacedUnder(kind, id string) string {
-	return `(select p.to_kind || '/' || p.to_id from (
+	return `(select ` + PostKindSQL("p.to_kind") + ` || '/' || p.to_id from (
 			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
 		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+TuplePartOf+`'
-				and t.to_kind <> '`+KindValue+`' and t.to_kind in (`+treeUnderKinds+`)`) + `
+				and t.to_kind <> '`+KindValue+`' and t.to_kind in (`+TreeUnderKindsSQL+`)`) + `
 		) p
 		where p.asserted
 		order by p.seq desc
@@ -56,9 +56,6 @@ var siblingsSQL = `with below(kind, id, made_at) as (
 	select '` + KindComment + `', r.id::text, r.created_at from comments r
 	where r.ask_id = ` + treePost("$1::text", "$2::text", KindAsk) + ` and r.answers is null and r.reply_to is null
 	union all
-	select '` + KindMessage + `', r.id::text, r.created_at from messages r
-	where r.in_reply_to = ` + treePost("$1::text", "$2::text", KindMessage) + `
-	union all
 	select '` + KindAsk + `', r.id::text, r.created_at from asks r
 	where $1::text = '` + KindIssue + `' and r.issue_key = $2::text and ` + treePlacedUnder(`'`+KindAsk+`'`, `r.id::text`) + ` is null
 	union all
@@ -67,21 +64,18 @@ var siblingsSQL = `with below(kind, id, made_at) as (
 		and r.answers is null and r.reply_to is null and r.ask_id is null
 		and ` + treePlacedUnder(`'`+KindComment+`'`, `r.id::text`) + ` is null
 	union all
-	select '` + KindMessage + `', r.id::text, r.created_at from messages r
-	where $1::text = '` + KindIssue + `' and r.issue_key = $2::text and r.in_reply_to is null
-		and ` + treePlacedUnder(`'`+KindMessage+`'`, `r.id::text`) + ` is null
-	union all
 	select placed.from_kind, placed.from_id, coalesce(
 		(select c.created_at from comments c where c.id = ` + treePost("placed.from_kind", "placed.from_id", KindComment) + `),
 		(select a.created_at from asks a where a.id = ` + treePost("placed.from_kind", "placed.from_id", KindAsk) + `),
-		(select m.created_at from messages m where m.id = ` + treePost("placed.from_kind", "placed.from_id", KindMessage) + `),
 		(select n.made_at from graph_nodes n where n.kind = placed.from_kind and n.id = placed.from_id))
 	from (
-		` + CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind = $1::text and t.to_id = $2::text and t.kind = '`+TuplePartOf+`'
-			and t.to_kind <> '`+KindValue+`' and t.from_kind in (`+treePlacedKinds+`)`) + `
+		select distinct named.from_kind, named.from_id from (
+			` + CurrentTupleRead(`t.to_kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+	`t.to_kind = any(`+PostKindsSQL("$1::text")+`) and t.to_id = $2::text and t.kind = '`+TuplePartOf+`'
+				and t.to_kind <> '`+KindValue+`' and t.from_kind in (`+treePlacedKinds+`)`) + `
+		) named where named.asserted
 	) placed
-	where placed.asserted and not ` + treeReplied("placed.from_kind", "placed.from_id") + `
+	where not ` + treeReplied("placed.from_kind", "placed.from_id") + `
 		and ` + treePlacedUnder("placed.from_kind", "placed.from_id") + ` = $1::text || '/' || $2::text
 )
 select b.kind, b.id, ` + SiblingPlaceSQL(`(select case when v.asserted then v.to_id end from graph_tuples v
@@ -136,30 +130,9 @@ func PlaceRank(ctx context.Context, q store.Queryer, place TreePlace, selfKind, 
 	if err != nil {
 		return "", false, err
 	}
-	lower, upper, found := "", "", place.First()
-	for _, sibling := range siblings {
-		if sibling.Kind == place.AfterKind && sibling.ID == place.AfterID && !(sibling.Kind == selfKind && sibling.ID == selfID) {
-			lower, found = sibling.Place, true
-		}
-	}
-	if place.AfterKind == "" {
-		found = true
-		for _, sibling := range siblings {
-			if !(sibling.Kind == selfKind && sibling.ID == selfID) && sibling.Place > lower {
-				lower = sibling.Place
-			}
-		}
-	}
+	lower, upper, found := placeBounds(siblings, place, selfKind, selfID)
 	if !found {
 		return "", false, nil
-	}
-	for _, sibling := range siblings {
-		if sibling.Kind == selfKind && sibling.ID == selfID {
-			continue
-		}
-		if sibling.Place > lower && (upper == "" || sibling.Place < upper) {
-			upper = sibling.Place
-		}
 	}
 	if upper == "" {
 		upper = SiblingPlaceTime(at, selfID)
@@ -179,6 +152,51 @@ func PlaceRank(ctx context.Context, q store.Queryer, place TreePlace, selfKind, 
 		key = rank.Between(key, upper)
 	}
 	return key, true, nil
+}
+
+// placeBounds are the places a node at place stands between, selfKind/selfID itself not counted: the
+// place of the node it comes after, empty for the first place, and that of the next node under the
+// parent, empty where none comes next. found is false as PlaceRank says.
+func placeBounds(siblings []Sibling, place TreePlace, selfKind, selfID string) (lower, upper string, found bool) {
+	found = place.First()
+	for _, sibling := range siblings {
+		if sibling.Kind == place.AfterKind && sibling.ID == place.AfterID && !(sibling.Kind == selfKind && sibling.ID == selfID) {
+			lower, found = sibling.Place, true
+		}
+	}
+	if place.AfterKind == "" {
+		found = true
+		for _, sibling := range siblings {
+			if !(sibling.Kind == selfKind && sibling.ID == selfID) && sibling.Place > lower {
+				lower = sibling.Place
+			}
+		}
+	}
+	if !found {
+		return "", "", false
+	}
+	for _, sibling := range siblings {
+		if sibling.Kind == selfKind && sibling.ID == selfID {
+			continue
+		}
+		if sibling.Place > lower && (upper == "" || sibling.Place < upper) {
+			upper = sibling.Place
+		}
+	}
+	return lower, upper, true
+}
+
+// StandsAt reports whether the node selfKind/selfID already stands at place, so that a write that
+// puts it there moves nothing. It is false where After names no node that stands under the parent.
+func StandsAt(ctx context.Context, q store.Queryer, place TreePlace, selfKind, selfID string) (bool, error) {
+	siblings, err := Siblings(ctx, q, place.ParentKind, place.ParentID)
+	if err != nil {
+		return false, err
+	}
+	lower, upper, found := placeBounds(siblings, place, selfKind, selfID)
+	return found && slices.ContainsFunc(siblings, func(sibling Sibling) bool {
+		return sibling.Kind == selfKind && sibling.ID == selfID && sibling.Place > lower && (upper == "" || sibling.Place < upper)
+	}), nil
 }
 
 func beginsTimePlace(key string) bool {
@@ -228,5 +246,5 @@ func nextTimePlace(place string) (next string, more bool) {
 
 // RankTuple is the rank value tuple that stands kind/id at the place key among its siblings.
 func RankTuple(kind, id, key string, who model.Actor, at time.Time, event int64) Tuple {
-	return Tuple{FromKind: kind, FromID: id, Kind: AttributePlace, ToKind: KindValue, ToID: key, At: at, Who: who, SourceEvent: event, Asserted: true}
+	return Tuple{FromKind: kind, FromID: id, Attribute: AttributePlace, ToKind: KindValue, ToID: key, At: at, Who: who, SourceEvent: event, Asserted: true}
 }

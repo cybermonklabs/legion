@@ -66,19 +66,35 @@ var bookkeepingTables = [...]string{
 	"request_keys", "request_key_steps", "request_invocations", "request_invocation_steps", "doc_conditional_edit_queue",
 }
 
-// BookkeepingTables is the tables that hold a request's own bookkeeping and nothing that a reader
-// of Dispatch sees.
+// BookkeepingTables is the tables that hold request keys, invocations and queued conditional edits:
+// a statement of the class Bookkeeping changes the rows of no other table.
 func BookkeepingTables() [len(bookkeepingTables)]string { return bookkeepingTables }
 
 // IsBookkeepingTable reports whether name, a table of the schema public, is one of BookkeepingTables.
-func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTables[:], name) }
+func IsBookkeepingTable(name string) bool {
+	tables := BookkeepingTables()
+	return slices.Contains(tables[:], name)
+}
 
 // Result is what Inspect reads from a text. SelectInto is a SELECT ... INTO, which creates a table
 // in SQL and assigns a variable in PL/pgSQL: Class leaves it out, since the text does not say which
-// of the two reads it.
+// of the two reads it. ControlStart and ControlEnd are the place of the first command that begins or
+// ends a transaction or a savepoint, and both are 0 where the text holds none. SetsModes is whether
+// a SET of the text names the modes of a transaction (pgmigrate.LeavesReadOnly), which can make a
+// read-only one writable, or the reader could not read the text whole; SET TRANSACTION SNAPSHOT names
+// none. SetsUnbound is whether a RESET or a SET of the text names what a Snapshot keeps: those modes, the
+// snapshot that it reads or transaction_isolation, or a setting whose name the reader does not decode.
+// PreparesForPgx is whether a PREPARE of the text takes a name that pgx gives its own statements
+// (stmtcache_ and stmt_), so that pgx would run it for another text. RunsBlock is whether the text runs a DO
+// block, whose own statements Inspect does not read.
 type Result struct {
-	Class      Class
-	SelectInto bool
+	Class                    Class
+	SelectInto               bool
+	ControlStart, ControlEnd int
+	SetsModes                bool
+	SetsUnbound              bool
+	PreparesForPgx           bool
+	RunsBlock                bool
 }
 
 // SentClass is the class of r's text as Postgres reads it in SQL.
@@ -100,10 +116,13 @@ func Inspect(sql string, function Function) Result {
 			r.advance()
 			continue
 		}
+		r.control()
 		r.statement(0)
 	}
+	complete := r.scan.Complete()
+	r.result.SetsModes = r.result.SetsModes || !complete
 	switch {
-	case r.wrote || !r.scan.Complete():
+	case r.wrote || !complete:
 		r.result.Class = Write
 	case r.copied:
 		r.result.Class = Copy
@@ -152,6 +171,24 @@ func (r *reader) name(t pgmigrate.Token) string {
 	return name
 }
 
+func (r *reader) control() {
+	if r.result.ControlEnd != 0 || r.t.Kind != pgmigrate.TokenWord {
+		return
+	}
+	end := r.t.End
+	switch strings.ToLower(r.text(r.t)) {
+	case "begin", "commit", "end", "rollback", "abort", "savepoint", "release":
+	case "start", "prepare":
+		if !r.word(r.next, "transaction") {
+			return
+		}
+		end = r.next.End
+	default:
+		return
+	}
+	r.result.ControlStart, r.result.ControlEnd = r.t.Start, end
+}
+
 func (r *reader) atEnd(depth int) bool {
 	return r.t.Kind == pgmigrate.TokenEnd || r.t.Kind == pgmigrate.TokenSemicolon ||
 		(r.t.Kind == pgmigrate.TokenClose && r.t.Depth < depth)
@@ -178,8 +215,20 @@ func (r *reader) statement(depth int) {
 	head := r.t
 	r.advance()
 	switch {
-	case r.word(head, "select"), r.word(head, "values"), r.word(head, "show"), r.word(head, "reset"):
+	case r.word(head, "select"), r.word(head, "values"), r.word(head, "show"):
+	case r.word(head, "reset"):
+		r.result.SetsUnbound = true
 	case r.word(head, "set") && !r.word(r.t, "constraints"):
+		snapshot := r.word(r.t, "transaction") && r.word(r.next, "snapshot")
+		if !r.take("local") {
+			r.take("session")
+		}
+		name, readable := r.t.Name(r.sql)
+		r.result.SetsUnbound = r.result.SetsUnbound || !readable || strings.EqualFold(name, "transaction_isolation")
+		r.rest(depth)
+		unbound := pgmigrate.LeavesReadOnly(r.sql[head.Start:r.t.Start]) != ""
+		r.result.SetsUnbound = r.result.SetsUnbound || unbound
+		r.result.SetsModes = r.result.SetsModes || !snapshot && unbound
 	case r.word(head, "insert"), r.word(head, "merge"):
 		r.writeTarget(r.take("into"))
 	case r.word(head, "delete"):
@@ -221,8 +270,24 @@ func (r *reader) statement(depth int) {
 		if r.take("function") || r.take("procedure") {
 			r.routine(depth)
 		}
+	case r.word(head, "prepare"):
+		r.wrote = true
+		name, read := r.t.Name(r.sql)
+		name = strings.ToLower(name)
+		if !read || strings.HasPrefix(name, "stmtcache_") || strings.HasPrefix(name, "stmt_") {
+			r.result.PreparesForPgx = true
+		}
+	case r.word(head, "do"):
+		r.wrote = true
+		r.result.RunsBlock = true
 	case r.word(head, "lock"):
 		r.locked = true
+	case r.word(head, "declare"):
+		r.declareCursor(depth)
+	case r.word(head, "fetch"), r.word(head, "move"):
+		r.fetchCursor(depth)
+	case r.word(head, "close"):
+		r.closeCursor(depth)
 	default:
 		r.wrote = true
 	}

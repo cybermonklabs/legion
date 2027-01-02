@@ -272,7 +272,7 @@ func (s *curveStep) judge() {
 	if s.cgroup != nil {
 		for _, name := range slices.Sorted(maps.Keys(s.cgroup.Roles)) {
 			r := s.cgroup.Roles[name]
-			if r.CoresMean != nil && r.LimitCores != nil && *r.CoresMean >= cpuLimitShare**r.LimitCores {
+			if _, cores, limit := r.hottest(); cores != nil && limit != nil && *cores >= cpuLimitShare**limit {
 				s.overLimit = append(s.overLimit, name)
 			}
 		}
@@ -294,7 +294,7 @@ func (s *curveStep) judge() {
 	v[critFailed] = check(s.sampledDispatch())
 }
 
-func (s *curveStep) sampledDispatch() bool { return s.role(dispatchRoleName) != nil }
+func (s *curveStep) sampledDispatch() bool { return s.role("dispatch") != nil }
 
 func (s *curveStep) markVoid() error {
 	if !s.se.voidsStarved || s.failed {
@@ -462,10 +462,14 @@ func coresPeak(name string) func(*curveStep) (float64, bool) {
 }
 
 func limitShare(r *cgroupRole) (float64, bool) {
-	if r == nil || r.CoresMean == nil || r.LimitCores == nil || *r.LimitCores <= 0 {
+	if r == nil {
 		return 0, false
 	}
-	return *r.CoresMean / *r.LimitCores, true
+	_, cores, limit := r.hottest()
+	if cores == nil || limit == nil || *limit <= 0 {
+		return 0, false
+	}
+	return *cores / *limit, true
 }
 
 func roleShare(name string) func(*curveStep) (float64, bool) {
@@ -567,7 +571,7 @@ var curveTables = []curveTable{
 	},
 	{
 		title:  "CPU",
-		about:  "Cores (CPU-seconds per second) over the window from cgroup.json, and each container's mean as a share of its CPU limit. NATS is the sum of the three pods, and its share the highest pod's.",
+		about:  "Cores (CPU-seconds per second) over the window from cgroup.json, and each container's mean as a share of its CPU limit. NATS is the sum of the three pods, and its share the highest pod's. So is Dispatch where several replicas ran.",
 		cgroup: true,
 		cols: []curveCol{
 			colDispatchCores,
@@ -606,7 +610,7 @@ var curveTables = []curveTable{
 	},
 	{
 		title:   "Memory",
-		about:   "Dispatch's working set (memory.current less inactive_file) over the window's cgroup samples, and its Go heap over the 5 s sampler's heap reads (every 15 s). Heap live is the in-use bytes of the heap profile (`/debug/pprof/heap`), a sampled estimate of the live heap. MemStats HeapInuse is an older run's heap read, runtime.MemStats HeapInuse from `/debug/pprof/heap?debug=1`: a different metric, in its own columns, so a step shows one pair or the other and the two are never one series.",
+		about:   "Dispatch's working set (memory.current less inactive_file) over the window's cgroup samples (of several replicas, the mean of all their samples and the highest pod's maximum), and its Go heap over the 5 s sampler's heap reads (every 15 s). Heap live is the in-use bytes of the heap profile (`/debug/pprof/heap`), a sampled estimate of the live heap. MemStats HeapInuse is an older run's heap read, runtime.MemStats HeapInuse from `/debug/pprof/heap?debug=1`: a different metric, in its own columns, so a step shows one pair or the other and the two are never one series.",
 		cgroup:  true,
 		sampler: true,
 		cols: []curveCol{
@@ -655,25 +659,6 @@ var curveTables = []curveTable{
 				resStat(func(r *resourcesSummary) stat { return r.PoolAcquireGoroutines }, smax)},
 		},
 	},
-	{
-		title: "Commit-order lock",
-		about: "The commit-order lock probe (summary.json `commit_order_lock`), every second from 20 s into the window.",
-		cols: []curveCol{
-			{"commit_order_lock_waiters_p50", "lock waiters p50", 0, false, lockFigure(func(l lockSummary) float64 { return l.Waiters.P50 })},
-			{"commit_order_lock_waiters_max", "lock waiters max", 0, false, lockFigure(func(l lockSummary) float64 { return l.Waiters.Max })},
-			{"commit_order_lock_held_share", "time held", 0, true, lockFigure(func(l lockSummary) float64 { return l.HeldFraction })},
-		},
-	},
-}
-
-func lockFigure(f func(lockSummary) float64) func(*curveStep) (float64, bool) {
-	return func(s *curveStep) (float64, bool) {
-		l := s.sum.CommitOrderLock
-		if l.Samples == 0 {
-			return 0, false
-		}
-		return f(l), true
-	}
 }
 
 type knee struct {
@@ -1171,7 +1156,11 @@ func kneeLimit(k knee, c int) string {
 		var roles []string
 		for _, name := range f.overLimit {
 			r := f.cgroup.Roles[name]
-			roles = append(roles, fmt.Sprintf("%s at %s of its %s-core limit", name, num(*r.CoresMean, 2), num(*r.LimitCores, 2)))
+			pod, cores, limit := r.hottest()
+			if pod != "" {
+				name += " pod " + pod
+			}
+			roles = append(roles, fmt.Sprintf("%s at %s of its %s-core limit", name, num(*cores, 2), num(*limit, 2)))
 		}
 		return fmt.Sprintf("cores mean at %s: %s.", f.name, strings.Join(roles, "; "))
 	case critPool:

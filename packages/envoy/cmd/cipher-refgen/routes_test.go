@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -444,18 +445,42 @@ func answers(outs []outcome) []answer {
 	return out
 }
 
-func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
+type printedRefusals struct {
+	Routes map[string][]string            `json:"routes"`
+	Bodies map[string]map[string][]string `json:"bodies"`
+}
+
+func refusalsOf(t *testing.T, a *api) (printed printedRefusals) {
+	t.Helper()
 	var out bytes.Buffer
-	if err := writeRefusals(&out, readBroker(t)); err != nil {
+	if err := writeRefusals(&out, a); err != nil {
 		t.Fatalf("write refusals: %v", err)
-	}
-	var printed struct {
-		Routes map[string][]string `json:"routes"`
-		Bodies map[string][]string `json:"bodies"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
 		t.Fatalf("decode refusals: %v\n%s", err, out.Bytes())
 	}
+	return printed
+}
+
+// TestABodysMembersStandWithTheirRoute is one code that two routes answer in different bodies.
+func TestABodysMembersStandWithTheirRoute(t *testing.T) {
+	a := readBroker(t)
+	settings := routeIndex(t, a, "GET", "/v1/settings")
+	a.outcomes[settings] = append(a.outcomes[settings], outcome{Status: 400, Code: "GRANT_REQUIRES_LIFETIME"})
+	printed := refusalsOf(t, a)
+	if got := printed.Routes["GET /v1/settings"]; !slices.Equal(got, []string{"400 GRANT_REQUIRES_LIFETIME"}) {
+		t.Errorf("GET /v1/settings answers %q, want the plain refusal", got)
+	}
+	if got, ok := printed.Bodies["GET /v1/settings"]; ok {
+		t.Errorf("GET /v1/settings has the bodies %q, want none: its refusal carries the code and the error alone", got)
+	}
+	if got := printed.Bodies["POST /v1/requests"]["GRANT_REQUIRES_LIFETIME"]; !slices.Contains(got, "max_lifetime_seconds") {
+		t.Errorf("POST /v1/requests answers the refusal with %q, want its max_lifetime_seconds", got)
+	}
+}
+
+func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
+	printed := refusalsOf(t, readBroker(t))
 	want := map[string][]string{
 		"GET /v1/settings":                 {},
 		"POST /v1/enrollments/carried":     {"400 INVALID_REQUEST", "400 INVALID_SESSION_IDS", "401 LAUNCHER_INVALID", "403 MEMBERSHIP_HELD", "403 SERVICE_LOGIN_REQUIRED", "503 HOLD_UNCHECKABLE"},
@@ -469,11 +494,11 @@ func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
 	if !maps.EqualFunc(printed.Routes, want, slices.Equal) {
 		t.Errorf("routes = %q, want %q", printed.Routes, want)
 	}
-	wantBodies := map[string][]string{
-		"DECIDE_ON_BROKER_PAGE":   {"approve_url", "code", "error"},
-		"GRANT_REQUIRES_LIFETIME": {"code", "error", "max_lifetime_seconds"},
+	wantBodies := map[string]map[string][]string{
+		"POST /v1/records/{record}/decide": {"DECIDE_ON_BROKER_PAGE": {"approve_url", "code", "error"}},
+		"POST /v1/requests":                {"GRANT_REQUIRES_LIFETIME": {"code", "error", "max_lifetime_seconds"}},
 	}
-	if !maps.EqualFunc(printed.Bodies, wantBodies, slices.Equal) {
+	if !reflect.DeepEqual(printed.Bodies, wantBodies) {
 		t.Errorf("bodies = %q, want %q", printed.Bodies, wantBodies)
 	}
 }
@@ -762,5 +787,103 @@ type Response struct{}
 	const want = "packages/envoy/internal/cipher/wire/response.go:3: "
 	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "needs a doc comment") {
 		t.Fatalf("missing aliased response documentation returned %v; want a missing-doc error starting %q", err, want)
+	}
+}
+
+func TestReadRoutesResolvesSharedConstantPatterns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		declaration string
+		wantError   bool
+	}{
+		{declaration: `const prefix = "/installs"`},
+		{declaration: `var prefix = "/installs"`, wantError: true},
+	} {
+		g, err := newGraph(writeTree(t, map[string]string{
+			apiDir + "/paths.go": "package api\n" + tc.declaration + "\nconst observation = prefix + \"/{id}\"\n",
+			apiDir + "/routes.go": `package api
+
+func routes() []apiRoute {
+	return []apiRoute{
+		// Read the forwarded answer.
+		{http.MethodGet, observation + "/github/{path...}", sessionAuth((*server).forward)},
+	}
+}
+`,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		routes, err := readRoutes(g.src, g.funcs)
+		if tc.wantError {
+			if err == nil || !strings.Contains(err.Error(), "a route's pattern") {
+				t.Errorf("a variable route pattern returned %v, want a pattern error", err)
+			}
+			continue
+		}
+		if err != nil || len(routes) != 1 || routes[0].Pattern != "/installs/{id}/github/{path...}" {
+			t.Errorf("the constant route returned %+v, %v, want /installs/{id}/github/{path...}", routes, err)
+		}
+	}
+}
+
+func TestJSONResponseArrayDocumentsVisibleFields(t *testing.T) {
+	t.Parallel()
+	g, err := newGraph(writeTree(t, map[string]string{
+		apiDir + "/api.go": `package api
+
+type mode string
+
+type embedded struct {
+	// OldPush is the original push.
+	OldPush string ` + "`json:\"push\"`" + `
+	// Mode is the install mode.
+	Mode mode ` + "`json:\"mode\"`" + `
+}
+
+type push struct {
+	// ActivityType is the activity the observation verified.
+	ActivityType string ` + "`json:\"activity_type\"`" + `
+}
+
+type row struct {
+	embedded
+	// Push is the verified push.
+	Push push ` + "`json:\"push\"`" + `
+	// Payload is the inventory.
+	Payload []byte ` + "`json:\"payload\"`" + `
+}
+
+type rows = []row
+
+type server struct{}
+func (*server) read() {}
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := apiPage(&api{
+		g:        g,
+		routes:   []route{{Method: http.MethodGet, Pattern: "/{path...}", Handler: "read", Dir: apiDir}},
+		outcomes: [][]outcome{{{Status: http.StatusOK, RespType: "rows"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Path parameters: `path`",
+		"Response body (JSON array of objects)",
+		"| `mode` | `string` |",
+		"| `push` | `object` |",
+		"| `activity_type` | `string` |",
+		"| `payload` | `base64 string or null` |",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q:\n%s", want, page)
+		}
+	}
+	if strings.Count(page, "| `push` |") != 1 {
+		t.Errorf("the page does not list the visible push exactly once:\n%s", page)
 	}
 }

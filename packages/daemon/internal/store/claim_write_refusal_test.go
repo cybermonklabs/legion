@@ -68,9 +68,6 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a generation no bigint holds", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Generation = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
-		{"a tree epoch no bigint holds", func() error {
-			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.TreeEpoch = math.MaxUint64 })))
-		}, supervise.RuleBigintFit},
 		{"a serving generation no bigint holds", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ServingGeneration = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
@@ -134,6 +131,92 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 	if stored := onlyClaimOf(t, st, held.Token); stored.Generation != held.Generation || stored.Pending != nil {
 		t.Fatalf("the refused writes left the claim at generation %d with pending %+v, want the seeded row unchanged",
 			stored.Generation, stored.Pending)
+	}
+}
+
+func claimRows(t *testing.T, st *Store, token claim.Token) string {
+	t.Helper()
+	var rows string
+	if err := st.Pool().QueryRow(context.Background(), `select jsonb_build_object(
+		'claim', (select to_jsonb(c) from claims c where c.token = $1),
+		'delivery', (select to_jsonb(d) from pending_task_deliveries d where d.claim_token = $1),
+		'holds', (select jsonb_agg(to_jsonb(h) order by h.kind, h.name) from claim_sessions h where h.claim = $1))::text`,
+		string(token)).Scan(&rows); err != nil {
+		t.Fatalf("read the rows of %s: %v", token, err)
+	}
+	return rows
+}
+
+func wantStaleWriter(t *testing.T, st *Store, token claim.Token, write func() error) {
+	t.Helper()
+	before := claimRows(t, st, token)
+	err := write()
+	if after := claimRows(t, st, token); after != before {
+		t.Errorf("the older write changed the rows of %s:\n got %s\nwant %s", token, after, before)
+	}
+	wantRefusedRow(t, err, supervise.RuleStaleWriter)
+	if !errors.Is(err, ErrStaleWriter) {
+		t.Fatalf("the older write's error %v is no ErrStaleWriter", err)
+	}
+}
+
+func TestAClaimWriteOfALowerGenerationIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	older := tmuxClaim("legion-LEGION-209-implementer")
+	newer := older
+	newer.Generation++
+	for _, c := range []supervise.Claim{older, newer} {
+		if _, err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("write generation %d: %v", c.Generation, err)
+		}
+	}
+	wantStaleWriter(t, st, older.Token, func() error { return claimWritten(st.PutClaim(ctx, older)) })
+	newer.Session = "ses_next"
+	if _, err := st.PutClaim(ctx, newer); err != nil {
+		t.Fatalf("write generation %d again: %v", newer.Generation, err)
+	}
+	if stored := onlyClaimOf(t, st, newer.Token); stored.Session != newer.Session || stored.Generation != newer.Generation {
+		t.Fatalf("the row holds session %s at generation %d, want the second write of generation %d", stored.Session, stored.Generation, newer.Generation)
+	}
+}
+
+func TestAnOlderLaunchWithoutAProcessChangesNothingOfTheNewerOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	for _, tc := range []struct {
+		name  string
+		role  claim.Role
+		write func(older supervise.Claim, hold supervise.Hold) error
+	}{
+		{"a delivery", claim.RoleImplementer, func(older supervise.Claim, _ supervise.Hold) error {
+			return claimWritten(st.PutClaimAndDelivery(ctx, older, supervise.Delivery{ID: "delivery-2", Task: "test the older launch", QueuedAt: at(2)}))
+		}},
+		{"a retired delivery", claim.RoleTester, func(older supervise.Claim, _ supervise.Hold) error {
+			return claimWritten(st.RetireDelivery(ctx, older, "delivery-1"))
+		}},
+		{"a released session", claim.RoleReviewer, func(older supervise.Claim, hold supervise.Hold) error {
+			_, _, err := st.ReleaseHolds(ctx, older, []supervise.Hold{hold})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newer := tmuxClaim(claim.Token("legion-LEGION-209-" + string(tc.role)))
+			newer.Role = tc.role
+			older := newer
+			older.State, older.Locator = supervise.StateQueued, nil
+			newer.Generation++
+			if _, err := st.PutClaimAndDelivery(ctx, newer, supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1)}); err != nil {
+				t.Fatalf("write generation %d and its delivery: %v", newer.Generation, err)
+			}
+			hold := supervise.Hold{Kind: supervise.HoldSessionID, Name: "ses_" + string(tc.role)}
+			if _, err := st.HoldSessions(ctx, newer.Project, newer.Token, []supervise.Hold{hold}); err != nil {
+				t.Fatalf("hold the session of generation %d: %v", newer.Generation, err)
+			}
+			wantStaleWriter(t, st, newer.Token, func() error { return tc.write(older, hold) })
+		})
 	}
 }
 
@@ -275,6 +358,7 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 		"claims.deaths":                         claimWrite(func(c *supervise.Claim, v int) { c.Budgets.Deaths = v }),
 		"claims.prompt_failures":                claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptFailures = v }),
 		"claims.prompt_retires":                 claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptRetires = v }),
+		"claims.architect_exit_streak":          claimWrite(func(c *supervise.Claim, v int) { c.ArchitectExitStreak = v }),
 		"claims.uncertain_streak":               claimWrite(func(c *supervise.Claim, v int) { c.UncertainStreak = v }),
 		"claims.plugin_contract":                claimWrite(func(c *supervise.Claim, v int) { c.PluginContract = v }),
 		"claims.plugin_relaunch_for":            claimWrite(func(c *supervise.Claim, v int) { c.PluginRelaunchFor = v }),

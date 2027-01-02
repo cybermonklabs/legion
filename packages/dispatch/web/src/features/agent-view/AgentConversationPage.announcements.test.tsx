@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import type { Agent, AgentStreamFrame } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -10,7 +10,6 @@ import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Agent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentConversationPage } from "./AgentConversationPage";
 import { ANNOUNCE_GAP_MS } from "./live-announcements";
@@ -52,7 +51,7 @@ beforeEach(() => {
       listed(SESSION, "Planner"),
       listed(BESIDE, "Reviewer"),
     ]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({})
   );
 });
@@ -662,6 +661,14 @@ test("a turn that lost its stop path, and then its watch, is not said to end", a
     live(idle(6));
     await tick(ANNOUNCE_GAP_MS);
   });
+  expect(heard()).toEqual([TURN_ENDED]);
+});
+
+test("the end of a turn that cannot be stopped is said when the session says that it is idle", async () => {
+  const unstoppable = { reason: "this session has no stop path", stoppable: false };
+  await liveView([said("Ready.", 1_000, 1), { ...running(2), ...unstoppable }]);
+  const heard = listen();
+  live({ ...outOfSight(3), ...unstoppable, idle: true });
   expect(heard()).toEqual([TURN_ENDED]);
 });
 

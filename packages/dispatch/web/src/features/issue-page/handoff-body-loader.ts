@@ -1,8 +1,7 @@
+import type { HandoffBodies, HandoffBody } from "@legion/contracts";
 import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts/dispatch-api-limits";
 import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query";
-
 import { api } from "../../api/client";
-import type { HandoffBodies, HandoffBody } from "../../api/types";
 
 const LEFT_WAIT_MS = 2_000;
 
@@ -39,7 +38,10 @@ export class HandoffBodyLoader {
   #closed = false;
   readonly #standing = new Map<string, Standing>();
   readonly #first = new Set<string>();
-  readonly #failed = new Map<string, { readonly count: number; readonly failure: number }>();
+  readonly #failed = new Map<
+    string,
+    { readonly count: number; readonly error: unknown; readonly failure: number }
+  >();
   #failures = 0;
   #out = false;
   #undrawn = false;
@@ -133,6 +135,10 @@ export class HandoffBodyLoader {
     return this.#states.get(id) ?? IDLE;
   }
 
+  error(id: string): unknown {
+    return this.#failed.get(id)?.error;
+  }
+
   #held(id: string): boolean {
     return this.#client.getQueryData(handoffBodyKey(id)) !== undefined;
   }
@@ -184,7 +190,7 @@ export class HandoffBodyLoader {
     this.#changed();
     api.getHandoffBodies(this.#issueKey, ids).then(
       (answer) => this.#answered(ids, answer),
-      () => this.#refused(ids)
+      (error: unknown) => this.#refused(ids, error)
     );
   }
 
@@ -213,20 +219,20 @@ export class HandoffBodyLoader {
     this.#send();
   }
 
-  #refused(ids: readonly string[]): void {
+  #refused(ids: readonly string[], error: unknown): void {
     this.#out = false;
     const failure = ++this.#failures;
     for (const id of ids) {
       this.#standing.delete(id);
-      this.#fail(id, failure);
+      this.#fail(id, failure, error);
     }
     this.#undrawn = true;
     this.#changed();
     this.#send();
   }
 
-  #fail(id: string, failure: number): void {
-    this.#failed.set(id, { count: (this.#failed.get(id)?.count ?? 0) + 1, failure });
+  #fail(id: string, failure: number, error?: unknown): void {
+    this.#failed.set(id, { count: (this.#failed.get(id)?.count ?? 0) + 1, error, failure });
   }
 
   #keep(body: HeldHandoffBody): void {

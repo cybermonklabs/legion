@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -446,6 +447,68 @@ func TestAirlockValuesEndsAGrantWhoseAirlockEntryChanged(t *testing.T) {
 	}
 }
 
+// TestAirlockCheckMakesAirlockValuesChecksAndReleasesNothing: the proxy's check of a grant with no
+// value read answers the live policy version of a live grant and writes no grant.used row, where
+// AirlockValues, the control, writes one: the check releases nothing. It makes AirlockValues'
+// release checks, so it ends a grant whose profile moved to another kind as AirlockValues ends it,
+// and refuses a grant revoked since its release.
+func TestAirlockCheckMakesAirlockValuesChecksAndReleasesNothing(t *testing.T) {
+	t.Parallel()
+	used := func(t *testing.T, m *Machine, grantID string) int {
+		t.Helper()
+		var rows int
+		if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, grantID).Scan(&rows); err != nil {
+			t.Fatalf("count the grant.used rows: %v", err)
+		}
+		return rows
+	}
+	released := func(t *testing.T) (*Machine, string, string) {
+		t.Helper()
+		m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
+		_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
+		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err != nil {
+			t.Fatalf("Values: %v", err)
+		}
+		return m, enr, grantID
+	}
+
+	t.Run("a live grant, then its entry changed", func(t *testing.T) {
+		t.Parallel()
+		m, _, grantID := released(t)
+		before := used(t, m, grantID)
+		if version, err := m.AirlockCheck(t.Context(), grantID); err != nil || version != m.PolicyVersion() {
+			t.Fatalf("AirlockCheck of a live grant = %q, %v; want the live policy version %q", version, err, m.PolicyVersion())
+		}
+		if got := used(t, m, grantID) - before; got != 0 {
+			t.Fatalf("AirlockCheck wrote %d grant.used rows; want none, since it releases nothing", got)
+		}
+		if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
+			t.Fatalf("AirlockValues: %v", err)
+		}
+		if got := used(t, m, grantID) - before; got != 1 {
+			t.Fatalf("AirlockValues, the control, wrote %d grant.used rows; want one, or this count sees none", got)
+		}
+
+		rollProfiles(t, m, rulesProfiles(t, bound(rule("AUTO_TOKEN", "slack"))))
+		if version, err := m.AirlockCheck(t.Context(), grantID); !errors.Is(err, ErrGrantNotLive) || version != "" {
+			t.Fatalf("AirlockCheck after the entry changed = %q, %v; want ErrGrantNotLive and no version", version, err)
+		}
+		if by, audits := endedForGood(t, m, grantID); by != GrantEndedActor || audits != 1 {
+			t.Fatalf("grant revoked_by = %q with %d grant.revoked rows by it; want %s and 1, as AirlockValues ends it", by, audits, GrantEndedActor)
+		}
+	})
+	t.Run("a revoked grant", func(t *testing.T) {
+		t.Parallel()
+		m, enr, grantID := released(t)
+		if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
+			t.Fatalf("RevokeGrant: %v", err)
+		}
+		if version, err := m.AirlockCheck(t.Context(), grantID); !errors.Is(err, ErrGrantNotLive) || version != "" {
+			t.Fatalf("AirlockCheck of a revoked grant = %q, %v; want ErrGrantNotLive and no version", version, err)
+		}
+	})
+}
+
 // TestTheSweeperDeletesThePlaceholdersOfGrantsThatHaveEnded: the rows of a live grant stay; the
 // rows of a revoked one stay for endedPlaceholdersKept, so the refusal of its placeholder still
 // names the grant (EndedGrant), and go once the grant ended longer ago than that, so the table
@@ -554,6 +617,12 @@ func TestAirlockConnectionNamesTheEndOfAGrantThatIsNotLive(t *testing.T) {
 					update grants set revoked_at = (select revoked_at from ended), revoked_by = 'broker' where id = $1 returning revoked_at`, grantID, enr)
 			},
 			revokedBy: func(string) string { return "broker" },
+		},
+		{
+			name: "a grant whose enrollment the end of its pod took, which cut its lease first", why: GrantEnrollmentEnded,
+			end: func(t *testing.T, m *Machine, enr, _ string) time.Time {
+				return at(t, m, `update enrollments set lease_expires_at = $2, revoked_at = now() where id = $1 returning revoked_at`, enr, enroll.LeaseCut)
+			},
 		},
 		{
 			name: "a grant a person revoked an hour before its enrollment ended", why: GrantRevoked,

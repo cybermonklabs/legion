@@ -138,11 +138,11 @@ changed=$(git -C "$root" status --porcelain | wc -l)
 head_bin=$work/bin/envoy-dispatch-head
 base_bin=$work/bin/envoy-dispatch-base
 go -C "$root/packages/envoy" build -tags testhooks -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/listener" ./cmd/listener ||
   fail "the head's ./cmd/listener did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 note "built the head's envoy-dispatch and envoy-listener from $head_commit ($changed paths changed in the working copy)"
 origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the baseline from"
@@ -218,7 +218,7 @@ note "every stack's server serves $dispatch_url"
 pass
 
 start_stack() {
-  local dir=$1 server=$2 db=$3 id=${4:-} port nats_address nats_url stack_envoy_port=$envoy_port
+  local dir=$1 server=$2 db=$3 id=${4:-} port nats_url stack_envoy_port=$envoy_port
   local stack_github_port=$github_port stack_proxy_port=$proxy_port github_url proxy_url
   local listener_url='' listener_address
   local -a fixed=("$envoy_port" "$github_port" "$proxy_port") settings
@@ -230,12 +230,7 @@ start_stack() {
     [ -n "$port" ] || continue
     port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
   done
-  start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$dir/nats-store"
-  await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
-    grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$dir/logs/nats.log"
-  nats_address=$(report_address "$dir/logs/nats.log" 'Listening for client connections on ') ||
-    fail "natsd logged no client address; see $dir/logs/nats.log"
-  nats_url=nats://$nats_address
+  start_event_bus "$work/bin/natsd" "$dir/nats-store"
   FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
   if [ -z "$stack_envoy_port" ]; then
     await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \

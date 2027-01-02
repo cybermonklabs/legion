@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"cmp"
 	"maps"
 	"net/http"
 	"net/url"
@@ -15,10 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,349 +22,60 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type tourRefusal struct {
-	Name             string
-	Change           func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest
-	Code             apicode.Code
-	ExplicitResponse bool
+var tourRefusals = map[string][]testserver.TourRefusal{}
+
+const tourRefusalGroups = 3
+
+// TestV2RouteTourRefusalsAreListedOnTheirOperations1 and the two after it send the tour's refusals
+// to the composed routes, a third each (v2RouteTourRefusalsAreListedOnTheirOperations). They are
+// tests of their own, since the clock of one test runs on while a part of it waits for a free slot.
+func TestV2RouteTourRefusalsAreListedOnTheirOperations1(t *testing.T) {
+	t.Parallel()
+	v2RouteTourRefusalsAreListedOnTheirOperations(t, 0)
 }
 
-var tourRefusals = map[string][]tourRefusal{
-	"POST /api/v2/going-runs": {
-		{Name: "a personal token naming a session a broker token proved for another person", Change: refusalSessionOfAnotherPerson, Code: apicode.ActorSessionMismatch},
-	},
-	"PUT /api/v2/going-runs/{id}/plan-review": {
-		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
-	},
-	"PUT /api/v2/going-runs/{id}/reversal": {
-		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
-		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.GoingPlanReviewInput},
-	},
-	"GET /api/v2/source-maps/{file}": {
-		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
-	},
-	"GET /api/v2/nodes": {
-		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
-	},
-	"GET /api/v2/agents/{session_id}/answers": {
-		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
-	},
-	"GET /api/v2/agents/{session_id}/artifacts": {
-		{Name: "the list, on a person's broker token, naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
-	},
-	"GET /api/v2/agents/{session_id}/stream/history": {
-		{Name: "a session_id that is not a UUID", Change: refusalPath("session_id", "no session"), Code: apicode.SessionIDInput},
-		{Name: "an empty cursor", Change: refusalQueryReplaced("before", ""), Code: apicode.InvalidQuery},
-		{Name: "a cursor the session did not answer", Change: refusalQueryReplaced("before", "unanswered"), Code: apicode.AgentHistoryNoAnswer},
-	},
-	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {
-		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
-		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
-		{Name: "a credential proving a session, naming another in session=", Change: refusalQuery("session", "ses_other"), Code: apicode.ActorSessionMismatch},
-	},
-	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report": {
-		{Name: "a malformed event_id", Change: refusalPath("event_id", "dispatch-007"), Code: apicode.UnsubscribeRequestNotFound},
-		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
-	},
-	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
-		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild), Code: apicode.EarlierPageRefused},
-		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
-	},
-	"DELETE /api/v2/issues/{key}/subscribers/{session_id}": {
-		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild), Code: apicode.EarlierPageRefused},
-		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
-	},
-	"GET /api/v2/artifacts/{id}/versions/{number}": {
-		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(apitest.TourNewerContentVersion), Code: apicode.DocNewerContent},
-		{Name: "the blocks of a version outside the schema", Change: refusalStoredVersion(tourMarkdownRefused), Code: apicode.DocSchema},
-	},
-	"GET /api/v2/known-sessions": {
-		{Name: "an id that is no session id", Change: refusalQuery("id", "no session"), Code: apicode.InvalidQuery},
-	},
-	"GET /api/v2/reference-rows": {
-		{Name: "a to that is no reference", Change: refusalQueryReplaced("to", "not a ref"), Code: apicode.InvalidReference},
-		{Name: "a to that names a document, not an issue", Change: refusalQueryReplaced("to", "dispatch://NOPE-1/spec"), Code: apicode.InvalidReference},
-		{Name: "a to that names no issue", Change: refusalQueryReplaced("to", "dispatch://NOPE-404"), Code: apicode.NotFound},
-		{Name: "a surface no page draws", Change: refusalQueryReplaced("surface", "margin"), Code: apicode.InvalidQuery},
-		{Name: "no node kind", Change: refusalQueryReplaced("node_kind", ""), Code: apicode.InvalidQuery},
-		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
-	},
-	"GET /api/v2/reference-row-count": {
-		{Name: "a to that names a document, not an issue", Change: refusalQueryReplaced("to", "dispatch://NOPE-1/spec"), Code: apicode.InvalidReference},
-		{Name: "a to that names no issue", Change: refusalQueryReplaced("to", "dispatch://NOPE-404"), Code: apicode.NotFound},
-		{Name: "no edge kind", Change: refusalQueryReplaced("kind", ""), Code: apicode.InvalidQuery},
-		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
-	},
-	"GET /api/v2/search-results": {
-		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
-		{Name: "a number_project that is no project key", Change: refusalQuery("number_project", "lower"), Code: apicode.InvalidNumberProject},
-		{Name: "a status that is no issue status", Change: refusalQuery("status", "nope"), Code: apicode.InvalidStatus},
-		{Name: "an author that is no actor id", Change: refusalQuery("author", "has space"), Code: apicode.InvalidAuthor},
-	},
-	"GET /api/v2/search-records": {
-		{Name: "an after that is no time and id", Change: refusalQuery("after", "yesterday"), Code: apicode.PositionInvalid},
-		{Name: "no window", Change: refusalWithoutWindow, Code: apicode.SearchRecordsWindowOver24Hours},
-		{Name: "a window of 24 hours and one second", Change: refusalWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours},
-	},
-	"POST /api/v2/search-records/{id}/opened-hits": {
-		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SearchRecordNotFound},
-		{Name: "another person's search", Change: refusalAsBob, Code: apicode.SearchRecordNotYours},
-		{Name: "a hit the search did not answer at that rank", Change: refusalBody("id", "a-hit-the-search-never-answered"), Code: apicode.OpenedHitNotAtRank},
-	},
-	"GET /api/v2/related-check-stats": {
-		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
-	},
-	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {
-		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
-	},
-	"GET /api/v2/merge-bot/groups": {
-		{Name: "a day that is no date", Change: refusalQueryReplaced("day", "2026-13-07"), Code: apicode.InvalidQuery},
-		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
-	},
-	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
-		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
-		{Name: "a from commit that is no full SHA", Change: refusalQueryReplaced("from", "not-a-sha"), Code: apicode.InvalidQuery},
-	},
-	"GET /api/v2/repositories/{owner}/{repo}/snippet": {
-		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
-		{Name: "a blob that climbs out of the repository", Change: refusalQuery("blob", "main/../main.go"), Code: apicode.InvalidQuery},
-	},
-	"GET /api/v2/reference-targets": {
-		{Name: "a ref that is no reference", Change: refusalQuery("ref", "not a ref"), Code: apicode.InvalidReference},
-	},
-	apitest.OutsideTaskGrantsReadRow: {
-		{Name: "another project's proven daemon", Change: func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-			request.As = testserver.OutageByItsDaemon(t, tour, tour.Project(t), nil).As
-			return request
-		}, Code: apicode.RunReportForbidden},
-		{Name: "a key of no project, whose daemon the caller cannot prove: the caller rule refuses before the project is read",
-			Change: refusalPath("key", "NOPE"), Code: apicode.RunReportForbidden},
-	},
-	"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
-		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
-	},
-	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
-		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
-	},
-	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
-		{Name: "a key of no issue, whose project's daemon the caller cannot prove: the caller rule refuses before the issue is read",
-			Change: refusalPath("key", "NOPE-404"), Code: apicode.RunReportForbidden},
-	},
-	"POST /api/v2/projects": {
-		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
-	},
-	"POST /api/v2/going-requests": {
-		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound},
-	},
-	"POST /api/v2/priorities": {
-		{Name: "a blank title", Change: refusalBody("title", "  "), Code: apicode.PriorityInput},
-	},
-	"PATCH /api/v2/priorities/{id}": {
-		{Name: "an expected title the priority no longer stores", Change: refusalBody("expected", map[string]any{"title": "A title the tour never wrote"}), Code: apicode.PriorityChanged},
-		{Name: "an expected description beside no description written", Change: refusalBody("expected", map[string]any{"description": "A description the tour never wrote"}), Code: apicode.PriorityInput},
-	},
-	"PUT /api/v2/issues/{key}/steps/{id}/experiment": {
-		{Name: "an experiment outside the daemon's rule for names", Change: refusalBody("experiment", "Not A Name"), Code: apicode.StepInput},
-		{Name: "a variant without its experiment", Change: refusalBody("experiment", nil), Code: apicode.StepInput},
-		{Name: "neither the experiment nor the variant", Change: refusalWithoutExperiment, Code: apicode.StepInput},
-		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}), Code: apicode.StepWriter},
-		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
-	},
-	"PUT /api/v2/issues/{key}/steps/{id}/commit-set": {
-		{Name: "a start_commit that is no whole commit id", Change: refusalBody("start_commit", apitest.HeadX[:39]), Code: apicode.StepInput},
-		{Name: "a fix_check of a run named a retro", Change: refusalBody("kind", "retro"), Code: apicode.StepInput},
-		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}), Code: apicode.StepWriter},
-		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
-	},
-	"POST /api/v2/artifacts/{id}/edits": {
-		{Name: "a precondition behind the document", Change: refusalBody("precondition", map[string]any{"document": tourStaleDocumentToken}), Code: apicode.PreconditionFailed},
-		{Name: "a precondition naming neither document nor blocks", Change: refusalBody("precondition", map[string]any{}), Code: apicode.InvalidPrecondition},
-		{Name: "a quote the spec does not hold", Change: refusalBody("ops", []map[string]any{{"op": "replace", "find": "words the tour never wrote", "with": "new words"}}), Code: apicode.TargetNotFound},
-		{Name: "a quote the spec holds in several places", Change: refusalBody("ops", []map[string]any{{"op": "replace", "find": "a", "with": "the"}}), Code: apicode.TargetAmbiguous},
-		{Name: "a check block that breaks a rule of a check CI proves", Change: refusalBody("ops", []map[string]any{{"op": "insert", "after": "end", "markdown": tourCICheckBroken}}), Code: apicode.InvalidCICheck},
-	},
-	"POST /api/v2/artifacts/{id}/comments": {
-		{Name: "a quote the document does not hold", Change: refusalDocumentAnchor("quote", "words the tour never wrote"), Code: apicode.TargetNotFound},
-		{Name: "a quote the document holds in several places", Change: refusalDocumentAnchor("quote", "a"), Code: apicode.TargetAmbiguous},
-		{Name: "a mark_id the document does not hold", Change: refusalDocumentAnchor("mark_id", "mark-the-tour-never-made"), Code: apicode.AnchorMissing},
-	},
-	"POST /api/v2/artifacts/{id}/asks": {
-		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
-		{Name: "a quote the document does not hold", Change: refusalDocumentAnchor("quote", "words the tour never wrote"), Code: apicode.TargetNotFound},
-		{Name: "a quote the document holds in several places", Change: refusalDocumentAnchor("quote", "a"), Code: apicode.TargetAmbiguous},
-		{Name: "a mark_id the document does not hold", Change: refusalDocumentAnchor("mark_id", "mark-the-tour-never-made"), Code: apicode.AnchorMissing},
-	},
-	"POST /api/v2/issues/{key}/close": {
-		{Name: "a personal token naming a session a broker token proved for another person", Change: refusalTokenNamingSessionOfAnotherPerson, Code: apicode.ActorSessionMismatch},
-	},
-	"POST /api/v2/issues/{key}/comments": {
-		{Name: "a quote the spec does not hold", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "words the tour never wrote"}), Code: apicode.TargetNotFound},
-		{Name: "a quote the spec holds in several places", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "a"}), Code: apicode.TargetAmbiguous},
-		{Name: "an anchor naming no document of the issue", Change: refusalBody("anchor", map[string]any{"artifact": "no-such-document", "quote": "a"}), Code: apicode.NotFound},
-	},
-	"POST /api/v2/issues/{key}/asks": {
-		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
-		{Name: "a quote the spec does not hold", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "words the tour never wrote"}), Code: apicode.TargetNotFound},
-		{Name: "a quote the spec holds in several places", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "a"}), Code: apicode.TargetAmbiguous},
-		{Name: "an anchor naming no document of the issue", Change: refusalBody("anchor", map[string]any{"artifact": "no-such-document", "quote": "a"}), Code: apicode.NotFound},
-	},
-	"PATCH /api/v2/issues/{key}": {
-		{Name: "a status-change option beside ordinary patch fields",
-			Change: refusalBody("include_children", true), Code: apicode.StatusChangeInput},
-		{Name: "a preview blocked by an open child",
-			Change: func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-				key := request.Path["key"]
-				testserver.TourStatusChild(t, tour, apitest.TourIssue{Key: key})
-				request.Body = map[string]any{"status": "done", "dry_run": true}
-				return request
-			}, Code: apicode.ParentStatusConflict},
-		{Name: "a keyed status change with no credential", Change: refusalKeyedStatusChange, Code: apicode.NoIdentity},
-		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
-	},
-	"GET /api/v2/issues": {
-		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
-		{Name: "offset=0 beside continuation=true", Change: refusalContinuationOffset, Code: apicode.PageTokenOffset},
-		{Name: "a page_token with moved=true added", Change: refusalContinuationFilters("/issues"), Code: apicode.PageTokenFilters},
-		{Name: "a page_token sent by another person", Change: refusalContinuationCaller("/issues"), Code: apicode.PageTokenCaller},
-		{Name: "a page_token whose continuation expired", Change: refusalContinuationExpired("/issues"), Code: apicode.PageTokenExpired},
-	},
-	"GET /api/v2/projects/{key}/issues": {
-		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
-		{Name: "offset=0 beside continuation=true", Change: refusalContinuationOffset, Code: apicode.PageTokenOffset},
-		{Name: "a page_token with moved=true added", Change: refusalContinuationFilters("/projects/{key}/issues"), Code: apicode.PageTokenFilters},
-		{Name: "a page_token sent by another person", Change: refusalContinuationCaller("/projects/{key}/issues"), Code: apicode.PageTokenCaller},
-		{Name: "a page_token whose continuation expired", Change: refusalContinuationExpired("/projects/{key}/issues"), Code: apicode.PageTokenExpired},
-	},
-	"POST /api/v2/issues": {
-		{Name: "a spec that is no Proof document", Change: refusalBody("spec", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
-		{Name: "a spec whose ask breaks its content rule", Change: refusalBody("spec", tourAskBlockBroken), Code: apicode.InvalidAskBlock},
-		{Name: "a spec whose check breaks a rule of a check CI proves", Change: refusalBody("spec", tourCICheckBroken), Code: apicode.InvalidCICheck},
-		{Name: "a token that names another project, into a private project it does not name", Change: refusalCreateInAPrivateProject, Code: apicode.NotFound},
-		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
-	},
-	"POST /api/v2/issues/{key}/artifacts": {
-		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
-		{Name: "an ask that breaks its content rule", Change: refusalBody("content", tourAskBlockBroken), Code: apicode.InvalidAskBlock},
-		{Name: "a check that breaks a rule of a check CI proves", Change: refusalBody("content", tourCICheckBroken), Code: apicode.InvalidCICheck},
-		{Name: "a precondition behind the document it replaces", Change: refusalStaleIssueUpload, Code: apicode.PreconditionFailed},
-		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/issues/{key}/artifacts"), Code: apicode.PreconditionFailed},
-	},
-	"POST /api/v2/projects/{key}/artifacts": {
-		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
-		{Name: "a precondition behind the document it replaces", Change: refusalStaleProjectUpload, Code: apicode.PreconditionFailed},
-		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/projects/{key}/artifacts"), Code: apicode.PreconditionFailed},
-	},
-	"POST /api/v2/agents/{session_id}/artifacts": {
-		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/agents/{session_id}/artifacts"), Code: apicode.PreconditionFailed},
-	},
-	"POST /api/v2/agents/{session_id}/interrupts": {
-		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
-		{Name: "an empty turn id", Change: refusalBody("turn_id", ""), Code: apicode.InterruptInput},
-		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
-		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
-	},
-	"GET /api/v2/credential-grants": {
-		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/grants", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired},
-	},
-	"DELETE /api/v2/credential-grants/{id}": {
-		{Name: "a grant the broker saw move", Change: brokerRefuses(http.MethodPost, "/v1/grants/{id}/revoke-by-approver", "GRANT_MOVING", http.StatusConflict), Code: apicode.GrantMoving},
-		{Name: "a code of the broker's the route does not declare", Change: brokerRefuses(http.MethodPost, "/v1/grants/{id}/revoke-by-approver", "GRANT_SHIFTING", http.StatusConflict), Code: apicode.AgentSecretsRefusalUndeclared},
-	},
-	"GET /api/v2/credential-requests": {
-		{Name: "the broker's refusal of the states", Change: brokerRefuses(http.MethodGet, "/v1/pending", "STATE_INPUT", http.StatusBadRequest), Code: apicode.StateInput},
-	},
-	"PUT /api/v2/credential-requests/{id}/state": {
-		{Name: "a code that is not the login's", Change: brokerRefuses(http.MethodPost, "/v1/credential-requests/{id}/approve", "CODE_MISMATCH", http.StatusForbidden), Code: apicode.CodeMismatch},
-		{Name: "a secret request, decided on the broker's page", Change: brokerAnswers(http.MethodPost, "/v1/credential-requests/{id}/approve", http.StatusForbidden, map[string]string{
-			"code": "DECIDE_ON_BROKER_PAGE", "error": "decide it on the broker's page", "approve_url": "https://secrets.example.com/approve/tour", "answer_id": "tour-broker-answer",
-		}), Code: apicode.DecideOnBrokerPage},
-	},
-	"POST /api/v2/machine-login-lookups": {
-		{Name: "a code no machine login has", Change: brokerRefuses(http.MethodPost, "/v1/machine-logins/lookup", "NO_SUCH_CODE", http.StatusNotFound), Code: apicode.NoSuchCode},
-	},
-	"GET /api/v2/machine-logins": {
-		{Name: "Dispatch's own account, which the broker does not list", Change: brokerRefuses(http.MethodGet, "/v1/launcher-credentials", "ACCOUNT_NOT_LISTED", http.StatusForbidden), Code: apicode.AccountNotListed},
-	},
-	"DELETE /api/v2/machine-logins/{id}": {
-		{Name: "a machine login the caller did not approve", Change: brokerRefuses(http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", "NOT_APPROVER", http.StatusForbidden), Code: apicode.NotApprover},
-	},
-	"GET /api/v2/me/signins": {
-		{Name: "the broker's refusal of the person", Change: brokerRefuses(http.MethodGet, "/v1/person-signins", "PERSON_REQUIRED", http.StatusBadRequest), Code: apicode.PersonRequired},
-	},
-	"DELETE /api/v2/me/signins/{id}": {
-		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput},
-		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
-	},
-	"PUT /api/v2/comments/{id}/body": {
-		{Name: "no If-Match", Change: refusalWithoutHeader("If-Match"), Code: apicode.PreconditionRequired},
-		{Name: "If-Match: *", Change: refusalHeader("If-Match", "*"), Code: apicode.PreconditionRequired},
-		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed},
-		{Name: "another person's comment", Change: refusalAsBob, Code: apicode.NotAuthor},
-	},
+// TestV2RouteTourRefusalsAreListedOnTheirOperations2 sends the second third.
+func TestV2RouteTourRefusalsAreListedOnTheirOperations2(t *testing.T) {
+	t.Parallel()
+	v2RouteTourRefusalsAreListedOnTheirOperations(t, 1)
 }
 
-func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-	contract := testserver.NewTourContract(t)
-	steps := testserver.TourSteps()
+// TestV2RouteTourRefusalsAreListedOnTheirOperations3 sends the last third.
+func TestV2RouteTourRefusalsAreListedOnTheirOperations3(t *testing.T) {
+	t.Parallel()
+	v2RouteTourRefusalsAreListedOnTheirOperations(t, 2)
+}
+
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, group int) {
 	first := map[string]testserver.TourStep{}
-	for _, step := range steps {
+	for _, step := range testserver.TourSteps() {
 		if _, seen := first[step.Route()]; !seen {
 			first[step.Route()] = step
 		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
-			route := tour.StepRoute(t, step)
-			tour, setup := step.SetupMethod(t, tour)
-			t.Run("an undeclared query key", func(t *testing.T) {
-				request := setup
-				request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
-				contract.HoldRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
-			})
-			for _, missing := range step.Missing {
-				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := missing.Naming(t, tour, route, setup)
-					contract.HoldRefusal(t, route, tour, request, missing.Code)
-				})
-			}
-			if route.Caller.Kind != core.CallerNoneForTest {
-				t.Run("no credential", func(t *testing.T) {
-					request := setup
-					request.As = testserver.TourCaller{}
-					contract.HoldRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
-				})
-			}
-		})
 	}
-	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
-		step, stepped := first[name]
-		if !stepped {
-			t.Errorf("tourRefusals names %s, which no step of the route tour calls", name)
-			continue
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	contract := testserver.NewTourContract(t)
+	tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourRefusalGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
+		if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern,
+			strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
+			t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())
 		}
-		for _, refusal := range tourRefusals[name] {
-			t.Run(name+": "+refusal.Name, func(t *testing.T) {
-				route := tour.StepRoute(t, step)
-				tour, setup := step.SetupMethod(t, tour)
-				request := refusal.Change(t, tour, setup)
-				if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.Document, "paths", route.Pattern,
-					strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
-					t.Errorf("%s does not declare a response at %d", name, refusal.Code.Status())
-				}
-				contract.HoldRefusal(t, route, tour, request, refusal.Code)
-			})
-		}
+		contract.HoldRefusal(t, route, tour, request, refusal.Code)
+	})
+}
+
+func refusalGroup(refusals map[string][]testserver.TourRefusal, group, groups int) map[string][]testserver.TourRefusal {
+	routes := slices.Sorted(maps.Keys(refusals))
+	walk := map[string][]testserver.TourRefusal{}
+	for index := group; index < len(routes); index += groups {
+		walk[routes[index]] = refusals[routes[index]]
 	}
+	return walk
 }
 
 func refusalCommandPersonalToken(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	request.As = testserver.TourBearer(testserver.PersonalTokenOwnedBy(t, tour.Database, apitest.CommandWitnessAlice, model.ScopePerson, model.ScopeApprove))
-	return request
-}
-
-func refusalReversalWithBody(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	request.Body = map[string]any{}
-	request.Key = "tour-reversal-with-body"
 	return request
 }
 func refusalPath(name, value string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
@@ -384,6 +91,23 @@ func refusalQuery(name, value string) func(*testing.T, *testserver.RouteTour, te
 		request.Query = apitest.WithQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+func refusalAfterInTheOrderOfHeartbeats(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Query = apitest.WithQueryValue(apitest.WithQueryValue(request.Query, "sort", "-last_seen"), "after", "ses_tour")
+	return request
+}
+
+func refusalReversedWindow(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	query := url.Values{}
+	for key, values := range request.Query {
+		query[key] = slices.Clone(values)
+	}
+	now := time.Now().UTC()
+	query.Set("from", now.Add(-time.Hour).Format(time.RFC3339))
+	query.Set("to", now.Add(-2*time.Hour).Format(time.RFC3339))
+	request.Query = query
+	return request
 }
 
 func refusalQueryReplaced(name, value string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
@@ -421,43 +145,6 @@ func refusalHeader(name, value string) func(*testing.T, *testserver.RouteTour, t
 	}
 }
 
-func refusalWithoutHeader(name string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
-	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-		request.Header = request.Header.Clone()
-		request.Header.Del(name)
-		return request
-	}
-}
-
-func refusalCommentSavedSince(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	t.Helper()
-	saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/comments/"+request.Path["id"],
-		map[string]any{"body": "Another tab's save of the toured comment."}, "alice")
-	if saved.Code != http.StatusOK {
-		t.Fatalf("the other save: %d %s", saved.Code, saved.Body.String())
-	}
-	return request
-}
-
-func refusalWithoutWindow(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	query := url.Values{}
-	for name, values := range request.Query {
-		if name != "from" && name != "to" {
-			query[name] = slices.Clone(values)
-		}
-	}
-	request.Query = query
-	return request
-}
-
-func refusalWindowOverADay(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	request = refusalWithoutWindow(t, tour, request)
-	to := time.Now().UTC()
-	request.Query.Set("from", to.Add(-api.SearchRecordsWindowMaxForTest-time.Second).Format(time.RFC3339))
-	request.Query.Set("to", to.Format(time.RFC3339))
-	return request
-}
-
 func refusalAnotherSession(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
@@ -471,106 +158,31 @@ func refusalAnotherSession(t *testing.T, tour *testserver.RouteTour, request tes
 func refusalSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	session := "session-tour-of-another-person-" + uuid.NewString()
-	if err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example"); err != nil {
+	if _, err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example", access.ProofHeld); err != nil {
 		t.Fatalf("tie %s to another person: %v", session, err)
 	}
 	request.Query = apitest.WithQueryValue(request.Query, "session", session)
 	return request
 }
 
-func refusalTokenNamingSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	t.Helper()
-	request.As = testserver.TourBearer(tour.PersonToken)
-	return refusalSessionOfAnotherPerson(t, tour, request)
+func eventIDsPastCap() string {
+	ids := make([]string, core.MaxEventIDsForTest+1)
+	for i := range ids {
+		ids[i] = strconv.Itoa(i + 1)
+	}
+	return strings.Join(ids, ",")
 }
 
-func refusalCreateInAPrivateProject(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	t.Helper()
-	body := maps.Clone(request.Body.(map[string]any))
-	body["force"] = true
-	request.Body = body
-	testserver.MadePrivateUntilHeld(t, tour, body["project"].(string))
-	caller := testserver.NewBrokerCaller(t)
-	token := "a-tour-token-naming-another-project-" + uuid.NewString()
-	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Projects = []string{tour.Project(t)}
-	tour.BrokerSays(token, answer)
-	request.As = testserver.TourCaller{Token: token, Broker: caller}
-	return request
-}
+const tourHeldPlan = "# Plan\n\nThe step the tour plans.\n\nA step the tour suggests.\n"
 
-func refusalGoingInAPrivateProject(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	t.Helper()
-	private := tour.Project(t)
-	testserver.MadePrivateUntilHeld(t, tour, private)
-	body := maps.Clone(request.Body.(map[string]any))
-	body["project"] = private
-	request.Body = body
-	caller := testserver.NewBrokerCaller(t)
-	token := "a-tour-token-naming-another-project-" + uuid.NewString()
-	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Projects = []string{tour.Project(t)}
-	tour.BrokerSays(token, answer)
-	request.As = testserver.TourCaller{Token: token, Broker: caller}
-	return request
-}
-
-func refusalStoredVersion(markdown string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+func refusalWriteToHeldPlan(aim func(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, plan model.Artifact) (map[string]string, any)) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 		t.Helper()
-		apitest.SeedExec(t, tour.Database, "the version's stored markdown", `
-			update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2::int
-		`, request.Path["id"], request.Path["number"], markdown)
-		request.Query = apitest.WithQueryValue(request.Query, "include", "blocks")
+		issue := tour.Issue(t)
+		plan := tour.IssueDocument(t, issue.Key, "plan.md", tourHeldPlan)
+		request.Path, request.Body = aim(t, tour, issue, plan)
+		request.As = testserver.TourPerson("alice")
+		testserver.ActivateTaskTeam(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As})
 		return request
-	}
-}
-
-func refusalContinuationOffset(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	request.Query = apitest.WithQueryValue(request.Query, "continuation", "true")
-	request.Query = apitest.WithQueryValue(request.Query, "offset", "0")
-	return request
-}
-
-func refusalContinuationToken(t *testing.T, tour *testserver.RouteTour, pattern string, request testserver.TourRequest) (testserver.TourRequest, uuid.UUID) {
-	t.Helper()
-	project := request.Path["key"]
-	if project == "" {
-		project = request.Query.Get("project")
-	}
-	tour.IssueIn(t, project)
-	first := request
-	first.Query = apitest.WithQueryValue(first.Query, "limit", "1")
-	first.Query = apitest.WithQueryValue(first.Query, "continuation", "true")
-	token, id := tour.ContinuedPageToken(t, pattern, first)
-	request.Query = apitest.WithQueryValue(request.Query, "limit", "1")
-	request.Query = apitest.WithQueryValue(request.Query, "page_token", token)
-	return request, id
-}
-
-func refusalContinuationFilters(pattern string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
-	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-		t.Helper()
-		later, _ := refusalContinuationToken(t, tour, pattern, request)
-		later.Query = apitest.WithQueryValue(later.Query, "moved", "true")
-		return later
-	}
-}
-
-func refusalContinuationCaller(pattern string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
-	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-		t.Helper()
-		later, _ := refusalContinuationToken(t, tour, pattern, request)
-		later.As = testserver.TourPerson("bob")
-		return later
-	}
-}
-
-func refusalContinuationExpired(pattern string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
-	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-		t.Helper()
-		later, id := refusalContinuationToken(t, tour, pattern, request)
-		apitest.ExpireContinuation(t, tour.Database, id)
-		return later
 	}
 }

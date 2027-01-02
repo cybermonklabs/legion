@@ -1,9 +1,9 @@
+import { Button, type IconName } from "@legion/design/ui";
+import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import type { ReactNode } from "react";
-
-import { kbdHint, railHoverBg, railHoverText, railSecondaryText } from "../../theme/shell-classes";
-import { IS_MAC, keyTokens } from "./key-text";
-import { ariaKeyshortcuts, useActionKeys } from "./keymap";
-import type { KeymapActionId } from "./keymap-catalogue";
+import { IS_MAC, keyTokens } from "../../hooks/key-text";
+import { ariaKeyshortcuts, useActionKeys } from "../../hooks/keymap";
+import type { KeymapActionId } from "../../hooks/keymap-catalogue";
 
 function railText(key: string): string {
   return keyTokens(key)
@@ -18,36 +18,29 @@ function railText(key: string): string {
 
 export function RailButton({
   action,
-  className,
+  icon,
   label,
   onOpen,
 }: {
   action: KeymapActionId;
-  className: string;
+  icon: IconName;
   label: string;
   onOpen: () => void;
 }): ReactNode {
   const keys = useActionKeys(action);
+  const shortcut = keys.length === 0 ? undefined : keys.map(railText).join(" / ");
   return (
-    <button
-      aria-keyshortcuts={ariaKeyshortcuts(keys) || undefined}
-      className={`${className} flex min-h-11 w-full items-center justify-between rounded-lg px-3 text-left text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
-      onClick={onOpen}
-      type="button"
-    >
-      <span>{label}</span>
-      {keys.length === 0 ? null : (
-        <span className="flex items-center gap-1">
-          {keys.map((key) => (
-            <kbd
-              className={`inline-flex min-h-5 items-center rounded-md px-1 text-xs font-medium ${kbdHint}`}
-              key={key}
-            >
-              {railText(key)}
-            </kbd>
-          ))}
-        </span>
-      )}
-    </button>
+    <div className="flex flex-col">
+      <Tooltip label={label} shortcut={shortcut}>
+        <Button
+          aria-keyshortcuts={ariaKeyshortcuts(keys) || undefined}
+          icon={icon}
+          onClick={onOpen}
+          variant="plain"
+        >
+          {label}
+        </Button>
+      </Tooltip>
+    </div>
   );
 }

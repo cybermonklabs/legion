@@ -11,6 +11,8 @@ from pathlib import Path
 
 import yaml
 
+from release_workflows_test import eval_expr
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_BYTES = 64_000
 PINNED = re.compile(r"\./\.github/(?!.*\.\.).+|docker://.+@sha256:[0-9a-f]{64}|[^@:]+@[0-9a-f]{40}")
@@ -85,6 +87,130 @@ class WorkflowFilesTest(unittest.TestCase):
         self.assertTrue(actions(ROOT))
         self.assertEqual([], findings(ROOT), RULES)
 
+    def test_build_service_steps_receive_only_a_presence_flag(self):
+        flag = "LEGION_BUILD_SERVICE"
+        local = r"secrets\.BUILD_SERVICE\s*!=\s*''"
+        planned = r"env\.LEGION_RUN_BUILD_SERVICE\s*==\s*'true'\s*\|\|\s*env\.LEGION_RUN_BUILD_SERVICE\s*==\s*''\s*&&\s*"
+        # A step that reads the comparison base may also require that the base can sign in.
+        base = r"\s*&&\s*env\.LEGION_BASE_SIGNS_IN\s*!=\s*'false'"
+        gated_planned = (r"\(\s*env\.LEGION_RUN_BUILD_SERVICE\s*==\s*'true'\s*\|\|\s*"
+                         r"\(\s*env\.LEGION_RUN_BUILD_SERVICE\s*==\s*''\s*&&\s*" + local + r"\s*\)\s*\)")
+        presence = re.compile(r"\$\{\{\s*" + local + r"\s*\}\}")
+        selection = re.compile(r"\$\{\{\s*" + planned + local + r"\s*\}\}")
+        gated_presence = re.compile(r"\$\{\{\s*" + local + base + r"\s*\}\}")
+        gated_selection = re.compile(r"\$\{\{\s*" + gated_planned + base + r"\s*\}\}")
+        checked = 0
+        for path in workflows(ROOT):
+            workflow = yaml.safe_load(path.read_text())
+            for job, settings in workflow["jobs"].items():
+                for index, step in enumerate(settings.get("steps", []), 1):
+                    if not re.search(rf"\b{flag}\b", str(step)):
+                        continue
+                    checked += 1
+                    with self.subTest(workflow=path.name, job=job, step=index):
+                        value = (step.get("env") or {}).get(flag)
+                        allowed = [presence]
+                        if step.get("id") in ("inventory", "affected"):
+                            allowed.append(gated_presence)
+                        if step.get("id") == "affected":
+                            allowed += [selection, gated_selection]
+                        self.assertTrue(
+                            isinstance(value, str) and any(pattern.fullmatch(value) for pattern in allowed),
+                            f"{flag} must receive the Boolean build-service presence flag",
+                        )
+        self.assertGreater(checked, 0, f"no workflow steps use {flag}")
+
+    def test_every_job_of_a_run_selects_with_the_plans_build_service_switch(self):
+        def workflow_value(expression, context):
+            return eval_expr(expression, context)[1]
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())
+        jobs = workflow["jobs"]
+        prepare, worker, ci = (jobs[name] for name in ("prepare-packages", "package-part", "ci"))
+        select, = [step for step in ci["steps"] if step.get("id") == "affected"]
+        switch = select["env"]["LEGION_BUILD_SERVICE"]
+        for job in (worker, ci):
+            self.assertEqual("write", job.get("permissions", workflow["permissions"]).get("id-token"))
+        secrets = ("secret", "")
+        # Both jobs check out the same comparison base, so both read the same LEGION_BASE_SIGNS_IN. A base
+        # that cannot sign in sends every job of the run to its runner.
+        bases = ("", "false")
+        for planned, at_worker, at_ci, base in [(p, w, c, b) for p in secrets for w in secrets for c in secrets
+                                                for b in bases]:
+            with self.subTest(planned=planned, worker=at_worker, ci=at_ci, base=base):
+                decided = workflow_value(prepare["outputs"].get("build-service", "''"),
+                                         {"secrets": {"BUILD_SERVICE": planned}})
+                needs = {"needs": {"prepare-packages": {"outputs": {"build-service": str(decided).lower()}}}}
+                selected = []
+                for job, secret in ((worker, at_worker), (ci, at_ci)):
+                    env = {name: workflow_value(value, needs) for name, value in job["env"].items()
+                           if name == "LEGION_RUN_BUILD_SERVICE"}
+                    if base:
+                        env["LEGION_BASE_SIGNS_IN"] = base
+                    token = job.get("permissions", workflow["permissions"]).get("id-token") == "write"
+                    selected.append(workflow_value(switch, {"env": env, "secrets": {"BUILD_SERVICE": secret}}) and token)
+                self.assertEqual([bool(planned) and not base] * 2, selected, switch)
+        for secret, base in [(s, b) for s in secrets for b in bases]:
+            # Without a plan (a merge bot push, or Main cache), the job's own secret and its base decide.
+            env = {"LEGION_BASE_SIGNS_IN": base} if base else {}
+            self.assertIs(bool(secret) and not base,
+                          workflow_value(switch, {"env": env, "secrets": {"BUILD_SERVICE": secret}}))
+        # The base check reads no secret and runs in both jobs on a pull request, so every job of a run gets
+        # the same answer for the same base.
+        base_check, = [step for step in ci["steps"] if "LEGION_BASE_SIGNS_IN=" in step.get("run", "")]
+        self.assertNotIn("secrets.", repr(base_check))
+        for name, job, matrix in (("package-part", worker, {"part": "tools"}), ("ci", ci, {})):
+            self.assertIn(base_check, job["steps"], name)
+            context = {"github": {"event_name": "pull_request", "job": name}, "matrix": matrix, "env": {}}
+            self.assertTrue(workflow_value(base_check.get("if", "true"), context), name)
+        self.assertEqual({"name": "build-service", "deployment": False}, prepare["environment"])
+        # No OIDC token: the job runs the pull request's ci-merge.py. It reads whether a draft is ready now.
+        self.assertEqual({"contents": "read", "pull-requests": "read"}, prepare["permissions"])
+        for job in (worker, ci):
+            self.assertEqual("${{ needs.prepare-packages.outputs.build-service }}", job["env"]["LEGION_RUN_BUILD_SERVICE"])
+        signs_in = []
+        for job in (worker, ci):
+            for step in job["steps"]:
+                if "LEGION_RUN_BUILD_SERVICE" in repr(step):
+                    self.assertIn(step.get("id"), ("package-check", "affected"), step.get("name"))
+                if "BUILD_SERVICE" in step.get("env", {}):
+                    self.assertIn("secrets.BUILD_SERVICE", step["env"]["BUILD_SERVICE"])
+                    signs_in.append(step.get("id"))
+        self.assertIn("tailnet", signs_in)
+
+    def test_a_workflow_that_calls_ci_grants_every_permission_ci_asks_for(self):
+        """A called workflow gets at most its caller's permissions, and GitHub refuses the whole run when
+        one of its jobs asks for more, even a job that would skip."""
+        level = {"none": 0, "read": 1, "write": 2}
+        called = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())
+        asked = {}
+        for permissions in [called.get("permissions") or {}] + [job.get("permissions") or {} for job in called["jobs"].values()]:
+            for scope, value in permissions.items():
+                asked[scope] = max(asked.get(scope, "none"), value, key=level.__getitem__)
+        self.assertEqual("read", asked.get("pull-requests"))
+        callers = 0
+        for path in workflows(ROOT):
+            workflow = yaml.safe_load(path.read_text())
+            for name, job in workflow["jobs"].items():
+                if job.get("uses") != "./.github/workflows/ci.yaml":
+                    continue
+                callers += 1
+                granted = job.get("permissions", workflow.get("permissions"))
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertIsInstance(granted, dict, "the caller must name its permissions")
+                    for scope, value in asked.items():
+                        self.assertGreaterEqual(level[granted.get(scope, "none")], level[value], scope)
+        self.assertGreater(callers, 0, "no workflow calls ci.yaml")
+
+    def test_prepare_packages_checkouts_do_not_keep_credentials(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())
+        steps = workflow["jobs"]["prepare-packages"]["steps"]
+        checkouts = [step["with"] for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+        self.assertTrue(checkouts, "prepare-packages has no checkout steps")
+        for settings in checkouts:
+            with self.subTest(path=settings.get("path")):
+                self.assertTrue(settings.get("persist-credentials") is False, "checkout must disable credential persistence")
+
     def test_stalled_checkouts_return_to_the_action_for_retry(self):
         for filename in ("ci.yaml", "main-cache.yaml"):
             workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
@@ -94,6 +220,18 @@ class WorkflowFilesTest(unittest.TestCase):
                         with self.subTest(filename=filename, job=job, path=step["with"].get("path")):
                             self.assertEqual("1048576", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_LIMIT"))
                             self.assertEqual("120", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_TIME"))
+
+    def test_the_merge_checkout_keeps_the_stall_limits(self):
+        # The merge checkout fetches with git, not actions/checkout; ci_trusted_helpers_test runs its retry.
+        for filename in ("ci.yaml", "main-cache.yaml"):
+            workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+            steps = [step for settings in workflow["jobs"].values() for step in settings["steps"]
+                     if step.get("name") == "Check out the pull request merge commit"]
+            with self.subTest(filename=filename):
+                self.assertTrue(steps, "no merge checkout step")
+                for step in steps:
+                    self.assertEqual("1048576", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_LIMIT"))
+                    self.assertEqual("120", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_TIME"))
 
     def test_an_unpinned_use_is_refused(self):
         for uses in (
@@ -143,8 +281,15 @@ class WorkflowFilesTest(unittest.TestCase):
         self.assertEqual([(f"{path}:2", "64001 bytes")], self.findings_of(path, "#\n#" + "é" * 31_999))
 
 
+# A step that runs a step script (workflow-lint.sh) is read as the script it runs.
+STEP_SCRIPT = re.compile(r"exec bash -e (\.github/scripts/ci-steps/[\w.-]+\.sh)")
+
+
 def shell_run(step):
-    return step.get("run", "").replace("\\\n", "")
+    run = step.get("run", "")
+    if called := STEP_SCRIPT.fullmatch(run.strip()):
+        run = (ROOT / called[1]).read_text()
+    return run.replace("\\\n", "")
 
 
 STOP_RECORD = "Record why the job stopped"
@@ -321,3 +466,53 @@ class BackgroundStepsTest(unittest.TestCase):
                             shell_run(step), RUNNER_FILE_WRITE,
                             "background step must not write to $GITHUB_ENV, $GITHUB_PATH or $GITHUB_OUTPUT",
                         )
+
+    def test_the_guards_read_the_script_a_step_runs(self):
+        # The selection step writes $GITHUB_ENV in its script, so the guard above refuses it as a background step.
+        step = {"run": "exec bash -e .github/scripts/ci-steps/select-affected-targets.sh\n"}
+        self.assertRegex(shell_run(step), RUNNER_FILE_WRITE)
+
+
+INVENTORY_STEP = "Check test inventory against the comparison base"
+TESTED_SWITCH = "${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}"
+
+
+class PushInventoryStartupTest(unittest.TestCase):
+    """A push's inventory runs in the tested checkout before Build and test. Where Build and test signs in to the
+    build service it starts Bazel with an 8 GiB heap, so a command there with other startup options makes Bazel
+    restart the server that setup-bazel's host-go.sh started with that heap."""
+
+    def test_a_push_inventory_gives_build_and_tests_heap_in_the_tested_checkout_alone(self):
+        for path, job in ((".github/workflows/ci.yaml", "ci"), (".github/workflows/main-cache.yaml", "select")):
+            (step,) = (step for step in yaml.safe_load((ROOT / path).read_bytes())["jobs"][job]["steps"]
+                       if step.get("name") == INVENTORY_STEP)
+            self.assertEqual(TESTED_SWITCH, step["env"].get("LEGION_TESTED_BUILD_SERVICE"))
+            for tested, url, token, heap in (("true", "https://token.invalid", "token", True),
+                                             ("false", "https://token.invalid", "token", False),
+                                             ("true", "", "token", False),
+                                             ("true", "https://token.invalid", "", False)):
+                with self.subTest(path=path, tested=tested, url=url, token=token), \
+                        tempfile.TemporaryDirectory() as temp:
+                    temp = Path(temp).resolve()
+                    tree, other, tools, runner_temp = (temp / name for name in ("tree", "other", "tools", "runner"))
+                    for directory in (tree / "bazel", tree / "pkg", other, tools, runner_temp):
+                        directory.mkdir(parents=True)
+                    stand_in = tools / "bazel"
+                    stand_in.write_text('#!/usr/bin/env bash\nprintf "%s %s\\n" "$(pwd -P)" "$*" >> "$CALLS"\n')
+                    stand_in.chmod(0o755)
+                    (tree / "bazel/check-inventory.sh").write_text(
+                        'bazel=${BAZEL:-bazel}\n"$bazel" query //...\n(cd pkg && "$bazel" info bazel-bin)\n'
+                        '(cd "$OTHER" && "$bazel" --batch query //...)\n')
+                    calls = temp / "calls"
+                    environment = {
+                        "PATH": f"{tools}:{os.environ.get('PATH', '/usr/bin:/bin')}", "RUNNER_TEMP": str(runner_temp),
+                        "GITHUB_EVENT_NAME": "push", "LEGION_BASE_SHA": "a" * 40, "CALLS": str(calls),
+                        "OTHER": str(other), "LEGION_TESTED_BUILD_SERVICE": tested,
+                        "ACTIONS_ID_TOKEN_REQUEST_URL": url, "ACTIONS_ID_TOKEN_REQUEST_TOKEN": token,
+                    }
+                    ran = subprocess.run(["bash", "-c", step["run"]], cwd=tree, env=environment,
+                                         capture_output=True, text=True, timeout=30)
+                    self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
+                    option = "--host_jvm_args=-Xmx8g " if heap else ""
+                    self.assertEqual([f"{tree} {option}query //...", f"{tree}/pkg {option}info bazel-bin",
+                                      f"{other} --batch query //..."], calls.read_text().splitlines())

@@ -1,0 +1,14 @@
+# nats-calls-closed-topic-written-as-a-change: another replica that finishes the list without a closed topic takes the mark out.
+# package: ./internal/catchup/calls/
+# must fail: TestAClosedTopicIsTakenOffBeforeTheAnswer
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -74,7 +74,7 @@
+ 		restsOn := mailrules.HeartbeatListSequence(&next)
+ 		next.WriteID, next.FirstWrite = "", ""
+ 		at, err = c.settings.Keeper.Write(ctx, store, at, lists.Next{
+-			List: forms.Body(&list, next, forms.Author{Scope: list.Scope, RestsOn: restsOn}), Kind: kindList, Why: lists.Closed,
++			List: forms.Body(&list, next, forms.Author{Scope: list.Scope, RestsOn: restsOn}), Kind: kindList, Why: lists.Change,
+ 		})
+ 		if !overtaken(err) {
+ 			return at, err

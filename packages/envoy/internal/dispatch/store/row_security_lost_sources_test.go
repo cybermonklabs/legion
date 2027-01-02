@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -8,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,8 +24,6 @@ type lostSource struct {
 	fromKind, fromID, toKind, toID string
 	marker                         string
 }
-
-const lostItem = "6e000000-0000-4000-8000-00000000000f"
 
 var lostSources = map[string]struct {
 	insert  string
@@ -147,6 +148,8 @@ func TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, rule=%t", name, ruled), func(t *testing.T) {
 				t.Parallel()
 				database, classes := openLateLinkStore(t)
+				facts.LetRowsDiffer(t, database.Pool)
+				changeRow(t, database, `delete from graph_tuples`)
 				changeRow(t, database, insertHiddenIssue)
 				if !ruled {
 					stamp, err := classes.stampSQL("graph_tuples")
@@ -211,6 +214,7 @@ func TestAnItemThatIsCommittedDuringAStampLeavesItsRowClosed(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openLateLinkStore(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			changeRow(t, database, insertHiddenIssue)
 			stamp, err := classes.stampSQL(table)
 			if err != nil {

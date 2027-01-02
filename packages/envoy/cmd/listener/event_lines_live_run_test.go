@@ -20,18 +20,21 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/linequery"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
 	linesMachine      = "lines-a"
 	linesReplica      = "lines-replica"
-	linesMarkEvery    = 2 * time.Second
-	linesKeepWindow   = 10 * time.Second
+	linesMarkEvery    = 500 * time.Millisecond
+	linesKeepWindow   = 5 * time.Second
+	linesRelayPause   = 250 * time.Millisecond
+	linesCIDebounce   = 200 * time.Millisecond
 	linesProject      = "LINES"
 	linesDispatch     = "system:serviceaccount:lines:dispatch"
 	linesService      = "system:serviceaccount:lines:worker"
@@ -56,6 +59,7 @@ func eventLinesBinary(t *testing.T) string {
 		"main.storeRequestWaitBuild=150s",
 		"main.roleKeepWindowBuild=" + linesKeepWindow.String(),
 		"main.eventMarkIntervalBuild=" + linesMarkEvery.String(),
+		"main.relayPauseFirstBuild=" + linesRelayPause.String(),
 		"main.identityGiveUpBuild=none",
 	}})
 }
@@ -192,6 +196,7 @@ func newLinesRun(t *testing.T) *linesRun {
 			"ENVOY_OIDC_AUDIENCE=" + listenerTestAudience,
 			"ENVOY_DISPATCH_PRINCIPAL=" + linesDispatch,
 			"ENVOY_WEBHOOKS=github,slack",
+			"ENVOY_CI_DEBOUNCE=" + linesCIDebounce.String(),
 			"ENVOY_GITHUB_WEBHOOK_SECRET=" + linesGitHubSecret,
 			"ENVOY_VERDICT_APP_ID=1",
 			"ENVOY_SLACK_SIGNING_SECRET=" + linesSlackSecret,
@@ -209,8 +214,33 @@ func newLinesRun(t *testing.T) *linesRun {
 }
 
 type apiErrorKind struct {
-	family string
-	code   int
+	family       string
+	code         int
+	reportedInfo string
+}
+
+var reportedInfoOf = map[string]string{
+	"leaderPage":                           bucketInfo(native.PresenceBucket),
+	"StopIf":                               bucketInfo(native.PresenceBucket),
+	"wholeListRequests.RequestWithContext": bucketInfo(native.TransfersBucket),
+}
+
+func bucketInfo(bucket string) string { return "$JS.API.STREAM.INFO.KV_" + bucket }
+
+func kindOfAnswer(subject string, code int) apiErrorKind {
+	kind := apiErrorKind{family: apiFamily(subject), code: code}
+	if slices.Contains(slices.Collect(maps.Values(reportedInfoOf)), subject) {
+		kind.reportedInfo = subject
+	}
+	return kind
+}
+
+func kindOfLine(family, caller string, code int) apiErrorKind {
+	kind := apiErrorKind{family: family, code: code}
+	if family == "STREAM.INFO" {
+		kind.reportedInfo = reportedInfoOf[caller]
+	}
+	return kind
 }
 
 type apiErrorAnswer struct {
@@ -230,11 +260,9 @@ const apiAuditClient = "lines-api-audit"
 
 const apiAnswerWindow = time.Second
 
-const apiAuditAfterLine = 50 * time.Millisecond
-
 func apiAnswerWindowText() string {
-	return fmt.Sprintf("from %s before the line, many times the longest lag measured, to %s after it, since the server stamps an answer's audit only once it has sent the answer and a stall between the two lets the line come first",
-		apiAnswerWindow, apiAuditAfterLine)
+	return fmt.Sprintf("within %s of the line, before or after it: many times the longest lag measured, and the server stamps an answer's audit only once it has sent the answer, so a stall between the two lets the line come first",
+		apiAnswerWindow)
 }
 
 func watchAPIErrors(t *testing.T, uri string) *apiErrorAnswers {
@@ -264,7 +292,7 @@ func watchAPIErrors(t *testing.T, uri string) *apiErrorAnswers {
 			} `json:"error"`
 		}
 		if json.Unmarshal([]byte(audit.Response), &answer) == nil && answer.Error != nil {
-			w.answers = append(w.answers, apiErrorAnswer{apiErrorKind: apiErrorKind{family: apiFamily(audit.Subject), code: answer.Error.Code},
+			w.answers = append(w.answers, apiErrorAnswer{apiErrorKind: kindOfAnswer(audit.Subject, answer.Error.Code),
 				subject: audit.Subject, client: audit.Client.Name, at: audit.Time})
 		}
 	}); err != nil {
@@ -368,7 +396,7 @@ func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMa
 		if !isListenerClient(answer.client) {
 			continue
 		}
-		if stream, kv := strings.CutPrefix(answer.subject, "$JS.API.STREAM.INFO."); kv && strings.HasPrefix(stream, "KV_") {
+		if stream, kv := strings.CutPrefix(answer.subject, "$JS.API.STREAM.INFO."); kv && strings.HasPrefix(stream, "KV_") && answer.reportedInfo == "" {
 			kvOut[answer.apiErrorKind] = append(kvOut[answer.apiErrorKind], kvAnswer{at: answer.at, stream: stream})
 			continue
 		}
@@ -383,12 +411,13 @@ func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMa
 	byKind := map[apiErrorKind][]written{}
 	for _, line := range lines {
 		family, _ := line["family"].(string)
+		caller, _ := line["caller"].(string)
 		stamp, _ := line["time"].(string)
 		at, err := time.Parse(time.RFC3339Nano, stamp)
 		if err != nil {
 			t.Fatalf("the API-error line %v has no time: %v", line, err)
 		}
-		kind := apiErrorKind{family: family, code: int(number(line, "code"))}
+		kind := kindOfLine(family, caller, int(number(line, "code")))
 		byKind[kind] = append(byKind[kind], written{at: at, line: line})
 	}
 	for kind, ws := range byKind {
@@ -400,10 +429,10 @@ func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMa
 			for next < len(answers) && w.at.Sub(answers[next]) > apiAnswerWindow {
 				next++
 			}
-			if next == len(answers) || answers[next].After(w.at.Add(apiAuditAfterLine)) {
+			if next == len(answers) || answers[next].After(w.at.Add(apiAnswerWindow)) {
 				missing := unansweredLine{line: w.line}
 				for _, out := range kvOut[kind] {
-					if !out.at.After(w.at.Add(apiAuditAfterLine)) && w.at.Sub(out.at) <= apiAnswerWindow {
+					if !out.at.After(w.at.Add(apiAnswerWindow)) && w.at.Sub(out.at) <= apiAnswerWindow {
 						missing.kvNearby = append(missing.kvNearby, out.stream)
 					}
 				}

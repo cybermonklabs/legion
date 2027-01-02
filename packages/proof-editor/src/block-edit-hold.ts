@@ -4,7 +4,8 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
 import type { DocumentJSON } from "./document-json";
-import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { PENDING_PICTURE_SETTLE_META } from "./file-insertion";
 
 export function holdEditsToBlock(
   view: EditorView,
@@ -18,6 +19,7 @@ export function holdEditsToBlock(
     filterTransaction: (transaction, editorState) =>
       letGo ||
       transaction.getMeta(ySyncPluginKey) !== undefined ||
+      transaction.getMeta(PENDING_PICTURE_SETTLE_META) !== undefined ||
       (!transaction.docChanged && !transaction.selectionSet) ||
       keepsToBlock(transaction, editorState, heldBlock(), plugin.getState(editorState)),
     state: {
@@ -64,11 +66,12 @@ function blockStart(
   guess: number | undefined
 ): number | undefined {
   if (blockId === undefined) return undefined;
-  if (guess !== undefined && doc.nodeAt(guess)?.attrs[BLOCK_ID_ATTR] === blockId) return guess;
+  const guessed = guess === undefined ? null : doc.nodeAt(guess);
+  if (guessed !== null && blockIdOf(guessed) === blockId) return guess;
   let found: number | undefined;
   doc.descendants((node, position) => {
     if (found !== undefined) return false;
-    if (node.attrs[BLOCK_ID_ATTR] !== blockId) return !node.isTextblock;
+    if (blockIdOf(node) !== blockId) return !node.isTextblock;
     found = position;
     return false;
   });

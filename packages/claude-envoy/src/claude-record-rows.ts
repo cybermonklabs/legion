@@ -19,6 +19,7 @@ import {
   type QuotedMessage,
   quotedMessages,
 } from "../hooks/mod-protocol"
+import { type ClaudeConversation, claudeConversation } from "./claude-conversation"
 import { writtenRow } from "./claude-rows"
 import { type HostFileSteps, withHostFileLock } from "./host-file-records"
 import { type ByteLocation, holdsRows } from "./row-bytes"
@@ -34,11 +35,13 @@ export interface ParsedClaudeRecordRow {
   readonly text: string
   readonly card?: { readonly identity: HandledIdentity }
   readonly marks?: readonly string[]
+  readonly isCopy?: true
   readonly at?: number
   readonly noteAt?: number
   readonly isPost?: true
   readonly mayBePost?: true
   readonly quotes?: readonly QuotedMessage[]
+  readonly isHeld?: true
 }
 
 export function parseClaudeRecordRow(
@@ -57,12 +60,13 @@ export function parseClaudeRecordRow(
     return undefined
   const uuid = value["uuid"]
   const written = writtenRow(value)
-  if (written === undefined || written.isHeld) return undefined
+  if (written === undefined) return undefined
   const isOwn = written.plugin === MOD_PLUGIN_NAME
   if (written.plugin !== undefined && !isOwn) return undefined
   const { attachment } = value
   const isQueued = object(attachment) && attachment["type"] === "queued_command"
-  const source = isQueued ? attachment["source_uuid"] : uuid
+  const noted = object(attachment) ? attachment["rowUuid"] : undefined
+  const source = isQueued ? attachment["source_uuid"] : (noted ?? uuid)
   const inputUuid = typeof source === "string" ? source : ""
   const postWords = personRowWords(written.text)
   const text = postWords ?? written.text
@@ -84,19 +88,31 @@ export function parseClaudeRecordRow(
   const isPost = postWords !== undefined || (isOwn && isAsUser)
   const quotes = isOwn && content !== text ? quotedMessages(content) : []
   const isNamed = identity !== undefined || marks !== undefined || quotes.length > 0
-  const mayBePost = isPost || !(written.isNote || isNamed)
+  const mayBePost = isPost || !(written.isNote || isNamed || written.isCommandOutput === true)
   return {
     uuid,
     inputUuid,
     text,
     ...(identity === undefined ? {} : { card: { identity } }),
     ...(marks === undefined ? {} : { marks }),
+    ...(object(value["forkedFrom"]) ? { isCopy: true } : {}),
     ...(Number.isFinite(at) ? { at } : {}),
     ...(isOwnNote ? { noteAt: at } : {}),
     ...(isPost ? { isPost } : {}),
     ...(mayBePost ? { mayBePost } : {}),
     ...(quotes.length === 0 ? {} : { quotes }),
+    ...(written.isHeld ? { isHeld: true } : {}),
   }
+}
+
+function isAnswer(value: unknown, sessionId: string): boolean {
+  return (
+    object(value) &&
+    value["type"] === "assistant" &&
+    value["sessionId"] === sessionId &&
+    value["isSidechain"] !== true &&
+    value["agentId"] === undefined
+  )
 }
 
 function wordlessInputTime(value: unknown, sessionId: string): number | undefined {
@@ -122,8 +138,15 @@ interface ClaudeRecordSnapshot {
   readonly journal: JournalIdentity
   readonly fileId: string
   readonly rows: readonly ClaudeRecordRow[]
+  readonly held: readonly ClaudeRecordRow[]
+  readonly holds: (row: ClaudeRecordRow) => boolean
+  readonly wasAnswered: (row: ClaudeRecordRow) => boolean
   readonly unread: readonly number[]
 }
+export function requestedRows({ holds, rows, wasAnswered }: ClaudeRecordSnapshot) {
+  return rows.filter((row) => holds(row) || wasAnswered(row))
+}
+
 export interface ClaudeRecordRows {
   read(): Promise<HostRead<ClaudeRecordSnapshot>>
   confirm(rows: readonly RowReference[]): Promise<HostRead<ClaudeRecordSnapshot>>
@@ -146,6 +169,8 @@ interface Cached {
   readonly fileId: string
   readonly journal: JournalIdentity
   readonly rows: ClaudeRecordRow[]
+  readonly held: ReadonlyMap<string, ClaudeRecordRow>
+  readonly conversation: ClaudeConversation
   readonly complete: number
   readonly unread: readonly number[]
   readonly tail: Buffer
@@ -208,10 +233,10 @@ export function createClaudeRecordRows(options: {
   async function refresh(
     sync: readonly RowReference[] = [],
   ): Promise<HostRead<ClaudeRecordSnapshot>> {
-    const addressed = await options.path()
+    const lookedUp = await options.path()
     const metadataPath =
       options.metadataFile ??
-      (addressed === undefined ? undefined : `${resolve(addressed)}.envoy-record-journal`)
+      (lookedUp === undefined ? undefined : `${resolve(lookedUp)}.envoy-record-journal`)
     if (options.journal === undefined && metadataPath === undefined) return { kind: "absent" }
     const update = async (): Promise<HostRead<ClaudeRecordSnapshot>> => {
       let checkpoint: Checkpoint | undefined
@@ -275,6 +300,11 @@ export function createClaudeRecordRows(options: {
           await directory.close()
         }
       }
+      // Another start can note a transcript in the checkpoint after the look above and before this
+      // lock. A transcript that the checkpoint or the cache knows is looked for once more here.
+      const addressed =
+        lookedUp ??
+        (cache !== undefined || checkpoint?.fileId !== undefined ? await options.path() : undefined)
       let fileId: string | undefined
       try {
         if (addressed !== undefined) fileId = await realpath(addressed)
@@ -370,6 +400,10 @@ export function createClaudeRecordRows(options: {
           previous.journal.incarnation === journal.incarnation
         const rows = incremental ? previous.rows : []
         const updates: ClaudeRecordRow[] = []
+        const held = new Map(incremental ? previous.held : [])
+        const conversation = incremental
+          ? previous.conversation
+          : claudeConversation(binding.sessionId)
         let complete = incremental ? previous.complete : 0
         const unread = incremental ? [...previous.unread] : []
         let tail: Buffer
@@ -392,12 +426,13 @@ export function createClaudeRecordRows(options: {
               parsed = undefined
               unread.push(Infinity)
             }
-            const row = parseClaudeRecordRow(parsed, binding.sessionId)
+            if (object(parsed)) conversation.add(parsed)
+            const written = parseClaudeRecordRow(parsed, binding.sessionId)
             const wordlessAt = wordlessInputTime(parsed, binding.sessionId)
-            if (row === undefined && wordlessAt !== undefined) unread.push(wordlessAt)
-            if (row !== undefined)
-              updates.push({
-                ...row,
+            if (written === undefined && wordlessAt !== undefined) unread.push(wordlessAt)
+            if (written !== undefined) {
+              const row: ClaudeRecordRow = {
+                ...written,
                 reference: {
                   binding,
                   journal,
@@ -409,7 +444,13 @@ export function createClaudeRecordRows(options: {
                     digest: createHash("sha256").update(body).digest("hex"),
                   },
                 },
-              })
+              }
+              if (row.isHeld === true) held.set(row.inputUuid, row)
+              else {
+                held.delete(row.inputUuid)
+                updates.push(row)
+              }
+            } else if (held.size > 0 && isAnswer(parsed, binding.sessionId)) held.clear()
             from = end + 1
             complete = origin + from
           }
@@ -458,7 +499,19 @@ export function createClaudeRecordRows(options: {
             digest: hash.copy().digest("hex"),
           })
         for (const row of updates) rows.push(row)
-        cache = { stamp, fileId, journal, rows, complete, unread, tail, hash, anchors }
+        cache = {
+          stamp,
+          fileId,
+          journal,
+          rows,
+          held,
+          conversation,
+          complete,
+          unread,
+          tail,
+          hash,
+          anchors,
+        }
         lastJournal = journal
         return {
           kind: "found",
@@ -467,6 +520,9 @@ export function createClaudeRecordRows(options: {
             fileId,
             rows,
             unread: tail.length === 0 ? unread : [...unread, Infinity],
+            held: [...held.values()],
+            holds: ({ uuid }) => conversation.holds(uuid),
+            wasAnswered: ({ uuid }) => conversation.wasAnswered(uuid),
           },
         }
       } finally {

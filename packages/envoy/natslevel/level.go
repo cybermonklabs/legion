@@ -13,6 +13,12 @@ const (
 	MetadataKey = "envoy-login-level"
 	// NoneQueue is a queue that no level uses, so only a hub without a level accepts it.
 	NoneQueue = queueLevel0 + "-none"
+	// JudgeQueue is the queue in which a second program sees each sign-in that a hub asks about, beside
+	// the login service's queue. It is no level's.
+	JudgeQueue = queueLevel0 + "-judge"
+	// JudgeName is the name that stands for JudgeQueue in a hub's auth_users. Like UserName it admits
+	// nobody, and no reload changes whether a server has that queue.
+	JudgeName = "envoy-login-judge"
 
 	queueLevel0 = "envoy-auth"
 	userPrefix  = MetadataKey + "-"
@@ -44,6 +50,9 @@ func UserName(level int) string { return userPrefix + strconv.Itoa(level) }
 
 // Tag is the user tag of a client that a login service signed whose highest level is level.
 func Tag(level int) string { return tagPrefix + strconv.Itoa(level) }
+
+// IsTag reports whether tag is a level tag, whatever it says of the level.
+func IsTag(tag string) bool { return strings.HasPrefix(tag, tagPrefix) }
 
 // ParseTags is the level that a client's tags name, and false unless exactly one of them is a
 // level tag and it holds a level's number.

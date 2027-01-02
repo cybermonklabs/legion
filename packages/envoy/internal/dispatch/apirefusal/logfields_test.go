@@ -15,9 +15,11 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/ciphercontrol"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -70,7 +72,7 @@ func TestARefusalsLogFieldsHoldNoErrorText(t *testing.T) {
 	}
 	statusError := &githubapp.StatusError{Status: http.StatusBadGateway, Body: canary}
 	rateLimit := &githubapp.RateLimitError{Status: http.StatusTooManyRequests, Wait: 90 * time.Second, Body: canary, Scope: "search", Held: true}
-	brokerError := &cipher.Error{Status: http.StatusForbidden, Code: "PROOF_INVALID", Body: json.RawMessage(`{"error":"` + canary + `"}`), RetryAfter: "30"}
+	brokerError := &ciphercontrol.RefusedError{Status: http.StatusForbidden, Refusal: cipherwire.Refusal{Code: "PROOF_INVALID"}, Body: json.RawMessage(`{"error":"` + canary + `"}`), RetryAfter: "30"}
 	selfWrapping := &loop{}
 	selfWrapping.next = selfWrapping
 	first, second := &loop{}, &loop{}
@@ -135,7 +137,7 @@ func TestARefusalsLogFieldsHoldNoErrorText(t *testing.T) {
 		}},
 		{"a join of errors", errors.Join(fmt.Errorf("a: %w", brokerError), fmt.Errorf("b: %w", context.DeadlineExceeded)), func(t *testing.T, fields map[string]any) {
 			types := fields["error_types"].([]string)
-			for _, want := range []string{"*cipher.Error", "context.deadlineExceededError"} {
+			for _, want := range []string{"*ciphercontrol.RefusedError", "context.deadlineExceededError"} {
 				if !slices.Contains(types, want) {
 					t.Errorf("error_types = %v, want %s among them", types, want)
 				}
@@ -148,6 +150,13 @@ func TestARefusalsLogFieldsHoldNoErrorText(t *testing.T) {
 			}
 			if !slices.Equal(fields["sentinels"].([]string), []string{"context.DeadlineExceeded"}) {
 				t.Errorf("sentinels = %v, want the deadline", fields["sentinels"])
+			}
+		}},
+		{"a sign-in issuer's refusal", fmt.Errorf("exchange: %w", &oauth2.RetrieveError{ErrorCode: "invalid_client", ErrorDescription: "the client is not registered"}), func(t *testing.T, fields map[string]any) {
+			for key := range fields {
+				if key != "error_types" && key != "site" {
+					t.Errorf("the fields hold %s=%v, want the error's types and the site alone", key, fields[key])
+				}
 			}
 		}},
 		{"a cancelled context", fmt.Errorf("read: %w", context.Canceled), func(t *testing.T, fields map[string]any) {

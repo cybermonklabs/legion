@@ -7,28 +7,29 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func ReadEntries(t *testing.T, handler http.Handler, key string) []api.DecisionEntryForTest {
+func ReadEntries(t *testing.T, handler http.Handler, key string) []nodes.DecisionEntryForTest {
 	t.Helper()
 	return ReadIssueDecisions(t, handler, key).Entries
 }
 
-func EntryKey(entry api.DecisionEntryForTest) string { return entry.Node.Kind + ":" + entry.Node.ID }
+func EntryKey(entry nodes.DecisionEntryForTest) string { return entry.Node.Kind + ":" + entry.Node.ID }
 
-func EntriesByNode(entries []api.DecisionEntryForTest) map[string]api.DecisionEntryForTest {
-	byNode := make(map[string]api.DecisionEntryForTest, len(entries))
+func EntriesByNode(entries []nodes.DecisionEntryForTest) map[string]nodes.DecisionEntryForTest {
+	byNode := make(map[string]nodes.DecisionEntryForTest, len(entries))
 	for _, entry := range entries {
 		byNode[EntryKey(entry)] = entry
 	}
 	return byNode
 }
 
-func RequireEntry(t *testing.T, entries []api.DecisionEntryForTest, what, node string) api.DecisionEntryForTest {
+func RequireEntry(t *testing.T, entries []nodes.DecisionEntryForTest, what, node string) nodes.DecisionEntryForTest {
 	t.Helper()
 	entry, found := EntriesByNode(entries)[node]
 	if !found {
@@ -37,7 +38,7 @@ func RequireEntry(t *testing.T, entries []api.DecisionEntryForTest, what, node s
 	return entry
 }
 
-func ShapedTargets(entry api.DecisionEntryForTest) []string {
+func ShapedTargets(entry nodes.DecisionEntryForTest) []string {
 	targets := make([]string, 0, len(entry.Shaped))
 	for _, link := range entry.Shaped {
 		targets = append(targets, link.To.ID)
@@ -46,7 +47,7 @@ func ShapedTargets(entry api.DecisionEntryForTest) []string {
 	return targets
 }
 
-func ShapedLink(t *testing.T, entry api.DecisionEntryForTest, target string) model.DecisionLink {
+func ShapedLink(t *testing.T, entry nodes.DecisionEntryForTest, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, link := range entry.Shaped {
 		if link.To.ID == target {
@@ -54,7 +55,7 @@ func ShapedLink(t *testing.T, entry api.DecisionEntryForTest, target string) mod
 		}
 	}
 	t.Fatalf("the entry %s answers no link to %s; it answers %v", EntryKey(entry), target, ShapedTargets(entry))
-	return model.DecisionLink{}
+	return displaymodel.DecisionLink{}
 }
 
 type StaleFixture struct {

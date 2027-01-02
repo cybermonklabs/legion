@@ -447,8 +447,8 @@ func TestAPullRequestWithOnlyADeliveryRowKeepsItsIssue(t *testing.T) {
 	}
 }
 
-// An event of the row's own second keeps the row's read time and still decides its issue. The rule
-// must follow, or a pull request that waits for an id is never read again.
+// An event of the row's own second decides the row's issue. It keeps the row's read time, unless it
+// changes that issue. The rule must follow, or a pull request that waits for an id is never read again.
 func TestAnEventOfTheRowsOwnSecondLeavesThePullRequestWaitingForAnID(t *testing.T) {
 	t.Parallel()
 	const other = creditedRepository + 1
@@ -464,12 +464,13 @@ func TestAnEventOfTheRowsOwnSecondLeavesThePullRequestWaitingForAnID(t *testing.
 		before func(r *creditedPullRig, state string)
 		want   *string
 		rule   int
+		unread bool
 	}{
 		{name: "the first event takes the delivery row's issue", rule: attributionRuleUncredited, before: func(r *creditedPullRig, _ string) {
 			r.recordProjectID(other)
 			r.exec(`delete from pull_request_heads where number = $1`, creditedPull)
 		}},
-		{name: "a second event takes the issue", rule: attributionRuleUncredited, before: func(r *creditedPullRig, state string) {
+		{name: "a second event takes the issue", rule: attributionRuleUncredited, unread: true, before: func(r *creditedPullRig, state string) {
 			r.recordProjectID(creditedRepository)
 			first(r, state, title, &creditedIssue)
 			r.recordProjectID(other)
@@ -494,7 +495,7 @@ func TestAnEventOfTheRowsOwnSecondLeavesThePullRequestWaitingForAnID(t *testing.
 				tc.before(r, state)
 				r.exec(`update project_repository_ids set recorded_at = now() - interval '1 day'`)
 				r.ownEvent(state, title)
-				r.want("after the event of the row's own second", tc.want, tc.rule, false)
+				r.want("after the event of the row's own second", tc.want, tc.rule, tc.unread)
 				r.recordProjectID(creditedRepository)
 				r.exec(`update project_repository_ids set recorded_at = now()`)
 				r.want("once its project's id is recorded", tc.want, tc.rule, true)
@@ -641,7 +642,7 @@ func TestAMergedParentPullRequestIsReadAgainOnceItsRepositoryIDIsRecorded(t *tes
 				t.Fatal(err)
 			}
 			for _, want := range []int{0, 1} {
-				due, err := listDueParentPullRequests(ctx, pool, checked, 100)
+				due, err := listDueParentPullRequests(ctx, pool, checked.Add(ParentPullRequestReadEvery), ParentPullRequestReadEvery, 100)
 				if err != nil || len(due) != want {
 					t.Errorf("the parent pass offers %+v, %v, want %d", due, err, want)
 				}

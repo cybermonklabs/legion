@@ -178,7 +178,7 @@ func blockMarkdownReaders() []callerReader {
 		{name: "document", parse: Parse},
 		{name: "upload", parse: func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }},
 		{name: "fragment", parse: func(markdown string) (*Node, error) {
-			return ParseFragment(markdown, true, NewWriteBudget())
+			return ParseFragmentHolding(markdown, true, NewWriteBudget(), nil)
 		}},
 	}
 }
@@ -437,7 +437,7 @@ func TestTreesDeeperThanTheBoundAreOutsideTheSchema(t *testing.T) {
 	if _, err := Render(deepest); err != nil {
 		t.Fatalf("render a tree %d deep: %v", expectedMaxTreeDepth, err)
 	}
-	token, err := deepest.TokenJSON()
+	token, err := EncodeTokenJSON(deepest, nil)
 	if err != nil || !json.Valid(token) {
 		t.Fatalf("token of a tree %d deep: valid JSON %t, %v; want JSON encoding/json reads", expectedMaxTreeDepth, json.Valid(token), err)
 	}

@@ -108,19 +108,48 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 			args = args[1:]
 		}
 	}
-	conn := tx.Conn()
 	name := fmt.Sprintf("explaintest_plan_%d", preparedPlans.Add(1))
-	description, err := conn.Prepare(ctx, name, statement)
-	if err != nil {
+	if _, err := tx.Exec(ctx, "prepare "+name+" as "+statement); err != nil {
 		return nil, fmt.Errorf("prepare the statement explained: %w", err)
 	}
-	defer func() { _ = conn.Deallocate(context.WithoutCancel(ctx), name) }()
-	if len(description.ParamOIDs) != len(args) {
-		return nil, fmt.Errorf("the statement takes %d parameters and was given %d arguments", len(description.ParamOIDs), len(args))
+	defer func() { _, _ = tx.Exec(context.WithoutCancel(ctx), "deallocate "+name) }()
+	return explainPrepared(t, ctx, tx, name, args, mode, options, format)
+}
+
+// ExplainKept runs a statement that the connection of tx has sent before under explain analyze, with the
+// plan that the connection made for it then and keeps, whatever its tables hold now.
+func ExplainKept(t testing.TB, ctx context.Context, tx pgx.Tx, statement Statement) json.RawMessage {
+	t.Helper()
+	const mode = "force_generic_plan"
+	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
+		t.Fatalf("keep the plan of a statement: %v", err)
 	}
+	var name string
+	var kept bool
+	if err := tx.QueryRow(ctx, "select name, generic_plans > 0 and custom_plans = 0 from pg_prepared_statements where statement = $1", statement.SQL).
+		Scan(&name, &kept); err != nil || !kept {
+		t.Fatalf("the connection keeps no plan of a statement (%v):\n%s", err, statement.SQL)
+	}
+	plan, err := explainPrepared(t, ctx, tx, name, statement.Args, mode, "analyze", "json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, statement.SQL)
+	}
+	return plan
+}
+
+func explainPrepared(t testing.TB, ctx context.Context, tx pgx.Tx, name string, args []any, mode, options, format string) ([]byte, error) {
+	t.Helper()
+	var parameters []uint32
+	if err := tx.QueryRow(ctx, "select parameter_types::oid[] from pg_prepared_statements where name = $1", name).Scan(&parameters); err != nil {
+		return nil, fmt.Errorf("read the parameters of the statement explained: %w", err)
+	}
+	if len(parameters) != len(args) {
+		return nil, fmt.Errorf("the statement takes %d parameters and was given %d arguments", len(parameters), len(args))
+	}
+	types := pgtype.NewMap()
 	literals := make([]string, len(args))
 	for index, argument := range args {
-		text, err := conn.TypeMap().Encode(description.ParamOIDs[index], pgtype.TextFormatCode, argument, []byte{})
+		text, err := types.Encode(parameters[index], pgtype.TextFormatCode, argument, []byte{})
 		if err != nil {
 			t.Fatalf("write argument %d (%T) as a literal: %v", index+1, argument, err)
 		}
@@ -176,6 +205,27 @@ func explainAfter(t testing.TB, ctx context.Context, db Beginner, before []State
 		}
 	}
 	return explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", format)
+}
+
+// ExplainEach runs statements one after the other under explain analyze. The first runs under the
+// plan_cache_mode mode, and each other one under the mode that those before it leave.
+func ExplainEach(t testing.TB, ctx context.Context, db Beginner, statements []Statement, mode string) []json.RawMessage {
+	t.Helper()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction the plans are read in: %v", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	plans := make([]json.RawMessage, len(statements))
+	for index, statement := range statements {
+		if plans[index], err = explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", "json"); err != nil {
+			t.Fatalf("%v\n%s", err, statement.SQL)
+		}
+		if err := tx.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&mode); err != nil {
+			t.Fatalf("read how the next statement is planned: %v", err)
+		}
+	}
+	return plans
 }
 
 func ExplainBuffered(t testing.TB, ctx context.Context, db Beginner, statement Statement, mode, format string) []byte {

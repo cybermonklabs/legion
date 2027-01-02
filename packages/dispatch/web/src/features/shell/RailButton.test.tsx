@@ -4,22 +4,17 @@ import userEvent from "@testing-library/user-event";
 
 import { RailButton } from "./RailButton";
 
-test("RailButton shows its keys, announces them and opens what it stands for", async () => {
+test("RailButton announces its keys without permanent keycaps and opens its action", async () => {
   const user = userEvent.setup();
   let opened = 0;
   const view = render(
-    <RailButton
-      action="global.create"
-      className="mt-1"
-      label="New issue"
-      onOpen={() => (opened += 1)}
-    />
+    <RailButton action="global.create" icon="plus" label="New issue" onOpen={() => (opened += 1)} />
   );
 
   try {
     const button = screen.getByRole("button", { name: /new issue/i });
     expect(button).toHaveAttribute("aria-keyshortcuts", "C");
-    expect(button.querySelector("kbd")?.textContent).toBe("c");
+    expect(button.querySelector("kbd")).toBeNull();
     await user.click(button);
     expect(opened).toBe(1);
   } finally {

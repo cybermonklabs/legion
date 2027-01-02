@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -47,7 +47,7 @@ const rulesNegativeControlEvent = "Broke the check's command and watched its run
 const rulesEmptyTreeEvent = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var rulesBackgroundLeasesEvent = []string{
-	"architecture-import", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
+	"delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
 }
 
 type rulesServerEvent struct {
@@ -82,7 +82,7 @@ func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	process.waitHealthy(t)
 	cieventstest.ServeForTest(t, database.Pool)
 	listener := startRulesListenerFromEvent(t, natsURL, "", "results-rules")
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -120,7 +120,7 @@ func holdBackgroundLeasesEvent(t *testing.T, databaseURL string) *pgx.Conn {
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	for _, name := range rulesBackgroundLeasesEvent {
 		var taken bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name).Scan(&taken); err != nil || !taken {
+		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name).Scan(&taken); err != nil || !taken {
 			t.Fatalf("take the lease %s: taken %v, %v", name, taken, err)
 		}
 	}

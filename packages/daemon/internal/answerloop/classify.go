@@ -188,6 +188,8 @@ func classifyDispatchEvent(ctx context.Context, h intake.Handoff, conv store.Age
 		if answer := event.Payload.Answer; answer == nil || answer.Text == nil || strings.TrimSpace(*answer.Text) == "" {
 			return Verdict{Decision: decision, Because: "a decision whose answer has no text, which asks nothing"}, nil
 		}
+	case "check_in.changed":
+		return Verdict{Because: "a check-in change, which asks the agent nothing", wake: wakesNobody}, nil
 	default:
 		return asksNothing("a " + event.Type + " event, which asks the agent nothing"), nil
 	}
@@ -342,6 +344,9 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 	switch {
 	case event.Type == "message.created" && event.Delivery != nil:
 		o.Kind, o.MessageID, o.Attempt, o.Ref = KindMessage, p.ID, event.Delivery.Attempt, itemRef(issue, "message", p.ID)
+		if p.Target != nil {
+			o.Target = *p.Target
+		}
 		if issue == "" {
 			o.Where = "a message on the agent's Dispatch conversation page"
 		} else {

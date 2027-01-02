@@ -16,7 +16,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -114,7 +115,7 @@ func TestTaskPlanEarlierRunWorkNeedsDisposition(t *testing.T) {
 				t.Fatalf("read selected plan after amendment: %+v, %v", selected, err)
 			}
 			if tc.refusal != "" {
-				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code != apicode.PlanInput.Name() || !strings.Contains(answer.Body.String(), tc.refusal) {
+				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code != apicode.PlanInput.Name() || !strings.Contains(answer.Body.String(), tc.refusal) {
 					t.Errorf("remove earlier-run work: HTTP %d %s, want PLAN_INPUT mentioning %q", answer.Code, answer.Body, tc.refusal)
 				}
 				if selected.ID != second || selected.Generation != 2 || selected.Document.Version != 2 ||
@@ -191,12 +192,12 @@ func TestTaskPlanTransferPreservesTheOriginalAttempt(t *testing.T) {
 				return map[string]any{"transfers": []map[string]string{{"task": "obsolete", "binding": target}}}
 			}
 			bad := apitest.WantStatus(t, "refuse to assign the old work to an existing task", selectPlan(2, tasks, transfer("consumer")), http.StatusBadRequest)
-			if apitest.DecodeBody[core.ErrorBodyForTest](t, bad).Code != apicode.PlanInput.Name() || !reflect.DeepEqual(before, workflow()) {
+			if apitest.DecodeBody[apitest.RefusalAnswer](t, bad).Code != apicode.PlanInput.Name() || !reflect.DeepEqual(before, workflow()) {
 				t.Fatalf("the refused transfer changed workflow state: %s", bad.Body)
 			}
 			changed := []map[string]any{apitest.WithFields(continued, map[string]any{"repository": "acme/other"}), consumer}
 			bad = apitest.WantStatus(t, "refuse to attach the old evidence to a changed implementation", selectPlan(2, changed, transfer("continued")), http.StatusBadRequest)
-			if apitest.DecodeBody[core.ErrorBodyForTest](t, bad).Code != apicode.PlanInput.Name() || !strings.Contains(bad.Body.String(), "original execution definition") ||
+			if apitest.DecodeBody[apitest.RefusalAnswer](t, bad).Code != apicode.PlanInput.Name() || !strings.Contains(bad.Body.String(), "original execution definition") ||
 				!reflect.DeepEqual(before, workflow()) {
 				t.Fatalf("the definition-changing transfer was not refused atomically: %s", bad.Body)
 			}
@@ -349,12 +350,13 @@ func checkTransferredCIFix(t *testing.T, f taskRepairTransferFixture) {
 	const log = "https://github.com/acme/widgets/actions/runs/123/job/456"
 	const job = "Linux / build"
 	failure := testserver.FailedBuild()
-	(*api.CheckStateAtCiResultForTest(&failure)), (*api.CheckStateAtCiLogURLForTest(&failure)), (*api.CheckStateAtCiJobNameForTest(&failure)) = "provider-run-456", log, job
+	(*delivery.CheckStateAtCiResultForTest(&failure)), (*delivery.CheckStateAtCiLogURLForTest(&failure)), (*delivery.CheckStateAtCiJobNameForTest(&failure)) = "provider-run-456", log, job
 	f.PublishAt(t, apitest.LifecycleNextHead, nil, failure)
 	if failures := f.Workflow(t).CIFailures; len(failures) != 0 {
 		t.Fatalf("the same CI failure on a different revision allocated a repair: %+v", failures)
 	}
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failure)
+	f.TaskWorkflowRig.TakeReturned(t, "continued", "", *f.source.Report, nil, "build")
 	after := f.Workflow(t)
 	fix := f.requireRepair(t, after, plan)
 	if len(after.CIFailures) != 1 || len(after.FailureRounds) != 1 || fix.FixCheck != "build" ||
@@ -398,6 +400,7 @@ func checkTransferredRoundRepair(t *testing.T, f taskRepairTransferFixture) {
 	plan := f.transfer(t)
 	checkOpenRound()
 	completed := f.ReportReview(t, owed, owedBinding, other, "pass")
+	f.TaskWorkflowRig.TakeReturned(t, "continued", "", *f.source.Report, []string{finding.ID})
 	finished := f.Workflow(t)
 	fix := f.requireRepair(t, finished, plan)
 	if len(finished.FailureRounds) != 0 || len(finished.CIFailures) != 0 || fix.FixCheck != "" ||
@@ -619,7 +622,7 @@ func TestOutsideTeamTransferredLaunchRequiresCurrentCitedApproval(t *testing.T) 
 				":::requirement{#scope}\nReturn only the archive titles.\n:::\n")
 			testserver.AwaitSettled(t, source.Database, named.ID)
 			apitest.ApproveVersion(t, source.Handler, named.ID, "alice", 1)
-			apitest.WantStatus(t, "hold the source work on its primary Spec", source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+			apitest.WantStatus(t, "hold the source work on its primary Spec", source.Call(t, http.MethodPatch, "", source.Daemon,
 				map[string]any{"design_gates": []map[string]any{{"step": "spec", "artifact_id": source.Issue.Document, "holds": true}}}), http.StatusOK)
 			serves := "dispatch://" + source.Issue.Key + "/spec#b-limit@v2 dispatch://" + source.Issue.Key + "/artifact/" + named.Slug + "#b-scope@v1"
 			markdown := func(task string) string {

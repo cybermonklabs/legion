@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -464,8 +463,8 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 		t.Fatalf("query as no caller: status %d, %v", status, err)
 	}
 	var warning struct {
-		Level        string   `json:"level"`
-		Message      string   `json:"msg"`
+		Severity     string   `json:"severity"`
+		Message      string   `json:"message"`
 		Method       string   `json:"method"`
 		Path         string   `json:"path"`
 		Installation string   `json:"installation"`
@@ -478,7 +477,7 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the fake GitHub's URL: %v", err)
 	}
-	if warning.Level != "WARN" || warning.Message != githubrate.UntaggedMsg || warning.Method != http.MethodPost ||
+	if warning.Severity != "WARNING" || warning.Message != githubrate.UntaggedMsg || warning.Method != http.MethodPost ||
 		warning.Path != fake.Path+"/graphql" || warning.Installation != "101" || len(warning.Stack) == 0 {
 		t.Fatalf("untagged GitHub warning did not identify the query at %s/graphql: %+v", fake.Path, warning)
 	}
@@ -1411,13 +1410,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
-	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
-	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
-		Repo: "acme/deploy", RunID: 9001, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha9001",
-		HeadCommitAt: started.Add(-time.Minute), StartedAt: started, URL: "https://github.com/acme/deploy/actions/runs/9001",
-	}); err != nil {
-		t.Fatalf("seed the running deploy run the job intake tracks: %v", err)
-	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -1436,11 +1428,10 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
-	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	env["DISPATCH_TEST_RATE_READING_BEFORE_RESET"] = "60s"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
-	process.call(t, http.MethodPut, "/api/v1/settings/delivery", `{"deploy_repo":"acme/deploy",
+	process.call(t, http.MethodPut, "/api/v2/settings/delivery", `{"deploy_repo":"acme/deploy",
 		"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
 		"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
@@ -1450,34 +1441,24 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		t.Errorf("the reading at start counts %v calls of the intakes, which have read nothing yet: %s", intake, first.Raw)
 	}
 	publisher := connectEventPublisher(t, natsURL)
-	durables := []string{consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable}
-	testwait.Until(t, "both intakes' durables bound", func() (string, bool) {
-		for _, durable := range durables {
-			info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable)
-			if err != nil {
-				return fmt.Sprintf("%s: %v", durable, err), false
-			}
-			if !info.PushBound {
-				return durable + " is not bound", false
-			}
+	testwait.Until(t, "the delivery durable bound", func() (string, bool) {
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+		if err != nil {
+			return err.Error(), false
 		}
-		return "", true
+		return fmt.Sprintf("push_bound=%t", info.PushBound), info.PushBound
 	})
 	fake.mu.Lock()
-	fake.intakePaths = map[string]int{}
+	fake.intakePulls = 0
 	fake.mu.Unlock()
 	publishGitHubEvent(t, publisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/deploy", "number": "77", "author": "octocat",
 		"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 77),
 	})
-	publishGitHubEvent(t, publisher, "notifications.github.acme.deploy.job.9001.completed", map[string]string{
-		"kind": "job", "repo": "acme/deploy", "run_id": "9001", "job_id": "1", "name": "production", "status": "completed", "conclusion": "success",
-	})
-	intakeReads := testwait.Until(t, "the GitHub intake's read of the pull request and the job intake's of the run's jobs", func() (int, bool) {
+	intakeReads := testwait.Until(t, "the GitHub intake's read of the pull request", func() (int, bool) {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
-		pulls, jobs := fake.intakePaths[intakePullRequest], fake.intakePaths[intakeJobs]
-		return pulls + jobs, pulls > 0 && jobs > 0
+		return fake.intakePulls, fake.intakePulls > 0
 	})
 	testwait.Until(t, "the delivery intake to acknowledge the PR event", func() (string, bool) {
 		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
@@ -1486,7 +1467,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		}
 		return "", info.AckFloor.Consumer > 0
 	})
-	process.awaitLoggedLine(t, logLine("dispatch delivery: read the jobs of a running deploy run; its end reads them again", "repo", "acme/deploy", "run_id", "9001"))
 	attempts := githubreads.NewAttempts(database.Pool)
 	testwait.Until(t, "the architecture import and the delivery reconcile to finish their GitHub reads", func() ([]githubreads.Recorded, bool) {
 		rows, err := attempts.All(t.Context())
@@ -1522,7 +1502,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		}
 	}
 	if own[intakeKind] < float64(intakeReads) {
-		t.Errorf("the reading counts %v calls of the intakes, want at least their %d reads of the pull request and the run's jobs: %v", own[intakeKind], intakeReads, own)
+		t.Errorf("the reading counts %v calls of the intake, want at least its %d reads of the pull request: %v", own[intakeKind], intakeReads, own)
 	}
 	if own["api"] != 3 || own["proxy"] != 1 {
 		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's repository and two workflow reads and the proxy's one: %v", own["api"], own["proxy"], own)
@@ -1540,10 +1520,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 
 const intakeKind = "webhook_intake"
 
-const (
-	intakePullRequest = "/repos/acme/deploy/pulls/77"
-	intakeJobs        = "/repos/acme/deploy/actions/runs/9001/jobs"
-)
+const intakePullRequest = "/repos/acme/deploy/pulls/77"
 
 func serverReading(t *testing.T, process *dispatchProcess, what string, holds func(dispatchlog.Line) bool) dispatchlog.Line {
 	t.Helper()
@@ -1606,7 +1583,7 @@ type serverRateGitHub struct {
 	minted          int
 	coreReset       int64
 	coreReads       int
-	intakePaths     map[string]int
+	intakePulls     int
 }
 
 const serverCoreReadPath = "/repos/acme/widgets/actions/workflows"
@@ -1665,10 +1642,8 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.mu.Lock()
 	}
-	for _, path := range []string{intakePullRequest, intakeJobs} {
-		if g.intakePaths != nil && strings.HasPrefix(r.URL.Path, path) {
-			g.intakePaths[path]++
-		}
+	if strings.HasPrefix(r.URL.Path, intakePullRequest) {
+		g.intakePulls++
 	}
 	resource, limit, used, reset := githubrate.Core, 5000, 250, g.coreReset
 	if r.URL.Path == "/graphql" {

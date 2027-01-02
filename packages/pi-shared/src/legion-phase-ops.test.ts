@@ -6,6 +6,7 @@ import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contrac
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
@@ -89,6 +90,7 @@ function runtime(
   } = {}
 ) {
   const routes: string[] = [];
+  const requested: string[] = [];
   const bytes: { readonly route: string; readonly bytes: number }[] = [];
   const posted: Record<string, unknown>[] = [];
   const lookups: string[] = [];
@@ -102,6 +104,7 @@ function runtime(
     const url = new URL(input.toString());
     const route = url.pathname;
     routes.push(route);
+    requested.push(`${route}${url.search}`);
     if (route === "/healthz") {
       return Response.json(
         {},
@@ -154,7 +157,7 @@ function runtime(
       throw new Error("no branch-head lookup expected");
     },
   };
-  return { ops, routes, bytes, posted, lookups, claims };
+  return { ops, routes, requested, bytes, posted, lookups, claims };
 }
 
 test("a reused session reports local and outside runs to their original issues while its daemon is unavailable", async () => {
@@ -323,7 +326,11 @@ test("a bound producer submits the pull request it opened as a report fact", asy
         ...ops,
         env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
         dispatch: async () =>
-          new DispatchClient("http://dispatch.test", bearerCredential("session-token"), dispatchFetch),
+          new DispatchClient(
+            "http://dispatch.test",
+            bearerCredential("session-token"),
+            dispatchFetch
+          ),
       },
       {
         op: "handoff_complete",
@@ -417,7 +424,11 @@ function queuedReportFixture(legacy = false, status: "accepted" | "historical" =
       if (loseReply) throw new Error("lost response");
       return Response.json(response);
     }) as typeof fetch;
-    return new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport);
+    return new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("session-token"),
+      fetchReport
+    );
   };
   return {
     ops: { ...ops, env, dispatch },
@@ -436,7 +447,12 @@ function queuedReportFixture(legacy = false, status: "accepted" | "historical" =
       }
     },
     replay: () =>
-      replayPendingTaskReports({ session, env, dispatch, warn: (warning) => warnings.push(warning) }),
+      replayPendingTaskReports({
+        session,
+        env,
+        dispatch,
+        warn: (warning) => warnings.push(warning),
+      }),
   };
 }
 
@@ -537,10 +553,7 @@ test.each(["accepted", "historical"] as const)(
 
 test("replay keeps each offline launch until Dispatch answers for that session and launch", async () => {
   const run = "00000000-0000-4000-8000-000000000121";
-  const bindings = [
-    "00000000-0000-4000-8000-000000000122",
-    "00000000-0000-4000-8000-000000000123",
-  ];
+  const bindings = ["00000000-0000-4000-8000-000000000122", "00000000-0000-4000-8000-000000000123"];
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const env = { ...ops.env, DISPATCH_STATE_DIR: reportState() };
   for (const [index, binding] of bindings.entries()) {
@@ -680,7 +693,13 @@ test.each([false, true])(
         op: "handoff_complete",
         summary: "Implemented.",
         report: body,
-        task_report: { run, launch: 1, binding_id: binding, phase: "implementing", report_write_route: "reports" },
+        task_report: {
+          run,
+          launch: 1,
+          binding_id: binding,
+          phase: "implementing",
+          report_write_route: "reports",
+        },
       }
     ).then(
       (receipt) => receipt.status,
@@ -744,7 +763,10 @@ test("a bound report can be corrected after Dispatch rejects its input", async (
     sent.push({ body: submission, key: new Headers(init?.headers).get("Idempotency-Key") });
     if (submission.failed_tasks?.[0] === "input-a") return Response.json(receipt);
     return Response.json(
-      { code: "RUN_REPORT_INPUT", error: "the failing task must name the attested tasks it failed" },
+      {
+        code: "RUN_REPORT_INPUT",
+        error: "the failing task must name the attested tasks it failed",
+      },
       { status: 400 }
     );
   }) as typeof fetch;
@@ -758,9 +780,9 @@ test("a bound report can be corrected after Dispatch rejects its input", async (
   await expect(executePhaseOp(bound, input)).rejects.toThrow(
     "RUN_REPORT_INPUT: the failing task must name the attested tasks it failed"
   );
-  await expect(
-    executePhaseOp(bound, { ...input, failed_tasks: ["input-a"] })
-  ).resolves.toEqual(receipt);
+  await expect(executePhaseOp(bound, { ...input, failed_tasks: ["input-a"] })).resolves.toEqual(
+    receipt
+  );
   const original = {
     launch: 2,
     binding_id: binding,
@@ -777,7 +799,11 @@ test("a bound report can be corrected after Dispatch rejects its input", async (
     { ...original, failed_tasks: ["input-a"] },
     original,
   ]);
-  expect(sent.map(({ key }) => key)).toEqual([expect.any(String), expect.any(String), sent[0]?.key]);
+  expect(sent.map(({ key }) => key)).toEqual([
+    expect.any(String),
+    expect.any(String),
+    sent[0]?.key,
+  ]);
   expect(sent[0]?.key).not.toBe(sent[1]?.key);
   expect(routes).toEqual([]);
 });
@@ -933,9 +959,9 @@ test("a refusal recorded without the original caller input requires confirmation
     task_report: { ...queuedInput.task_report, report_write_route: "reports" },
   };
   await expect(executePhaseOp(ops, input)).rejects.toThrow("RUN_REPORT_INPUT");
-  await expect(
-    executePhaseOp(ops, { ...input, summary: "Proposed correction." })
-  ).rejects.toThrow("The task report outcome needs confirmation.");
+  await expect(executePhaseOp(ops, { ...input, summary: "Proposed correction." })).rejects.toThrow(
+    "The task report outcome needs confirmation."
+  );
   await fixture.replay();
   expect(keys).toEqual([key]);
   expect(fixture.requests).toEqual([]);
@@ -943,10 +969,10 @@ test("a refusal recorded without the original caller input requires confirmation
 });
 
 test.each([
-  ["BAD_REQUEST", 400],
-  ["RUN_REPORT_FORBIDDEN", 403],
-  ["RUN_REPORT_CONFLICT", 409],
-] as const)("%s preserves the first bound report bytes", async (code, status) => {
+  ["BAD_REQUEST", "the first bound report bytes", 400],
+  ["RUN_REPORT_FORBIDDEN", "the first bound report bytes", 403],
+  ["RUN_REPORT_CONFLICT", "a new report", 409],
+] as const)("after %s, a call with other text sends %s", async (code, sends, status) => {
   const { ops } = runtime({ ...implementer, role: "tester" });
   const run = "00000000-0000-4000-8000-000000000151";
   const binding = "00000000-0000-4000-8000-000000000152";
@@ -995,7 +1021,114 @@ test.each([
     summary: "Tests passed.",
     binding_id: binding,
   });
-  expect(sent).toEqual([sent[0], sent[0]]);
+  if (sends === "a new report") {
+    expect(JSON.parse(sent[1] ?? "null")).toMatchObject({
+      summary: "Changed after the generic refusal.",
+      binding_id: binding,
+    });
+  } else {
+    expect(sent).toEqual([sent[0], sent[0]]);
+  }
+});
+
+test("a tester that gives a verdict gets Dispatch's notice in the tool's answer", async () => {
+  const { ops } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000154";
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000155",
+    issue: "LEGION-208",
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    summary: "Tests failed.",
+    verdict: "fail",
+    body: IMPLEMENTED,
+    status: "accepted",
+    notice: "Dispatch did not use your verdict; the recorded checks decide.",
+  };
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), (async () =>
+        Response.json(receipt)) as unknown as typeof fetch),
+  } satisfies PhaseOpRuntime;
+  await expect(
+    executePhaseOp(bound, {
+      op: "handoff_complete",
+      summary: receipt.summary,
+      verdict: "fail",
+      report: IMPLEMENTED,
+      task_report: {
+        run,
+        launch: 3,
+        binding_id: "00000000-0000-4000-8000-000000000156",
+        phase: "testing",
+        report_write_route: "reports",
+      },
+    })
+  ).resolves.toEqual(receipt);
+});
+
+// v-testing-no-single-verdict: a tester's bound report needs no verdict. The installed tool sends one
+// without a verdict, names the failed task the tester chose, and after a lost answer sends the same
+// bytes again. Control: restore a verdict requirement in the tool, and the report is refused before
+// any request or carries a verdict.
+test("a tester's bound report omits the verdict and retries the same request after a lost answer", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-0000000001e1";
+  const binding = "00000000-0000-4000-8000-0000000001e2";
+  const receipt = {
+    id: "00000000-0000-4000-8000-0000000001e3",
+    issue: "LEGION-208",
+    run,
+    launch: 2,
+    session: ops.claim.sessionID,
+    summary: "Ran the checks.",
+    failed_tasks: ["left"],
+    body: IMPLEMENTED,
+    status: "accepted",
+  };
+  const sent: string[] = [];
+  const dispatchFetch = (async (_input, init) => {
+    sent.push(typeof init?.body === "string" ? init.body : "");
+    if (sent.length === 1) throw new Error("connection lost");
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), dispatchFetch),
+  } satisfies PhaseOpRuntime;
+  const input = {
+    op: "handoff_complete",
+    summary: receipt.summary,
+    report: IMPLEMENTED,
+    failed_tasks: ["left"],
+    task_report: {
+      run,
+      launch: 2,
+      binding_id: binding,
+      phase: "testing",
+      report_write_route: "reports",
+    },
+  };
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(
+    "Dispatch did not confirm the task report."
+  );
+  await expect(executePhaseOp(bound, input)).resolves.toEqual(receipt);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(sent[0]);
+  const wire = JSON.parse(sent[0] ?? "") as Record<string, unknown>;
+  expect(wire).not.toHaveProperty("verdict");
+  expect(wire).toMatchObject({
+    launch: 2,
+    binding_id: binding,
+    summary: receipt.summary,
+    failed_tasks: ["left"],
+  });
+  expect(routes).toEqual([]);
 });
 
 test("a bound report can be repeated unchanged after a lost answer without contacting the daemon", async () => {
@@ -1101,11 +1234,21 @@ test("a bound report can be repeated unchanged after a lost answer without conta
 });
 
 test("a bound retro retries the same rating after Dispatch loses the reply", async () => {
-  const { ops, routes, lookups } = runtime({ ...implementer, role: "retro", sessionID: "ses_retro" });
+  const { ops, routes, lookups } = runtime({
+    ...implementer,
+    role: "retro",
+    sessionID: "ses_retro",
+  });
   const run = "00000000-0000-4000-8000-000000000081";
   const binding = "00000000-0000-4000-8000-000000000082";
   const reason = "The review caught a missing case.";
-  const task = { run, launch: 3, binding_id: binding, phase: "step", report_write_route: "reports" };
+  const task = {
+    run,
+    launch: 3,
+    binding_id: binding,
+    phase: "step",
+    report_write_route: "reports",
+  };
   const input = {
     op: "handoff_complete",
     summary: "Reviewed the plan.",
@@ -1245,8 +1388,7 @@ async function assertProtectedMergerReplay(length: number) {
 }
 
 test("a bound merger reports the exact completed pull to Dispatch and replays it unchanged", () =>
-  assertProtectedMergerReplay(40)
-);
+  assertProtectedMergerReplay(40));
 
 test.each([40, 64])("a merger reports %i-character GitHub commits", assertProtectedMergerReplay);
 
@@ -1266,6 +1408,46 @@ test("a bound report cannot be submitted as a production check, retro or merge",
     await expect(
       executePhaseOp(ops, { op: "handoff_complete", summary: "Done", ...fields })
     ).rejects.toThrow("task_report only reports a regular task");
+  }
+  expect(routes).toEqual([]);
+});
+
+test("a report's pull request refusal names each field to remove and each value to correct", async () => {
+  const { ops, routes } = runtime(implementer);
+  const head = "a".repeat(40);
+  const complete = (pullRequest: unknown) =>
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Joined left and right and opened the pull request.",
+      task_report: {
+        run: "00000000-0000-4000-8000-000000000009",
+        launch: 1,
+        binding_id: "00000000-0000-4000-8000-000000000010",
+        phase: "implementing",
+        report_write_route: "reports",
+      },
+      report: JSON.stringify({ head, pull_request: pullRequest }),
+    });
+  const fields =
+    "The report's pull_request is an object with repository (owner/name) and number. It may add GitHub's repository_id and pull_id. Give number and both IDs as positive integers, not as text. Only a merger adds merge_commit: 40 lowercase hex characters, or 64 for a SHA-256 repository.";
+  const pull = { repository: "acme/widgets", number: 70 };
+
+  for (const [given, steps] of [
+    [{ ...pull, head, state: "open" }, "Remove every other field: head, state."],
+    [{ ...pull, number: 0, head }, "Remove every other field: head. Correct number."],
+    [
+      { ...pull, head, merge_commit: null },
+      "Remove every other field: head. Correct merge_commit, or omit it if you report no merge.",
+    ],
+    [
+      { repository: "widgets", number: 70, pull_id: null },
+      "Correct repository. Correct pull_id, or omit it.",
+    ],
+    [{ ...pull, ["k".repeat(5000)]: 1, [`ghp_${"1".repeat(36)}`]: 1 }, "Remove every other field."],
+    ["acme/widgets#70", "Correct pull_request, or omit it if you opened none."],
+  ] as const) {
+    const refused = await complete(given).catch((error: Error) => error.message);
+    expect(refused).toBe(`${fields} ${steps}`);
   }
   expect(routes).toEqual([]);
 });
@@ -1396,6 +1578,11 @@ test("the phase ops' fields, as a host declares them, are every field of every o
     properties: {
       op: { enum: [...PHASE_OPS] },
       issue: { type: "string" },
+      plan_in_force: {
+        type: "boolean",
+        description:
+          "For read_record, true answers with the plan Legion runs, as Dispatch selected it, and that plan's task states. Without it, the answer is the daemon's own record, which does not learn a natively registered plan version.",
+      },
       summary: { type: "string" },
       verdict: { enum: ["pass", "pending", "fail"] },
       wake_at: { type: "string" },
@@ -1690,10 +1877,16 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
     reads.push(new URL(url.toString()).pathname);
     return Response.json({
       issue: implementer.issue,
-      pull_requests: [{
-        repository: pull.repository, number: pull.number + 1, state: "merged", head,
-        head_repository: pull.repository, original_branch: pull.branch,
-      }],
+      pull_requests: [
+        {
+          repository: pull.repository,
+          number: pull.number + 1,
+          state: "merged",
+          head,
+          head_repository: pull.repository,
+          original_branch: pull.branch,
+        },
+      ],
       legacy_merged_pulls: pulls,
     });
   }) as typeof fetch;
@@ -2449,7 +2642,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "read_record", issue: "LEGION-208", reason: "why" },
-      'read_record does not accept field "reason"; it takes issue',
+      'read_record does not accept field "reason"; it takes issue, plan_in_force',
     ],
   ] as const;
   for (const [input, message] of refusals) {
@@ -2933,8 +3126,8 @@ test("a rated completion whose record does not say its claim serves a retro take
   }
 });
 
-test("the check's last look asks for no wake: a pending there is posted without one", async () => {
-  const { ops, posted } = closedRuntime(implementer, checkRecord({ last: true }));
+test("a pending check report asks for no wake: it is posted without one", async () => {
+  const { ops, posted } = closedRuntime(implementer, checkRecord());
   await expect(
     executePhaseOp(ops, {
       op: "handoff_complete",
@@ -3248,8 +3441,8 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
   );
 });
 
-test("read_record answers the record of any issue the caller names, or the claim's own when it names none, and names an issue the daemon has none for; request_backward_move posts with a fresh grant", async () => {
-  const { ops, routes } = runtime();
+test("read_record answers the record of any issue the caller names, or the claim's own when it names none, asking with no query, and names an issue the daemon has none for; request_backward_move posts with a fresh grant", async () => {
+  const { ops, requested } = runtime();
   const state = daemonFixture("state.json") as { issues: Record<string, unknown> };
   await expect(executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" })).resolves.toEqual({
     record: state.issues["LEGION-208"],
@@ -3270,7 +3463,7 @@ test("read_record answers the record of any issue the caller names, or the claim
   await expect(
     executePhaseOp(architect.ops, { op: "read_record", issue: "LEGION-209" })
   ).resolves.toEqual({ record: state.issues["LEGION-209"] });
-  expect(architect.routes).toEqual(["/legion/v1/issues/LEGION-209/record"]);
+  expect(architect.requested).toEqual(["/legion/v1/issues/LEGION-209/record"]);
   await expect(executePhaseOp(ops, { op: "read_record", issue: "LEGION-999" })).rejects.toThrow(
     "The daemon has no record for LEGION-999"
   );
@@ -3281,7 +3474,7 @@ test("read_record answers the record of any issue the caller names, or the claim
       reason: "The plan misses X.",
     })
   ).resolves.toEqual({});
-  expect(routes).toEqual([
+  expect(requested).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/issues/LEGION-208/record",
@@ -3290,6 +3483,139 @@ test("read_record answers the record of any issue the caller names, or the claim
     "/legion/v1/grants",
     "/legion/v1/phase/backward",
   ]);
+});
+
+test("read_record with plan_in_force asks the daemon for the goal view of the issue it names, or of the claim's own when it names none; plan_in_force false asks with no query, as its absence does; a value that is no boolean is refused before any request", async () => {
+  const architect = runtime({ ...implementer, role: "architect" });
+  await executePhaseOp(architect.ops, {
+    op: "read_record",
+    issue: "LEGION-209",
+    plan_in_force: true,
+  });
+  await executePhaseOp(architect.ops, { op: "read_record", plan_in_force: true });
+  await executePhaseOp(architect.ops, {
+    op: "read_record",
+    issue: "LEGION-209",
+    plan_in_force: false,
+  });
+  expect(architect.requested).toEqual([
+    "/legion/v1/issues/LEGION-209/record?view=goal",
+    "/legion/v1/issues/LEGION-208/record?view=goal",
+    "/legion/v1/issues/LEGION-209/record",
+  ]);
+  await expect(
+    executePhaseOp(architect.ops, { op: "read_record", plan_in_force: "yes" })
+  ).rejects.toThrow("read_record's plan_in_force is true or false");
+  expect(architect.requested).toHaveLength(3);
+});
+
+test("read_record with plan_in_force answers the caller the record the daemon's goal view serves, the plan Dispatch selected in place of the local one; plan_in_force false answers the local record, as its absence does", async () => {
+  const state = daemonFixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const local = state.issues["LEGION-208"];
+  const selected = {
+    ...local,
+    plan: { document: "5e7a9c12-3b4d-4f68-a0c2-9d1e3f5b7a84", version: 4, source: "owner" },
+  };
+  expect(selected).not.toEqual(local);
+  const answering = (async (input: Parameters<typeof fetch>[0]) =>
+    Response.json(
+      new URL(input.toString()).searchParams.get("view") === "goal" ? selected : local
+    )) as typeof fetch;
+  const ops: PhaseOpRuntime = {
+    ...runtime({ ...implementer, role: "architect" }).ops,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: answering,
+    }),
+  };
+  await expect(executePhaseOp(ops, { op: "read_record", plan_in_force: true })).resolves.toEqual({
+    record: selected,
+  });
+  await expect(executePhaseOp(ops, { op: "read_record", plan_in_force: false })).resolves.toEqual({
+    record: local,
+  });
+  await expect(executePhaseOp(ops, { op: "read_record" })).resolves.toEqual({ record: local });
+});
+
+test("an ordinary read_record answers the local record while the daemon's Dispatch read fails", async () => {
+  const state = daemonFixture("state.json") as { issues: Record<string, unknown> };
+  for (const refused of [
+    { status: 502, error: "record task state unavailable" },
+    { status: 504, error: "state unavailable" },
+  ]) {
+    const asked: string[] = [];
+    const goalViewRefused = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = new URL(input.toString());
+      asked.push(`${url.pathname}${url.search}`);
+      if (url.searchParams.get("view") === "goal") {
+        return Response.json({ error: refused.error }, { status: refused.status });
+      }
+      const named = RECORD_ROUTE.exec(url.pathname);
+      return named === null
+        ? Response.json({})
+        : recordAnswer(decodeURIComponent(named[1] ?? ""), state);
+    }) as typeof fetch;
+    const daemon = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: goalViewRefused,
+    });
+    const ops: PhaseOpRuntime = {
+      daemon,
+      claim: implementer,
+      build: BUILD,
+      handoffReport: async () => {
+        throw new Error("no handoff report expected");
+      },
+      branchHead: async () => {
+        throw new Error("no branch-head lookup expected");
+      },
+    };
+
+    await expect(
+      daemon.record("LEGION-208", { reader: implementer, view: "goal" })
+    ).rejects.toThrow(refused.error);
+    await expect(executePhaseOp(ops, { op: "read_record" })).resolves.toEqual({
+      record: state.issues["LEGION-208"],
+    });
+    await expect(executePhaseOp(ops, { op: "read_record", issue: "LEGION-209" })).resolves.toEqual({
+      record: state.issues["LEGION-209"],
+    });
+    expect(asked).toEqual([
+      "/legion/v1/issues/LEGION-208/record?view=goal",
+      "/legion/v1/issues/LEGION-208/record",
+      "/legion/v1/issues/LEGION-209/record",
+    ]);
+  }
+});
+
+test("read_record with plan_in_force fails with the daemon's refusal where its goal view refuses with 502, and answers no local record in its place", async () => {
+  const state = daemonFixture("state.json") as { issues: Record<string, unknown> };
+  const asked: string[] = [];
+  const goalViewRefused = (async (input: Parameters<typeof fetch>[0]) => {
+    const url = new URL(input.toString());
+    asked.push(`${url.pathname}${url.search}`);
+    if (url.searchParams.get("view") === "goal") {
+      return Response.json({ error: "record task state unavailable" }, { status: 502 });
+    }
+    const named = RECORD_ROUTE.exec(url.pathname);
+    return named === null
+      ? Response.json({})
+      : recordAnswer(decodeURIComponent(named[1] ?? ""), state);
+  }) as typeof fetch;
+  const ops: PhaseOpRuntime = {
+    ...runtime({ ...implementer, role: "architect" }).ops,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: goalViewRefused,
+    }),
+  };
+
+  // The goal check reads the plan in force with this call: a local record in its place would name
+  // a plan and tasks the goal view refused to answer.
+  await expect(executePhaseOp(ops, { op: "read_record", plan_in_force: true })).rejects.toThrow(
+    "GET /legion/v1/issues/LEGION-208/record failed with 502: record task state unavailable"
+  );
+  expect(asked).toEqual(["/legion/v1/issues/LEGION-208/record?view=goal"]);
 });
 
 test("read_record and handoff_complete ask for their own issue's record and never for the project", async () => {
@@ -3624,10 +3950,7 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
   const input = { op: "declare_wait", ask_id, ask_revision: 8, wait_id, wake_at };
   const { ops, routes } = runtime({ ...implementer, role: "architect" });
   const puts: unknown[] = [];
-  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), (async (
-    url,
-    init
-  ) => {
+  const answer = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
     puts.push([init?.method, path, JSON.parse(String(init?.body))]);
     return Response.json({
@@ -3641,7 +3964,8 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
         ? { acknowledged_event_id: 20, disposition: "received" }
         : {}),
     });
-  }) as typeof fetch);
+  }) as typeof fetch;
+  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), answer);
   const session = { ...ops, dispatch: async () => dispatch };
   await expect(executePhaseOp({ ...session, claim: implementer }, input)).rejects.toThrow();
   await expect(executePhaseOp(session, { ...input, ask_revision: undefined })).rejects.toThrow();

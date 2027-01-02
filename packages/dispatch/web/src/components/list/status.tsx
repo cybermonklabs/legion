@@ -1,17 +1,11 @@
 import { issueRing } from "@legion/design/forms";
 import type { HTMLAttributes, ReactNode } from "react";
 
-import { type IssueStatus, statusLabel, statusText } from "../../features/project/board-model";
-import {
-  badgeLow,
-  dsStrokePaper,
-  hasFocusVisibleRing,
-  statusPill,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { type IssueStatus, statusLabel, statusText } from "../../lib/issue-status";
+import { badgeLow, dsStrokePaper, statusPill, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { Pill } from "../Pill";
-import type { PageWords } from "../tooltips";
+import { type PageWords, useTooltips } from "../tooltips";
 import {
   GLYPH_BOX,
   GLYPH_VIEW_BOX,
@@ -83,12 +77,12 @@ export function StatusSelectPill({
 }): ReactNode {
   return (
     <span
-      className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
+      className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold md:min-h-8 ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
       data-list-part="status"
       data-list-form="select-pill"
     >
       {children(
-        <span className="flex items-center gap-2">
+        <span className="flex items-center gap-2 px-2 sm:px-3 xl:px-2">
           <TonedGlyph status={status} />
           {statusText(status)}
         </span>
@@ -166,8 +160,17 @@ export function StatusBadge({ status }: { status: string }): ReactNode {
   );
 }
 
-export function StatusMark({ status, testId }: { status: string; testId?: string }): ReactNode {
+export function StatusMark({
+  labelled = false,
+  status,
+  testId,
+}: {
+  labelled?: boolean;
+  status: string;
+  testId?: string;
+}): ReactNode {
   const words = statusText(status);
+  const tooltips = useTooltips();
   return (
     <>
       <span
@@ -175,11 +178,11 @@ export function StatusMark({ status, testId }: { status: string; testId?: string
         className={`inline-flex shrink-0 ${statusTone(status)}`}
         data-status={status}
         data-testid={testId}
-        title={words}
+        title={tooltips ? words : undefined}
       >
         <StatusGlyph decorative status={status} testId={false} />
       </span>
-      <span className="sr-only">{words}</span>
+      <span className="sr-only">{labelled ? `Status: ${words}` : words}</span>
     </>
   );
 }

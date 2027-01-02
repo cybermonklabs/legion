@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
+import { KeymapProvider } from "./KeymapProvider";
 import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
 
 function SplitButton({
@@ -43,6 +43,26 @@ function menuGroups(): { key: string | null; label: string }[][] {
     }))
   );
 }
+
+test("each half of the card's split button names its inset once", () => {
+  const view = render(
+    <SharedSplitButton
+      action="Answer"
+      groups={[]}
+      look="card"
+      menuOpen={false}
+      onMenuOpenChange={() => {}}
+    />
+  );
+  try {
+    for (const name of ["Answer", "More actions"]) {
+      const half = screen.getByRole("button", { name });
+      expect([...half.classList].filter((part) => /^p[xlr]-/u.test(part))).toHaveLength(1);
+    }
+  } finally {
+    view.unmount();
+  }
+});
 
 // If this test fails because it is brittle, delete it.
 test("the chevron opens the card's other actions in their groups, each item showing its key", async () => {

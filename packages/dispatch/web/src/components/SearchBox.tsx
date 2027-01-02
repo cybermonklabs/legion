@@ -1,15 +1,16 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import type { KeyboardEvent, ReactNode, Ref } from "react";
+import { SearchField } from "@legion/design/ui";
+import type { ChangeEvent, KeyboardEvent, ReactNode, Ref } from "react";
 
-import { keyText } from "../features/shell/key-text";
-import { ariaKeyshortcuts } from "../features/shell/keymap";
-import { bgTransparent, focusWithinBorder, hasFocusVisibleRing, pageField } from "../theme/classes";
-import { borderTransparent, focusVisibleRing, inputClasses, kbdHint } from "../theme/shell-classes";
-import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
-import { useTooltips } from "./tooltips";
+import { keyText } from "../hooks/key-text";
+import { ariaKeyshortcuts } from "../hooks/keymap";
+import { bgTransparent, focusWithinBorder, hasFocusVisibleRing } from "../theme/classes";
+import { borderTransparent, inputClasses, kbdHint } from "../theme/shell-classes";
+import { CONTROL, type ControlSize, controlSidePadding } from "./control-names";
+import { PagePalette, useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
-  readonly className?: string;
+  readonly beside?: boolean;
   readonly combobox?: {
     readonly activeId?: string;
     readonly controls: string;
@@ -18,7 +19,6 @@ export interface SearchBoxProps {
   readonly "data-testid"?: string;
   readonly hidden?: boolean;
   readonly hint?: string;
-  readonly inBar?: boolean;
   readonly label: string;
   readonly maxLength?: number | null;
   readonly onBlur?: () => void;
@@ -30,9 +30,14 @@ export interface SearchBoxProps {
   readonly value: string;
 }
 
+type SearchBoxPlace =
+  | { readonly className?: string; readonly inBar: true }
+  | { readonly className?: never; readonly hint?: never; readonly inBar?: false };
+
 export const SEARCH_HINT_ROOM = "pr-8";
 
 export function SearchBox({
+  beside = false,
   className,
   combobox,
   "data-testid": testId,
@@ -48,10 +53,8 @@ export function SearchBox({
   ref,
   size = "comfortable",
   value,
-}: SearchBoxProps): ReactNode {
+}: SearchBoxProps & SearchBoxPlace): ReactNode {
   const tooltips = useTooltips();
-  const colours = tooltips ? `${inputClasses(true)} ${focusVisibleRing}` : pageField;
-  const own = `block min-w-0 rounded-lg border text-sm text-ellipsis outline-none focus-visible:ring-2 ${controlPadding[size]} ${colours}`;
   const drives =
     combobox === undefined
       ? {}
@@ -61,44 +64,42 @@ export function SearchBox({
           "aria-expanded": combobox.expanded,
           role: "combobox" as const,
         };
-  const wrapped = inBar || hint !== undefined;
-  const hintRoom = hint === undefined ? "" : ` ${SEARCH_HINT_ROOM}`;
-  const boxClass = inBar
-    ? `bar-search-input block border ${borderTransparent} ${bgTransparent} text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hintRoom}`
-    : wrapped
-      ? `${own} w-full${hintRoom}`
-      : `${own}${className === undefined ? "" : ` ${className}`}`;
   const cap = !tooltips || maxLength === null ? undefined : `At most ${maxLength} characters`;
-  const title = !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
-  const box = (
-    <input
-      aria-keyshortcuts={
-        hint === undefined || /^[a-z0-9]$/.test(hint) ? hint : ariaKeyshortcuts([hint])
-      }
-      aria-label={label}
-      className={boxClass}
-      data-control={CONTROL.searchBox}
-      data-testid={testId}
-      hidden={wrapped ? undefined : hidden}
-      maxLength={maxLength === null ? undefined : maxLength}
-      onBlur={onBlur}
-      onChange={(event) => onChange(event.target.value)}
-      onKeyDown={onKeyDown}
-      placeholder={placeholder}
-      ref={ref}
-      title={title}
-      type="search"
-      value={value}
-      {...drives}
-    />
-  );
-  if (!wrapped) return box;
-  const frame = inBar
-    ? `bar-control block self-center rounded-lg border has-focus-visible:ring-2 ${focusWithinBorder} ${inputClasses(true)} ${hasFocusVisibleRing}`
-    : "relative block min-w-0";
+  const field = {
+    "data-control": CONTROL.searchBox,
+    "data-testid": testId,
+    maxLength: maxLength === null ? undefined : maxLength,
+    onBlur,
+    onChange: (event: ChangeEvent<HTMLInputElement>) => onChange(event.target.value),
+    onKeyDown,
+    placeholder,
+    ref,
+    title: !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`,
+    value,
+    ...drives,
+  };
+  if (!inBar) {
+    return (
+      <PagePalette>
+        <SearchField {...field} beside={beside} hidden={hidden} label={label} size={size} />
+      </PagePalette>
+    );
+  }
   return (
-    <span className={`${frame}${className === undefined ? "" : ` ${className}`}`} hidden={hidden}>
-      {box}
+    <span
+      className={`bar-control block self-center rounded-lg border has-focus-visible:ring-2 ${focusWithinBorder} ${inputClasses(true)} ${hasFocusVisibleRing}${className === undefined ? "" : ` ${className}`}`}
+      hidden={hidden}
+    >
+      {/* biome-ignore lint/plugin/native-control: the field of a control row takes the row's height, as the row's buttons do (.bar-control in styles.css): a frame of 28 px with a mouse and 36 px by touch, with a field of 44 px inside it to press; the shared SearchField draws its own frame */}
+      <input
+        {...field}
+        aria-keyshortcuts={
+          hint === undefined || /^[a-z0-9]$/.test(hint) ? hint : ariaKeyshortcuts([hint])
+        }
+        aria-label={label}
+        className={`bar-search-input block border ${borderTransparent} ${bgTransparent} text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hint === undefined ? "" : ` ${SEARCH_HINT_ROOM}`}`}
+        type="search"
+      />
       {}
       {hint === undefined ? null : (
         <span

@@ -199,7 +199,6 @@ func TestRespondsToThatNamesNoRowBesideTheWriteIsRefusedAlike(t *testing.T) {
 			for _, target := range []struct{ name, respondsTo, under string }{
 				{"missing", f.missingCommentRef, ""},
 				{"deleted comment", f.deletedCommentRef, ""},
-				{"a message", f.messageRef, ""},
 				{"of another issue", f.otherCommentRef, ""},
 				{"the issue itself", top, ""},
 				{"a requirement", "dispatch://requirement/" + requirement, ""},
@@ -222,7 +221,7 @@ func TestRespondsToThatNamesNoRowBesideTheWriteIsRefusedAlike(t *testing.T) {
 					t.Errorf("%s: status=%d body=%s, want 400 UNDER_INPUT", target.name, response.Code, response.Body.String())
 					continue
 				}
-				said := strings.Replace(response.Body.String(), "responds_to "+target.respondsTo+" names", "responds_to <sent> names", 1)
+				said := strings.ReplaceAll(response.Body.String(), "responds_to "+target.respondsTo+" names", "responds_to <sent> names")
 				switch {
 				case first == "":
 					first = said
@@ -237,8 +236,11 @@ func TestRespondsToThatNamesNoRowBesideTheWriteIsRefusedAlike(t *testing.T) {
 			for key, value := range route.body {
 				body[key] = value
 			}
-			if response := apitest.DispatchRequest(t, f.handler, http.MethodPost, route.path, body, "bob"); response.Code != http.StatusCreated {
-				t.Errorf("the same writer responding to the post: status=%d body=%s, want 201", response.Code, response.Body.String())
+			for _, address := range []string{post, strings.Replace(post, "/comment/", "/message/", 1)} {
+				body["responds_to"] = address
+				if response := apitest.DispatchRequest(t, f.handler, http.MethodPost, route.path, body, "bob"); response.Code != http.StatusCreated {
+					t.Errorf("the same writer responding to %s: status=%d body=%s, want 201", address, response.Code, response.Body.String())
+				}
 			}
 		})
 	}
@@ -396,7 +398,7 @@ func TestRespondsToARowUnderANodeTheWriterMayNotReadIsRefusedAlike(t *testing.T)
 						t.Errorf("%s: status=%d body=%s, want 400 UNDER_INPUT", name, response.Code, response.Body.String())
 						continue
 					}
-					said := strings.Replace(response.Body.String(), "responds_to "+target+" names", "responds_to <sent> names", 1)
+					said := strings.ReplaceAll(response.Body.String(), "responds_to "+target+" names", "responds_to <sent> names")
 					switch {
 					case strings.Contains(said, h.parentID):
 						t.Errorf("%s names alice's own comment: %s", name, said)

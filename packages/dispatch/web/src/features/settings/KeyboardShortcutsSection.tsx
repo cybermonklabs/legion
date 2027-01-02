@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Kbd } from "@legion/design/ui";
 import {
   Fragment,
   type KeyboardEvent,
@@ -14,6 +14,20 @@ import { useLocation } from "react-router-dom";
 
 import { SearchBox } from "../../components/SearchBox";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { keyTokens } from "../../hooks/key-text";
+import { CHORD_TIMEOUT_MS, comboOf, KeymapPersonContext } from "../../hooks/keymap";
+import {
+  catalogueEntry,
+  type KeymapActionId,
+  keepsOwnKeys,
+  NO_PERSON_KEYS,
+  type PersonKeys,
+  SETTINGS_ACTIONS,
+} from "../../hooks/keymap-catalogue";
+import type { CatalogueEntry } from "../../hooks/keymap-catalogue-entry";
+import { changedActionKeys } from "../../hooks/keymap-keys";
+import { refusalOf } from "../../hooks/keymap-refusal";
+import { SCOPE_LABELS, SCOPE_ORDER, SHORTCUTS_SECTION_ID } from "../../hooks/keymap-scopes";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -21,35 +35,15 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { keyTokens } from "../shell/key-text";
-import { CHORD_TIMEOUT_MS, comboOf, KeymapPersonContext } from "../shell/keymap";
-import {
-  type CatalogueEntry,
-  catalogueEntry,
-  type KeymapActionId,
-  keepsOwnKeys,
-  NO_PERSON_KEYS,
-  type PersonKeys,
-  SETTINGS_ACTIONS,
-} from "../shell/keymap-catalogue";
-import { changedActionKeys } from "../shell/keymap-keys";
-import { refusalOf } from "../shell/keymap-refusal";
-import { kbdClass, SCOPE_LABELS, SCOPE_ORDER, SHORTCUTS_SECTION_ID } from "../shell/ShortcutHelp";
 
-/** One action as the section lists it. */
 interface ListedAction {
   readonly action: KeymapActionId;
   readonly entry: CatalogueEntry;
-  /** The keys the person can change: theirs where they changed them, else the defaults. */
   readonly keys: readonly string[];
   readonly changed: boolean;
-  /** For each global action these keys stop on a page, the refusal check's notice. */
   readonly notices: readonly string[];
 }
 
-/** The key the section is recording: for `action`, in place of its key at `replacing`, or as one
- *  more key where that is undefined; the first of two presses while a second may still come; and
- *  why the last key was refused. */
 interface Recording {
   readonly action: KeymapActionId;
   readonly replacing: number | undefined;
@@ -57,43 +51,35 @@ interface Recording {
   readonly refusal: string | undefined;
 }
 
-/** A Reset the section refused: the action, why, and the person's keys it was refused under,
- *  since a later change of them may free the key it names. */
 interface RefusedReset {
   readonly action: KeymapActionId;
   readonly message: string;
   readonly personKeys: PersonKeys;
 }
 
-/** A key as a control's name says it: each press as the help draws it, `g then r` for two. */
+function slotsOf(keys: readonly string[]) {
+  return keys.map((key, index) => ({ index, key, slot: `key-${index}` }));
+}
+
 function spoken(key: string): string {
   return keyTokens(key)
     .map(({ token }) => token)
     .join(" then ");
 }
 
-/** A key as the help draws it, with `then` between the two presses of a key of two. */
 function KeyText({ keys }: { keys: string }): ReactNode {
   return (
     <span className="inline-flex items-center gap-1">
       {keyTokens(keys).map(({ key, token }, step) => (
         <Fragment key={key}>
-          {/* Spaced in its text as well as by the gap, so the words a control's name reads are
-              the words it shows: `g then r`. */}
           {step === 0 ? null : <span className={`text-xs ${textMutedOnCanvas}`}>{" then "}</span>}
-          <kbd className={kbdClass}>{token}</kbd>
+          <Kbd>{token}</Kbd>
         </Fragment>
       ))}
     </span>
   );
 }
 
-/**
- * A control that records a key once pressed: one of an action's keys, which it then changes, or
- * the action's Add key. While it records it says so, and reads every press (`onKeyDown`); leaving
- * it ends the recording (`onLeave`). The same element does both, so the focus stays on it
- * throughout.
- */
 function RecorderButton({
   active,
   children,
@@ -104,11 +90,8 @@ function RecorderButton({
   ref,
   refusalId,
 }: {
-  /** The recording this control is doing, or undefined while it does none. */
   active: Recording | undefined;
-  /** What the control shows while it does not record. */
   children: string;
-  /** Its name while it does not record, where its text alone does not say what it does. */
   label?: string;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
   onLeave: () => void;
@@ -141,8 +124,6 @@ function RecorderButton({
 export function KeyboardShortcutsSection({
   readerMoved,
 }: {
-  /** Whether the reader has moved since the address placed the page (`SettingsPage`): the section
-   *  loads on its own, and one that arrives after the reader moved leaves them where they went. */
   readerMoved?: () => boolean;
 }): ReactNode {
   const { login, personKeys, update } = useContext(KeymapPersonContext);
@@ -150,12 +131,10 @@ export function KeyboardShortcutsSection({
   const [filter, setFilter] = useState("");
   const [recording, setRecording] = useState<Recording>();
   const [refusedReset, setRefusedReset] = useState<RefusedReset>();
-  // The chord timer's callback outlives the render that started it, so it reads these.
   const recordingRef = useRef<Recording | undefined>(undefined);
   const personKeysRef = useRef(personKeys);
   personKeysRef.current = personKeys;
   const timer = useRef<number | undefined>(undefined);
-  /** Each action's Add key, which takes the focus when the control the reader pressed goes. */
   const addButtons = useRef(new Map<KeymapActionId, HTMLButtonElement>());
   const sectionRef = useRef<HTMLElement>(null);
 
@@ -176,9 +155,6 @@ export function KeyboardShortcutsSection({
     [personKeys]
   );
 
-  // The address names the section when the help's link, or a link of the reader's own, leads
-  // here. A frame on, so the section takes the focus after what this move focuses first: the
-  // page's `<main>` (`AppShell`), and whatever the help hands the focus back to as it closes.
   useEffect(() => {
     if (location.hash !== `#${SHORTCUTS_SECTION_ID}`) return;
     const frame = window.requestAnimationFrame(() => {
@@ -210,7 +186,6 @@ export function KeyboardShortcutsSection({
     from.focus();
   };
 
-  /** Keeps `key` for the action being recorded, or says why it is refused and waits again. */
   const finish = (key: string) => {
     const current = recordingRef.current;
     if (current === undefined || login === undefined) return;
@@ -228,9 +203,6 @@ export function KeyboardShortcutsSection({
     update(changedActionKeys(personKeysRef.current, current.action, next));
   };
 
-  /** Ends the recording as the focus leaves the recorder - a click elsewhere, Tab. A first press
-   *  still waiting for its second is kept, as the timer would keep it; a key the refusal check
-   *  refuses is not, and the recording ends all the same, as it does with no press waiting. */
   const leave = () => {
     const first = recordingRef.current?.first;
     stopTimer();
@@ -240,13 +212,9 @@ export function KeyboardShortcutsSection({
 
   const onRecorderKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     const current = recordingRef.current;
-    // Tab keeps its own action: it moves the focus on, which ends the recording (`leave`).
     if (current === undefined || event.key === "Tab") return;
     event.preventDefault();
     event.stopPropagation();
-    // A held key repeats its press, which is no second press of a key of two. An input method's
-    // key (`inputMethodKey`) records nothing and cancels nothing: one pressed in a composition,
-    // or the one that ends it, which Safari sends with `isComposing` false and keyCode 229.
     if (inputMethodKey(event.nativeEvent) || event.repeat) return;
     if (event.key === "Escape") {
       cancel();
@@ -266,8 +234,6 @@ export function KeyboardShortcutsSection({
     finish(`${current.first} ${press}`);
   };
 
-  /** Stores `keys` for `action` (undefined: its defaults) and hands the focus to its Add key,
-   *  since the control pressed (a key's Remove, the action's Reset) may go with the change. */
   const change = (action: KeymapActionId, keys: readonly string[] | undefined) => {
     if (login === undefined) return;
     cancel();
@@ -275,8 +241,6 @@ export function KeyboardShortcutsSection({
     addButtons.current.get(action)?.focus();
   };
 
-  /** Gives `action` its defaults again, where the refusal check accepts them beside every other
-   *  action's keys; else changes nothing and says why, naming the action that holds the key. */
   const reset = (action: KeymapActionId) => {
     if (login === undefined) return;
     const current = personKeysRef.current;
@@ -324,13 +288,14 @@ export function KeyboardShortcutsSection({
         {login === undefined ? " Sign in to change them." : null}
       </p>
       <div className="mt-3 flex items-center gap-2">
-        <SearchBox
-          className="min-w-0 flex-1"
-          label="Filter actions"
-          onChange={setFilter}
-          placeholder="Filter actions"
-          value={filter}
-        />
+        <div className="min-w-0 flex-1">
+          <SearchBox
+            label="Filter actions"
+            onChange={setFilter}
+            placeholder="Filter actions"
+            value={filter}
+          />
+        </div>
         {login === undefined ? null : (
           <Button
             variant="secondary"
@@ -366,17 +331,11 @@ export function KeyboardShortcutsSection({
                   const fixed = entry.fixedKeys ?? [];
                   const changeable = login !== undefined && !keepsOwnKeys(entry);
                   const ours = recording?.action === action ? recording : undefined;
-                  // A refused Reset stands until the person's keys change, which may free its key.
                   const resetRefusal =
                     refusedReset?.action === action && refusedReset.personKeys === personKeys
                       ? refusedReset.message
                       : undefined;
                   const refusalId = `${SHORTCUTS_SECTION_ID}-${action}-refusal`;
-                  // One refusal for the row, drawn in one paragraph, so its id names one element.
-                  // The two are never set at once: starting a recording clears a refused Reset, and
-                  // Reset ends the recording before it is refused. Were both set, the recording's
-                  // would win: its recorder has the focus and waits for another key, and the Reset
-                  // was refused before the recording began.
                   const refusal =
                     ours?.refusal === undefined
                       ? resetRefusal
@@ -416,14 +375,11 @@ export function KeyboardShortcutsSection({
                         )}
                       </div>
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        {keys.map((key, index) => {
+                        {slotsOf(keys).map(({ index, key, slot }) => {
                           if (!changeable) return <KeyText key={key} keys={key} />;
                           const changing = ours?.replacing === index ? ours : undefined;
                           return (
-                            // The slot keeps its element while its key changes, so the recorder
-                            // keeps the focus the press gave it.
-                            // biome-ignore lint/suspicious/noArrayIndexKey: a key is changed in its place
-                            <span className="inline-flex items-center" key={index}>
+                            <span className="inline-flex items-center" key={slot}>
                               <RecorderButton
                                 active={changing}
                                 label={`Change ${spoken(key)}`}

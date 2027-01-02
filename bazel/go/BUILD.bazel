@@ -23,7 +23,12 @@ all_files()
 
 exports_files(
     ["by-hand.sh"],
-    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
+    visibility = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/infra/serversbuild:__pkg__",
+        "//packages/envoy/internal/dispatch:__subpackages__",
+    ],
 )
 
 # keep
@@ -98,8 +103,6 @@ harness_test(
             "go_name_lists.py",
             "//bazel:bazel_patterns.py",
             "//bazel:ratchet_moves.py",
-            # Four cases read the export resolver of the Bun timeout census, which reads these
-            # (graph.py also reads //bazel:ratchet_moves.py above).
             "//bazel/casecap:bun_timeouts.py",
             "//bazel/casecap:go_census.py",
             "//bazel/casecap:graph.py",
@@ -115,6 +118,18 @@ harness_test(
 test_suite(
     name = "go_name_lists_test",
     tests = [":go_name_lists_" + part.replace("-", "_") + "_test" for part in _GO_NAME_LISTS_PARTS],
+)
+
+exports_files(
+    ["nats_server_stamp.bzl"],
+    visibility = [
+        "//bazel/images/nats-hub:__pkg__",
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
+        "//packages/envoy/internal/cmdtest:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//tests/models:__pkg__",
+    ],
 )
 
 nogo(
@@ -133,7 +148,10 @@ go_vet_suite_test(
 
 exports_files(
     ["vet-tag-sets.sh"],
-    visibility = ["//packages:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages:__subpackages__",
+    ],
 )
 
 exports_files(
@@ -149,8 +167,10 @@ exports_files(
 exports_files(
     ["module-proxy.sh"],
     visibility = [
+        "//bazel:__pkg__",
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -178,7 +198,11 @@ sh_test(
     name = "required_cases_check_test",
     size = "small",
     srcs = ["required-cases-check.test.sh"],
-    data = ["required-cases-check.sh"],
+    args = ["$(rootpath //bazel/go/internal/requiredcases)"],
+    data = [
+        "required-cases-check.sh",
+        "//bazel/go/internal/requiredcases",
+    ],
 )
 
 sh_test(
@@ -188,37 +212,12 @@ sh_test(
     data = ["wrapper.sh"],
 )
 
-exports_files(
-    ["shard-partition-check.sh"],
-    visibility = ["//visibility:public"],
-)
-
-# Check runtime shard assignment through the public wrapper. The shell harness
-# reads the underlying test binary's native listings without executing cases.
 go_test(
     name = "shard_fixture_test",
     size = "small",
     srcs = ["testdata/shard_fixture_test.go"],
     shard_count = 3,
     shared_inner = True,
-)
-
-go_test(
-    name = "case_cap_reexec_test",
-    size = "small",
-    srcs = ["testdata/case_cap_reexec_test.go"],
-    deps = ["//packages/envoy/testwait"],
-)
-
-sh_test(
-    name = "shard_partition_check_test",
-    size = "small",
-    srcs = ["shard-partition-check.test.sh"],
-    args = ["$(rootpath :shard_fixture_test_inner)"],
-    data = [
-        "shard-partition-check.sh",
-        ":shard_fixture_test_inner",
-    ],
 )
 
 go_test(
@@ -245,9 +244,10 @@ go_sdk_command(
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
-        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
+        "//scripts/skew-live:__pkg__",
         "//tools/models/internal/runner:__pkg__",
     ],
 )
@@ -260,6 +260,8 @@ exports_files(
 workspace_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [
+        "//dispatch/internal:go_import_tree",
+        "//packages/atefake:go_import_tree",
         "//packages/daemon:go_import_tree",
         "//packages/envoy:go_import_tree",
         "//tools:go_import_tree",
@@ -298,6 +300,31 @@ tree_files(
     name = "go_mod_files",
     srcs = ["//:tree"],
     names = ["go.mod"],
+)
+
+tree_files(
+    name = "go_pins",
+    srcs = ["//:tree"],
+    name_suffixes = ["Dockerfile"],
+    paths = [
+        "dispatch/internal/go.mod",
+        "packages/daemon/go.mod",
+        "packages/envoy/go.mod",
+        "packages/envoy/infra/go.mod",
+    ],
+)
+
+harness_test(
+    name = "check_go_pins",
+    size = "small",
+    src = "check-go-pins.sh",
+    args = ["$(rootpaths :go_pins)"],
+    data = [
+        ":go_pins",
+        "//:.github/actions/setup-bazel/go-version.sh",
+        "//:go.work",
+    ],
+    tags = ["block-network"],
 )
 
 tool_harness_test(

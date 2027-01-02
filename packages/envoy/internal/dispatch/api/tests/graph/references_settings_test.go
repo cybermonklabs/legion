@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -43,7 +44,7 @@ func TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan(t *testing.T) {
 		return read
 	}
 
-	if err := api.ServerInSettingsReadForTest(registered, t.Context(), api.ClosureSettingsForTest, func(tx pgx.Tx) error {
+	if err := api.ServerInSettingsReadForTest(registered, t.Context(), nodes.ClosureSettingsForTest, func(tx pgx.Tx) error {
 		if got, want := settings(tx), [2]string{"off", "force_generic_plan"}; got != want {
 			t.Errorf("the closure's settings leave jit and plan_cache_mode at %q in their transaction, want %q", got, want)
 		}
@@ -64,7 +65,7 @@ func TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan(t *testing.T) {
 	}
 	ofClosure := func(sql string) bool { return strings.HasPrefix(sql, refs.ClosureTag) }
 	first := slices.IndexFunc(statements, ofClosure)
-	if first < 1 || !strings.HasPrefix(statements[first-1], "begin") || statements[first] != api.ClosureSettingsForTest {
+	if first < 1 || !strings.HasPrefix(statements[first-1], "begin") || statements[first] != nodes.ClosureSettingsForTest {
 		t.Fatalf("the closure's transaction does not open with its settings; the route sent:\n%s", strings.Join(statements, "\n---\n"))
 	}
 	ended := first + slices.IndexFunc(statements[first:], func(sql string) bool { return sql == "commit" || sql == "rollback" })

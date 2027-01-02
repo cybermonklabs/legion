@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  **Settings → Keyboard shortcuts** lists every keyboard shortcut of the Dispatch page that a person can change. It adds a second key, replaces a key, removes one and resets one or all to the defaults, and refuses a key that another action on the same page already has. The changes hold for one sign-in in one browser and reach its other open tabs at once.
+  In the Inbox, `b` and `h` open the Snooze menu, `p` opens Priority, `a` approves an approval request, `Shift+R` opens Request changes and `Shift+O` opens the item in a new tab. `y` on a focused link copies that link.
+time: 2027-01-02T07:56:34Z
+custom:
+  Issue: INFRA-6252

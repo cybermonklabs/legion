@@ -54,6 +54,7 @@ type RunAnswer struct {
 
 const (
 	ActProvision     = "provision"
+	ActProvisionTask = "provision-task"
 	ActRemoveIssue   = "remove-issue"
 	ActState         = "state"
 	ActPrepareReview = "prepare-review"
@@ -69,6 +70,7 @@ type WorkspaceRequest struct {
 	CredentialHelper string            `json:"credential_helper,omitempty"`
 	CredentialDir    string            `json:"credential_dir,omitempty"`
 	Workspace        WorkspaceAt       `json:"workspace,omitempty"`
+	TaskWorkspace    string            `json:"task_workspace,omitempty"`
 	Base             string            `json:"base,omitempty"`
 	Head             string            `json:"head,omitempty"`
 	OriginURL        string            `json:"origin_url,omitempty"`
@@ -116,6 +118,8 @@ type FindSessionRequest struct {
 	ID       string        `json:"id,omitempty"`
 	Dirs     []SearchedDir `json:"dirs,omitempty"`
 	DirsOnly bool          `json:"dirsOnly,omitempty"`
+	// WithConversation takes only a transcript that Claude Code resumes.
+	WithConversation bool `json:"withConversation,omitempty"`
 }
 
 type FindSessionAnswer struct {
@@ -159,7 +163,7 @@ type ActLine struct {
 	Reason      string      `json:"reason,omitempty"`
 	Path        string      `json:"path,omitempty"`
 	Error       string      `json:"error,omitempty"`
-	MissingHead string      `json:"missing_head,omitempty"`
+	MissingHead *string     `json:"missing_head,omitempty"`
 }
 
 type ActReply struct {

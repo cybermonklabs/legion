@@ -1,23 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
-
+import { credentialPendingQuery } from "../../api/credential-pending";
 import { meQuery } from "../../api/queries";
+import { PageTitle } from "../../components/PageHeader";
+import { SHORTCUTS_SECTION_ID } from "../../hooks/keymap-scopes";
+import { placeInView, whereTheReaderIs } from "../../lib/readers-place";
+import { settingsSectionGap } from "../../theme/settings-classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { GrantsSection } from "../credentials/GrantsSection";
-import { credentialPendingQuery } from "../credentials/pending";
 import { SignInsSection } from "../credentials/SignInsSection";
-import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
-import { placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { IssuePagePreference } from "../issue-page/IssuePagePreference";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { SHORTCUTS_SECTION_ID } from "../shell/ShortcutHelp";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { AnswerCardPreference } from "./AnswerCardPreference";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
-import { settingsSectionGap } from "./classes";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
 import { ProjectsSection } from "./ProjectsSection";
@@ -35,9 +34,6 @@ const PhoneNotifications = lazy(() =>
   )
 );
 
-// Only Settings draws the keyboard shortcuts, so their section loads with Settings' first open,
-// not with the app. Until it is drawn, an empty section holds its id, so an address naming the
-// section places the page there, and again once the broker's read draws the sections above.
 const KeyboardShortcutsSection = lazy(() =>
   import("./KeyboardShortcutsSection").then(({ KeyboardShortcutsSection }) => ({
     default: KeyboardShortcutsSection,
@@ -60,9 +56,6 @@ export function SettingsPage(): ReactNode {
   const location = useLocation();
   const brokerSettled = !credentialsAvailable.isPending;
   const correction = useRef<{ id: string; leftAt: number; readerMoved: boolean } | null>(null);
-  // Whether the reader has moved since this address placed the page: a section drawn later, as the
-  // keyboard shortcuts are, then leaves the reader where they went. Each move to an address, the
-  // same one again too, places the page anew.
   const readerMoved = useRef(false);
   const hasReaderMoved = useCallback(() => readerMoved.current, []);
   useEffect(() => {
@@ -104,7 +97,7 @@ export function SettingsPage(): ReactNode {
   return (
     <section>
       <header className="mb-6">
-        <h1 className={`text-2xl font-semibold ${textPrimaryOnCanvas}`}>Settings</h1>
+        <PageTitle>Settings</PageTitle>
         <p className={`mt-1 ${textSecondaryOnCanvas}`}>
           Manage the projects, the agent tokens and the settings of this Dispatch.
         </p>
@@ -127,19 +120,6 @@ export function SettingsPage(): ReactNode {
           </>
         )}
         <ArchitectureSourcesSection />
-        <section aria-labelledby="delivery-timeline-heading">
-          <h2
-            className={`text-xl font-semibold ${textPrimaryOnCanvas}`}
-            id="delivery-timeline-heading"
-          >
-            Delivery timeline
-          </h2>
-          <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-            Which repository deploys, and whose merged pull requests count. Saving verifies the
-            Dispatch GitHub App can read the deploy repository.
-          </p>
-          <DeliverySettingsForm />
-        </section>
         <section aria-labelledby="preview-heading">
           <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="preview-heading">
             Preview

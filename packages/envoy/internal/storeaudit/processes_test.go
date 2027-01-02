@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -59,6 +60,8 @@ var startStores = []string{
 	"KV_envoy_interests", "KV_envoy_listener", "KV_envoy_roles", "KV_envoy_sessions",
 }
 
+var reducedGrantStores = append(natsgrant.RoleServiceStores(), startStores...)
+
 var loweredAges = map[string]time.Duration{
 	"KV_envoy_merge_state": time.Hour,
 	"KV_envoy_sessions":    90 * time.Minute,
@@ -87,7 +90,7 @@ const registryOpened = "legion agent registry opened"
 func webhookListenerProcess() process {
 	return process{
 		name: webhookListener, binary: listenerBinary,
-		kind: "webhook-listener", machineID: "gke", account: "system:serviceaccount:envoy:envoy-listener",
+		kind: natsgrant.KindWebhookListener, machineID: "gke", account: "system:serviceaccount:envoy:envoy-listener",
 		serving: "/v1/sessions", ready: readiness{"/readyz", 6 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar: "1",
@@ -113,7 +116,7 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 	const settingLine = "the NATS user holds no session-consumer grant, so this listener makes none of the calls the setting names (deploy/README.md)"
 	p := process{
 		name: name, binary: listenerBinary,
-		kind: "dispatch", machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
+		kind: natsgrant.KindDispatchListener, machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
 		serving: "/readyz", ready: readiness{"/healthz", 6 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar: "1",
@@ -139,7 +142,7 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 func dispatchProcess(name, roles string) process {
 	return process{
 		name: name, binary: dispatchBinary,
-		kind: "dispatch", machineID: "dispatch", account: "system:serviceaccount:dispatch:dispatch",
+		kind: natsgrant.KindDispatch, machineID: "dispatch", account: "system:serviceaccount:dispatch:dispatch",
 		serving: "/readyz", ready: readiness{"/readyz", 2 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar:      "1",
@@ -170,7 +173,7 @@ func workerProcess() process {
 	p.success = []string{"dispatch: the private-projects bucket holds the private projects", "webhook redelivery sweep"}
 	p.refused = []string{"webhook redelivery sweep failed"}
 	p.durables = append(
-		onNotifications(consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
+		onNotifications(consumernames.DispatchDeliveryDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
 		durable{topology.CICopiesStream, cievidence.CopiesDurable},
 		durable{topology.CIReceiptsStream, cievidence.ReceiptsDurable},
 	)
@@ -188,7 +191,7 @@ func apiProcess() process {
 func sessionListener() process {
 	return process{
 		name: "session-listener", binary: listenerBinary,
-		kind: "listener", machineID: "envoy-hub", account: "system:serviceaccount:envoy:envoy-nats-listener",
+		kind: natsgrant.KindListener, machineID: "envoy-hub", account: "system:serviceaccount:envoy:envoy-nats-listener",
 		serving: "/v1/sessions",
 		settings: map[string]string{
 			"ENVOY_MACHINE_ID":       "envoy-hub",

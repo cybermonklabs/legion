@@ -1,0 +1,26 @@
+# nats-mailrules-whole-list-is-searched-for-each-topic: each topic of a list is searched among all others and among all verdicts, so the time grows with the square.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWholeListOf40000TopicsTakesLessThanTwoSeconds
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -227,7 +227,10 @@
+ 	}
+ 	stopped, judged := make(map[string]bool), make(map[string]bool)
+ 	for i, topic := range requests {
+-		verdict := verdictOn[topic]
++		var verdict *TopicVerdict
++		if at := slices.IndexFunc(verdicts, func(v TopicVerdict) bool { return v.Topic == topic }); at >= 0 {
++			verdict = &verdicts[at]
++		}
+ 		if verdict == nil {
+ 			return ListDecision{Status: "unavailable"}
+ 		}
+@@ -329,7 +332,7 @@
+ 	var out []string
+ 	seen := make(map[string]bool, len(topics))
+ 	for _, topic := range topics {
+-		if seen[topic] || slices.ContainsFunc(besides, func(set map[string]bool) bool { return set[topic] }) {
++		if slices.Contains(out, topic) || slices.ContainsFunc(besides, func(set map[string]bool) bool { return set[topic] }) {
+ 			continue
+ 		}
+ 		seen[topic] = true

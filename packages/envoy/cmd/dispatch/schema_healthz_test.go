@@ -81,7 +81,7 @@ func servedType(served pmdoc.BlockSchema, name string) bool {
 
 func (p *dispatchProcess) servedSchema(t *testing.T) pmdoc.BlockSchema {
 	t.Helper()
-	return decodeSchema(t, p.call(t, http.MethodGet, "/api/v1/schema/blocks", "", http.StatusOK))
+	return decodeSchema(t, p.call(t, http.MethodGet, "/api/v2/schema", "", http.StatusOK))
 }
 
 func (p *dispatchProcess) waitForServedSchema(t *testing.T, what string, reached func(pmdoc.BlockSchema) bool) pmdoc.BlockSchema {

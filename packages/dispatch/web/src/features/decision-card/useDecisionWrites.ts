@@ -1,16 +1,16 @@
+import type { DecisionEntry } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-
 import { api } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { DecisionEntry } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { wordsOf } from "../refs/tree-fragment";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
-  anchorQuote,
+  anchorBlock,
   applyDecisionKeep,
   changeSubject,
   changeWordsOf,
@@ -35,7 +35,11 @@ export function useDecisionWrites({
   const queryClient = useQueryClient();
   const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
   const [, holdThroughRead] = useReadBound(decisionsKey);
-  const quote = useMemo(() => anchorQuote(decision), [decision]);
+  const anchor = useMemo(() => {
+    const tree = anchorBlock(decision);
+    return tree === undefined ? undefined : { quote: wordsOf(tree), tree };
+  }, [decision]);
+  const quote = anchor?.quote;
   const blockId = decisionBlockId(decision);
   const keep = useKeyedWrite({
     inline: true,
@@ -69,14 +73,15 @@ export function useDecisionWrites({
   const { kept } = send;
   return {
     change:
-      quote === undefined || sendChange === undefined
+      anchor === undefined || sendChange === undefined
         ? undefined
         : {
             change: sendChange,
             error: send.error,
             kept: kept === undefined ? undefined : { ...kept, body: changeWordsOf(kept.body) },
             pending: reading || send.isPending || send.keptPending,
-            quote,
+            quote: anchor.quote,
+            quoteTree: anchor.tree,
           },
     keep:
       blockId === undefined

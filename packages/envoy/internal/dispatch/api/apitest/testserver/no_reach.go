@@ -31,9 +31,7 @@ func RouteProbeBodyValue(route core.ApiRouteForTest) any {
 
 func FirstBlockOf(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
-	blocks := apitest.DecodeBody[[]struct {
-		ID string `json:"id"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, artifactID, "alice")
 	if len(blocks) == 0 {
 		t.Fatalf("the seeded document %s holds no block", artifactID)
 	}

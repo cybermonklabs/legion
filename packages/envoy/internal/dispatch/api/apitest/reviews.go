@@ -33,7 +33,7 @@ type approvalRead struct {
 
 func ReadApproval(t *testing.T, handler http.Handler, artifactID string) approvalRead {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read artifact: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -90,7 +90,7 @@ func WriteReviewInTx(
 	var review model.ArtifactReview
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return docs.QueueReview(b, broker, artifact, version, state, kind, actor, reason, askID, func(written model.ArtifactReview, appended model.Event) {
+		return new(docs.Ledger).QueueReview(b, broker, artifact, version, state, kind, actor, reason, askID, func(written model.ArtifactReview, appended model.Event) {
 			review, event = written, appended
 		})
 	}); err != nil {

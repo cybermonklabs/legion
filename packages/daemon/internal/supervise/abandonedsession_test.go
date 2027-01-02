@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -86,6 +87,55 @@ func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *
 
 	if second := h.wantPrompts(base + 2)[base+1].Message; second != "the next task" {
 		t.Errorf("the next task of the fresh session is %q, want the task alone", second)
+	}
+}
+
+func TestTheFreshRetroSessionUsesTheWorkingCopyInItsBrief(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	refusal := h.abandonSession()
+	h.registerFresh()
+	base := len(h.prompts())
+	const brief = "Working copy: branch legion/LEGION-209.reads.\nContinue Workflow. Issue: LEGION-209. Phase: retro."
+	h.must(RequestDeliver{Claim: h.token, Task: brief, RetroRun: 1, Generation: 1})
+
+	prompt := h.wantPrompts(base + 1)[base].Message
+	wantSays(t, prompt, session, refusal, "dispatch handoff-read --issue LEGION-209 --phase", brief)
+	if strings.Contains(prompt, "your branch legion/LEGION-209 and") {
+		t.Fatalf("the recovery notice names the issue's branch instead of using the retro's brief: %q", prompt)
+	}
+}
+
+func TestTheFreshTesterKeepsItsGeneratedAssignmentAfterTheAbandonedSessionNotice(t *testing.T) {
+	t.Parallel()
+	const (
+		issue   = "LEGION-209"
+		task    = "generated/production/1/LEGION-209/plan-md#work@1"
+		run     = "11111111-1111-4111-8111-111111111111"
+		binding = "22222222-2222-4222-8222-222222222222"
+	)
+	const assignment = "Work on task " + task + " of " + issue + " as tester.\n\n" +
+		"Use acme/widgets at revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.\n\n" +
+		"Assigned pull request: acme/widgets#1.\n\n" +
+		`Task report identity: {"run":"` + run + `","launch":1,"binding_id":"` + binding + `","phase":"testing","report_write_route":"reports"}`
+	launch := claim.TaskLaunch{Issue: issue, Task: task, Attempt: run, Launch: 1}
+	proof := claim.TaskLaunchProof{TeamRun: "33333333-3333-4333-8333-333333333333", BindingID: binding}
+	h := newHarnessOf(t, testerClaim())
+	refusal := h.abandonSession()
+	h.registerFresh()
+	base := len(h.prompts())
+
+	h.must(RequestDeliver{Claim: h.token, ID: binding, Task: assignment, PlanTask: task, TaskLaunch: &launch, TaskLaunchProof: proof})
+
+	prompt := h.wantPrompts(base + 1)[base]
+	notice, found := strings.CutSuffix(prompt.Message, assignment)
+	if !found || !strings.HasSuffix(notice, "\n\n") || prompt.DeliveryID != binding {
+		t.Fatalf("first delivery %q = %q, want notice followed by the exact assignment for binding %s:\n%s",
+			prompt.DeliveryID, prompt.Message, binding, assignment)
+	}
+	wantSays(t, notice, "The session this claim ran before this one, "+strconv.Quote(session)+", was abandoned", refusal)
+	if pending := h.pending(); pending.TaskLaunch == nil || *pending.TaskLaunch != launch || pending.TaskLaunchProof != proof {
+		t.Fatalf("pending task after delivery = %+v, want launch %+v and proof %+v", pending, launch, proof)
 	}
 }
 

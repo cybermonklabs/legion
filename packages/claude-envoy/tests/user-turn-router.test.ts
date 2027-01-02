@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
+import { IDEMPOTENCY_KEY_COMMITTED, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
@@ -19,7 +19,6 @@ import {
   stillRunningText,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { settledInRealTime, turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -42,17 +41,19 @@ import {
 import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
+import {
+  commandPrintedNothing,
+  commandStillRunning,
+  takeWithdrawn,
+} from "../src/recorded-user-turns"
 import type { TmuxPaneInput } from "../src/session-title"
 import { recordTakenMessage } from "../src/taken-messages"
 import {
   acceptLanded,
   type ClaudeUserTurnRouter,
-  commandPrintedNothing,
-  commandStillRunning,
   createUserTurnRouter,
   modelNotSet,
   modelPicked,
-  takeWithdrawn,
   thinkingPicked,
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
@@ -221,6 +222,7 @@ async function harness(input: {
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
   })
   const router = createUserTurnRouter({
+    tell: () => undefined,
     taken:
       input.taken ??
       (async (take) => {

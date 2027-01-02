@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,11 +97,7 @@ func orphanedInsertSuggestion(t *testing.T, retyped, legacy bool) suggestionToDe
 	const typed = suggestedWordsStem + "suggested "
 	documentService, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete an orphaned insert", "The "+typed+"brown fox")
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind:  docs.MarkSuggestion,
-		ID:    "m-insert",
-		Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-	}, typed)
+	apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), typed)
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "Add this word.",
 		"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-insert"},
@@ -131,12 +128,12 @@ func (f suggestionToDelete) deleteAndFindTheWords(t *testing.T) (model.Comment, 
 		}
 	}
 	beforeDelete := apitest.LastEventID(t, f.database)
-	answer := apitest.DispatchRequest(t, f.handler, http.MethodDelete, "/api/v1/comments/"+f.comment.ID, nil, "alice")
+	answer := apitest.DispatchRequest(t, f.handler, http.MethodDelete, "/api/v2/comments/"+f.comment.ID, nil, "alice")
 	if answer.Code != http.StatusOK {
 		t.Fatalf("delete the suggestion: status=%d body=%s", answer.Code, answer.Body.String())
 	}
 	gives("the delete's answer", answer.Body.String())
-	read := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/comments/"+f.comment.ID, nil, "alice")
+	read := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/comments/"+f.comment.ID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the comment: status=%d body=%s", read.Code, read.Body.String())
 	}
@@ -151,7 +148,7 @@ func (f suggestionToDelete) deleteAndFindTheWords(t *testing.T) (model.Comment, 
 	if deletes != 1 {
 		t.Fatalf("the delete stored %d comment.deleted events, want one", deletes)
 	}
-	for _, event := range decodedIssueEvents(t, f.handler, f.issueKey) {
+	for _, event := range apitest.DecodedIssueEvents(t, f.handler, f.issueKey) {
 		if event.Payload["id"] != f.comment.ID {
 			continue
 		}
@@ -161,9 +158,7 @@ func (f suggestionToDelete) deleteAndFindTheWords(t *testing.T) (model.Comment, 
 		}
 		gives("the event log's "+event.Type, string(encoded))
 	}
-	return apitest.DecodeBody[struct {
-		Comment model.Comment `json:"comment"`
-	}](t, read).Comment, giving
+	return apitest.DecodeBody[model.Comment](t, read), giving
 }
 
 func TestDeletingAnOrphanedInsertSuggestionABrowserRetypedLeavesNoneOfItsWords(t *testing.T) {
@@ -177,6 +172,84 @@ func TestDeletingAnOrphanedInsertSuggestionABrowserRetypedLeavesNoneOfItsWords(t
 	}
 	for _, what := range giving {
 		t.Errorf("%s gives the deleted insert suggestion's words", what)
+	}
+}
+
+func TestDeletingAnInsertSuggestionTornApartLeavesNoneOfItsWordsInItsRow(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		gone bool
+	}{
+		{name: "the parts stand in the text"},
+		{name: "the parts are deleted from the text", gone: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const first, second = suggestedWordsStem + "first ", suggestedWordsStem + "second "
+			documentService, handler, database := testserver.BrowserDocumentService(t)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete a torn insert", "The "+first+second+"brown fox")
+			apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), first+second)
+			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+				"body":       "Add these words.",
+				"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-insert"},
+				"suggestion": map[string]string{"replace_with": first + second},
+			}, "alice")
+			peer := apitest.ConnectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+			testcleanup.Add(t, peer.Close)
+			peer.Edit(t, func(tree *pmdoc.Node) error {
+				for index, block := range tree.Children {
+					for at, run := range block.Children {
+						if run.Text != first+second {
+							continue
+						}
+						head, tail := *run, *run
+						head.Text, tail.Text = first, second
+						below := &pmdoc.Node{Type: "paragraph", Children: append([]*pmdoc.Node{&tail}, block.Children[at+1:]...)}
+						block.Children = append(slices.Clone(block.Children[:at]), &head)
+						between := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Between."}}}
+						tree.Children = slices.Insert(tree.Children, index+1, between, below)
+						return nil
+					}
+				}
+				return fmt.Errorf("no text of its own holds %q", first+second)
+			})
+			peer.Barrier(t)
+			editAndReadTheRow := func(find, with string) string {
+				t.Helper()
+				if response := apitest.EditDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+					"ops": []map[string]any{{"op": "replace", "find": find, "with": with}},
+				}); response.Code != http.StatusOK {
+					t.Fatalf("the server edit that refreshes the anchors: status=%d body=%s", response.Code, response.Body.String())
+				}
+				var row string
+				if err := database.Pool.QueryRow(t.Context(), `select comments::text from comments where id = $1`, comment.ID).Scan(&row); err != nil {
+					t.Fatalf("read the row: %v", err)
+				}
+				return row
+			}
+			if row := editAndReadTheRow("fox", "dog"); !strings.Contains(row, "torn_parts") {
+				t.Fatalf("the row of the torn suggestion records no words: %s", row)
+			}
+			if test.gone {
+				peer.Edit(t, func(tree *pmdoc.Node) error {
+					pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+						node.Children = slices.DeleteFunc(node.Children, func(run *pmdoc.Node) bool { return strings.Contains(run.Text, suggestedWordsStem) })
+						return true
+					})
+					return nil
+				})
+				peer.Barrier(t)
+				if row := editAndReadTheRow("dog", "hen"); !strings.Contains(row, "torn_parts") || !strings.Contains(row, `""orphaned"": true`) {
+					t.Fatalf("the row of the suggestion without text is no orphan with its record: %s", row)
+				}
+			}
+
+			apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
+
+			if row := editAndReadTheRow("The", "A"); strings.Contains(row, suggestedWordsStem) {
+				t.Errorf("the row of the deleted insert suggestion holds its words: %s", row)
+			}
+		})
 	}
 }
 
@@ -258,34 +331,27 @@ func TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Store "+test.name, "The quick brown fox")
 			anchor := map[string]any{"artifact": "spec", "quote": "quick"}
 			if test.mark {
-				apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-					Kind:  docs.MarkSuggestion,
-					ID:    "m-browser",
-					Attrs: apitest.BrowserSuggestionAttrs("m-browser", "user:alice", test.kind),
-				}, "quick")
+				apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-browser", "user:alice", test.kind), "quick")
 				anchor = map[string]any{"artifact": "spec", "mark_id": "m-browser"}
 			}
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 				"body": "Say this instead.", "anchor": anchor, "suggestion": map[string]string{"replace_with": "slow"},
 			}, "alice")
 
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID, nil, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("read comment: status=%d body=%s", response.Code, response.Body.String())
 			}
-			read := apitest.DecodeBody[struct {
-				Comment struct {
-					Suggestion map[string]any `json:"suggestion"`
-				} `json:"comment"`
-			}](t, response)
-			suggestion := read.Comment.Suggestion
+			suggestion := apitest.DecodeBody[struct {
+				Suggestion map[string]any `json:"suggestion"`
+			}](t, response).Suggestion
 			if suggestion == nil || suggestion["replace_with"] != "slow" {
 				t.Fatalf("the read gives the suggestion %#v, want replace_with slow: %s", suggestion, response.Body.String())
 			}
 			if kind, carried := suggestion["kind"]; carried {
 				t.Errorf("the read's suggestion carries the kind %v: %#v", kind, suggestion)
 			}
-			list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
+			list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/comments", nil, "alice")
 			if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), comment.ID) {
 				t.Fatalf("list comments: status=%d body=%s", list.Code, list.Body.String())
 			}
@@ -330,18 +396,14 @@ func rejectedSuggestion(t *testing.T, kind string, retyped, legacy bool) suggest
 	}
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete a rejected "+kind, spec)
 	if kind == "insert" {
-		apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-			Kind:  docs.MarkSuggestion,
-			ID:    "m-insert",
-			Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-		}, typed)
+		apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), typed)
 	}
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, input, "alice")
 	if retyped {
 		quote = retypeSuggestedWordsAndRefresh(t, documentService, handler, issue.PrimaryArtifactID)
 	}
 
-	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reject", map[string]any{}, "alice")
+	rejected := apitest.PutCommentState(t, handler, comment.ID, "rejected", "alice")
 	if rejected.Code != http.StatusOK || !strings.Contains(rejected.Body.String(), `"accepted":false`) {
 		t.Fatalf("reject the suggestion: status=%d body=%s", rejected.Code, rejected.Body.String())
 	}
@@ -426,17 +488,13 @@ func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.
 		t.Run(action, func(t *testing.T) {
 			documentService, handler, database := testserver.BrowserDocumentService(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Decide a suggestion by "+action, "The quick brown fox")
-			apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-				Kind:  docs.MarkSuggestion,
-				ID:    "m-browser",
-				Attrs: apitest.BrowserSuggestionAttrs("m-browser", "user:alice", "insert"),
-			}, "quick")
+			apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-browser", "user:alice", "insert"), "quick")
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 				"body": "Say this instead.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-browser"},
 				"suggestion": map[string]string{"replace_with": "quick"},
 			}, "alice")
 
-			decided := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/"+action, map[string]any{}, "alice")
+			decided := apitest.PutCommentState(t, handler, comment.ID, action+"ed", "alice")
 			if decided.Code != http.StatusOK {
 				t.Fatalf("%s the suggestion: status=%d body=%s", action, decided.Code, decided.Body.String())
 			}
@@ -444,15 +502,13 @@ func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.
 			answered := apitest.DecodeBody[struct {
 				Suggestion map[string]any `json:"suggestion"`
 			}](t, decided).Suggestion
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID, nil, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("read comment: status=%d body=%s", response.Code, response.Body.String())
 			}
 			read := apitest.DecodeBody[struct {
-				Comment struct {
-					Suggestion map[string]any `json:"suggestion"`
-				} `json:"comment"`
-			}](t, response).Comment.Suggestion
+				Suggestion map[string]any `json:"suggestion"`
+			}](t, response).Suggestion
 			for what, suggestion := range map[string]map[string]any{"the " + action + "'s answer": answered, "the read": read} {
 				if suggestion == nil || suggestion["accepted"] != (action == "accept") {
 					t.Errorf("%s gives the suggestion %#v, want it decided by the %s", what, suggestion, action)
@@ -461,7 +517,7 @@ func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.
 					t.Errorf("%s's suggestion carries the kind %v: %#v", what, kind, suggestion)
 				}
 			}
-			list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
+			list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/comments", nil, "alice")
 			if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), comment.ID) {
 				t.Fatalf("list comments: status=%d body=%s", list.Code, list.Body.String())
 			}

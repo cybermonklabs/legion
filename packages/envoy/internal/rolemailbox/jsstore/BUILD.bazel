@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+_FAULTS = "^TestStoreContract$$/^(a_copy_that_cannot_be_read_is_never_gone|no_leader)$$"
+
+go_library(
+    name = "jsstore",
+    srcs = ["jsstore.go"],
+    importpath = "github.com/sjawhar/envoy/internal/rolemailbox/jsstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/rolemailbox",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "jsstore_test",
+    size = "small",  # keep
+    srcs = [
+        "jsstore_test.go",
+        "split_test.go",
+    ],
+    args = [
+        "-test.skip",
+        _FAULTS,
+    ],  # keep
+    deadline = 60,  # keep
+    race = "on",  # keep
+    shards = 1,  # keep
+    shared_inner = True,  # keep
+    deps = [
+        ":jsstore",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/rolemailbox/rolemailboxtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "jsstore_faults_test",
+    size = "small",
+    of = "jsstore_test",
+    args = [
+        "-test.run",
+        _FAULTS,
+    ],
+    deadline = 60,
+    shared = True,
+)

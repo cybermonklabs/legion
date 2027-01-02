@@ -1,17 +1,23 @@
+import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
-import type { Actor, IssueSummary, UpdateIssueInput } from "../../api/types";
+import { carriesEveryLabel } from "../../components/list/label-match";
 import type { LayoutColumns } from "../../components/table-layout";
+import { inWindow, readWindow } from "../../lib/closed-window";
+import {
+  type IssueStatus,
+  issueStatuses,
+  openIssueStatuses,
+  statusText,
+} from "../../lib/issue-status";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
-import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
+import type { IssueListQuery } from "../refs/routes";
 
 export interface Item {
   readonly issue: IssueSummary;
   readonly queue?: number;
-  readonly epic: string;
-  readonly epicKey?: string;
   readonly author: string;
   readonly claimedBy: string;
   readonly claimFree: boolean;
@@ -46,7 +52,8 @@ export type ColumnFilterSpec =
       readonly always?: readonly string[];
       readonly normalize?: (value: string) => string;
     }
-  | { readonly kind: "text"; readonly value: (item: Item) => string };
+  | { readonly kind: "text"; readonly value: (item: Item) => string }
+  | { readonly kind: "range"; readonly at: (item: Item) => string | null };
 
 export type ColumnId =
   | "select"
@@ -54,8 +61,8 @@ export type ColumnId =
   | "queue"
   | "key"
   | "title"
+  | "closed"
   | "status"
-  | "epic"
   | "assignee"
   | "author"
   | "labels"
@@ -144,6 +151,12 @@ export const COLUMNS: readonly ColumnSpec[] = [
     filter: { kind: "text", value: (item) => item.issue.title },
   },
   {
+    id: "closed",
+    size: 120,
+    min: 108,
+    filter: { kind: "range", at: (item) => item.issue.closed_at },
+  },
+  {
     id: "status",
     size: 148,
     min: 148,
@@ -157,7 +170,6 @@ export const COLUMNS: readonly ColumnSpec[] = [
       always: issueStatuses,
     },
   },
-  { id: "epic", size: 220, min: 116, filter: one((item) => item.epic) },
   {
     id: "assignee",
     size: 180,
@@ -223,6 +235,7 @@ const groupable: readonly string[] = COLUMNS.filter(
   (column) => column.filter?.kind === "picks" && column.filter.group !== undefined
 ).map((column) => column.id);
 export const canGroupBy = (id: string) => groupable.includes(id);
+const agentColumns: readonly string[] = ["author", "claim"] satisfies ColumnId[];
 export const COLUMN_MIN: Readonly<Partial<Record<string, number>>> = Object.fromEntries(
   COLUMNS.map((column) => [column.id, column.min])
 );
@@ -236,9 +249,10 @@ const phoneMin = (id: ColumnId): number => COMPACT_COLUMN_MIN[id] ?? COLUMN_MIN[
 export const ISSUE_TABLE_COLUMNS: LayoutColumns = {
   ids: COLUMNS.map((column) => column.id),
   rowAttribute: ISSUE_ROW_ATTRIBUTE,
-  hiddenByDefault: { updated: false } satisfies Partial<Record<ColumnId, boolean>>,
+  hiddenByDefault: { closed: false, updated: false } satisfies Partial<Record<ColumnId, boolean>>,
   sizes: Object.fromEntries(COLUMNS.map((column) => [column.id, column.size])),
   minimums: COLUMN_MIN,
+  fits: { key: {} },
   pins: {
     wide: { columns: COLUMNS.filter((column) => column.pinned).map(({ id }) => id), share: 0.6 },
     phone: {
@@ -264,27 +278,50 @@ export const defaultView: View = {
   selection: null,
 };
 export const SERVER_ORDER: SortingState = [];
+
+export function usesAgentNames(
+  { filters, grouping, search, sorting }: View,
+  openFilter: string | undefined
+): boolean {
+  return (
+    search.trim() !== "" ||
+    [
+      ...[...filters, ...sorting].map(({ id }) => id),
+      ...grouping,
+      ...(openFilter === undefined ? [] : [openFilter]),
+    ].some((id) => agentColumns.includes(id))
+  );
+}
+
+export const ISSUE_QUERY_COLUMNS = ["status", "key", "title", "priority", "asks"] as const;
+
+export interface IssueQueryStart {
+  readonly filters: ColumnFiltersState;
+}
+
+export function issueQueryStart(query: IssueListQuery): IssueQueryStart {
+  const filters: ColumnFiltersState = [];
+  if (query.statuses.length > 0) filters.push({ id: "status", value: [...query.statuses] });
+  if (query.priorities.length > 0) {
+    filters.push({
+      id: "priority",
+      value: query.priorities.map((value) => (value === "none" ? "" : value.slice(1))),
+    });
+  }
+  return { filters };
+}
 export const ISSUE_ROWS_WAIT = "once every issue is in";
 const sortText = (sorting: SortingState) =>
   sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
-const hasLabel = (issue: Pick<IssueSummary, "labels">, label: string) =>
-  (issue.labels ?? []).some((value) => value.toLowerCase() === label);
 export const isQueued = (issue: Pick<IssueSummary, "status" | "labels">) =>
-  issue.status === "todo" && hasLabel(issue, "legion");
-export const isEpic = (issue: Pick<IssueSummary, "parent" | "labels" | "status">) =>
-  issue.parent === null && hasLabel(issue, "epic") && issue.status !== "done";
-export type EpicAncestor = Pick<IssueSummary, "key" | "parent" | "status" | "labels" | "title">;
+  issue.status === "todo" && (issue.labels ?? []).some((label) => label.toLowerCase() === "legion");
 export function buildItems(
   issues: readonly IssueSummary[],
   label: (actor: Actor) => string,
-  ancestors: readonly EpicAncestor[] = [],
   isFree: (issue: IssueSummary) => boolean = (issue) => issue.claim === null
 ): Item[] {
-  const byKey = new Map<string, EpicAncestor>(
-    [...ancestors, ...issues].map((issue) => [issue.key, issue])
-  );
   const queue = issues
-    .filter((issue) => !isEpic(issue) && isQueued(issue))
+    .filter(isQueued)
     .sort((a, b) =>
       a.rank < b.rank
         ? -1
@@ -294,32 +331,17 @@ export function buildItems(
     );
   const positions = new Map(queue.map((issue, index) => [issue.key, index + 1]));
   return issues.map((issue) => {
-    let root: EpicAncestor | undefined = issue;
-    const seen = new Set<string>();
-    while (root?.parent && !seen.has(root.key)) {
-      seen.add(root.key);
-      root = byKey.get(root.parent);
-    }
-    const epic = root && isEpic(root) ? root : undefined;
     const author = issue.created_by ? label(issue.created_by) : "Unknown";
     const claimedBy = issue.claim ? label(issue.claim.actor) : NOBODY_FACET;
-    const epicName = epic
-      ? `${epic.key} · ${epic.title}`
-      : root === undefined || root.parent !== null
-        ? "Unknown epic"
-        : "No epic";
     return {
       issue,
       queue: positions.get(issue.key),
-      epic: epicName,
-      epicKey: epic?.key,
       author,
       claimedBy,
       claimFree: isFree(issue),
       search: [
         issue.key,
         issue.title,
-        epicName,
         issue.assignee ?? "",
         author,
         claimedBy,
@@ -329,23 +351,6 @@ export function buildItems(
   });
 }
 
-export function mergeMembers(issues: readonly IssueSummary[], source: string): string[] {
-  const byKey = new Map(issues.map((issue) => [issue.key, issue]));
-  return issues
-    .filter((issue) => {
-      if (issue.status === "done" || issue.key === source) return false;
-      let parent = issue.parent;
-      const seen = new Set<string>();
-      while (parent !== null && parent !== source && !seen.has(parent)) {
-        seen.add(parent);
-        const intermediate = byKey.get(parent);
-        if (intermediate?.status !== "done") return false;
-        parent = intermediate.parent;
-      }
-      return parent === source;
-    })
-    .map((issue) => issue.key);
-}
 function withinOneEdit(a: string, b: string): boolean {
   if (Math.abs(a.length - b.length) > 1) return false;
   let i = 0,
@@ -394,15 +399,15 @@ export function matchesFilters(item: Item, filters: ColumnFiltersState, except?:
     const filter = columnFilterSpec(id);
     if (filter?.kind === "text")
       return filter.value(item).toLowerCase().includes(String(value).toLowerCase());
+    if (filter?.kind === "range")
+      return inWindow(filter.at(item), readWindow(String(value), Date.now()));
     if (!Array.isArray(value) || value.length === 0) return true;
     return filter?.kind === "picks" && filter.match === "all"
-      ? value.every((picked: string) =>
-          facets(item, id).some((entry) => entry.toLowerCase() === picked.toLowerCase())
-        )
+      ? carriesEveryLabel(facets(item, id), value)
       : facets(item, id).some((entry) => value.includes(entry));
   });
 }
-const EMPTY_GROUPS: readonly string[] = ["No epic", "Unknown epic", NOBODY_FACET, "Unassigned"];
+const EMPTY_GROUPS: readonly string[] = [NOBODY_FACET, "Unassigned"];
 export function compareGroups(id: string, a: string, b: string): number {
   const filter = columnFilterSpec(id);
   if (filter?.kind !== "picks" || filter.group === undefined) return 0;
@@ -489,23 +494,25 @@ const viewName = (key: string, stateKey: string | undefined): string | undefined
 export function readUrl(
   params: URLSearchParams,
   stateKey?: string,
-  defaultSorting: SortingState = defaultView.sorting
+  defaultSorting: SortingState = defaultView.sorting,
+  start?: IssueQueryStart
 ): View {
   const key = (name: string) => viewKey(name, stateKey);
+  const columns: readonly string[] = start === undefined ? columnIds : ISSUE_QUERY_COLUMNS;
   const sorting = (params.get(key("sort")) ?? "")
     .split(",")
     .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") }))
-    .filter(({ id }) => columnIds.includes(id));
+    .filter(({ id }) => columns.includes(id));
   const grouping = params.get(key("group")) ?? "";
   const filters: ColumnFiltersState = [...new Set(params.keys())].flatMap((param) => {
     const id = columnForParam.get(viewName(param, stateKey) ?? "") ?? "";
     const filter = columnFilterSpec(id);
-    return columnIds.includes(id)
+    return columns.includes(id)
       ? [
           {
             id,
             value:
-              filter?.kind === "text"
+              filter?.kind === "text" || filter?.kind === "range"
                 ? params.get(param)
                 : params
                     .getAll(param)
@@ -516,7 +523,7 @@ export function readUrl(
         ]
       : [];
   });
-  if (params.get(key("unclaimed")) === "1") {
+  if (start === undefined && params.get(key("unclaimed")) === "1") {
     const claim = filters.find((filter) => filter.id === "claim");
     if (claim === undefined) filters.push({ id: "claim", value: [UNCLAIMED_FACET] });
     else
@@ -524,8 +531,19 @@ export function readUrl(
         ...new Set([...(Array.isArray(claim.value) ? claim.value : []), UNCLAIMED_FACET]),
       ];
   }
-  if (!params.has(key("status")) && !params.has(key("nofilter")))
-    filters.unshift(...defaultView.filters);
+  if (start === undefined) {
+    if (!params.has(key("status")) && !params.has(key("nofilter")))
+      filters.unshift(...defaultView.filters);
+  } else {
+    const removed = params.getAll(key("nofilter"));
+    for (const filter of start.filters) {
+      if (
+        !filters.some(({ id }) => id === filter.id) &&
+        !removed.includes(filter.id === "status" ? "1" : filter.id)
+      )
+        filters.push(filter);
+    }
+  }
   const page = Number(params.get(key("page")));
   const size = Number(params.get(key("size")));
   return {
@@ -535,12 +553,12 @@ export function readUrl(
         : sorting.length
           ? sorting
           : defaultSorting,
-    grouping: canGroupBy(grouping) ? [grouping] : [],
+    grouping: start === undefined && canGroupBy(grouping) ? [grouping] : [],
     filters,
-    search: params.get(key("q")) ?? "",
+    search: start === undefined ? (params.get(key("q")) ?? "") : "",
     page: Number.isSafeInteger(page) && page > 0 ? page - 1 : 0,
     pageSize: PAGE_SIZES.includes(size) ? size : defaultView.pageSize,
-    selection: readSelection(params),
+    selection: start === undefined ? readSelection(params) : null,
   };
 }
 export function isDefaultStatus(value: unknown): boolean {
@@ -571,7 +589,8 @@ export function writeUrl(
   params: URLSearchParams,
   state: View,
   stateKey?: string,
-  defaultSorting: SortingState = defaultView.sorting
+  defaultSorting: SortingState = defaultView.sorting,
+  start?: IssueQueryStart
 ): URLSearchParams {
   const key = (name: string) => viewKey(name, stateKey);
   const next = copyAddress(params);
@@ -587,19 +606,40 @@ export function writeUrl(
   }
   const sort = sortText(state.sorting);
   if (sort !== sortText(defaultSorting)) next.set(key("sort"), sort);
-  if (state.grouping[0]) next.set(key("group"), state.grouping[0]);
-  if (!state.filters.some(({ id }) => id === "status")) next.set(key("nofilter"), "1");
+  if (start === undefined) {
+    if (state.grouping[0]) next.set(key("group"), state.grouping[0]);
+    if (!state.filters.some(({ id }) => id === "status")) next.set(key("nofilter"), "1");
+  } else {
+    for (const { id } of start.filters) {
+      if (!state.filters.some((filter) => filter.id === id)) {
+        next.append(key("nofilter"), id === "status" ? "1" : id);
+      }
+    }
+  }
   for (const filter of state.filters) {
-    if (filter.id === "status" && isDefaultStatus(filter.value)) continue;
+    if (start === undefined && filter.id === "status" && isDefaultStatus(filter.value)) continue;
+    if (start !== undefined) {
+      if (!(ISSUE_QUERY_COLUMNS as readonly string[]).includes(filter.id)) continue;
+      const initial = start.filters.find(({ id }) => id === filter.id)?.value;
+      const selected = filter.value;
+      if (
+        Array.isArray(initial) &&
+        Array.isArray(selected) &&
+        initial.length === selected.length &&
+        initial.every((value) => selected.includes(value))
+      )
+        continue;
+    }
     const values = Array.isArray(filter.value) ? filter.value : [filter.value];
     for (const value of values) {
       if (filter.id === "claim" && value === UNCLAIMED_FACET) next.set(key("unclaimed"), "1");
       else next.append(key(paramFor(filter.id)), String(value));
     }
   }
-  if (state.search) next.set(key("q"), state.search);
+  if (start === undefined && state.search) next.set(key("q"), state.search);
   if (state.page) next.set(key("page"), String(state.page + 1));
   if (state.pageSize !== defaultView.pageSize) next.set(key("size"), String(state.pageSize));
+  if (start !== undefined) return next;
   next.delete("only");
   next.delete("onlyLabel");
   if (state.selection !== null) {

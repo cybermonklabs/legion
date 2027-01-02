@@ -1,8 +1,7 @@
-import { type QueryKey, type UseQueryResult, useQueryClient } from "@tanstack/react-query";
+import type { HandoffSummary, IssueSteps } from "@legion/contracts";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useMemo } from "react";
-
-import { readFailed } from "../../api/query-client";
-import type { HandoffSummary, IssueSteps } from "../../api/types";
+import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import {
   pageInkText,
   pageLineBorder,
@@ -12,38 +11,10 @@ import {
 import { standsFailed } from "../refs/reference-target";
 import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
 import { type PlannedStep, type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import { StateWords } from "./history-entries";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
-
-export function HistoryReadLine({
-  heading,
-  queryKey,
-  read,
-  unread,
-  what,
-}: {
-  heading: RefObject<HTMLElement | null>;
-  queryKey: QueryKey;
-  read: UseQueryResult<unknown>;
-  unread: string;
-  what: string;
-}): ReactNode {
-  const queryClient = useQueryClient();
-  const handOff = useRetryHandOff(() => heading.current);
-  const neverRead = standsFailed(read);
-  if (!neverRead && !readFailed(queryClient, queryKey)) return null;
-  return (
-    <DetailsErrorLine
-      failure={read.errorUpdateCount}
-      message={neverRead ? unread : `Could not refresh the ${what}. Showing what was last loaded.`}
-      onRetry={retryRead(read)}
-      {...handOff}
-      retrying={read.isFetching}
-    />
-  );
-}
 
 export function HistoryTasks({
   handoffId,
@@ -104,7 +75,7 @@ export function HistoryTasks({
       ) : null}
       {variant === null ? null : (
         <p
-          className={`min-w-0 text-xs leading-[18px] break-words ${pageMutedText}`}
+          className={`min-w-0 text-xs break-words ${pageMutedText}`}
           data-step-variant=""
           {...authorText}
         >
@@ -123,15 +94,15 @@ function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
   return (
     <section
       aria-label={`${CONTROL_LABELS.steps_task} ${task.task}`}
-      className="flex min-w-0 flex-col gap-1.5"
+      className="flex min-w-0 flex-col gap-2"
       data-step-task={task.task}
     >
-      <h3 className={`text-xs leading-[18px] font-semibold ${pageMutedText}`} {...pageChrome}>
+      <h3 className={`text-xs font-semibold ${pageMutedText}`} {...pageChrome}>
         {CONTROL_LABELS.steps_task} <span {...authorText}>{task.task}</span>
       </h3>
       {needs === null ? null : (
         <p
-          className={`min-w-0 text-xs leading-[18px] break-words ${pageMutedText}`}
+          className={`min-w-0 text-xs break-words ${pageMutedText}`}
           data-step-needs=""
           {...authorText}
         >
@@ -141,7 +112,7 @@ function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
       <PlannedSteps planned={task.planned} task={task.task} />
       {task.rows.length === 0 ? (
         <p
-          className={`min-w-0 text-xs leading-[18px] break-words ${pageQuietText}`}
+          className={`min-w-0 text-xs break-words ${pageQuietText}`}
           data-step-no-run=""
           {...authorText}
         >
@@ -174,12 +145,12 @@ function PlannedSteps({
   return (
     <ol
       aria-label={plannedStepsName(task)}
-      className="flex min-w-0 flex-wrap gap-1.5 text-xs leading-[18px]"
+      className="flex min-w-0 flex-wrap gap-2 text-xs"
       data-step-planned=""
     >
       {planned.map((step) => (
         <li
-          className={`min-w-0 rounded-md border px-2 py-0.5 break-words ${pageLineBorder}`}
+          className={`min-w-0 rounded-md border px-2 py-1 break-words ${pageLineBorder}`}
           key={step.step}
         >
           <span className={`tabular-nums ${pageQuietText}`} {...authorText}>

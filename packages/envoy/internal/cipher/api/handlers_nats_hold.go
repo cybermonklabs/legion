@@ -64,13 +64,32 @@ type NATSHold struct {
 // ten minutes.
 const longestOperatorToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
-func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
+func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
 	verified, err := s.verifyHoldOperator(r)
 	if err != nil {
 		s.refuseHoldCaller(w, "verify the operator's platform token", err)
 		return caller{}, false
 	}
-	return caller{operator: verified.Account.Address}, true
+	pool := s.deps.Enroll.Store.Pool
+	if route.Pattern == natsEndsRoute {
+		if pool, err = s.deps.Enroll.Store.Aside(); err != nil {
+			writeUnavailable(w, "DATABASE_UNAVAILABLE", readCallerEnd, err)
+			return caller{}, false
+		}
+	}
+	return s.admitOperator(w, r, pool, verified)
+}
+
+func (s *server) accountOrOperatorCaller(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
+	operator, err := s.verifyHoldOperator(r)
+	switch {
+	case err == nil:
+		return s.admitOperator(w, r, s.deps.Enroll.Store.Pool, operator)
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the operator's platform token", err)
+		return caller{}, false
+	}
+	return s.accountWithPower(w, r, route)
 }
 
 func (h NATSHold) namesOperator(c identity.Caller) bool {
@@ -134,8 +153,8 @@ func holdRowAnswer(row natshold.Row) holdRow {
 // operator's client read it, and what was refused, with the hold row it was refused against.
 type holdRefusal struct {
 	// The refusal's code: bad_request, too_large, bad_signature, bad_transition, not_operator,
-	// no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew or
-	// issuer_unavailable.
+	// service_ended, no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew,
+	// kubernetes_account, cut_off or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`
@@ -661,7 +680,7 @@ func (s *server) deleteNATSHoldCohort(w http.ResponseWriter, r *http.Request, _ 
 
 // holdCutoverBody is PUT /v1/nats-hold/cutover's body.
 type holdCutoverBody struct {
-	// The family: session, dispatch, or daemon/<project key>.
+	// The family: session.
 	Family string `json:"family"`
 	// done or rolled_back.
 	State string `json:"state"`
@@ -675,7 +694,7 @@ type holdCutoverBody struct {
 // holdCutover is one family's cutover row, as PUT /v1/nats-hold/cutover answers the one it
 // stored and GET lists each.
 type holdCutover struct {
-	// The family: session, dispatch, or daemon/<project key>.
+	// The family whose consumer names the hold converted.
 	Family string `json:"family"`
 	// done or rolled_back.
 	State string `json:"state"`
@@ -699,16 +718,6 @@ func holdCutoverAnswer(c natshold.Cutover) holdCutover {
 	}
 }
 
-// holdCutoverFamily reports whether family names a family a hold converts.
-func holdCutoverFamily(family string) bool {
-	switch family {
-	case "session", "dispatch":
-		return true
-	}
-	key, daemon := strings.CutPrefix(family, "daemon/")
-	return daemon && key != ""
-}
-
 // putNATSHoldCutover writes one family's cutover row while the hold row is held with the body's
 // hold id, once its signature verifies over that row's current gen.
 func (s *server) putNATSHoldCutover(w http.ResponseWriter, r *http.Request, operator string) {
@@ -716,8 +725,8 @@ func (s *server) putNATSHoldCutover(w http.ResponseWriter, r *http.Request, oper
 	if !readHoldBody(w, r, &body) {
 		return
 	}
-	if !holdCutoverFamily(body.Family) || (body.State != natshold.CutoverDone && body.State != natshold.CutoverRolledBack) {
-		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "a cutover row names its family (session, dispatch or daemon/<project key>) and its state (done or rolled_back)", nil)
+	if body.Family != "session" || (body.State != natshold.CutoverDone && body.State != natshold.CutoverRolledBack) {
+		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "a cutover row names the family session, the only one a hold converts, and its state (done or rolled_back)", nil)
 		return
 	}
 	stored, err := s.holdStore().PutCutover(r.Context(), natshold.Cutover{

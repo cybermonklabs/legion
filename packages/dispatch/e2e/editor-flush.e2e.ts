@@ -4,13 +4,13 @@
  *  write, and as the page reloads, navigates away or its tab closes, each ending in a saved row,
  *  the document, or input the page shows as not saved */
 import { setTimeout as sleep } from "node:timers/promises";
-
+import type { Artifact } from "@legion/contracts";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
-import type { Artifact } from "../web/src/api/types";
 import { SAVE_BOUND_MS } from "../web/src/features/shell/save-before-reload";
 import { baseUrl, createIssue, createIssueArtifact, createProject, dashboardOrigin } from "./api";
 import { documentEditor, documentTransport, placeCaretAtEnd } from "./editor";
+import { offerReload, serveNextBuild } from "./foot-floats";
 import {
   holdPersistence,
   holdTextReads,
@@ -19,6 +19,7 @@ import {
   openWritable,
   originPage,
   recordDocumentSockets,
+  releasePersistenceHold,
   type SavedEditDocument,
   storedRows,
   storedTree,
@@ -435,17 +436,6 @@ test("safe delete: flush: refused save: input IndexedDB refuses meets a 4410 clo
   }
 });
 
-async function serveNextBuild(page: Page): Promise<void> {
-  await page.route("**/api/v1/dashboard/builds", (route) =>
-    route.fulfill({ json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" } })
-  );
-}
-
-async function offerReload(page: Page): Promise<void> {
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
-}
-
 for (const input of INPUTS) {
   // SLOW(>=2s): the page offers its Reload, and the press reloads it once the store answers.
   test(`safe delete: flush: Reload button: an input-method composition or a character typed in the press's task is in the document or a saved row after the reload (${input.kind})`, async ({
@@ -757,7 +747,6 @@ test("safe delete: flush: two tabs of one document that load together with kept 
   test.setTimeout(300_000);
   const document = await flushDocument("Flush two tabs notes");
   const alice = await asUser(browser, "alice");
-  let heldUntil = 0;
   try {
     const going = await alice.newPage();
     await refuseEditWritesWhileAsked(going);
@@ -812,35 +801,71 @@ test("safe delete: flush: two tabs of one document that load together with kept 
       }
     );
     const second = await alice.newPage();
+    const readSockets = [await recordDocumentSockets(going), await recordDocumentSockets(second)];
+    const socketPath = `/ws/doc/${document.id}`;
     const holdMs = 45_000;
     await holdPersistence(document.id, holdMs);
     const heldAt = Date.now();
-    heldUntil = heldAt + holdMs;
-    await Promise.all([going.reload(), second.goto(document.path)]);
-    expect(waiting, "both loads asked for the entry chunk").toHaveLength(2);
-    await expect
-      .poll(
-        () =>
-          going.evaluate(
-            () =>
-              Object.keys(localStorage).filter((key) =>
-                key.startsWith("dispatch.pending-edits.unload.v1:")
-              ).length
-          ),
-        { message: "the kept input left localStorage", timeout: 30_000 }
-      )
-      .toBe(0);
-    const rows = await storedRows(going, document.id);
-    expect(Date.now() - heldAt, "the rows were counted while Dispatch held the store").toBeLessThan(
-      holdMs
-    );
-    const held = rows.map((row) => Buffer.from(Uint8Array.from(row.update)).toString("hex"));
-    expect(
-      held.filter((update, index) => held.indexOf(update) !== index),
-      "no edit is held twice in the store"
-    ).toEqual([]);
-    for (const text of KEPT_TEXT) {
-      expect(insertedText(rows).split(text).length - 1, `the store holds "${text}" once`).toBe(1);
+    try {
+      await Promise.all([going.reload(), second.goto(document.path)]);
+      expect(waiting, "both loads asked for the entry chunk").toHaveLength(2);
+      await expect
+        .poll(
+          () =>
+            going.evaluate(
+              () =>
+                Object.keys(localStorage).filter((key) =>
+                  key.startsWith("dispatch.pending-edits.unload.v1:")
+                ).length
+            ),
+          { message: "the kept input left localStorage", timeout: 30_000 }
+        )
+        .toBe(0);
+      await expect
+        .poll(
+          async () =>
+            await Promise.all(
+              readSockets.map(async (read) =>
+                (await read()).some(({ url }) => new URL(url, baseUrl).pathname === socketPath)
+              )
+            ),
+          {
+            message: "both tabs reach the document socket while Dispatch holds the store",
+            timeout: 30_000,
+          }
+        )
+        .toEqual([true, true]);
+      const rows = await storedRows(going, document.id);
+      expect(
+        Date.now() - heldAt,
+        "the rows were counted while Dispatch held the store"
+      ).toBeLessThan(holdMs);
+      const held = rows.map((row) => Buffer.from(Uint8Array.from(row.update)).toString("hex"));
+      expect(
+        held.filter((update, index) => held.indexOf(update) !== index),
+        "no edit is held twice in the store"
+      ).toEqual([]);
+      for (const text of KEPT_TEXT) {
+        expect(insertedText(rows).split(text).length - 1, `the store holds "${text}" once`).toBe(1);
+      }
+      await expect
+        .poll(
+          async () => {
+            const sockets = (await Promise.all(readSockets.map((read) => read()))).flat();
+            return sockets.some(
+              ({ url, sentUpdates }) =>
+                new URL(url, baseUrl).pathname === socketPath &&
+                sentUpdates.some((update) => held.includes(update))
+            );
+          },
+          { message: "an adopted edit is sent to the held room", timeout: 30_000 }
+        )
+        .toBe(true);
+      expect(Date.now() - heldAt, "replay began while Dispatch held the store").toBeLessThan(
+        holdMs
+      );
+    } finally {
+      await releasePersistenceHold(document.id);
     }
 
     for (const tab of [going, second]) {
@@ -866,10 +891,6 @@ test("safe delete: flush: two tabs of one document that load together with kept 
       "the stored document holds the input once"
     ).toBe(1);
   } finally {
-    const left = heldUntil - Date.now();
-    if (left > 0) {
-      await sleep(left + 2_000);
-    }
     await alice.close();
   }
 });

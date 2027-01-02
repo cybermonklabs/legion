@@ -11,7 +11,7 @@
  	"maps"
  	"regexp"
  	"time"
-@@ -116,6 +117,7 @@
+@@ -147,6 +148,7 @@
  		return "", fmt.Errorf("natsproof: could not compare: read the hub's file: %w", err)
  	}
  	file = bytes.Clone(file)

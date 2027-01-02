@@ -1,6 +1,8 @@
 declare module "@oh-my-pi/pi-coding-agent" {
   export interface ExtensionAgent {
     readonly id: string;
+    readonly kind?: "main" | "sub" | "advisor";
+    readonly status?: "running" | "idle" | "parked" | "aborted";
   }
 
   export interface ExtensionAgentsApi {
@@ -49,6 +51,7 @@ declare module "@oh-my-pi/pi-coding-agent/registry/agent-registry" {
     } | null;
     readonly sessionFile: string | null;
     readonly status?: string;
+    readonly createdAt?: number;
   }
 
   export class AgentRegistry {

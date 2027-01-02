@@ -17,11 +17,16 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigraph "github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
@@ -37,12 +42,16 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, event := range []going.Event{going.Text(marker), going.Item(going.Hit{Kind: "issue", ID: key, Title: marker, Href: "/issues/" + key})} {
-			if _, err := api.AppendGoingEventForTest(ctx, f.Database.Pool, asked.ID, event); err != nil {
+		hit := going.Hit{Kind: "issue", ID: key, Title: marker, Href: "/issues/" + key}
+		if err := api.ServerRecordGoingSourcesForTest(f.Served, ctx, asked.ID, []going.Hit{hit}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range []going.Event{going.Text(marker), going.Item(hit)} {
+			if _, err := apigoing.AppendGoingEventForTest(ctx, f.Database.Pool, asked.ID, event); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := api.EndGoingRunForTest(ctx, f.Database.Pool, asked.ID, going.End(3, 1)); err != nil {
+		if _, err := apigoing.EndGoingRunForTest(ctx, f.Database.Pool, asked.ID, going.End(3, 1)); err != nil {
 			t.Fatal(err)
 		}
 		return asked.ID
@@ -57,7 +66,12 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/references")
 	graph := func(id, login string) []model.GraphFrame {
 		t.Helper()
-		reader := apitest.RecordedReader(t, f.Database.Pool, model.Actor{Kind: "user", ID: login})
+		reader := model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest}
+		viewer, err := access.Resolve(ctx, f.Database.Pool, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader.Viewer = &viewer
 		node, found, err := refs.Node(ctx, f.Database.Pool, reader, "interaction", id, false)
 		if err != nil || !found {
 			t.Fatalf("interaction %s for %s: found %t, error %v", id, login, found, err)
@@ -76,12 +90,15 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 					if response.Code != http.StatusOK {
 						t.Fatalf("%s with trees=%t: %d %s", target, trees, response.Code, response.Body.String())
 					}
+					var frames []model.GraphFrame
 					if version == "v2" {
 						contract.Hold(t, route, response)
+						frames = apitest.DecodeBody[apigraph.ReferencesV2ForTest](t, response).Node.Frames
+					} else {
+						frames = apitest.DecodeBody[apigraph.GraphReferencesReadForTest](t, response).Node.Frames
 					}
-					answer := apitest.DecodeBody[model.GraphReferences](t, response)
-					if last := len(answer.Node.Frames) - 1; trees && last >= 0 {
-						ending := answer.Node.Frames[last]
+					if last := len(frames) - 1; trees && last >= 0 {
+						ending := frames[last]
 						ended := ending.Name == contracts.GoingEventEnd
 						if _, held := ending.Data["text_tree"]; held != ended {
 							t.Errorf("%s with trees ends with the frame %+v, which holds text_tree %t, want %t", target, ending, held, ended)
@@ -90,8 +107,8 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 							delete(ending.Data, "text_tree")
 						}
 					}
-					if !reflect.DeepEqual(answer.Node.Frames, node.Frames) {
-						t.Errorf("%s with trees=%t frames %+v, want direct node frames %+v", target, trees, answer.Node.Frames, node.Frames)
+					if !reflect.DeepEqual(frames, node.Frames) {
+						t.Errorf("%s with trees=%t frames %+v, want direct node frames %+v", target, trees, frames, node.Frames)
 					}
 				}
 			}
@@ -121,6 +138,9 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 		if response.Code != http.StatusNotFound {
 			t.Errorf("another credential reads the interaction through %s: %d %s", version, response.Code, response.Body.String())
 		}
+		if version == "v2" {
+			contract.HoldStatusOrDefault(t, route, response)
+		}
 	}
 	if body := read(private); strings.Contains(body, key) || strings.Contains(body, "vault answer marker") || !strings.Contains(body, "ANSWER_WITHDRAWN") {
 		t.Fatalf("card replay did not withdraw its newly private citation and answer: %s", body)
@@ -134,6 +154,64 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	}
 	if body := read(public); !strings.Contains(body, publicKey) || !strings.Contains(body, "public answer marker") {
 		t.Fatalf("unrelated public card was also withdrawn: %s", body)
+	}
+}
+
+// The release before names a message that its model read by the message's id. The bridge, or the copy for
+// an answer from before it, names the message's comment beside that. A source of the kind message is
+// judged as the comment with its id.
+func TestShortCardWithdrawsTheAnswerTheReleaseBeforeGaveFromAMessage(t *testing.T) {
+	t.Parallel()
+	f := testserver.SeedProjectAccess(t, true)
+	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
+	ctx := t.Context()
+	const answer = "The ferry leaves at six."
+	var message string
+	if err := f.Database.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Six.') returning id::text`,
+		strings.TrimPrefix(f.Items["VAULT"][0], "issue ")).Scan(&message); err != nil {
+		t.Fatalf("write a message of the release before: %v", err)
+	}
+	const post = `insert into going_request_posts (request_id, message_id) values ($1, $2)`
+	cards := map[string]string{}
+	for name, source := range map[string]string{
+		"written while both releases run": post,
+		"written before the copy":         post,
+		"named by the kind message":       `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`,
+	} {
+		run, err := api.ServerRecordGoingRequestForTest(f.Served, ctx, model.Actor{Kind: "user", ID: "bob"}, "", "When does the ferry leave?")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cards[name] = run.ID
+		apitest.SeedExec(t, f.Database, "a source "+name, source, run.ID, message)
+		if _, err := apigoing.AppendGoingEventForTest(ctx, f.Database.Pool, run.ID, going.Text(answer)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := apigoing.EndGoingRunForTest(ctx, f.Database.Pool, run.ID, going.End(5, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apitest.SeedExec(t, f.Database, "a source with no comment beside it yet", `
+		delete from going_request_posts where request_id = $1 and comment_id is not null`, cards["written before the copy"])
+	apitest.SeedExec(t, f.Database, "the copy, not yet run", `update moved_posts_copy set done = false`)
+	storetest.CopyMovedPosts(t, f.Database)
+
+	read := func(id string) string {
+		t.Helper()
+		return apitest.WantStatus(t, "read a completed card", apitest.DispatchRequest(t, f.Handler, http.MethodGet,
+			"/api/v2/going-requests/"+id+"/stream", nil, "bob"), http.StatusOK).Body.String()
+	}
+	for name, id := range cards {
+		if body := read(id); !strings.Contains(body, answer) || strings.Contains(body, contracts.GoingErrorAnswerWithdrawn) {
+			t.Errorf("the answer from a source %s, which bob can read, streamed %q, want its words", name, body)
+		}
+	}
+	testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
+	for name, id := range cards {
+		if body := read(id); strings.Contains(body, answer) || !strings.Contains(body, contracts.GoingErrorAnswerWithdrawn) {
+			t.Errorf("after bob lost the project, the answer from a source %s streamed %q, want the withdrawal alone", name, body)
+		}
 	}
 }
 
@@ -180,7 +258,7 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 		if _, err := api.ServerGoingBodiesForTest(f.Served, c.run, model.BrowserActor("bob"))(ctx, []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
 			t.Fatalf("give %s to the model of run %s: %v", item, c.run, err)
 		}
-		if _, err := api.AppendGoingEventForTest(ctx, f.Database.Pool, c.run, going.Text(opening)); err != nil {
+		if _, err := apigoing.AppendGoingEventForTest(ctx, f.Database.Pool, c.run, going.Text(opening)); err != nil {
 			t.Fatal(err)
 		}
 		read, err := http.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/v2/going-requests/"+c.run+"/stream", nil)
@@ -211,7 +289,7 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 	vaultIssue := strings.TrimPrefix(f.Items["VAULT"][0], "issue ")
 	apitest.WantStatus(t, "the vault's issue after revocation", apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+vaultIssue, nil, "bob"), http.StatusNotFound)
 	for _, c := range append(vault, open) {
-		if _, err := api.AppendGoingEventForTest(ctx, f.Database.Pool, c.run, going.Text("It is "+c.title+".")); err != nil {
+		if _, err := apigoing.AppendGoingEventForTest(ctx, f.Database.Pool, c.run, going.Text("It is "+c.title+".")); err != nil {
 			t.Fatal(err)
 		}
 	}

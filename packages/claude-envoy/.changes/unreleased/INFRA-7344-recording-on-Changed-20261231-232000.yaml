@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch unfollow --comment <id>`, and the notice of a thread that a session no longer follows, say
+  that a reply still reaches the session that holds the issue's claim or that the issue's route names,
+  and that a release of the claim ends that for later replies.
+time: 2026-12-31T23:20:00Z
+custom:
+  Issue: INFRA-7344

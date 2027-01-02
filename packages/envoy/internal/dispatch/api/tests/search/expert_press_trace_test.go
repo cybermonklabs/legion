@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -57,20 +58,23 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	apitest.ReplyToAskAs(t, rig.handler, issueKey, askID, "s2", apitest.UnshownText("I **checked** it too."))
 
 	const timeoutBookkeepingStatements = 3
+	const registryClockStatements = 1
+	const closedAnchorRefreshStatement = 1
 	const coldLoadStatements = 2
+	const recordedRecipientsStatement = 1
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             19 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             17 + timeoutBookkeepingStatements,
+		"cookie-get-ask":             20 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             18 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         36 + 3*timeoutBookkeepingStatements,
-		"cookie-post-comment":        36 + 3*timeoutBookkeepingStatements,
-		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       48 + 5*timeoutBookkeepingStatements,
-		expertPressBlockAnswerChange: 54 + 5*timeoutBookkeepingStatements + coldLoadStatements,
-		expertPressAskReply:          38 + 3*timeoutBookkeepingStatements,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + recordedRecipientsStatement,
+		"cookie-post-comment":        35 + 3*timeoutBookkeepingStatements + recordedRecipientsStatement,
+		expertPressSendName:          34 + 2*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       48 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + registryClockStatements + recordedRecipientsStatement,
+		expertPressBlockAnswerChange: 54 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + coldLoadStatements + registryClockStatements + recordedRecipientsStatement,
+		expertPressAskReply:          37 + 3*timeoutBookkeepingStatements + recordedRecipientsStatement,
+		meInboxCookieList:            9,
+		meInboxCookieListNoTrees:     9,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
@@ -82,11 +86,11 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-answer":         14,
 		"cookie-post-comment":        13,
 		expertPressSendName:          11,
-		expertPressBlockAnswer:       20,
-		expertPressBlockAnswerChange: 24 + coldLoadStatements,
+		expertPressBlockAnswer:       19,
+		expertPressBlockAnswerChange: 23 + coldLoadStatements,
 		expertPressAskReply:          14,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		meInboxCookieList:            9,
+		meInboxCookieListNoTrees:     9,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
@@ -129,6 +133,89 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		t.Fatalf("create the kept list's new comment: status=%d body=%s", response.Code, response.Body.String())
 	}
 	t.Run(expertPressKeptComments, func(t *testing.T) { rig.readKeptComments(t, issueKey) })
+}
+
+func TestADirectPostSendKeepsTheSendCapability(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAnswersRig(t)
+	for _, tc := range []struct {
+		name, capability string
+		delegated, early bool
+	}{
+		{name: "web Send", capability: "document-delete, send-at-commit", early: true},
+		{name: "earlier web page", capability: "document-delete"},
+		{name: "unknown capability", capability: "send-at-commit-extra"},
+		{name: "agent sends for a person", capability: "send-at-commit", delegated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "/api/v2/agents/s-connected/comments"
+			if tc.delegated {
+				path += "?session=s-role-holder"
+			}
+			request := &apitest.AnswersRequest{
+				Method: http.MethodPost, Path: path, Body: t.Name(), Attempt: 1,
+				Input: map[string]any{"body": t.Name(), "delivery": "steer"}, Headers: make(http.Header),
+			}
+			request.Headers.Set(contracts.DispatchWebBuildHeader, "/assets/index.js")
+			request.Headers.Set(contracts.DispatchWebCapabilitiesHeader, tc.capability)
+			if tc.delegated {
+				request.Headers.Del(contracts.DispatchWebBuildHeader)
+				request.Headers.Set("Authorization", "Bearer "+testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
+			}
+			release := rig.Listened.Hold(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var response *httptest.ResponseRecorder
+			if tc.early {
+				committed := make(chan core.DeliveryWriteForTest, 1)
+				(*api.ServerAfterDeliveryCommitForTest(rig.Served)) = func(_ context.Context, write core.DeliveryWriteForTest) { committed <- write }
+				defer func() { (*api.ServerAfterDeliveryCommitForTest(rig.Served)) = nil }()
+				bound := rig.Fake.Now().Add(conversationkit.RelayOutcomeBoundForTest)
+				rig.Send(t, ctx, request)
+				rig.AwaitIntentOf(t, request)
+				response = testwait.Until(t, "the direct post to answer while its relay is held", func() (*httptest.ResponseRecorder, bool) {
+					select {
+					case answer := <-request.Answered:
+						return answer, true
+					default:
+						if slices.ContainsFunc(rig.Fake.Armed(), bound.Equal) {
+							cancel()
+							testwait.Receive(t, "the waiting direct post to end", request.Answered)
+							t.Fatal("the direct post armed the relay wait despite naming send-at-commit")
+						}
+						return nil, false
+					}
+				})
+				write := testwait.Receive(t, "the direct post's post-commit hook", committed)
+				if write.PostKind != model.IntentPostComment || write.PostID != request.Post || len(write.IntentIDs) != 1 {
+					t.Fatalf("post-commit hook saw %+v, want the comment and its one intent", write)
+				}
+			} else {
+				rig.AwaitWaiting(t, ctx, request)
+				release()
+				response = testwait.Receive(t, "the settled direct post answer", request.Answered)
+			}
+			if response.Code != http.StatusCreated {
+				t.Fatalf("direct post status = %d, want 201: %s", response.Code, response.Body.String())
+			}
+			comment := apitest.DecodeBody[model.Comment](t, response)
+			if comment.ID != request.Post || core.DerefForTest(comment.DirectSessionID) != "s-connected" || len(comment.Deliveries) != 1 {
+				t.Fatalf("direct post answer = %+v, want its comment with one attempt", comment)
+			}
+			attempt := comment.Deliveries[0]
+			if tc.early {
+				if attempt.Attempt != 1 || attempt.State != model.DeliveryStatePending || attempt.SessionID != nil || attempt.EnvelopeID != nil {
+					t.Fatalf("direct post attempt = %+v, want attempt 1 pending and unresolved", attempt)
+				}
+			} else if attempt.Attempt != 1 || attempt.State != model.DeliveryStateSent || core.DerefForTest(attempt.SessionID) != "s-connected" {
+				t.Fatalf("direct post attempt = %+v, want attempt 1 sent to s-connected", attempt)
+			}
+			release()
+			if state := testserver.AwaitAttemptSettled(t, rig.Database, comment.ID, "session:s-connected", 1); state != model.DeliveryStateSent {
+				t.Fatalf("relayed direct post attempt = %q, want sent", state)
+			}
+		})
+	}
 }
 
 const (
@@ -199,7 +286,7 @@ func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string)
 func forgetExpertPressCommentTree(t *testing.T, database *store.Store, body string) {
 	t.Helper()
 	testserver.AwaitQuietDatabase(t, database, false)
-	sum := pmdoc.TextSum(body)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
 		t.Fatalf("forget the comment's stored tree: %v", err)
 	}
@@ -344,13 +431,13 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 		Relay:    true,
 	})
 	(*api.ServerAfterDeliveryCommitForTest(served)) = func(_ context.Context, write core.DeliveryWriteForTest) {
-		if write.PostKind != model.IntentPostMessage {
+		if write.PostKind != model.IntentPostComment {
 			return
 		}
 		testwait.Until(t, "the relay to settle the send's attempt", func() (string, bool) {
 			var state string
 			if err := database.Pool.QueryRow(t.Context(), `
-				select state from message_deliveries where message_id = $1 order by attempt desc limit 1
+				select state from comment_deliveries where comment_id = $1 order by attempt desc limit 1
 			`, write.PostID).Scan(&state); err != nil {
 				t.Fatalf("read the send's attempt: %v", err)
 			}
@@ -474,7 +561,7 @@ func (rig *expertPressRig) sendWithCapability(t *testing.T, sessionID, capabilit
 	err := rig.database.Pool.QueryRow(t.Context(), `
 		select count(*), count(*) filter (
 			where attempt = 1 and state = 'sent' and session_id = $2 and envelope_id = $3)
-		from message_deliveries where message_id = $1
+		from comment_deliveries where comment_id = $1
 	`, message.ID, sessionID, "envelope-"+sessionID).Scan(&attempts, &sent)
 	if err != nil {
 		t.Fatalf("read stored Send attempts: %v", err)
@@ -693,15 +780,15 @@ func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time
 			continue
 		}
 		switch sql := strings.TrimSpace(event.sql); {
-		case from.IsZero() && strings.HasPrefix(sql, "select session_id from message_deliveries"):
+		case from.IsZero() && strings.HasPrefix(sql, "select comment_id::text") && strings.HasSuffix(sql, "for update"):
 			from = event.start
-		case sawSend && strings.HasPrefix(sql, "update message_deliveries set envelope_id"):
+		case sawSend && strings.HasPrefix(sql, "update comment_deliveries d"):
 			settlePID = event.pid
 		case !from.IsZero() && settlePID != 0 && event.pid == settlePID && sql == "commit":
-			t.Logf("first_attempt_client_bounds offset=%s elapsed=%s start=pending_route_lookup_start end=settle_commit_end settle_backend_pid=%d",
+			t.Logf("first_attempt_client_bounds offset=%s elapsed=%s start=attempt_claim_start end=settle_commit_end settle_backend_pid=%d",
 				from.Sub(started), event.start.Add(event.elapsed).Sub(from), settlePID)
 			return
 		}
 	}
-	t.Log("first_attempt_client_bounds unavailable: pending route lookup, fake send POST or settlement commit marker not found")
+	t.Log("first_attempt_client_bounds unavailable: attempt claim, fake send POST or settlement commit marker not found")
 }

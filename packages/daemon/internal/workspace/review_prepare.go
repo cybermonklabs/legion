@@ -454,6 +454,42 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 	return "", nil
 }
 
+func prepareTaskRevision(ctx context.Context, run Runner, task Workspace, revision string, origin ReviewOrigin) error {
+	store, err := openReviewPreparation(ctx, run, task.Dir, "", revision)
+	if err != nil {
+		return err
+	}
+	defer store.close()
+	args := []string{"rev-list", "--count", revision}
+	result, err := store.gitRun(ctx, store.objects, "", args...)
+	if err != nil || result.ExitCode == 0 {
+		return err
+	}
+	if origin.IsZero() {
+		return &MissingReviewHead{Head: revision, Err: commandFailure(args, result)}
+	}
+	var fetched string
+	if task.DefaultBranch != "" {
+		rows, err := readBookmark(ctx, run, task, task.DefaultBranch)
+		if err == nil && rows.origin.present && !rows.origin.conflict && store.format.valid(rows.origin.added[0]) {
+			fetched = rows.origin.added[0]
+		}
+	}
+	tip, err := store.reviewFetchTip(ctx, fetched)
+	if err != nil {
+		return err
+	}
+	fetch := reviewFetch{ids: []string{revision}, have: tip, deadline: store.clock.Now().Add(CloneTimeout)}
+	if err := store.fetchAbsentCommits(ctx, origin, fetch); err != nil {
+		if strings.Contains(err.Error(), "not our ref "+revision) || strings.Contains(err.Error(), "couldn't find remote ref "+revision) {
+			return &MissingReviewHead{Head: revision, Err: err}
+		}
+		return err
+	}
+	_, err = store.gitOK(ctx, store.objects, "", args...)
+	return err
+}
+
 func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin ReviewOrigin, fetch reviewFetch) error {
 	err := store.fetchCommits(ctx, origin, fetch)
 	var rejected *reviewNegotiatedFetchError
@@ -463,7 +499,7 @@ func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin R
 	for _, id := range fetch.ids {
 		result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
 		if checkErr != nil || result.ExitCode != 0 {
-			if fetch.have == "" {
+			if fetch.have == "" || rejected.transport {
 				return err
 			}
 			fetch.have = ""
@@ -481,7 +517,20 @@ type reviewFetch struct {
 	deadline time.Time
 }
 
-type reviewNegotiatedFetchError struct{ err error }
+type reviewNegotiatedFetchError struct {
+	err       error
+	transport bool
+}
+
+var certificateRefusals = []string{"SSL certificate problem", "certificate verification failed", "server verification failed",
+	"server cert verify failed", "certificate subject name", "common name from peer certificate", "SSL peer certificate"}
+
+func reviewTransportFailure(result Result) bool {
+	curl, ok := gitsAccess(result)
+	report := readGitsReport(result)
+	return transientCloneFailure(result) || report.caused && statusFailure.MatchString(report.cause) || report.refused ||
+		ok && containsAny(curl, certificateRefusals)
+}
 
 func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
 func (e *reviewNegotiatedFetchError) Unwrap() error { return e.err }
@@ -518,7 +567,9 @@ func (store *reviewObjectStore) fetchCommitsOnce(ctx context.Context, origin Rev
 	if fetch.refetch {
 		args = append(args, "--refetch")
 	}
-	args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	if fetch.depth > 0 {
+		args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	}
 	if fetch.have != "" {
 		args = append(args, "--negotiation-tip="+fetch.have)
 	}
@@ -540,7 +591,7 @@ func (store *reviewObjectStore) fetchCommitsOnce(ctx context.Context, origin Rev
 			return Result{}, fetchErr
 		}
 		if fetch.have != "" && !result.TimedOut && result.ExitCode != 0 {
-			return result, &reviewNegotiatedFetchError{fetchErr}
+			return result, &reviewNegotiatedFetchError{err: fetchErr, transport: reviewTransportFailure(result)}
 		}
 		return result, fetchErr
 	}

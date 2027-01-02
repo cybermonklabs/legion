@@ -9,7 +9,8 @@ import (
 
 // TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject: its payload can name an item of another project. Each type
 // that Dispatch writes is judged, and a new one is red here until judgedEventTypes names it, beside an edge of events for
-// each item that its payload names.
+// each item that its payload names. An open page judges such a type by the event's project and one second issue
+// (seesEvent, in the package api), so a type whose payload names anything else needs a case there too.
 func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) {
 	t.Parallel()
 	open := []string{"pull_request.finalized", "workflow.task.github_readiness.changed"}
@@ -24,9 +25,11 @@ func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) 
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	for kind, want := range map[string]string{
-		"issue.updated":  `{"subject_project":"SEEDA","target_project_keys":[]}`,
-		"node.changed":   `{"subject_project":"SEEDA","target_project_keys":[]}`,
-		"issue.unjudged": `{"subject_project":"SEEDA","target_project_keys":["*"]}`,
+		"issue.updated":     `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"node.changed":      `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"comment.accepted":  `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"comment.withdrawn": `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"issue.unjudged":    `{"subject_project":"SEEDA","target_project_keys":["*"]}`,
 	} {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (
 				insert into events (issue_key, seq, type, actor, payload, notify) values ('KEYCASE-1', (select coalesce(max(seq), 0) + 1 from events where issue_key = 'KEYCASE-1'),
@@ -57,5 +60,37 @@ func TestTheEventOfASupersededResultBelongsToBothResults(t *testing.T) {
 				insert into events (issue_key, seq, type, actor, payload, notify) values ('KEYCASE-1', (select coalesce(max(seq), 0) + 1 from events where issue_key = 'KEYCASE-1'),
 					'result.superseded', '{"kind":"user","id":"carol"}', jsonb_build_object('result_id', $1::text, 'supersedes', $2::text), false) returning *)
 			select to_jsonb(stored) from stored`, later, supersedes), want)
+	}
+}
+
+// TestACheckInReminderIsForTheReadersOfItsIssuesProject: a reminder is a record that no issue owns, so the issue that its
+// payload names decides who reads it, as for step.recorded. A type that ownerlessEventTypes leaves out is for every project.
+func TestACheckInReminderIsForTheReadersOfItsIssuesProject(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	for issue, want := range map[string]string{
+		"KEYCASE-1": `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"KEYCASE-2": `{"subject_project":"SEEDB","target_project_keys":[]}`,
+	} {
+		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (
+				insert into events (seq, type, actor, payload, notify) values (0, 'check_in.reminded', '{"kind":"session","id":"s-a"}',
+					jsonb_build_object('issue', $1::text, 'check_in_id', '77777777-7777-4777-8777-777777777777'), false) returning *)
+			select to_jsonb(stored) from stored`, issue), want)
+	}
+}
+
+func TestAMilestoneRecordTakesItsIssuesProjectAndNoTargets(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	for issue, want := range map[string]string{
+		"KEYCASE-1": `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"KEYCASE-2": `{"subject_project":"SEEDB","target_project_keys":[]}`,
+	} {
+		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (
+				insert into events (seq, type, actor, payload, notify) values (0, 'milestone.recorded', '{"kind":"session","id":"s-a","project":"GAMMA"}',
+					jsonb_build_object('issue', $1::text, 'id', 'first-eval', 'removed', false), false) returning *)
+			select to_jsonb(stored) from stored`, issue), want)
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,14 +30,10 @@ func TestTheVersionPassRunsBesideTheKeyFill(t *testing.T) {
 	for document := range documents {
 		seedPrimaryDocument(t, store, fmt.Sprintf("DEM-%d", document+1), texts...)
 	}
-	if err := pgx.BeginFunc(ctx, store.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `set local session_replication_role = replica;
-			update artifact_versions set project_key = null, owner = null;
-			update artifact_version_forms set project_key = null, owner = null`)
-		return err
-	}); err != nil {
-		t.Fatalf("take the keys of every version away: %v", err)
-	}
+	makeVersionWords(t, store)
+	withoutTriggers(t, ctx, store,
+		`update artifact_versions set project_key = null, owner = null`,
+		`update artifact_version_forms set project_key = null, owner = null`)
 	counted := func(what, statement string, want int) {
 		t.Helper()
 		var got int
@@ -52,8 +49,11 @@ func TestTheVersionPassRunsBesideTheKeyFill(t *testing.T) {
 	counted("rows without their key before the fill", unkeyed, 2*documents*numbers)
 
 	everyBuildReads := func(context.Context, versions.Querier) ([]string, error) { return nil, nil }
+	tryRoom := func(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
+		return advisorystore.LockDocumentRoom(artifactID, advisorystore.Tried, advisorystore.Transaction).Try(ctx, tx)
+	}
 	pass := func() versions.PassReport {
-		report, err := versions.Pass(ctx, store.Pool, everyBuildReads, ExecLockWait, versions.PassLimits{Documents: 4, Rows: 12, TextBytes: 1 << 20}, discardLog)
+		report, err := versions.Pass(ctx, store.Pool, everyBuildReads, ExecLockWait, tryRoom, versions.PassLimits{Documents: 4, Rows: 12, TextBytes: 1 << 20}, discardLog)
 		if err != nil || report.Failed != 0 {
 			t.Errorf("a call of the pass beside the fill ends with %v and %d failed documents %v", err, report.Failed, report.FailedArtifacts)
 		}
