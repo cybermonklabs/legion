@@ -85,10 +85,7 @@ The retro is a task with no phase.
    ```
 
 8. **Update required path lines.** Read the pull request template, contributing guide, agent guide and workflow that reads the body. If the repository requires lines based on changed paths, follow `skill://legion-retro/references/update-body.md`. Write only when the pull request's current head is the assigned `<head>`. Otherwise leave the body unchanged.
-9. **Complete the retro.** Confirm that each defect was recorded or sent to the architect at the affected revision. Confirm that you posted the comment, or say in the summary why there was none. Follow `skill://legion-retro/references/before-you-complete.md`. If the task's text ends with "Report your result", run the command there with the fields that its form shows. Otherwise call `handoff_complete`, copy a `Task report identity:` line's JSON unchanged into `task_report`, and send no `verdict`, `report` or `failed_tasks`. Give a two-sentence `summary` for the architect. Rate how well the plan's tasks and assigned roles fit the work:
-   - `plan_rating` (command: `rating`): 1 (the plan hindered the work) to 5 (the plan fit the work).
-   - `plan_reason` (command: `rating_reason`): one nonblank sentence of at most 2,000 characters. Cite the tasks or reports behind the rating.
-   Send both fields together. Omit them only if neither is accepted. Correct a refused rating and try again.
+9. **Complete the retro.** Confirm that each defect was recorded or sent to the architect at the affected revision. Confirm that you posted the comment, or say in the summary why there was none. Follow `skill://legion-retro/references/before-you-complete.md`. Report your result as your task's text says. Give a two-sentence summary for the architect. Rate how well the plan's tasks and assigned roles fit the work: a number from 1 (the plan hindered the work) to 5 (the plan fit the work), and one nonblank sentence of at most 2,000 characters as the reason, which cites the tasks or reports behind it. Send both together. Correct a refused rating and try again.
 
 ## When the retro stops
 
