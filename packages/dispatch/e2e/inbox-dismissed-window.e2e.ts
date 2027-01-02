@@ -24,18 +24,32 @@ function focusedRow(page: Page): Promise<string | null> {
   );
 }
 
-async function scrollUntilGone(within: Page | Locator, box: Locator, id: string) {
+async function scrollUntilGone(
+  within: Page | Locator,
+  box: Locator,
+  id: string,
+  injectLateScroll = false
+) {
   let assigned = await box.evaluate((scroller) => scroller.scrollTop);
   for (let step = 0; step < 40; step += 1) {
     if ((await row(within, id).count()) === 0) break;
-    const stepRead = await box.evaluate(async (scroller) => {
+    const stepRead = await box.evaluate(async (scroller, faultThisStep) => {
       scroller.scrollTop += 400;
       const assigned = scroller.scrollTop;
       const done = Promise.withResolvers<void>();
-      requestAnimationFrame(() => setTimeout(done.resolve, 0));
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          done.resolve();
+          if (faultThisStep) {
+            queueMicrotask(() => {
+              scroller.scrollTop -= 400;
+            });
+          }
+        }, 0);
+      });
       await done.promise;
       return { assigned, observed: scroller.isConnected ? scroller.scrollTop : null };
-    });
+    }, injectLateScroll && step === 0);
     assigned = stepRead.assigned;
     const observed = stepRead.observed ?? (await box.evaluate((scroller) => scroller.scrollTop));
     expect(observed).toBe(assigned);
@@ -69,7 +83,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await page.locator("body").focus();
     await tabWalk(page, 120)(mark(page, fifth), "Tab reaches the fifth row's checkbox");
     const pageAt = await page.evaluate(() => window.scrollY);
-    const listAt = await scrollUntilGone(page, box, fifth);
+    const listAt = await scrollUntilGone(page, box, fifth, true);
     await frameAndTask(page);
     expect(await box.evaluate((scroller) => scroller.scrollTop)).toBe(listAt);
     expect(await page.evaluate(() => window.scrollY)).toBe(pageAt);
