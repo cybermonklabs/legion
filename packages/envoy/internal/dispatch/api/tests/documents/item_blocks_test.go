@@ -778,6 +778,21 @@ func TestAnItemKeepsTheBlocksItWasStoredWith(t *testing.T) {
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+		if item.kind == refs.ItemMessage {
+			block := refs.Target{Kind: item.kind.BlockKind(), ID: kind + "/" + item.id + "#b3"}
+			alone, err := refs.CurrentItemBlockText(t.Context(), database.Pool, item.kind, block.ID)
+			if err != nil || alone != table {
+				t.Errorf("the text of the message's block b3 = %q (%v), want %q", alone, err, table)
+			}
+			texts, _, err := refs.BlockTexts(t.Context(), database.Pool, model.ServerReader, []refs.Target{block})
+			if err != nil || texts[block] != table {
+				t.Errorf("the text of the message's block b3, read with others = %q (%v), want %q", texts[block], err, table)
+			}
+		}
+		owed := apitest.OweBlockGrammar(t, database, kind, item.id)
+		if indexed, err := refs.ReindexOwed(t.Context(), database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
+			t.Fatalf("index the %s again = %v (%v), want it indexed", kind, indexed, err)
+		}
 
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/"+kind+"s/"+item.id+"/blocks", nil, "alice")
 		if response.Code != http.StatusOK {
