@@ -85,6 +85,8 @@ When the same update creates the secrets, pass each `SecretVersion` resource's `
 Give the listener the explicit `aws` and `command` providers.
 Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs.
 Pass `internalUrls` as `natsUrls`.
+The output `serverNames` holds the names of the hub's NATS servers; joined by commas they are the auth service's `BROKER_NATS_SERVER_NAMES`.
+Leave the hub's `natsImage` unset to run the server that a release names; an upgrade that moves it restarts the servers one at a time.
 The hub defaults to three servers. Set `natsReplicas: 3` on the listener for a new cluster so its notification stream and copied buckets keep three copies.
 The listener defaults to one copy for existing standalone deployments. Its connection addresses can include aliases and failover addresses, so they do not determine the copy count.
 Pin the listener image by digest.
@@ -97,6 +99,9 @@ The listener's one-off task creates missing copied buckets at the listener's rep
 The update fails before starting the listener if an existing bucket has a different replica count or configuration.
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
+List in `topology.addLanes` the lanes that the job adds to `ENVOY_NOTIFICATIONS`, but only once the hub's [login level](docs/nats-hub.md#the-login-level) denies them to every login but their writers.
+The login level binds only logins that the auth service admits, not the users of `authorization.users`.
+So name each of these lanes in `authorization.staticPublishDeny` too, and let their writers sign in through the auth service.
 For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
 These five stores need 109 GiB on each server, and `maxFileStoreGb` is 9 by default.
 Set it to 109, and add room for the log and for every other store there.
