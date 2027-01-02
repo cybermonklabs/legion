@@ -72,6 +72,7 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   It fails when there is none.
 
 - `do ISSUE copy-saved agent|daemon` sends a copy of the oldest saved report through the door `dispatch`, for a control that needs a wrong sender.
+  It goes to the address of Dispatch that the issue's pod has, so the pass-through sees the pod that sends it.
   The copy has the key, the attempt and the launch of the report, and no report.
   `daemon` sends it from the pod of the daemon, and `agent` from the pod of the issue with the name of the key that the running agent of the implementer has.
   It has no valid login, so it cannot count.
