@@ -223,7 +223,7 @@ func (m MintedIdentity) Named() bool { return m.Account != "" }
 // once.
 func WithMintedIdentity(identity MintedIdentity) Option {
 	return func(c *Client) {
-		account := ciphertoken.NewGoogleAccount(identity.Audience)
+		account := ciphertoken.NewGoogleAccount(identity.Account)
 		account.ServiceAccount, account.IAMCredentialsURL = identity.Account, identity.IAMCredentialsURL
 		c.identity = account
 	}
