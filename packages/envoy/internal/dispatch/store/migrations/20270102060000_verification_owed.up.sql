@@ -59,6 +59,9 @@ end
 $$;
 revoke all on function verification_decisions_append_only() from public;
 
+create trigger verification_decisions_append_only
+  before update or delete on verification_decisions
+  for each row execute function verification_decisions_append_only();
 
 -- verification_owe marks an issue owed and wakes the writer. A null or empty key marks nothing.
 create function verification_owe(p_issue text) returns void language plpgsql as $$
@@ -543,5 +546,10 @@ revoke all on function verification_owe_on_workflow_task_pull_requests() from pu
 create function verification_published(p_repo text, p_head text)
 returns table (check_run_id bigint, conclusion text, revision bigint, app_id bigint, completed_at timestamptz, posted boolean)
 language sql stable as $$
-  select null::bigint, null::text, null::bigint, null::bigint, null::timestamptz, null::boolean where false
+  select v.check_run_id, v.conclusion, v.decision_revision, v.app_id, v.posted_at,
+         true
+  from check_run_verdicts v
+  where v.repo in (p_repo, lower(p_repo)) and v.head_sha = p_head and v.check_name = 'Dispatch verification' and v.confirmed
+  order by (v.repo = p_repo) desc, v.repo collate "C"
+  limit 1
 $$;
