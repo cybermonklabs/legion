@@ -214,7 +214,7 @@ describe("collect and resolve with local readers", () => {
   const moves = [
     { record: retro, from: "retro", reason: `retro defect: ${DEFECT}` },
     { record: own, from: "merging", reason: DEFECT },
-    { record: mixed, from: "merging", reason: `${DEFECT}; the CI job ${REQUIRED} failed` },
+    { record: mixed, from: "merging", reason: DEFECT },
   ];
   const planted = readFileSync(path.join(import.meta.dir, "planted.jsonl"), "utf8")
     .split("\n")
