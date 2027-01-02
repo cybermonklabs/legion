@@ -49,7 +49,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return login(ctx, getenv, logger)
 	}
 	if flags.NArg() > 1 || flags.Arg(0) != migrateCommand {
-		logger.Error("envoy-login: this release has the command "+migrateCommand+" alone, which takes no argument", "arguments", flags.NArg())
+		logger.Error("envoy-login: this release has the command "+migrateCommand+" alone, which takes no argument", "arguments", flags.Args())
 		return 2
 	}
 	if err := envoylogin.Migrate(ctx, getenv, stdout); err != nil {
