@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -396,6 +397,15 @@ func onePlanFill(t *testing.T, table onePlanTable, row, place string) onePlanWri
 	}}
 }
 
+const tracedGrowingPlan = "TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2"
+
+func logGrowingPlanPhase(t *testing.T, phase string, started time.Time) {
+	t.Helper()
+	if t.Name() == tracedGrowingPlan {
+		t.Logf("growing plan %s: %v", phase, time.Since(started))
+	}
+}
+
 // readsOfWrites runs each write in tx, takes it back and answers what it read. A write that the table refuses answers nil, and
 // so does a key fill that has no key to store in its row.
 func readsOfWrites(t *testing.T, tx pgx.Tx, writes []onePlanWrite) []planReads {
@@ -403,18 +413,25 @@ func readsOfWrites(t *testing.T, tx pgx.Tx, writes []onePlanWrite) []planReads {
 	ctx := testwait.Context(t)
 	taken := errors.New("the write is taken back")
 	reads := make([]planReads, len(writes))
+	started := time.Now()
 	before, err := readsOf(ctx, tx)
+	readTime := time.Since(started)
+	var writeTime time.Duration
 	if err != nil {
 		t.Fatal(err)
 	}
 	for index, write := range writes {
+		turn := time.Now()
 		written := pgx.BeginFunc(ctx, tx, func(try pgx.Tx) error {
 			if err := write.run(ctx, try); err != nil {
 				return err
 			}
 			return taken
 		})
+		writeTime += time.Since(turn)
+		turn = time.Now()
 		after, err := readsOf(ctx, tx)
+		readTime += time.Since(turn)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -425,6 +442,9 @@ func readsOfWrites(t *testing.T, tx pgx.Tx, writes []onePlanWrite) []planReads {
 			t.Fatalf("%s: %v", write.name, written)
 		}
 		before = after
+	}
+	if t.Name() == tracedGrowingPlan {
+		t.Logf("growing plan judge: %d writes, write and rollback %v, counter reads %v", len(writes), writeTime, readTime)
 	}
 	return reads
 }
@@ -514,8 +534,12 @@ func dearerWrites(t *testing.T, state, table string, owner, fixed pgx.Tx, writes
 // functions that it calls.
 func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 	t.Helper()
+	started := time.Now()
+	defer logGrowingPlanPhase(t, "catalog", started)
 	database := openTestStore(t)
+	logGrowingPlanPhase(t, "database", started)
 	seedStampSources(t, database)
+	logGrowingPlanPhase(t, "seed", started)
 	changeRow(t, database, `do $$ declare held regclass; begin
 		for held in select c.oid from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' loop
 			execute format('alter table %s set (autovacuum_enabled = false)', held);
@@ -524,6 +548,7 @@ func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 		for held in select g.tgrelid from pg_trigger g where g.tgname = 'zz_row_security_stamp' loop
 			execute format('alter table %s enable trigger zz_row_security_stamp', held);
 		end loop; end $$`)
+	logGrowingPlanPhase(t, "triggers", started)
 	return database, onePlanTables(t, database, part)
 }
 
@@ -600,8 +625,11 @@ func TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2(t *testing.T
 func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part int) {
 	t.Parallel()
 	const few = 4
+	started := time.Now()
 	database, tables := openOnePlanStore(t, part)
+	logGrowingPlanPhase(t, "open", started)
 	growForOnePlan(t, database, tables, 0, eachTable(few))
+	logGrowingPlanPhase(t, "small growth", started)
 	if analyzed {
 		changeRow(t, database, `analyze`)
 	}
@@ -611,6 +639,9 @@ func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part
 			readsOfWrites(t, tx, onePlanWrites(t, database, table))
 		}
 	})
+	logGrowingPlanPhase(t, "prime", started)
 	growForOnePlan(t, database, tables, few, eachTable(onePlanRows))
+	logGrowingPlanPhase(t, "full growth", started)
 	judgeOnePlan(t, state, database, fixed, tables)
+	logGrowingPlanPhase(t, "judged", started)
 }
