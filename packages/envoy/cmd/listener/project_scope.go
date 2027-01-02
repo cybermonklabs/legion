@@ -300,7 +300,7 @@ func sessionInProject(ctx context.Context, sessions *session.SessionRegistry, se
 }
 
 func (s *edgeScope) holderConfirmed(ctx context.Context, sessions *session.SessionRegistry, result roles.Resolution) (roles.Resolution, error) {
-	if result.State == roles.Unclaimed {
+	if result.State == roles.Unclaimed || result.EntryListed && s.shows(result.Entry) {
 		return result, nil
 	}
 	shown, err := s.showsConfirmed(ctx, sessions, result.Holder, result.Entry)
@@ -311,11 +311,6 @@ func (s *edgeScope) holderConfirmed(ctx context.Context, sessions *session.Sessi
 		return roles.Resolution{State: roles.Unclaimed}, nil
 	}
 	return result, nil
-}
-
-func (s *edgeScope) namesHolderConfirmed(ctx context.Context, sessions *session.SessionRegistry, holderID string) (bool, error) {
-	entry, _ := sessions.Lookup(holderID)
-	return s.showsConfirmed(ctx, sessions, holderID, entry)
 }
 
 func unresolvedHolder(logger *logging.Logger, role string, err error) error {
