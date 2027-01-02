@@ -678,10 +678,10 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 // review or acceptance is required, and the merge is not compared with git's merge of its
 // parents. Dispatch stores no result at the merge and counts no earlier pass there by itself, so
 // the gate fails proof and rerun and the merge bot leaves the pull request out, while the merger's
-// task can launch at the merge. The decider records why proof's pass at H still holds (a carry
-// from H), and the gate still fails rerun, whose result is withheld. The decider then runs rerun
-// with its negative control and records the pass at the merge, and the gate passes and the bot is
-// ready. The pull request then merges at that head, and Dispatch records join's work as delivered.
+// task can launch at the merge. Dispatch refuses a carry across each resolved merge. The decider
+// runs proof with its negative control and records the pass, while the gate still fails rerun.
+// The decider then runs rerun with its negative control. After that pass the gate and bot are ready.
+// The pull request then merges at that head, and Dispatch records join's work as delivered.
 //
 // Negative controls: the gate counting an earlier pass at a merge of main by itself (the setting
 // off, carryManualChecks) passes the gate at the merge before any decision, the premature
@@ -749,10 +749,14 @@ func TestAMergeOfMainKeepsThePassesAndHoldsTheMergeForEachManualDecision(t *test
 			r.useRangeWorkerForResultWrites()
 			r.setRangeBase(t, main)
 
-			apitest.WantStatus(t, "the decider records why proof's pass at "+r.reported+" still holds", f.Call(t, http.MethodPost, "/result-carries", decider, map[string]any{
-				"check": "proof", "commit": merge, "carried_from": r.reported,
-				"reason": "The merge changed t.txt and c.go, and proof reads neither.",
-			}), http.StatusCreated)
+			r.refuseRangeCarry(t, decider, r.reported, merge)
+			r.requireDecisions(t, "after refusing proof's carry", merge, "proof", "rerun")
+			proof := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "the decider records proof's fresh pass", f.Call(t, http.MethodPost, "/results", decider,
+				apitest.ResultBody("proof", "pass", merge, map[string]any{"observed": "Proof passed at the merge " + merge + ".",
+					"negative_control": "Changed an input to proof at the merge, and proof failed."})), http.StatusCreated)).Result
+			if proof.CommitSHA != merge || proof.Verdict != "pass" || proof.CarriedFrom != nil || proof.Session != decider.Token || proof.NegativeControl == "" {
+				t.Fatalf("proof's result is %+v; want a fresh pass at %s with its negative control, by %s", proof, merge, decider.Token)
+			}
 			r.Settle(t)
 			r.requireDecisions(t, "with rerun's result withheld", merge, "rerun")
 
@@ -802,10 +806,9 @@ func (r *approvalCommitRig) requireDecisions(t *testing.T, stage, head string, f
 // again. Dispatch still counts no pass of proof at M while proof's decision is withheld: the gate
 // fails proof there and the merge bot leaves the pull request out. proof names the pull request's
 // branch, so the merge bot's interim waiver of a check that names no branch and holds no result
-// does not apply. The decider then records the decision at M: a carry with its reason where the
-// earlier pass still applies, and a new run of proof with its control where the merge changed what
-// proof observes. The gate then passes at M with the planned passes it kept, and the bot readies M
-// only while the repository's own checks pass there too.
+// does not apply. The decider carries the earlier pass after the clean merge and runs proof with
+// its negative control after each other merge. The gate then passes at M with the planned passes
+// it kept, and the bot readies M only while the repository's own checks pass there too.
 //
 // Red controls: with the gate reading the setting as off (manualResults := false in
 // resultsOfChecks), proof's pass at H counts at M before any decision, so every row fails at the
@@ -844,7 +847,7 @@ func TestEachMergeOfMainKeepsThePlannedPassesAndWaitsForEachManualDecision(t *te
 			mainMoves(t, r, map[string]string{"main_moved.txt": "moved\n"})
 			return merge(t, r, r.git(t, "merge-tree", "--write-tree", r.base, r.reported), "Merge main")
 		}},
-		{name: "conflict resolved with the reported behaviour intact", event: func(t *testing.T, r *approvalCommitRig) string {
+		{name: "conflict resolved with the reported behaviour intact", rerun: true, event: func(t *testing.T, r *approvalCommitRig) string {
 			file := reportedFile(t, r)
 			mainMoves(t, r, map[string]string{file: "main's version\n"})
 			return merge(t, r, r.git(t, "rev-parse", r.reported+"^{tree}"), "Merge main, keeping the work's "+file)
@@ -883,16 +886,18 @@ func TestEachMergeOfMainKeepsThePlannedPassesAndWaitsForEachManualDecision(t *te
 			}
 
 			decider := f.Worker(t, "session-forward-merge-decider")
+			r.useRangeWorkerForResultWrites()
+			r.setRangeBase(t, r.base)
 			if row.rerun {
-				recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "run proof again at "+moved, testserver.RecordResult(t, f.Handler, f.Issue.Key,
-					apitest.ResultBody("proof", "pass", moved, map[string]any{"role": "", "observed": "The merged work passed at " + moved + ".",
-						"negative_control": "Reverted the merge's change of the input proof reads, and proof failed."})), http.StatusCreated)).Result
-				if recorded.CommitSHA != moved || recorded.Verdict != "pass" {
+				r.refuseRangeCarry(t, decider, r.reported, moved)
+				recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "run proof again at "+moved, f.Call(t, http.MethodPost, "/results", decider,
+					apitest.ResultBody("proof", "pass", moved, map[string]any{"observed": "The merged work passed at " + moved + ".",
+						"negative_control": "Changed an input to proof at the merge, and proof failed."})), http.StatusCreated)).Result
+				if recorded.CommitSHA != moved || recorded.Verdict != "pass" || recorded.CarriedFrom != nil ||
+					recorded.Session != decider.Token || recorded.NegativeControl == "" {
 					t.Fatalf("proof's new run is %+v; want a pass at %s", recorded, moved)
 				}
 			} else {
-				r.useRangeWorkerForResultWrites()
-				r.setRangeBase(t, r.base)
 				carried := apitest.WantStatus(t, "the decider carries proof's pass", f.Call(t, http.MethodPost, "/result-carries", decider, map[string]any{
 					"check": "proof", "commit": moved, "carried_from": r.reported,
 					"reason": "The merge of main changed no file that proof exercises.",
