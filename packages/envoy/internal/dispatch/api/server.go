@@ -415,10 +415,11 @@ func (s *server) background() Background {
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
-		Mux:     s.mux,
-		Server:  s.Server,
-		Chain:   s.operationChain,
-		Request: s.requestValue,
+		DeclaredRoutes: s.declared,
+		Mux:            s.mux,
+		Server:         s.Server,
+		Chain:          s.operationChain,
+		Request:        s.requestValue,
 		WarmCommentLists: func() {
 			s.Detached.Go(func() {
 				(&conversations.Server{Server: s.Server}).WarmCommentLists(s.Lifetime, conversations.CommentListWarm)
@@ -435,6 +436,8 @@ func (s *server) background() Background {
 // of the table. Chain is the layers that each row of the table has, around the handler that Huma's
 // policy layer gives, for the operation of facts at the version served, which the composition that
 // the server registered with holds. Request is what the handler of an operation reads of r.
+// DeclaredRoutes is the address of each route of the server, those operations among them, and of each
+// route that Dispatch mounts beside them.
 //
 // Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which refuses new work, then Wait,
 // which joins the work in flight, and closes the pools last.
@@ -524,6 +527,7 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	DeclaredRoutes   []MountedRoute
 	Mux              RouteMux
 	// Server is the server itself, for the operations whose handlers are still in a package under api.
 	Server  *core.Server
@@ -704,6 +708,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.OpenAPIV2Handler, s.OpenAPIInternalHandler = s.getOpenAPIV2, s.getOpenAPIInternal
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
+	s.declared = mountedRoutes(routes)
 	s.operations = operationsByName(routes)
 	announced := requestkit.Announced(routes)
 	s.ResultsRefusal = resultsOnlyRefusal(announced)
@@ -1002,6 +1007,11 @@ func routeLayerTable() []routeLayer {
 			return requestkit.Of(s.Server).GateCredentialCreationStates(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCredentialCreationStates(arg0, arg1, caller, step, arg4)
+		}},
+		{applies: usecases.StatesOwner, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return usecases.Of(s.Server).GateOwner(route, next)
+		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
+			return usecases.Of(s.Server).JudgeOwner(ctx, q, caller, step, body)
 		}},
 		{applies: core.ApiRoute.Decoded, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).ReadV2Body(usecases.MustV2Decoder(route), next)

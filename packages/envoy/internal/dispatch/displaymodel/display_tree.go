@@ -1,6 +1,11 @@
 package displaymodel
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/danielgtaylor/huma/v2"
+)
 
 type DisplayTree json.RawMessage
 
@@ -25,3 +30,16 @@ func (DisplayTree) JSONSchemaBytes() ([]byte, error) {
 }
 
 func (DisplayTree) InlineJSONSchema() {}
+
+// Schema is the one that JSONSchemaBytes writes, where Huma reads the type.
+func (tree DisplayTree) Schema(huma.Registry) *huma.Schema {
+	schema := &huma.Schema{}
+	encoded, err := tree.JSONSchemaBytes()
+	if err == nil {
+		err = json.Unmarshal(encoded, schema)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("the schema of a display tree: %v", err))
+	}
+	return schema
+}

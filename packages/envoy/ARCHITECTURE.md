@@ -1912,6 +1912,13 @@ The six share one module, which pins their dependency versions, and one image; t
   Everyone else meets the route's own class.
   Before the page or the command calls such a route, it loses the mark and answers a limited member with what they may see.
 
+- An operation that works on one of several kinds of thing states the keys of its query or its JSON body that name it (`Owner` in `internal/dispatch/platform/routing/policy.go`).
+  `GateOwner` (`internal/dispatch/api/usecases/owner_gate.go`) reads only these keys, refuses a request that names none or two, and holds the caller to the thing's project or session.
+  It stands outside the keyed-write layer, so a refused request claims no `Idempotency-Key`, and a kept answer goes only to a caller who still sees the thing.
+  It stands inside the layers that judge the token and the early caller rules, so a caller whom they refuse learns nothing of the thing.
+  A late caller rule stands behind it, as behind the sight of a path's row.
+  The judge's admission can leave the value of such a key open (`Varies` in `JudgeAdmission`); every other key and value of its query is compared as it stands.
+
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/platform/routing/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
 
 - A keyed Stop saves the session's reported withdrawals and the press time on its key before it writes the withdrawal rows, so that a retry can finish those writes without asking the session to stop again.
@@ -2295,6 +2302,10 @@ The six share one module, which pins their dependency versions, and one image; t
 - A route moves to the request pool in its own declaration: it sets `OnRequestPool` beside its sight class (`internal/dispatch/platform/routing/policy.go`).
   Its handler asks `StoreOf` for the store of the request's context and so gets the request pool's (`internal/dispatch/api/core/request_store.go`).
   A shared function that the handler calls takes that store from it, or asks `StoreOf` itself.
+  Two reads stay on the system pool, because Postgres searches no index by a member of a JSON column under a row policy.
+  One is a read at a past time, which finds what stood then by the payloads of events: `StoreOf` gives it the system pool, where the server's own access checks decide, as they do everywhere while row security is off.
+  The other is what a row tells of a document's text: the text, which the document service reads as the owner because all readers of a document share it, its version, the counts of each block's comments and asks and the state of its embedding, and the questions in the text until the route of one document moves.
+  A handler gives it only the ids that its own read gave, after the transaction of that read has ended.
   A transaction that the handler begins with the server's `Begin` or `BeginWith` is one of that store, unless its context says that the server works for itself (`store.WithSystemWork`).
   `BeginInTurn`, `BeginInTurnLoading`, `BeginInTurnAt`, `BeginProjectWrite`, `ReadyPool` and `Database` stay on the system pool for every route, so what a handler writes through them passes the row policies by.
   The router has put the caller into that context: the viewer that the server's own checks judge the request by, and the one project that the caller's token writes to, which triggers store as `writer_project`.
@@ -5463,6 +5474,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `bazel build //packages/envoy/checks/dead-code:deadcode //packages/envoy/checks/dead-code:unused` writes every finding, those of the pending packages too, to one file for each tool.
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
+  A route is a row of package `api` or an operation on Huma, which a package under `dispatchops` declares and a module binds to its handler.
+  Each list that is read from the routes beside serving them, such as the published document or the words of the access log, reads the composed routes, since the rows alone leave an operation out.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
