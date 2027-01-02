@@ -371,6 +371,52 @@ func TestClearingAnUnstartedTaskProcessNamesItsExactLaunch(t *testing.T) {
 	}
 }
 
+func TestAnUnboundAbandonedLaunchEndsOnlyWithoutAnUnconfirmedStop(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	oldSession, oldProcess := worker.Session, worker.Locator
+	worker.State, worker.Locator, worker.Session, worker.SessionFile = supervise.StateQueued, nil, "", ""
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	take, err := st.ReserveTaskTake(ctx, worker.Issue, "work", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := uuid.NewString()
+	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatal(err)
+	}
+	key := claim.TaskLaunch{Issue: worker.Issue, Task: "work", Attempt: attempt, Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Session = oldSession
+	if _, err := st.Pool().Exec(ctx, `update claims
+		set abandoned_session = jsonb_build_object('session', $2::text),
+		infrastructure_failure = jsonb_build_object('pendingStop', jsonb_build_object('locator', $3::jsonb))
+		where token = $1`, worker.Token, oldSession, oldProcess); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EndLostTaskSession(ctx, saved, at(5)); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("ending the launch while its old process might run returned %v, want an unchanged launch", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `update claims set infrastructure_failure = null where token = $1`, worker.Token); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EndLostTaskSession(ctx, saved, at(5)); err != nil {
+		t.Fatalf("ending the launch with no process and no infrastructure fault: %v", err)
+	}
+	ended, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
+	if err != nil || !ended.EndedAt.Equal(at(5)) || ended.Session != oldSession {
+		t.Fatalf("the ended launch reads %+v, %v, want the old session and its end", ended, err)
+	}
+}
+
 func TestSandboxTaskCheckoutUsesRecordedProcessOrImportedSession(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
