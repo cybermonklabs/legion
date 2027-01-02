@@ -52,7 +52,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListOutput]{
 			{Name: "agent", Of: routing.ProjectPathSession, FullMembersOnly: true},
 			{Name: "ids", HandlerChecks: true},
 		}},
-		Judge:        &routing.JudgeAdmission{Varies: []string{"issue"}, Queries: []url.Values{{"slug": {"spec"}, "include": {"text"}}}},
+		Judge:        &routing.JudgeAdmission{Varies: "issue", Queries: []url.Values{{"slug": {"spec"}, "include": {"text"}}}},
 		CrossProject: true,
 		Versions:     routing.OnlyV2,
 		Resource:     "artifacts",
