@@ -294,7 +294,7 @@ func Declared() []Store {
 		},
 		{
 			Bucket: WebhookHandledConfig(3),
-			Source: "cmd/listener/intake_repeats.go, completed webhook IDs shared by HTTP and queue replay",
+			Source: "internal/listener/intakerun/intake_repeats.go, completed webhook IDs shared by HTTP and queue replay",
 			Limit:  webhookHandledLimit(),
 		},
 		{

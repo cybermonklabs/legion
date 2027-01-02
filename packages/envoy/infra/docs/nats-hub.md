@@ -1278,7 +1278,7 @@ agent, such as pi-envoy or claude-envoy, sends and looks up sessions through
 [the auth service](#the-auth-service) gives it, with no listener between. The
 listener's `/v1` API takes no bearer, which the listener allows on a loopback address, or off
 loopback where `ENVOY_API_ALLOW_UNAUTHENTICATED=1` says something else fences the port, as the
-clustered hub's tailnet-only session listener sets it (`packages/envoy/cmd/listener/apiauth.go`).
+clustered hub's tailnet-only session listener sets it (`packages/envoy/internal/listener/callers/apiauth.go`).
 On this VM the listener is on loopback, so the tailnet's policy for port 9020 is the only thing that
 decides who may call it; on the clustered hub the listener's own NetworkPolicy is a second fence
 there, and a clustered hub listener that pods of the cluster reach requires a token instead
@@ -1300,7 +1300,7 @@ leaves 9020 open to any page a tailnet user visits. The `Content-Type` refusal a
 stop DNS rebinding, so the listener checks the request's `Host` too: a listener whose `/v1` takes
 no bearer and no OIDC verifier serves loopback and the names in `ENVOY_ALLOWED_HOSTS` alone,
 which the hub renders from `tailnetDnsName` and `listener.allowedHosts`, and answers every other
-`Host`, an empty one included, with 421 (`packages/envoy/cmd/listener/apiauth.go`, `apiAuth` and
+`Host`, an empty one included, with 421 (`packages/envoy/internal/listener/callers/apiauth.go`, `Admit` and
 `servesHost`; `/healthz`, `/metrics` and the `/webhook/` routes are exempt, and `/livez` never
 reaches the check). A page whose own name an attacker repoints at the hub's tailnet address
 sends that name as the `Host`, so it is refused with the rest. A client that dials the hub by any
