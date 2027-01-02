@@ -2191,6 +2191,16 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact)
 		return false, err
 	}
+	if change.Reopened && fact.UnderParentOfItsProject() && snapshot.Revision < shown.Revision && fact.Seq < shown.Revision {
+		// Catch-up can take the child's earlier todo from its event while also seeing its later notice.
+		later, _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, shown.Revision, intake.IssueHint{})
+		if err != nil {
+			return false, err
+		}
+		if notice := labelStopAfterTodo(later); notice != nil {
+			return false, q.applyTodoBeforeLabelStop(ctx, hint.Event, fact, *notice)
+		}
+	}
 	if snapshot.Open && snapshot.Parent == nil && taskLifecycleStops(snapshot, change) {
 		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, shown, hint.Revision)
 		if err != nil {

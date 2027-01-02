@@ -439,11 +439,22 @@ func (w *workflowRuntime) takeListedTodoBeforeLabelStop(ctx context.Context, tod
 	if len(stopping) == 0 {
 		return false, nil
 	}
+	snapshot, err := w.taskIssues.workflowSnapshot(ctx, todo.Key)
+	if err != nil {
+		return false, err
+	}
+	if snapshot.Issue != todo.Key || snapshot.Project != w.dispatchProject || snapshot.Revision < todo.Seq {
+		return false, fmt.Errorf("Dispatch workflow does not cover the listed todo of %s at revision %d", todo.Key, todo.Seq)
+	}
+	if !snapshot.Open || snapshot.Status != "todo" || snapshot.Parent != nil && snapshot.Parent.Issue != todo.Parent {
+		w.taskIssues.deferAdmissionRead(todo.Key)
+		return true, nil
+	}
 	var after int64
 	if stored != nil {
 		after = stored.LastDispatchSeq
 	}
-	history, _, err := intake.ReadTaskMissedStops(ctx, w.dispatch.EventsPage, todo.Key, after, todo.Seq, intake.IssueHint{})
+	history, _, err := intake.ReadTaskMissedStops(ctx, w.dispatch.EventsPage, todo.Key, after, snapshot.Revision, intake.IssueHint{})
 	if err != nil {
 		return false, err
 	}
