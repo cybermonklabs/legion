@@ -17,8 +17,8 @@ func SeedDecisionsDocument(t *testing.T, database *store.Store, service *docs.Se
 	ctx := context.Background()
 	var id string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, role, created_by)
-		select $1, project_key, 'decisions-md', 'decisions.md', 'doc', false, 'decisions', '{"kind":"session","id":"`+DecidingSession+`"}'
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		select $1, project_key, 'decisions-md', 'decisions.md', 'doc', false, '{"kind":"session","id":"`+DecidingSession+`"}'
 		from issues where key = $1
 		returning id::text
 	`, issueKey).Scan(&id); err != nil {

@@ -304,7 +304,6 @@ func (s *Store) queueOwedFileSearchItems(ctx context.Context) (FileTextBatchResu
 	return result, nil
 }
 
-// kept for one release: file-search-roll-repair
 const oweFileSearchItemsMissingQuery = `
 	insert into file_text_search_owed (artifact_id)
 	select f.artifact_id from file_text f
@@ -320,7 +319,6 @@ const oweFileSearchItemsMissingQuery = `
 // which the trigger does not queue again. documents.RunFileTextExtractor runs it at its start and after
 // each change of the live processes, once none of another build serves. A file whose queue row is
 // still to be written is owed too, which costs one more write of its item and nothing wrong.
-// kept for one release: file-search-roll-repair
 func (s *Store) OweFileSearchItemsMissing(ctx context.Context) (int64, error) {
 	if s.FileSearch != FileSearchAll {
 		return 0, nil

@@ -235,7 +235,7 @@ func keepNoRecordRun(record Record, answer string, rewrite Text) *NotApplied {
 const runShownWords = 12
 
 func (r Record) parts() []string {
-	parts := []string{r.IssueTitle, r.Project, r.Decisions}
+	parts := []string{r.IssueTitle, r.Project}
 	if d := r.Document; d != nil && !(d.Holds && r.Text.Kind == KindDocument) {
 		parts = append(parts, d.Markdown)
 	}
@@ -456,7 +456,7 @@ func lines(text string) []string {
 
 var recordTags = []string{
 	"text", "question", "options", "title", "spec", "thread", "entry", "issue", "project", "document",
-	"decisions", "writer_texts", "reader_words", "reader_instructions", "question_to_writer", "writer_answer", "words",
+	"writer_texts", "reader_words", "reader_instructions", "question_to_writer", "writer_answer", "words",
 }
 
 var (

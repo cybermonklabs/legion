@@ -140,7 +140,7 @@ func workflowApprovalsOf(ctx context.Context, q store.Queryer, issue string) ([]
 		       coalesce((
 		           select jsonb_agg(jsonb_build_object('step', g.step, 'holds', g.holds, 'published_at', p.published_at) order by g.step)
 		           from design_gates g left join design_gate_publications p on p.issue = g.issue
-		           where g.issue = $1 and g.artifact_id = a.id::text and g.step <> 'decisions'
+		           where g.issue = $1 and g.artifact_id = a.id::text
 		       ), '[]'::jsonb)
 		from artifacts a
 		left join lateral (
