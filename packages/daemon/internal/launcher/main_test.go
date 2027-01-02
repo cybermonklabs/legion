@@ -40,7 +40,78 @@ var guardKeep []string
 
 var runWithSandboxScratch func() error
 
+// LC3 PLANTS (INFRA-9347 scratch, not for merge): each shard runs the two batched race cases under
+// two plants, one after the other, outside the shard's own list, and reports each run.
+var lc3PlantsByShard = [][]string{{"none", "never-lands"}, {"follows-one", "no-deletions"}, {"entries-stay", "protected-gone"}, {"swap-late", "swap-late-nocheck"}}
+
+var lc3PlantCases = []string{
+	"TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFiles",
+	"TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn",
+}
+
+func lc3Plants(index int) int {
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Println("PLANT:", err)
+		return 1
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != "TEST_TOTAL_SHARDS" && name != "TEST_SHARD_INDEX" && name != "TEST_SHARD_STATUS_FILE" {
+			env = append(env, kv)
+		}
+	}
+	for _, plant := range lc3PlantsByShard[index%len(lc3PlantsByShard)] {
+		began := time.Now()
+		run := exec.Command(self, "-test.run=^("+strings.Join(lc3PlantCases, "|")+")$", "-test.v", "-test.timeout=140s")
+		run.Env = append(env, "LC3_PLANT="+plant, "LC3_PLANT_HARNESS=1")
+		out, err := run.CombinedOutput()
+		text := string(out)
+		for _, name := range lc3PlantCases {
+			verdict := "NONE"
+			switch {
+			case strings.Contains(text, "--- FAIL: "+name+" "):
+				verdict = "FAIL"
+			case strings.Contains(text, "--- SKIP: "+name+" "):
+				verdict = "SKIP"
+			case strings.Contains(text, "--- PASS: "+name+" "):
+				verdict = "PASS"
+			case strings.Contains(text, "panic: test timed out"):
+				verdict = "TIMEOUT"
+			}
+			fmt.Printf("PLANT shard index %d plant %s case %s: %s\n", index, plant, name, verdict)
+		}
+		fmt.Printf("PLANT shard index %d plant %s: took %s (exit %v)\n", index, plant, time.Since(began).Round(time.Millisecond), err)
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "--- ") || strings.Contains(line, "panic") || strings.Contains(line, "LC4 PLANT") || strings.Contains(line, "landed in none") ||
+				strings.Contains(line, "the bait ") || strings.Contains(line, "deleted nothing") || strings.Contains(line, "still there") ||
+				strings.Contains(line, "the case ends") || strings.Contains(line, "protected") || strings.Contains(line, "sweeps, one deleter") {
+				fmt.Printf("PLANT %s | %s\n", plant, line)
+			}
+		}
+		fmt.Printf("PLANT %s output follows\n%s\nPLANT %s output ends\n", plant, text, plant)
+	}
+	return 0
+}
+
 func TestMain(m *testing.M) {
+	if os.Getenv("LC3_PLANT_HARNESS") == "" && !listsOnly() && !startedAsThePeerShim() {
+		helper := false
+		for _, name := range helperChildVariables {
+			helper = helper || os.Getenv(name) != ""
+		}
+		for name := range mainHelpers {
+			helper = helper || os.Getenv(name) != ""
+		}
+		if !helper {
+			index, _ := strconv.Atoi(os.Getenv("TEST_SHARD_INDEX"))
+			if status := os.Getenv("TEST_SHARD_STATUS_FILE"); status != "" {
+				_ = os.WriteFile(status, nil, 0o644)
+			}
+			os.Exit(lc3Plants(index))
+		}
+	}
 	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)

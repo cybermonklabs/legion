@@ -180,6 +180,16 @@ func TestVolumeTrimDeleteHelper(t *testing.T) {
 	if plan.Follows {
 		removeListedEntry = followingRemoval
 	}
+	// LC3 PLANT (INFRA-9347 scratch, not for merge): the deleter says it removed the staged entries and leaves them.
+	if plan.Follows && os.Getenv("LC3_PLANT") == "entries-stay" {
+		remove := removeListedEntry
+		removeListedEntry = func(dir *os.File, name string, names []byte) error {
+			if !strings.HasPrefix(name, "racer-victim") {
+				return nil
+			}
+			return remove(dir, name, names)
+		}
+	}
 	if err := VolumeTrimDelete(plan.Cover, plan.MicroVM, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "volume-trim-delete:", err)
 		os.Exit(2)
@@ -669,8 +679,9 @@ func watchRacedSubs(t *testing.T, subs []racedSub) (int, map[int32]racedSub) {
 // of the watch itself. Such an error says nothing of the window, so the case reports it apart from
 // a swap that missed the window.
 type raceOutcome struct {
-	swapped map[string]bool
-	err     error
+	swapped    map[string]bool
+	suppressed map[string]racedSub
+	err        error
 }
 
 // swapGate ends the swaps at a moment the case chooses: once shut returns, no swap is under way
@@ -678,11 +689,12 @@ type raceOutcome struct {
 // sweep's deleter is a gatedRemover, the gate also knows the deleter's process and the entry it is
 // removing, so a swap can stop the deleter and tell whether its victim's removal is under way.
 type swapGate struct {
-	mu       sync.Mutex
-	shut     bool
-	sees     atomic.Bool
-	deleter  atomic.Int64
-	removing atomic.Pointer[string]
+	mu        sync.Mutex
+	shut      bool
+	sees      atomic.Bool
+	deleter   atomic.Int64
+	removing  atomic.Pointer[string]
+	lateLinks map[string]struct{}
 }
 
 func (g *swapGate) close() {
@@ -772,8 +784,34 @@ func (g *swapGate) swapInRemoval(sub racedSub) bool {
 	if os.Rename(sub.path, sub.path+".real") != nil {
 		return false
 	}
+	// The late-link arms share the swap and differ only in whether the removal check gives credit.
+	plant := os.Getenv("LC3_PLANT")
+	late := plant == "swap-late" || plant == "swap-late-nocheck"
+	if late {
+		thaw()
+		thaw = func() {}
+		for wait := time.Now().Add(20 * time.Second); g.inRemovalOf(victim); {
+			if !time.Now().Before(wait) {
+				panic("LC4 PLANT " + plant + ": the victim's removal did not end within 20s, so this plant shows nothing")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		thaw, stopped = g.freeze()
+		if !stopped {
+			panic("LC4 PLANT " + plant + ": the second stop of the deleter was not confirmed, so this plant shows nothing")
+		}
+	}
 	if os.Symlink(sub.target, sub.path) != nil {
 		return false
+	}
+	if late {
+		if g.lateLinks == nil {
+			g.lateLinks = make(map[string]struct{})
+		}
+		g.lateLinks[sub.path] = struct{}{}
+		if plant == "swap-late-nocheck" {
+			return true
+		}
 	}
 	return !g.sees.Load() || g.inRemovalOf(victim)
 }
@@ -855,6 +893,14 @@ func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, gate *
 				continue
 			}
 			delete(watched, wd)
+			// LC3 PLANT (INFRA-9347 scratch, not for merge): the racer never swaps the subdirectory whose target is system/tmp.
+			if os.Getenv("LC3_PLANT") == "never-lands" && strings.HasSuffix(sub.target, "/system/tmp") {
+				if out.suppressed == nil {
+					out.suppressed = make(map[string]racedSub)
+				}
+				out.suppressed[sub.path] = sub
+				continue
+			}
 			if !gate.swap(func() {
 				out.swapped[sub.path] = gate.swapInRemoval(sub)
 			}) {
@@ -868,9 +914,12 @@ func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, gate *
 // one deleter for all of them, where raceSwaps starts one for each trial of each target. A target
 // whose swap did not land inside its victim's removal is raced again in the next sweep, until it
 // has had tries trials.
-func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at time.Time, sweep func(targets []string, gate *swapGate, swept func())) {
+func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at time.Time, mode string, sweep func(targets []string, gate *swapGate, swept func())) {
 	t.Helper()
 	landed, trials := make([]int, len(targets)), make([]int, len(targets))
+	plant := os.Getenv("LC3_PLANT")
+	late := plant == "swap-late" || plant == "swap-late-nocheck"
+	witnessed := make([]bool, len(targets))
 	began := time.Now()
 	bound := testwait.Bounded(t, 2*time.Minute, 10*time.Second)
 	deadline := began.Add(bound)
@@ -910,7 +959,27 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 		}
 		for _, each := range pending {
 			sub := filepath.Join(victims[each], "sub")
-			if got.swapped[sub] && swapLanded(sub) {
+			if event, ok := got.suppressed[sub]; ok && event.target == targets[each] {
+				t.Logf("LC4 PLANT never-lands SUPPRESSED IN_DELETE case=%q mode=%q target=%q path=%q sweep=%d",
+					t.Name(), mode, event.target, event.path, sweeps+1)
+			}
+			credited := got.swapped[sub]
+			if late {
+				// Check the same surviving link and renamed directory in both arms, even
+				// when the removal check denied credit. Only the late swap records this path.
+				_, madeLate := gate.lateLinks[sub]
+				destination, err := os.Readlink(sub)
+				stands := madeLate && err == nil && destination == targets[each] && swapLanded(sub)
+				credited = credited && stands
+				if stands {
+					witnessed[each] = true
+					t.Logf("LC4 PLANT %s WITNESS case=%q mode=%q target=%q path=%q sweep=%d credited=%t",
+						plant, t.Name(), mode, targets[each], sub, sweeps+1, credited)
+				}
+			} else {
+				credited = credited && swapLanded(sub)
+			}
+			if credited {
 				landed[each]++
 			}
 			for _, left := range []string{victims[each], sub + ".real"} {
@@ -928,6 +997,11 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 		t.Fatalf("the swaps were tried in no sweep: their bound, the earlier of 2m and the test binary's deadline less 10s, was %s when the race began, so the case's time ran out before its first sweep", bound)
 	}
 	for each, target := range targets {
+		if late && !witnessed[each] {
+			t.Errorf("LC4 PLANT %s UNKNOWN case=%q mode=%q target=%q: no late link satisfied swapLanded",
+				plant, t.Name(), mode, target)
+			continue
+		}
 		t.Logf("the swap to %s landed inside the removal in %d of %d trials", target, landed[each], trials[each])
 		if landed[each] == 0 {
 			t.Errorf("the swap to %s landed in none of %d trials: the window this case drives never opened, so it shows nothing", target, trials[each])
@@ -949,7 +1023,19 @@ func sweepsRacing(t *testing.T, f *trimFixture, launch trimDeleteLauncher, plant
 		tr.removals = gatedRemovals(startRemover(&pidGuard{}, microVM, launch), gate, swept)
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 		swept()
-		*deletions += out.deletions
+		if os.Getenv("LC3_PLANT") != "no-deletions" {
+			*deletions += out.deletions
+		} else if out.deletions > 0 {
+			mode := "gVisor"
+			if microVM {
+				mode = "microVM"
+			}
+			t.Logf("LC4 PLANT no-deletions WITHHELD case=%q mode=%q reported=%d accounted=%d",
+				t.Name(), mode, out.deletions, *deletions)
+		}
+		if os.Getenv("LC3_PLANT") == "protected-gone" && len(f.protected) > 0 {
+			_ = os.Remove(f.protected[0].path)
+		}
 		for under, bait := range planted {
 			assertBaitHeld(t, bait, fmt.Sprintf("a removal recursed through a link, which a role left where a subdirectory of an entry stood, into %s; the sweep raced the swaps to %s", under, strings.Join(targets, ", ")))
 		}
@@ -989,7 +1075,7 @@ func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFil
 			for _, under := range roleReplacedBait(f.cover, system) {
 				targets = append(targets, under.swapTarget())
 			}
-			raceSwapsInOneSweep(t, racedVictims(f, targets), targets, 4, at, sweepsRacing(t, f, deleter, planted, &deletions, mode.microVM))
+			raceSwapsInOneSweep(t, racedVictims(f, targets), targets, 4, at, mode.name, sweepsRacing(t, f, deleter, planted, &deletions, mode.microVM))
 
 			if deletions == 0 {
 				t.Fatal("the sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")
@@ -1124,7 +1210,7 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 	}
 	targets = append(targets, filepath.Join("/proc/1/root", g.cover.RolesDir))
 	deletions := 0
-	raceSwapsInOneSweep(t, racedVictims(g, targets), targets, 4, at, sweepsRacing(t, g, following, planted, &deletions, true))
+	raceSwapsInOneSweep(t, racedVictims(g, targets), targets, 4, at, "microVM", sweepsRacing(t, g, following, planted, &deletions, true))
 	if deletions == 0 {
 		t.Fatal("the racing sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")
 	}

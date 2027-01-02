@@ -1053,6 +1053,10 @@ func containCovered(cover RoleCover, proc procCover, absentMayStay bool) error {
 		}
 	}
 	if err := eachReplacedOf(leavingAbsent(cover.replaced(), absent), func(replaced roleReplacement, path string) error {
+		// LC3 PLANT (INFRA-9347 scratch, not for merge): the deleter leaves one replaced path uncovered.
+		if absentMayStay && os.Getenv("LC3_PLANT") == "follows-one" && strings.HasSuffix(path, "/system/tmp") {
+			return nil
+		}
 		switch {
 		case replaced.kind == roleAdmin:
 			return hideAdminSocket(path)
