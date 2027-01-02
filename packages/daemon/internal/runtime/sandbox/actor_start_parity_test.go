@@ -33,6 +33,9 @@ var actorStartDifferences = map[string]string{
 	"env AGENT_SECRETS_MACHINE_TOKEN_FILE":        "a pod's role trades its projected token with the broker; an actor's role has no such token",
 	"env " + shimwire.DispatchTokenBrokerVariable: "a pod's role gets its Dispatch credential from the broker; an agent in an actor has no Dispatch login yet",
 	"argv codex model credential":                 "a pod's Codex reads the model gateway token that its pod projects; an actor's Codex runs curl on the token route for the actor token",
+	"env HOME":                                    "a pod's role takes HOME from the worker image's ENV (docker/worker.Dockerfile), outside the frame; an actor's Oh My Pi start sets it itself, so that Oh My Pi reads its models.yml in the agent directory where the start installs it (actorstart ompPlacing)",
+	"env OMP_PROFILE":                             "a pod's role takes OMP_PROFILE from the worker image's ENV, outside the frame; an actor's Oh My Pi start sets it itself, for the same agent directory (actorstart ompPlacing)",
+	"env PI_CONFIG_DIR":                           "a pod's container takes PI_CONFIG_DIR from the pod's safety baseline (podsafety), outside the frame; an actor's Oh My Pi start sets it itself, for the same agent directory (actorstart ompPlacing)",
 }
 
 // TestAnActorsStartIsAPodsStartButForTheNamedDifferences builds, from one spawn spec and one set of
