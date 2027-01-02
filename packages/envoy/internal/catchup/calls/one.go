@@ -171,7 +171,7 @@ func (o *oneCall) inLog(ctx context.Context, log stores.Identity) (bus.StreamVal
 	return o.twice(ctx, "the reference is unread in the log", func() (bus.StreamValue, error) {
 		got, err := o.store.ReadLog(ctx, o.asked.LogSeq)
 		if got.Info.ID != "" && got.Info.ID != log.Info.ID {
-			return bus.StreamValue{}, lists.ErrChanged
+			return bus.StreamValue{}, lists.ErrOtherStore
 		}
 		return got.Value, err
 	})
@@ -217,7 +217,7 @@ func (o *oneCall) referenceIn(subject string, data []byte) (cicopy.Reference, bo
 func (o *oneCall) sees(viewer copies.Viewer, subject string, text []byte) ([]byte, error) {
 	shown, sight := textFor(viewer, subject, subject, text)
 	if sight == seesLater {
-		return nil, &lists.TryAgain{Why: "the right to a CI event is unread"}
+		return nil, &lists.TryAgain{Why: "the right to a CI event is unread", Cause: lists.CausePrivateProjects}
 	}
 	return shown, nil
 }

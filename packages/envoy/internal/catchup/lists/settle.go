@@ -188,7 +188,7 @@ func baseFacts(f mailrules.ReconcileFacts) mailrules.ListBaseFacts {
 func (k *Keeper) judge(ctx context.Context, c *call, r *reading, f *mailrules.ReconcileFacts) (mailrules.ReconcileDecision, error) {
 	if !r.counts && f.BackupReached && f.AllSlicesPlaced && r.rowNumber() == 0 {
 		if !c.holder {
-			return mailrules.ReconcileDecision{}, &TryAgain{Why: "only the comparison of all lists can find the session's last entry"}
+			return mailrules.ReconcileDecision{}, &TryAgain{Why: "only the comparison of all lists can find the session's last entry", Cause: CauseNotCompared}
 		}
 		if err := k.askLast(ctx, c, r, f, 0); err != nil {
 			return mailrules.ReconcileDecision{}, err
@@ -218,7 +218,7 @@ func (k *Keeper) judge(ctx context.Context, c *call, r *reading, f *mailrules.Re
 				return d, err
 			}
 		case "later":
-			return d, &TryAgain{Why: "fan-out has not come far enough in this log"}
+			return d, &TryAgain{Why: "fan-out has not come far enough in this log", Cause: CauseNotCompared}
 		case "unavailable":
 			return d, &TryAgain{Why: "the number of the program's list was not read"}
 		default:

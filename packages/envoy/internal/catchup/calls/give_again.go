@@ -53,7 +53,7 @@ func (c *Calls) giveAgain(ctx context.Context, store *stores.Store, request Give
 			return Given{}, err
 		}
 		if read.turning {
-			return Given{}, &lists.TryAgain{Why: "a list on the way of the replaced session is being written"}
+			return Given{}, &lists.TryAgain{Why: "a list on the way of the replaced session is being written", Cause: lists.CauseOtherWriter}
 		}
 		facts.ReplacedMailbox, facts.NotReplaced, at = true, !read.Here, read.At.State
 		refused = mailrules.RefuseGiveAgain(facts)

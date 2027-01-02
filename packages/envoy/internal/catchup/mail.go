@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -19,7 +20,7 @@ func (p *logins) connections() judgedOn {
 	return judgedOn{answer: p.answer.connection(), store: p.store.connection(), nativeStore: p.nativeStore.connection()}
 }
 
-func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
+func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outcome string, cause lists.Cause) {
 	judged := p.connectionsUnlessEnded(ctx)
 	return serveCall(ctx, s, p, msg, callForm[native.SessionMailRequest, native.SessionMailPage]{
 		verb:   native.SessionCallVerbMail,

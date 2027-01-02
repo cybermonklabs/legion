@@ -74,7 +74,7 @@ func (d *dutyFacts) withoutCopy() error {
 	if d.done || d.uncopiedDone {
 		return nil
 	}
-	return &TryAgain{Why: "the lists have not been compared since a store is new"}
+	return &TryAgain{Why: "the lists have not been compared since a store is new", Cause: CauseNotCompared}
 }
 
 // WithoutCopy returns nil where a session that has no copy has no list either. Under the stores of at that is known only
@@ -93,7 +93,7 @@ func (k *Keeper) WithoutCopy(ctx context.Context, store *stores.Store, at State,
 		return err
 	}
 	if came {
-		return &TryAgain{Why: "the session's list was found just now"}
+		return &TryAgain{Why: "the session's list was found just now", Cause: CauseOtherWriter}
 	}
 	return nil
 }
@@ -122,7 +122,7 @@ func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64
 			if row := r.byRow(); row != nil && r.fanout.LogID == r.Log.Name && r.fanout.LogSeq >= above {
 				return row, nil
 			}
-			return nil, &TryAgain{Why: "the lists have not been compared since a store is new"}
+			return nil, &TryAgain{Why: "the lists have not been compared since a store is new", Cause: CauseNotCompared}
 		}
 		if number == 0 {
 			return nil, nil
@@ -136,7 +136,7 @@ func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64
 	case reads.last <- struct{}{}:
 		defer func() { <-reads.last }()
 	case <-ctx.Done():
-		return nil, &TryAgain{Why: "others ask for their last entry too", Err: ctx.Err(), Crowded: true}
+		return nil, &TryAgain{Why: "others ask for their last entry too", Err: ctx.Err(), Cause: CauseNoTurn, Crowded: true}
 	}
 	got, err := c.store.ReadList(ctx, r.Session)
 	if err != nil {

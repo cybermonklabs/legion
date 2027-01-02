@@ -69,7 +69,7 @@ func (k *Keeper) Way(ctx context.Context, store *stores.Store, from State) ([]Li
 		}
 	}
 	if len(logs) > 1 {
-		return nil, mailrules.ChainEnd{}, &TryAgain{Why: "the handovers on the session's way count in two logs"}
+		return nil, mailrules.ChainEnd{}, &TryAgain{Why: "the handovers on the session's way count in two logs", Cause: CauseOtherIdentity}
 	}
 	if err := k.StoodTogether(ctx, store, links); err != nil {
 		return nil, mailrules.ChainEnd{}, err

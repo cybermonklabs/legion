@@ -3,7 +3,6 @@ package lists
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -48,7 +47,7 @@ func (k *Keeper) Finished(ctx context.Context, store *stores.Store, session stri
 		return Reading{}, err
 	}
 	if r.CopyAt.StoreID != r.RecordAt.StoreID {
-		return Reading{}, fmt.Errorf("%w: a store has another identity", ErrChanged)
+		return Reading{}, ErrOtherStore
 	}
 	if beside == nil {
 		err = k.identified(ctx, c, r)
@@ -79,7 +78,7 @@ func (k *Keeper) readFanout(ctx context.Context, store *stores.Store, r *reading
 		return Reading{}, k.failed(r.Session, "fan-out's row was not read", err)
 	}
 	if place.Info.ID != row.Info.ID || at.Info.ID != row.Info.ID {
-		return Reading{}, fmt.Errorf("%w: a store has another identity", ErrChanged)
+		return Reading{}, ErrOtherStore
 	}
 	r.Place, r.Row, r.RowStands = value, rowValue, row.Value.Data != nil
 	r.FanoutID, r.FanoutRecovery = row.Info.ID, stores.RecoveryOf(row.Info)
@@ -99,7 +98,7 @@ func (k *Keeper) Copied(ctx context.Context, store *stores.Store, session string
 		return State{}, k.failed(session, "the copy of the list was not read", err)
 	}
 	if r.CopyAt.StoreID != beside.RecordAt.StoreID {
-		return State{}, fmt.Errorf("%w: the records have another identity", ErrChanged)
+		return State{}, ErrOtherStore
 	}
 	if err := k.fromCopy(ctx, &call{store: store}, r); err != nil {
 		return State{}, err
@@ -109,7 +108,7 @@ func (k *Keeper) Copied(ctx context.Context, store *stores.Store, session string
 
 func (k *Keeper) standsBeside(ctx context.Context, c *call, r *reading, beside State) error {
 	if r.FanoutID != beside.FanoutID || r.RecordAt.StoreID != beside.RecordAt.StoreID {
-		return fmt.Errorf("%w: a store has another identity", ErrChanged)
+		return ErrOtherStore
 	}
 	r.Log, r.Mailboxes = beside.Log, beside.Mailboxes
 	if !stands(r.RecordAt) || r.Record.MailboxID == beside.Mailboxes.Name {
@@ -120,7 +119,7 @@ func (k *Keeper) standsBeside(ctx context.Context, c *call, r *reading, beside S
 		return k.failed(r.Session, "the mailboxes' identity was not read", err)
 	}
 	if now.Name != beside.Mailboxes.Name {
-		return fmt.Errorf("%w: the mailboxes have another identity", ErrChanged)
+		return ErrOtherStore
 	}
 	return nil
 }
@@ -131,7 +130,7 @@ func (k *Keeper) fromCopy(ctx context.Context, c *call, r *reading) error {
 			return err
 		}
 	} else if r.Copy.RecordsID != r.CopyAt.StoreID {
-		return &TryAgain{Why: "the session's list is not known since the records are new", Err: ErrBackup}
+		return &TryAgain{Why: "the session's list is not known since the records are new", Err: ErrBackup, Cause: CauseNotCompared}
 	}
 	return k.derive(c, r)
 }

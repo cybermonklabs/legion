@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -18,14 +19,14 @@ const (
 	moveEndsAtOnce = 20
 )
 
-func (s *Service) serveMoveEnd(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
+func (s *Service) serveMoveEnd(ctx context.Context, p *logins, msg *nats.Msg) (outcome string, cause lists.Cause) {
 	session := strings.TrimPrefix(msg.Subject, native.CatchupMoveEndPrefix)
 	refuses := func(err error) {
 		s.sayAtTimes("bad_request", "catch-up refuses a call", "call", verbMoveEnd, "session", session, "error", err)
 	}
 	if !strings.HasPrefix(msg.Reply, natsgrant.CatchupSessionMoveInbox+".") {
 		refuses(errors.New("its reply address is not one of the move tool's"))
-		return outcomeNoReplyAddress
+		return outcomeNoReplyAddress, ""
 	}
 	request, err := native.DecodeMoveEndRequest(msg.Data)
 	if err == nil && !native.ValidNativeSessionID(session) {
@@ -35,12 +36,12 @@ func (s *Service) serveMoveEnd(ctx context.Context, p *logins, msg *nats.Msg) (o
 	if err != nil {
 		refuses(err)
 		if answer.RequestID == "" {
-			return outcomeNoRequestID
+			return outcomeNoRequestID, ""
 		}
 		answer.Refusal = &native.SessionCallRefusal{Code: native.SessionCallRefusalBadRequest}
 		outcome = answer.Refusal.Code
 	} else if result, err := s.endByMove(ctx, p, session, request); err != nil {
-		answer.Refusal, outcome = refusalOf(err)
+		answer.Refusal, outcome, cause = refusalOf(ctx, err)
 	} else {
 		answer.Result, outcome = &result, result.Status
 	}
@@ -51,12 +52,12 @@ func (s *Service) serveMoveEnd(ctx context.Context, p *logins, msg *nats.Msg) (o
 		if body, err = native.EncodeMoveEndAnswer(answer); err == nil {
 			_ = p.answer.Publish(msg.Reply, body)
 		}
-		return outcomeNotSent
+		return outcomeNotSent, ""
 	}
 	if p.answer.Publish(msg.Reply, body) != nil {
-		return outcomeNotSent
+		return outcomeNotSent, ""
 	}
-	return outcome
+	return outcome, cause
 }
 
 func (s *Service) endByMove(ctx context.Context, p *logins, session string, request native.MoveEndRequest) (native.MoveEndResult, error) {
