@@ -94,6 +94,63 @@ func TestARequestThatASharedReadConnectedIsStillANewOne(t *testing.T) {
 	})
 }
 
+// TestARefusedRequestIsToldTheSameHoweverItsRefusalReachesItsAnswer: many reads log their refusal and go on, so the
+// answer can rest on what the request remembers, or on the refusal of a later wait.
+func TestARefusedRequestIsToldTheSameHoweverItsRefusalReachesItsAnswer(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		refuse func(ctx context.Context, timing *accesslog.Timing, places *connwait.Places, signIn *connwait.Shared)
+		later  bool
+	}{
+		"in the line of new requests": {func(ctx context.Context, timing *accesslog.Timing, places *connwait.Places, _ *connwait.Shared) {
+			connwait.Begin(ctx, timing, bounds, places, nil).End(false)
+		}, false},
+		"at a later wait of a read that it shares": {func(_ context.Context, _ *accesslog.Timing, _ *connwait.Places, signIn *connwait.Shared) {
+			signIn.Begin(bounds)
+			time.Sleep(bounds.Later + time.Millisecond)
+			signIn.End(false)
+		}, true},
+	} {
+		for of, part := range map[string]func(context.Context) context.Context{
+			"the request":                          func(ctx context.Context) context.Context { return ctx },
+			"a part of it that answers for itself": connwait.Apart,
+		} {
+			t.Run(name+", "+of, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					places := connwait.NewPlaces(1)
+					holdPlaces(t, places, 1)
+					ctx, timing := request(t)
+					ctx = part(ctx)
+					signIn := &connwait.Shared{}
+					_, leave := signIn.Join(ctx)
+					defer leave()
+					signIn.Begin(bounds)
+					signIn.End(true)
+					row.refuse(ctx, timing, places, signIn)
+
+					again := connwait.Begin(ctx, timing, bounds, places, nil)
+					defer again.End(false)
+					next := &connwait.Shared{}
+					joined, leaveNext := next.Join(ctx)
+					defer leaveNext()
+					next.Begin(bounds)
+					defer next.End(false)
+					for what, err := range map[string]error{
+						"what the request remembers": connwait.RefusedBefore(ctx),
+						"its next wait":              again.Err(),
+						"its wait for another read":  joined.Err(),
+					} {
+						if refused, ok := connwait.Refused(err); !ok || refused.Later != row.later {
+							t.Errorf("%s is %v, want a refusal with Later %t", what, err, row.later)
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestEachReadOfARequestThatStartsLeavesTheLine(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

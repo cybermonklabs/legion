@@ -1203,6 +1203,37 @@ func TestAStopThatItsSessionMayHaveGotIsSentOnceWhicheverWaitIsRefused(t *testin
 	}
 }
 
+// TestAStopThatNoSessionListensForIsRefusedAtEachWait: nobody got the Stop, so the same request can be sent again.
+func TestAStopThatNoSessionListensForIsRefusedAtEachWait(t *testing.T) {
+	t.Parallel()
+	asked := ""
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: apitest.InterruptSource{
+		Source: agentstream.NewMemory(), Answer: func(_, _ context.Context, _, turn string) (agentstream.Frame, error) {
+			asked = turn
+			return nil, agentstream.ErrNoResponder
+		},
+	}})
+	turn, refusedAfterAsking := "", 0
+	apitest.RefuseEachWait(t, handler, func(nth int) *http.Request {
+		turn = fmt.Sprintf("turn-%d", nth)
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		return request
+	}, func(what string, refused int, response *httptest.ResponseRecorder) {
+		if refused == 0 {
+			apitest.WantStatus(t, what, response, apicode.AgentNoAnswer.Status())
+			return
+		}
+		apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
+		if asked == turn {
+			refusedAfterAsking++
+		}
+	})
+	if refusedAfterAsking == 0 {
+		t.Error("no wait after the question was refused, want the limit to go on")
+	}
+}
+
 // A Stop's press time is read from the database's clock, and here that read is held, as a slow
 // database would hold it. The session is still asked. An answer that withdraws nothing reaches the
 // caller while the read is held. An answer that withdraws a message waits for the read, which ends

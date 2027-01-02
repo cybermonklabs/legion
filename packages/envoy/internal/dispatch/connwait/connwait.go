@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -73,10 +72,14 @@ func Refuse(ctx context.Context, later bool) error {
 }
 
 func noteRefused(ctx context.Context, timing *accesslog.Timing, refused *RefusedError) {
+	wait := accesslog.FirstWait
+	if refused.Later {
+		wait = accesslog.LaterWait
+	}
 	if apart := apartOf(ctx); apart != nil {
-		apart.Store(true)
+		apart.NoteRefusedWait(wait)
 	} else {
-		timing.NoteRefusedWait()
+		timing.NoteRefusedWait(wait)
 	}
 	if end, held := ctx.Value(endOnRefusalKey{}).(context.CancelCauseFunc); held {
 		end(refused)
@@ -107,7 +110,7 @@ type apartKey struct{}
 // Apart is ctx for a wait that its request can go without, or for one of several reads that the
 // request answers one by one: a refused wait under it ends the later waits under it alone.
 func Apart(ctx context.Context) context.Context {
-	return context.WithValue(ctx, apartKey{}, new(atomic.Bool))
+	return context.WithValue(ctx, apartKey{}, &accesslog.Timing{})
 }
 
 // Wait is the context that one wait of a request for a pooled connection runs on. It ends with its
@@ -240,7 +243,11 @@ func (w *Wait) begin(bounds Bounds, began time.Time) {
 	if w.err != nil {
 		return
 	}
-	if refusedBefore(w, w.timing) != nil || w.refusedForTest() {
+	if before := refusedBefore(w, w.timing); before != nil {
+		w.refuseLocked(before.Later)
+		return
+	}
+	if w.refusedForTest() {
 		w.refuseLocked(w.started())
 		return
 	}
@@ -324,26 +331,30 @@ func (w *Wait) refuseLocked(later bool) {
 	noteRefused(w, w.timing, refused)
 }
 
-func apartOf(ctx context.Context) *atomic.Bool {
-	apart, _ := ctx.Value(apartKey{}).(*atomic.Bool)
+func apartOf(ctx context.Context) *accesslog.Timing {
+	apart, _ := ctx.Value(apartKey{}).(*accesslog.Timing)
 	return apart
 }
 
 // RefusedBefore is the refusal that the next wait under ctx would get at once because an earlier one
-// was refused, or nil where none was, or where the request's waits have no bound any more.
+// was refused, or nil where none was, or where the request's waits have no bound any more. It says what
+// the first refusal said, or that the request has begun where another of its reads got a connection since.
 func RefusedBefore(ctx context.Context) error {
-	return refusedBefore(ctx, accesslog.TimingOf(ctx))
+	if refused := refusedBefore(ctx, accesslog.TimingOf(ctx)); refused != nil {
+		return refused
+	}
+	return nil
 }
 
-func refusedBefore(ctx context.Context, timing *accesslog.Timing) error {
-	refused := timing.RefusedWait()
+func refusedBefore(ctx context.Context, timing *accesslog.Timing) *RefusedError {
+	first := timing.RefusedWait()
 	if apart := apartOf(ctx); apart != nil {
-		refused = apart.Load()
+		first = apart.RefusedWait()
 	}
-	if !refused || timing.Unbounded() {
+	if first == "" || timing.Unbounded() {
 		return nil
 	}
-	return &RefusedError{Later: timing.Connected()}
+	return &RefusedError{Later: first == accesslog.LaterWait || timing.Started()}
 }
 
 func (w *Wait) finishLocked(err error) {

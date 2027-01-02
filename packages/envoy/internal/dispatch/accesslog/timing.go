@@ -69,7 +69,7 @@ type Timing struct {
 	commitWait      atomic.Int64
 	outside         atomic.Bool
 	unbounded       atomic.Bool
-	refusedWait     atomic.Bool
+	refusedWait     atomic.Pointer[RefusedWait]
 
 	outer *Timing
 }
@@ -218,15 +218,25 @@ func (t *Timing) Unbounded() bool {
 	return t != nil && (t.unbounded.Load() || t.Committed() || t.outer.Unbounded())
 }
 
-// NoteRefusedWait notes that a wait of the request for a pooled connection was refused.
-func (t *Timing) NoteRefusedWait() {
+// NoteRefusedWait notes that wait, one of the request for a pooled connection, was refused. The first
+// one stands.
+func (t *Timing) NoteRefusedWait(wait RefusedWait) {
 	if t != nil {
-		t.refusedWait.Store(true)
+		t.refusedWait.CompareAndSwap(nil, &wait)
 	}
 }
 
-// RefusedWait reports whether a wait of the request for a pooled connection was refused.
-func (t *Timing) RefusedWait() bool { return t != nil && t.refusedWait.Load() }
+// RefusedWait is the wait of the request for a pooled connection that was refused first, or "" where
+// none was.
+func (t *Timing) RefusedWait() RefusedWait {
+	if t == nil {
+		return ""
+	}
+	if wait := t.refusedWait.Load(); wait != nil {
+		return *wait
+	}
+	return ""
+}
 
 // CalledOutside reports whether the request has called another service (NoteOutsideCall), GitHub
 // among them.
