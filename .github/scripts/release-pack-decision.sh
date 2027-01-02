@@ -247,7 +247,7 @@ if [ ! -f "${prev_tgz[0]}" ]; then
 fi
 prev_hash=$(hash_tarball "${prev_tgz[0]}")
 
-if [ "$head_hash" = "$prev_hash" ]; then
+if [ "$head_hash" != "$prev_hash" ]; then
   echo unchanged
 else
   echo changed
