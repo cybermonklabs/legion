@@ -823,22 +823,25 @@ type testSpecs struct {
 	reviewHead string
 	model      string
 	planRole   bool
+	// gitHubLease is runtime.SpawnSpec.GitHubLeaseRole of each start.
+	gitHubLease string
 }
 
 func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, error) {
 	s.mu.Lock()
 	s.claims = append(s.claims, copyClaim(c))
-	repository, head, model, planRole := s.repository, s.reviewHead, s.model, s.planRole
+	repository, head, model, planRole, lease := s.repository, s.reviewHead, s.model, s.planRole, s.gitHubLease
 	s.mu.Unlock()
 	if s.err != nil {
 		return runtime.SpawnSpec{}, s.err
 	}
 	return runtime.SpawnSpec{
-		Env:        map[string]string{"LEGION_ISSUE": c.Issue},
-		Repository: repository,
-		ReviewHead: head,
-		Model:      model,
-		PlanRole:   planRole,
+		Env:             map[string]string{"LEGION_ISSUE": c.Issue},
+		Repository:      repository,
+		ReviewHead:      head,
+		Model:           model,
+		PlanRole:        planRole,
+		GitHubLeaseRole: lease,
 	}, nil
 }
 

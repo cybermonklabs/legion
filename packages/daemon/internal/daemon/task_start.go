@@ -218,35 +218,37 @@ func (s *taskStart) messageWaitsForGitHubRole() bool {
 
 // taskGitHubLease is the Cipher lease role of role, the task's role, for a message of this launch; live says
 // that the message goes to the live session, not to a process this step starts. An owner's task runs in the
-// architect's session, which main serves with the architect's credential and whose reads give no type for
-// the task's role. Where neither the task nor Dispatch names that type, the message takes the architect's
-// lease, and no role file is read for it.
+// architect's session, which main serves with the architect's credential whatever type the task's role has,
+// so its message takes the architect's lease and no role file is read for it.
 func (s *taskStart) taskGitHubLease(ctx context.Context, role claim.Role, live bool) (string, error) {
-	known := s.knownRoleType(role, live)
-	if role != s.role && !claim.IsBuiltin(role) && selectedTaskRoleType(s.snapshot, s.attempt, known) == "" {
+	if role != s.role {
 		return appauth.LeaseRoleFor(s.role, appauth.Planned{})
 	}
-	return selectedTaskGitHubRole(ctx, s.w.outbox.supervisor.deps, s.snapshot, s.attempt, role, known)
+	return selectedTaskGitHubRole(ctx, s.w.outbox.supervisor.deps, s.snapshot, s.attempt, role, s.knownRoleType(role, live))
 }
 
 // knownRoleType is the type of the task's role that a read the start makes without Cipher routing already
 // gave, so that the GitHub role of the task's message needs no read of its own: the fit of the live session
 // read this pass (readSessionFit); for a message to the live session, the type that its start recorded
 // (runtime.SpawnSpec.RoleType, kept as SessionRun.RoleType), which main's confirmation takes next; then the
-// role resolved for the agent's program (read). The live session of an outside task holds the type of the
-// team's role, not the source's, so an outside task takes only the source's role that read resolved. A
-// built-in role needs no read, and an owner's task served by the architect has no such type.
+// role resolved for the agent's program (read). The session of an outside task records the source's role
+// type only where it owns the exact launch, as main's originalTaskLease reads it; otherwise an outside task
+// takes only the source's role that read resolved. A built-in role needs no read.
 func (s *taskStart) knownRoleType(role claim.Role, live bool) string {
 	if claim.IsBuiltin(role) || role != s.role {
 		return ""
 	}
+	session := live && s.c.SessionRun.Role == role && s.c.SessionRun.RoleType != ""
 	if s.outside {
+		if session && taskSessionOwnsLaunch(s.c, s.launch, s.attempt.TeamRun) {
+			return s.c.SessionRun.RoleType
+		}
 		return string(s.served.def.Type)
 	}
 	if s.reuseRoleType != "" {
 		return s.reuseRoleType
 	}
-	if live && s.c.SessionRun.Role == role && s.c.SessionRun.RoleType != "" {
+	if session {
 		return s.c.SessionRun.RoleType
 	}
 	return string(s.served.def.Type)

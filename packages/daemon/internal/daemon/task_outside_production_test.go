@@ -88,7 +88,7 @@ const gitHubRoleAdopted = "gitHub role adopted after a pass with none"
 
 // The GitHub role of a task takes the type of its role from a read that the start makes without Cipher
 // routing, where one holds it, so only a role that none holds asks deps.GitHubLeaseRole, which may read the
-// repository's role file.
+// repository's role file. An owner's task keeps the architect's lease, which main serves its session with.
 func TestATaskGitHubRoleTakesTheRoleTypeTheStartAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	const read = "the lease of a read"
@@ -104,14 +104,22 @@ func TestATaskGitHubRoleTakesTheRoleTypeTheStartAlreadyHolds(t *testing.T) {
 	otherRole := supervise.Claim{SessionRun: supervise.SessionRun{Role: "prober", RoleType: implementation}}
 	architect := supervise.Claim{SessionRun: supervise.SessionRun{Role: claim.RoleArchitect}}
 	servedTesting := claimRole{def: stepplan.RoleDef{Type: stepplan.TypeTesting}}
+	process := runtime.Locator{Claim: "legion-legion-legion-212-fuzzer", Incarnation: "the source's process"}
+	owner := supervise.Claim{Token: process.Claim, Session: "the source's session", Generation: 3, Locator: &process,
+		SessionRun: supervise.SessionRun{Role: "fuzzer", RoleType: implementation}}
+	owned := store.SavedTaskLaunch{Claim: owner.Token, Session: owner.Session, TeamRun: "the team's run",
+		ProcessGeneration: owner.Generation, ProcessLocator: &process}
 	for _, c := range []struct {
 		name          string
-		worker        claim.Role
+		worker, task  claim.Role
 		attemptType   string
+		inlineType    string
 		attests       []string
 		reuseRoleType string
 		served        claimRole
 		session       supervise.Claim
+		launch        store.SavedTaskLaunch
+		teamRun       string
 		outside, live bool
 		lease         string
 		reads         int32
@@ -121,20 +129,29 @@ func TestATaskGitHubRoleTakesTheRoleTypeTheStartAlreadyHolds(t *testing.T) {
 		{name: "the type that the live session's start recorded", session: started, live: true, lease: "implementer"},
 		{name: "the live session's type over a newer program read", session: started, served: servedTesting, live: true, lease: "implementer"},
 		{name: "a process that the step starts", session: started, lease: read, reads: 1},
-		{name: "an outside task's session, which records the team's type", session: started, outside: true, live: true, lease: read, reads: 1},
+		{name: "an outside task's session that owns no launch", session: started, outside: true, live: true, lease: read, reads: 1},
+		{name: "an outside task's session that owns another team's launch", session: owner, launch: owned, teamRun: "another team's run", outside: true, live: true, lease: read, reads: 1},
+		{name: "an outside attester whose session owns the exact launch", attemptType: review, attests: []string{"build"}, session: owner, launch: owned, teamRun: owned.TeamRun, outside: true, live: true, lease: "implementer"},
+		{name: "an outside attester's owned session over a newer source read", attemptType: review, attests: []string{"build"}, session: owner, launch: owned, teamRun: owned.TeamRun, served: servedTesting, outside: true, live: true, lease: "implementer"},
 		{name: "an outside task's source role that read resolved", session: started, served: servedTesting, outside: true, live: true, lease: "architect"},
 		{name: "a session started for another role", session: otherRole, live: true, lease: read, reads: 1},
 		{name: "an attesting producer, which Dispatch holds as review", attemptType: review, attests: []string{"build"}, session: started, live: true, lease: "implementer"},
 		{name: "an attesting tester, which Dispatch holds as itself", attemptType: testingType, attests: []string{"build"}, session: started, live: true, lease: "architect"},
 		{name: "an attesting task with no session type", attemptType: review, attests: []string{"build"}, lease: "architect"},
 		{name: "an owner's task in the architect's session", worker: claim.RoleArchitect, session: architect, live: true, lease: "architect"},
-		{name: "an owner's task whose type Dispatch holds", worker: claim.RoleArchitect, attemptType: implementation, session: architect, live: true, lease: "implementer"},
+		{name: "an owner's task whose type Dispatch holds", worker: claim.RoleArchitect, attemptType: implementation, session: architect, live: true, lease: "architect"},
+		{name: "an owner's task with an inline implementation prompt", worker: claim.RoleArchitect, inlineType: implementation, session: architect, live: true, lease: "architect"},
+		{name: "an owner's task whose role is Legion's implementer", worker: claim.RoleArchitect, task: claim.RoleImplementer, session: architect, live: true, lease: "architect"},
 	} {
 		asked.Store(0)
-		attempt := dispatch.WorkflowAttempt{RoleType: c.attemptType, Definition: dispatch.WorkflowTask{ID: "fuzz", Role: "fuzzer", Attests: c.attests}}
+		definition := dispatch.WorkflowTask{ID: "fuzz", Role: "fuzzer", Attests: c.attests}
+		if c.inlineType != "" {
+			definition.Type, definition.RolePrompt = c.inlineType, new("Fuzz the parser.")
+		}
+		attempt := dispatch.WorkflowAttempt{RoleType: c.attemptType, TeamRun: c.teamRun, Definition: definition}
 		s := &taskStart{w: w, snapshot: snapshot, attempt: attempt, role: cmp.Or(c.worker, "fuzzer"), reuseRoleType: c.reuseRoleType,
-			served: c.served, c: c.session, outside: c.outside}
-		lease, err := s.taskGitHubLease(t.Context(), "fuzzer", c.live)
+			served: c.served, c: c.session, launch: c.launch, outside: c.outside}
+		lease, err := s.taskGitHubLease(t.Context(), cmp.Or(c.task, "fuzzer"), c.live)
 		if err != nil || lease != c.lease || asked.Load() != c.reads {
 			t.Errorf("%s: lease %q, error %v, after %d asks of deps.GitHubLeaseRole; want %q after %d", c.name, lease, err, asked.Load(), c.lease, c.reads)
 		}

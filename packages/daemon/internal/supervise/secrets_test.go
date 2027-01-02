@@ -259,7 +259,17 @@ func TestATransientEnrollmentFailureIsRetriedOnTheNextAliveObservation(t *testin
 
 func githubRoleHarness(t *testing.T, broker *roleSessionTestBroker, peer *roleSessionTestPeer) *harness {
 	t.Helper()
-	h := newHarness(t)
+	return githubRoleHarnessOf(t, queuedClaim(), "", broker, peer, func(_ context.Context, _ string, role claim.Role) (string, error) {
+		return string(role), nil
+	})
+}
+
+// githubRoleHarnessOf starts c's worker with a Cipher GitHub role route, where each start's read of the role
+// gives spawnLease (runtime.SpawnSpec.GitHubLeaseRole) and lease stands for deps.GitHubLeaseRole.
+func githubRoleHarnessOf(t *testing.T, c Claim, spawnLease string, broker *roleSessionTestBroker, peer *roleSessionTestPeer,
+	lease func(context.Context, string, claim.Role) (string, error)) *harness {
+	t.Helper()
+	h := newHarnessOf(t, c)
 	if broker.fakeEnroller == nil {
 		broker.fakeEnroller = &fakeEnroller{}
 	}
@@ -267,12 +277,11 @@ func githubRoleHarness(t *testing.T, broker *roleSessionTestBroker, peer *roleSe
 	peer.Conn = h.conn
 	h.deps.Secrets = broker
 	h.deps.Conns = roleSessionTestConns{Conns: h.conns, peer: peer}
-	h.deps.GitHubLeaseRole = func(_ context.Context, _ string, role claim.Role) (string, error) {
-		return string(role), nil
-	}
+	h.deps.GitHubLeaseRole = lease
+	h.specs.gitHubLease = spawnLease
 	h.start(h.store.load(h.token))
 	h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
-		Runtime: runtime.RuntimeSandbox, Claim: testToken, Incarnation: runtime.SandboxIncarnation("pod-uid-9", 1),
+		Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation("pod-uid-9", 1),
 		Sandbox:            &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: "pod-uid-9", Container: "roles", Generation: 1},
 		GitHubRoleSessions: true,
 	}})
@@ -281,6 +290,32 @@ func githubRoleHarness(t *testing.T, broker *roleSessionTestBroker, peer *roleSe
 	h.register()
 	h.ready()
 	return h
+}
+
+// The first turn of a routed session that no message started takes the GitHub role lease that the session's
+// start resolved from its own read of the role. The session asks deps.GitHubLeaseRole, which may read the
+// repository's role file, nothing; main makes no read there.
+func TestAFirstUnpromptedTurnTakesTheGitHubRoleItsStartResolved(t *testing.T) {
+	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+	c := queuedClaim()
+	c.Token, c.Role = "legion-LEGION-209-fuzzer", "fuzzer"
+	asked := 0
+	h := githubRoleHarnessOf(t, c, "implementer", broker, peer, func(context.Context, string, claim.Role) (string, error) {
+		asked++
+		return "the lease of a second read", nil
+	})
+	if run := h.claim().SessionRun; run.Role != c.Role || run.GitHubLeaseRole != "implementer" {
+		t.Fatalf("the start kept the role %q with the lease %q, want %q with implementer", run.Role, run.GitHubLeaseRole, c.Role)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	if asked != 0 || broker.role != "implementer" || peer.live == "" || peer.live != broker.step {
+		t.Fatalf("by the first unprompted turn: %d asks of deps.GitHubLeaseRole, Cipher lease %q, socket step %q, broker step %q; want no ask and the lease implementer on one step",
+			asked, broker.role, peer.live, broker.step)
+	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	if asked != 0 {
+		t.Fatalf("the first unprompted turn's end asked deps.GitHubLeaseRole %d times, want none", asked)
+	}
 }
 
 func TestGitHubRoleSurvivesAnUnpromptedTurnAndDaemonRestart(t *testing.T) {

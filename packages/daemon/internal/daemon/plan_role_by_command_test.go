@@ -68,26 +68,27 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 		servesAs          claim.Role
 		roleType          string
 		own               string
+		lease             string
 	}{
 		{name: "a planner of the plan", task: ofPlan("scout", stepplan.TypePlanning), claude: all, byCommand: all,
-			servesAs: claim.RolePlanner, own: planRolePrompt},
+			servesAs: claim.RolePlanner, own: planRolePrompt, lease: "architect"},
 		{name: "an implementer of the plan", task: ofPlan("porter", stepplan.TypeImplementation), claude: all, byCommand: all,
-			servesAs: claim.RoleImplementer, own: planRolePrompt},
+			servesAs: claim.RoleImplementer, own: planRolePrompt, lease: "implementer"},
 		{name: "a reviewer of the plan", task: ofPlan("checker", stepplan.TypeReview), claude: all, byCommand: []claim.Role{claim.RoleReviewer},
-			servesAs: claim.RoleReviewer, own: planRolePrompt},
+			servesAs: claim.RoleReviewer, own: planRolePrompt, lease: "architect"},
 		{name: "a tester of the repository", task: dispatch.WorkflowTask{ID: "probe", BlockID: "probe", Role: "prober"}, claude: all,
-			byCommand: []claim.Role{claim.RoleTester}, servesAs: claim.RoleTester, roleType: "testing", own: planRolePrompt},
+			byCommand: []claim.Role{claim.RoleTester}, servesAs: claim.RoleTester, roleType: "testing", own: planRolePrompt, lease: "architect"},
 		{name: "a retro", task: retro, claude: all, byCommand: []claim.Role{claim.RoleImplementer},
-			servesAs: claim.RoleImplementer, roleType: "review", own: "skill://legion-retro"},
+			servesAs: claim.RoleImplementer, roleType: "review", own: "skill://legion-retro", lease: "architect"},
 		{name: "today's way: a type of the deployment", task: ofPlan("curator", "curation"), claude: all, byCommand: all, own: planRolePrompt},
-		{name: "today's way: a designer of the plan", task: ofPlan("drafter", stepplan.TypeDesign), claude: all, byCommand: all, own: planRolePrompt},
+		{name: "today's way: a designer of the plan", task: ofPlan("drafter", stepplan.TypeDesign), claude: all, byCommand: all, own: planRolePrompt, lease: "architect"},
 		{name: "today's way: a reviewer where only the tester is set", task: ofPlan("checker", stepplan.TypeReview), claude: all,
-			byCommand: []claim.Role{claim.RoleTester}, own: planRolePrompt},
+			byCommand: []claim.Role{claim.RoleTester}, own: planRolePrompt, lease: "architect"},
 		{name: "today's way: a retro where only the reviewer is set", task: retro, claude: all, byCommand: []claim.Role{claim.RoleReviewer},
-			roleType: "review", own: "skill://legion-retro"},
-		{name: "today's way: a reviewer where no role is set", task: ofPlan("checker", stepplan.TypeReview), claude: all, own: planRolePrompt},
+			roleType: "review", own: "skill://legion-retro", lease: "architect"},
+		{name: "today's way: a reviewer where no role is set", task: ofPlan("checker", stepplan.TypeReview), claude: all, own: planRolePrompt, lease: "architect"},
 		{name: "an implementer of the plan where implementers run on Oh My Pi", task: ofPlan("porter", stepplan.TypeImplementation),
-			claude: []claim.Role{claim.RoleTester}, byCommand: []claim.Role{claim.RoleImplementer}, servesAs: claim.RoleImplementer, own: planRolePrompt},
+			claude: []claim.Role{claim.RoleTester}, byCommand: []claim.Role{claim.RoleImplementer}, servesAs: claim.RoleImplementer, own: planRolePrompt, lease: "implementer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -118,6 +119,11 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 			}
 			if spec.RoleType != tc.roleType {
 				t.Errorf("the start tells Dispatch the role type %q, want %q", spec.RoleType, tc.roleType)
+			}
+			// The start's own read of the role names the session's Cipher lease, so the supervisor reads it
+			// no second time (supervise.SessionRun.GitHubLeaseRole).
+			if spec.GitHubLeaseRole != tc.lease {
+				t.Errorf("the start names the GitHub lease role %q, want %q", spec.GitHubLeaseRole, tc.lease)
 			}
 			text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: spec.Prompt.RolePromptPaths})
 			if err != nil {

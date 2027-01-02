@@ -3723,6 +3723,7 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	loc, err := m.deps.Runtime.Spawn(ctx, spec)
 	if err == nil {
 		m.claim.SessionRun.RoleType, m.claim.SessionRun.ServesAs = spec.RoleType, spec.ServesAs
+		m.claim.SessionRun.GitHubLeaseRole = spec.GitHubLeaseRole
 	}
 	return loc, err
 }
@@ -3734,6 +3735,7 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
 	if err == nil {
 		m.claim.SessionRun.RoleType, m.claim.SessionRun.ServesAs = spec.RoleType, spec.ServesAs
+		m.claim.SessionRun.GitHubLeaseRole = spec.GitHubLeaseRole
 	}
 	return loc, err
 }

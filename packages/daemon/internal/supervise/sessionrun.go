@@ -41,6 +41,10 @@ type SessionRun struct {
 	TurnFinished   bool       `json:"turnFinished,omitempty"`
 	TurnFinishedAt time.Time  `json:"turnFinishedAt,omitzero"`
 
+	// GitHubLeaseRole is runtime.SpawnSpec.GitHubLeaseRole of the last start: the Cipher GitHub lease role of
+	// Role that the start's read of the role gave (resolveGitHubLeaseRole).
+	GitHubLeaseRole string `json:"githubLeaseRole,omitempty"`
+
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
 }
