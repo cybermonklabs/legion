@@ -17,7 +17,7 @@ const RECORDS = "KV_envoy_session_records";
 
 /** What a case reads and changes of the servers' streams, each on the servers where it stands. */
 export interface StreamsOfTheRig {
-  readonly streams: Pick<Awaited<ReturnType<typeof jetstreamManager>>["streams"], "getMessage" | "info" | "update">;
+  readonly streams: Pick<Awaited<ReturnType<typeof jetstreamManager>>["streams"], "delete" | "getMessage" | "info" | "update">;
 }
 
 const connectAs = (servers: string, seedFile?: string): Promise<NatsConnection> =>
@@ -482,6 +482,7 @@ export class Relay {
       const of = (stream: string): typeof today => (stream === MAIL ? mail : stream === RECORDS ? records : today);
       return {
         streams: {
+          delete: (stream) => of(stream).delete(stream),
           getMessage: (stream, query) => of(stream).getMessage(stream, query),
           info: (stream, options) => of(stream).info(stream, options),
           update: (stream, config) => of(stream).update(stream, config),

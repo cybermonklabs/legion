@@ -10,6 +10,7 @@ import { diesInTheClear, goesBackToTheLeft } from "./host-records-native-death";
 import { arrives, asks, endsUnreadOnNative, gapsOnNative, inTheMailbox, judged, type NativeSession, originOnNative, rowsWith, storesOf } from "./host-records-native-checks";
 import { commandsAroundAClear, commandsUnderAnotherId } from "./host-records-native-commands";
 import { quietCardsOnNative } from "./host-records-native-quiet";
+import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
 import { heldNotes, type Json, hostRecords, jsonl, matching, Refusal, rowText, until } from "./host-records-runtime";
@@ -229,6 +230,9 @@ export const claudeGapsOnNative = (scenarios: Scenarios, dir: string): Promise<v
 export const claudeEndsWithUnreadMail = (scenarios: Scenarios, dir: string): Promise<void> => endsUnreadOnNative(claudeNative(scenarios, dir));
 export const claudeOriginOnNative = (scenarios: Scenarios, dir: string): Promise<void> => originOnNative(claudeNative(scenarios, dir));
 export const claudeMovesThereAndBack = (scenarios: Scenarios, dir: string): Promise<void> => movesThereAndBack(claudeNative(scenarios, dir));
+export const claudeWorksAtTheStoreLoss = (scenarios: Scenarios, dir: string): Promise<void> => losesMailboxes(claudeNative(scenarios, dir), "works");
+export const claudeIsStoppedAtTheStoreLoss = (scenarios: Scenarios, dir: string): Promise<void> => losesMailboxes(claudeNative(scenarios, dir), "is stopped");
+export const claudeNeverSeesAProject = (scenarios: Scenarios, dir: string): Promise<void> => neverSeesAProject(claudeNative(scenarios, dir));
 export const claudeLosesAProject = (scenarios: Scenarios, dir: string): Promise<void> => losesAProject(claudeNative(scenarios, dir));
 export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean, isOnTheRelay = false, asideFirst = false) => (scenarios: Scenarios, dir: string): Promise<void> => stopsOnNative(claudeNative(scenarios, dir), { movesBack, sendsAgain, isOnTheRelay, asideFirst });
 export const claudeQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: Scenarios, dir: string): Promise<void> => quietCardsOnNative(claudeNative(scenarios, dir), then);

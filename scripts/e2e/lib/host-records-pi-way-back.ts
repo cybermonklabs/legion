@@ -226,3 +226,10 @@ export async function losesProject(scenarios: { readonly rig: { readonly dispatc
     },
   };
 }
+
+/** A private project with one issue, which the agents' pods never have. */
+export async function hasNoProject(scenarios: { readonly rig: { readonly dispatch: string }; readonly relay: Pick<PiScenarios["relay"], "ensureIssue"> }): Promise<{ readonly issue: string; readonly topic: string }> {
+  const issue = await scenarios.relay.ensureIssue(PRIVATE, "An issue of a private project");
+  await asThePerson(scenarios, "PUT", `/api/v2/projects/${PRIVATE}/access`, { visibility: "private" });
+  return { issue, topic: `notifications.dispatch.issue.${PRIVATE}.${issue}.comment.created` };
+}
