@@ -129,12 +129,15 @@ test("hashes the sorted-key compact JSON, so the same engine gives the same hash
     schema: 16,
     settings: { A: "1", B: "2" },
   };
-  assert.equal(
-    canonicalJson(a),
-    '{"cli":"1.6.4","extraction":29,"kind":"stock","schema":16,"settings":{"A":"1","B":"2"}}'
-  );
-  assert.equal(engineHash(a), engineHash(b));
-  assert.equal(engineHash(b), crypto.createHash("sha256").update(canonicalJson(b)).digest("hex"));
+  // Fixed bytes and digest, derived outside the tool (review 10):
+  //   printf '%s' '{"cli":"1.6.4","extraction":29,"kind":"stock","schema":16,"settings":{"A":"1","B":"2"}}' | sha256sum
+  const canonical =
+    '{"cli":"1.6.4","extraction":29,"kind":"stock","schema":16,"settings":{"A":"1","B":"2"}}';
+  const digest = "c1cb00337da382351abf588020b13b330bb181fdd6c8d342202ab3e824f6b883";
+  for (const [name, value] of Object.entries({ a, b })) {
+    assert.equal(canonicalJson(value), canonical, `canonical bytes of ${name}`);
+    assert.equal(engineHash(value), digest, `engine hash of ${name}`);
+  }
   // Pinned: a change to the engine object's shape changes every published chain, so it must be deliberate.
   assert.equal(
     engineHash({ cli: "1.6.4", extraction: 29, kind: "stock", schema: 16, settings: {} }),

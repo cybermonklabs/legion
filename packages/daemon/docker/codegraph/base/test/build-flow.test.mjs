@@ -12,6 +12,11 @@ import { BUILDER, bucketsOf, ENGINE, HISTORY, ID, index, publish, REPO } from ".
 import { env, git, HERE, repo, run, tmpdir } from "./helpers.mjs";
 import { unknownMembers } from "./s2names.mjs";
 
+// The golden engine hash, not computed by the tool (review 10): the SHA-256 of the fake engine's compact JSON,
+// printf '%s' '{"cli":"1.6.4","extraction":29,"kind":"stock","schema":16,"settings":{}}' | sha256sum, which is
+// s2-golden/fake-engine-manifest.json's engineHash.
+const GOLDEN_ENGINE = "1e18a5c26f834bedba3666d32bf3a02ee83bd0939a7f8e1734db8dd73cfd3187";
+
 test("build publishes a sealed base to both buckets in s2's record shapes", async () => {
   const e = env();
   const { dir, commits } = repo(HISTORY);
@@ -29,7 +34,7 @@ test("build publishes a sealed base to both buckets in s2's record shapes", asyn
       ).filter((p) => p !== "/objectGeneration"),
       []
     );
-    assert.equal(idx.engine.hash, ENGINE);
+    assert.equal(idx.engine.hash, GOLDEN_ENGINE);
     assert.equal(idx.entries.length, 1);
     const entry = idx.entries[0];
     assert.equal(entry.commit, commits[2]);
@@ -52,7 +57,7 @@ test("build publishes a sealed base to both buckets in s2's record shapes", asyn
     assert.equal(m.generation, entry.generation);
     assert.equal(
       crypto.createHash("sha256").update(JSON.stringify(m.engine)).digest("hex"),
-      ENGINE
+      GOLDEN_ENGINE
     );
     assert.equal(m.files.length, 4);
     const work = tmpdir();
