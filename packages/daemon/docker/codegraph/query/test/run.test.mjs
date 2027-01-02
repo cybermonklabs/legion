@@ -122,6 +122,25 @@ test("stdout over the cap is reported, never truncated into an answer", async ()
   assert.equal(got.stdout, null);
 });
 
+test("stderr over its cap is reported too, never truncated into an answer", async () => {
+  const dir = tmpdir("cgq-fake.");
+  const fake = path.join(dir, "codegraph");
+  fs.writeFileSync(fake, "#!/bin/sh\necho out\nhead -c 1500000 /dev/zero >&2\n", { mode: 0o755 });
+  const got = await runCodegraph({ cli: fake, argv: ["files"], tree, tmpRoot: tmpdir("cgq-tmp.") });
+  assert.equal(got.overCap, true);
+  assert.equal(got.stderr, null);
+});
+
+test("stdout, stderr and a nonzero exit status pass through unchanged", async () => {
+  const dir = tmpdir("cgq-fake.");
+  const fake = path.join(dir, "codegraph");
+  fs.writeFileSync(fake, "#!/bin/sh\nprintf 'out \\342\\234\\223\\n'\nprintf 'err line\\n' >&2\nexit 3\n", { mode: 0o755 });
+  const got = await runCodegraph({ cli: fake, argv: ["files"], tree, tmpRoot: tmpdir("cgq-tmp.") });
+  assert.equal(got.exitCode, 3);
+  assert.equal(got.stdout.toString("utf8"), "out \u2713\n");
+  assert.equal(got.stderr.toString("utf8"), "err line\n");
+});
+
 test("the CLI changes nothing in the tree", async () => {
   const before = execFileSync("git", ["-C", tree, "status", "--porcelain", "--ignored", "--untracked-files=all"], { env: GIT_ENV, encoding: "utf8" });
   const listBefore = fs.readdirSync(path.join(tree, ".codegraph")).sort();

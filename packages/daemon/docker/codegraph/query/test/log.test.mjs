@@ -33,3 +33,22 @@ test("drops a value of the wrong shape in an allowed field", () => {
   log({ event: "query", commit: "SecretSymbol", action: "SecretSymbol", state: "Secret Symbol /x", reason: "the file /data/x" });
   assert.doesNotMatch(lines[0], /SecretSymbol|Secret Symbol|\/data/);
 });
+
+test("a refused base logs the name of the refused entry field, and only a name from the fixed list", () => {
+  const { lines, log } = capture();
+  log({ event: "bucket", state: "refused", field: "database.objectGeneration" });
+  log({ event: "bucket", state: "refused", field: "raw.sha256" });
+  log({ event: "bucket", state: "refused", field: "/data/bases/1/SecretSymbol" });
+  assert.equal(JSON.parse(lines[0]).field, "database.objectGeneration");
+  assert.equal(JSON.parse(lines[1]).field, "raw.sha256");
+  assert.equal(JSON.parse(lines[2]).field, undefined);
+});
+
+test("a ready line names the base's object generation and SHA-256", () => {
+  const { lines, log } = capture();
+  log({ event: "ready", source: "bucket", objectGeneration: 1735776000123456, sha256: "f".repeat(64) });
+  log({ event: "ready", objectGeneration: "12; rm", sha256: "SecretSymbol" });
+  assert.equal(JSON.parse(lines[0]).objectGeneration, 1735776000123456);
+  assert.equal(JSON.parse(lines[0]).sha256, "f".repeat(64));
+  assert.doesNotMatch(lines[1], /SecretSymbol|rm/);
+});

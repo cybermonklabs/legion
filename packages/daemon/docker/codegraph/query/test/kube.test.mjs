@@ -132,3 +132,24 @@ test("serviceaccount: the token file is read on each call, and a refusal is an e
     await kube.close();
   }
 });
+
+test("the pod IPs of a Job are those of its Running pods, read through the API", async () => {
+  const kube = await fakeKube({ tokens: ["sa"], podIP: "10.1.2.3" });
+  const dir = tmpdir("cgq-sa.");
+  fs.writeFileSync(path.join(dir, "token"), "sa");
+  try {
+    const client = createKube({ api: kube.base, auth: "serviceaccount", tokenFile: path.join(dir, "token") });
+    const manifest = (name) => jobManifest({ name, namespace: "engineering", image: "i", repositoryId: ID, commit: COMMIT, buildUrl: "u", buildToken: "t" });
+    assert.deepEqual(await client.jobPodIPs("cgq-a"), [], "no Job, no pod");
+    await client.createJob(manifest("cgq-a"));
+    await client.createJob(manifest("cgq-b"));
+    kube.setPodIP("cgq-b", "10.9.9.9");
+    assert.deepEqual(await client.jobPodIPs("cgq-a"), ["10.1.2.3"]);
+    assert.deepEqual(await client.jobPodIPs("cgq-b"), ["10.9.9.9"]);
+    kube.setPodPhase("cgq-a", "Succeeded");
+    assert.deepEqual(await client.jobPodIPs("cgq-a"), [], "a pod that ended has no IP of the build's");
+    assert.ok(kube.requests.some((r) => r.path === "/api/v1/namespaces/engineering/pods"));
+  } finally {
+    await kube.close();
+  }
+});

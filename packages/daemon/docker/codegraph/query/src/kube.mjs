@@ -189,6 +189,19 @@ export function createKube({
       if (res.status !== 200) throw fail("list Jobs", res);
       return json(res)?.items ?? [];
     },
+    // The IPs of the Job's Running pods (the Job controller labels each pod with the Job's name). A build endpoint
+    // answers only a request from one of them.
+    async jobPodIPs(name) {
+      const selector = encodeURIComponent(`batch.kubernetes.io/job-name=${name}`);
+      const res = await call("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${selector}`);
+      if (res.status !== 200) throw fail("list pods", res);
+      const ips = new Set();
+      for (const pod of json(res)?.items ?? []) {
+        if (pod?.metadata?.labels?.["batch.kubernetes.io/job-name"] !== name || pod?.status?.phase !== "Running") continue;
+        for (const ip of [pod.status.podIP, ...(pod.status.podIPs ?? []).map((p) => p?.ip)]) if (typeof ip === "string" && ip) ips.add(ip);
+      }
+      return [...ips];
+    },
     mode: () => mode,
   };
 }

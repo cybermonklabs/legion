@@ -1,11 +1,13 @@
 // Scaffolding for codegraph-query's tests: private temporary directories, upstream repositories served by a fake GitHub
 // (git http-backend behind a token check, the way github.com answers git over HTTPS), and a runner for the entry point.
 import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const QUERY_DIR = path.resolve(HERE, "..");
@@ -225,12 +227,17 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-// The Kubernetes API's Job endpoints for one namespace. Only a Bearer token in tokens is accepted (403 otherwise).
-// onCreate(job) runs for each Job created; setStatus(name, status) changes what GET returns.
-export async function fakeKube({ namespace = "engineering", tokens = ["kube-token"], onCreate = () => {} } = {}) {
+// The Kubernetes API's Job and pod endpoints for one namespace. Only a Bearer token in tokens is accepted (403
+// otherwise). Each created Job gets one Running pod with IP podIP (labels as the Job controller sets them);
+// setPodIP(name, ip) and setPodPhase(name, phase) change that pod. onCreate(job) runs for each Job created;
+// setStatus(name, status) changes what GET returns.
+export async function fakeKube({ namespace = "engineering", tokens = ["kube-token"], podIP = "127.0.0.1", onCreate = () => {} } = {}) {
   const jobs = new Map();
+  const pods = new Map(); // Job name -> its pod
   const requests = [];
   const prefix = `/apis/batch/v1/namespaces/${namespace}/jobs`;
+  const podPath = `/api/v1/namespaces/${namespace}/pods`;
+  let uid = 0;
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
     const auth = req.headers.authorization || "";
@@ -244,13 +251,21 @@ export async function fakeKube({ namespace = "engineering", tokens = ["kube-toke
     if (req.method === "POST" && url.pathname === prefix) {
       const job = JSON.parse(body.toString("utf8"));
       if (jobs.has(job.metadata.name)) return send(409, { kind: "Status", code: 409, reason: "AlreadyExists" });
+      job.metadata.uid = `uid-${++uid}`;
       job.status = {};
       jobs.set(job.metadata.name, job);
+      const labels = { "batch.kubernetes.io/job-name": job.metadata.name, "job-name": job.metadata.name, "batch.kubernetes.io/controller-uid": job.metadata.uid };
+      pods.set(job.metadata.name, { metadata: { name: `${job.metadata.name}-x${uid}`, labels }, status: { phase: "Running", podIP, podIPs: [{ ip: podIP }] } });
       send(201, job);
       onCreate(job);
       return;
     }
     if (req.method === "GET" && url.pathname === prefix) return send(200, { items: [...jobs.values()] });
+    if (req.method === "GET" && url.pathname === podPath) {
+      const selector = (url.searchParams.get("labelSelector") || "").split(",").filter(Boolean).map((s) => s.split("="));
+      const items = [...pods.values()].filter((p) => selector.every(([k, v]) => p.metadata.labels[k] === v));
+      return send(200, { items });
+    }
     if (url.pathname.startsWith(`${prefix}/`)) {
       const name = url.pathname.slice(prefix.length + 1);
       const job = jobs.get(name);
@@ -258,6 +273,7 @@ export async function fakeKube({ namespace = "engineering", tokens = ["kube-toke
       if (req.method === "GET") return send(200, job);
       if (req.method === "DELETE") {
         jobs.delete(name);
+        pods.delete(name);
         return send(200, { kind: "Status", status: "Success" });
       }
     }
@@ -267,10 +283,19 @@ export async function fakeKube({ namespace = "engineering", tokens = ["kube-toke
   return {
     base,
     jobs,
+    pods,
     requests,
     setStatus: (name, status) => {
       const job = jobs.get(name);
       if (job) job.status = status;
+    },
+    setPodIP: (name, ip) => {
+      const pod = pods.get(name);
+      if (pod) Object.assign(pod.status, { podIP: ip, podIPs: [{ ip }] });
+    },
+    setPodPhase: (name, phase) => {
+      const pod = pods.get(name);
+      if (pod) pod.status.phase = phase;
     },
     close: () => new Promise((resolve) => server.close(resolve)),
   };
@@ -292,8 +317,9 @@ export async function fakeMetadata(token = "metadata-token") {
   return { host: base.slice("http://".length), calls: () => calls, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
-// GCS's JSON API for reads: objects by bucket and name with generations; a bucket in denied answers 403.
-export async function fakeGcs({ token = "gcs-token", denied = [] } = {}) {
+// GCS's JSON API for reads: objects by bucket and name with generations; a bucket in denied answers 403. With
+// ignoreGeneration the server answers the newest version whatever generation the request names (a lax cache or proxy).
+export async function fakeGcs({ token = "gcs-token", denied = [], ignoreGeneration = false } = {}) {
   const objects = new Map();
   let generation = 100;
   const requests = [];
@@ -307,7 +333,7 @@ export async function fakeGcs({ token = "gcs-token", denied = [] } = {}) {
     if (denied.includes(bucket)) return res.writeHead(403).end();
     const versions = objects.get(`${bucket}/${decodeURIComponent(m[2])}`) ?? [];
     const want = url.searchParams.get("generation");
-    const found = want ? versions.find((v) => String(v.generation) === want) : versions.at(-1);
+    const found = want && !ignoreGeneration ? versions.find((v) => String(v.generation) === want) : versions.at(-1);
     if (!found) return res.writeHead(404).end();
     res.writeHead(200, { "x-goog-generation": String(found.generation) });
     res.end(found.data);
@@ -325,4 +351,43 @@ export async function fakeGcs({ token = "gcs-token", denied = [] } = {}) {
     },
     close: () => new Promise((resolve) => server.close(resolve)),
   };
+}
+
+const sha256hex = (b) => createHash("sha256").update(b).digest("hex");
+
+// One f1 base in a fake GCS (f1-design "Object layout"): the manifest and the zstd database under
+// v1/<repo>/repositories/<id>/engines/<engine hash>/generations/<generation>/, and its index entry. fault makes one
+// field of the entry wrong (database.objectGeneration names a generation the object does not have).
+export function publishBase(gcs, engine, { bucket, repo, repositoryId, commit, raw, fault = null, corrupt = null, withdrawn = false, generation = randomUUID() }) {
+  const prefix = `v1/${repo}/repositories/${repositoryId}/engines/${engine.hash}/`;
+  const manifest = Buffer.from(JSON.stringify({ repo, repositoryId, generation, parent: null, commit, tree: "d".repeat(40), engine: engine.engine }));
+  const packed = zlib.zstdCompressSync(raw);
+  const manifestGen = gcs.put(bucket, `${prefix}generations/${generation}/manifest.json`, manifest);
+  const dbGen = gcs.put(bucket, `${prefix}generations/${generation}/codegraph.db.zst`, corrupt === "compressed" ? Buffer.concat([packed, Buffer.from("x")]) : packed);
+  const entry = {
+    repositoryId,
+    generation,
+    parent: null,
+    commit,
+    tree: "d".repeat(40),
+    created: "2027-01-02T00:00:00Z",
+    runSequence: 1,
+    kind: "full",
+    manifest: { object: `${prefix}generations/${generation}/manifest.json`, objectGeneration: manifestGen, size: manifest.length, sha256: sha256hex(manifest) },
+    database: { object: `${prefix}generations/${generation}/codegraph.db.zst`, objectGeneration: dbGen, size: packed.length, sha256: sha256hex(packed) },
+    raw: { size: raw.length, sha256: corrupt === "raw" ? "0".repeat(64) : sha256hex(raw) },
+    withdrawn,
+  };
+  if (fault === "database.objectGeneration") entry.database.objectGeneration = dbGen + 1000;
+  if (fault === "database.size") entry.database.size += 1;
+  if (fault === "database.sha256") entry.database.sha256 = sha256hex(Buffer.from("another object"));
+  if (fault === "raw.size") entry.raw.size += 1;
+  if (fault === "raw.sha256") entry.raw.sha256 = sha256hex(Buffer.from("another database"));
+  if (fault === "manifest.sha256") entry.manifest.sha256 = sha256hex(Buffer.from("another manifest"));
+  return entry;
+}
+
+export function writeBaseIndex(gcs, engine, { bucket, repo, repositoryId, entries }) {
+  const name = `v1/${repo}/repositories/${repositoryId}/engines/${engine.hash}/index.json`;
+  gcs.put(bucket, name, JSON.stringify({ engine: { hash: engine.hash, release: engine.engine.cli, settings: {} }, entries, withdrawn: [], retired: [] }));
 }

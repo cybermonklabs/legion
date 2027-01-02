@@ -1,13 +1,13 @@
 // Runs one CodeGraph read command on a ready tree: the validated argv plus --path <tree>, cwd <tree>, HOME and TMPDIR an
-// empty private directory (removed after), a time limit that kills the CLI's whole process group, and a stdout cap (over
-// it the answer is refused, never truncated).
+// empty private directory (removed after), a time limit that kills the CLI's whole process group, and caps on stdout
+// and stderr (over either the answer is refused, never truncated: an answer carries both unchanged).
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
 export const QUERY_TIMEOUT_MS = 60_000;
 export const STDOUT_CAP = 8 << 20;
-const STDERR_CAP = 1 << 20;
+export const STDERR_CAP = 1 << 20;
 
 // The environment of every CodeGraph process of the service (read commands and the build Job's init): the variables the
 // Legion worker image sets that CodeGraph or git read, set here explicitly, plus no system or global git configuration,
@@ -26,8 +26,8 @@ export function codegraphEnv(home, env = process.env) {
   };
 }
 
-// { exitCode, stdout (Buffer, or null over the cap), stderr, timedOut, overCap, ms }.
-export function runCodegraph({ cli, argv, tree, tmpRoot, timeoutMs = QUERY_TIMEOUT_MS, stdoutCap = STDOUT_CAP, env = process.env }) {
+// { exitCode, stdout, stderr (Buffers, or null over a cap), timedOut, overCap, ms }.
+export function runCodegraph({ cli, argv, tree, tmpRoot, timeoutMs = QUERY_TIMEOUT_MS, stdoutCap = STDOUT_CAP, stderrCap = STDERR_CAP, env = process.env }) {
   const started = Date.now();
   const home = fs.mkdtempSync(path.join(tmpRoot, "home-"));
   return new Promise((resolve) => {
@@ -52,20 +52,22 @@ export function runCodegraph({ cli, argv, tree, tmpRoot, timeoutMs = QUERY_TIMEO
       timedOut = true;
       killGroup();
     }, timeoutMs);
+    const overflow = () => {
+      overCap = true;
+      out.length = 0;
+      err.length = 0;
+      killGroup();
+    };
     child.stdout.on("data", (chunk) => {
       if (overCap) return;
       outBytes += chunk.length;
-      if (outBytes > stdoutCap) {
-        overCap = true;
-        out.length = 0;
-        killGroup();
-        return;
-      }
+      if (outBytes > stdoutCap) return overflow();
       out.push(chunk);
     });
     child.stderr.on("data", (chunk) => {
-      if (errBytes >= STDERR_CAP) return;
+      if (overCap) return;
       errBytes += chunk.length;
+      if (errBytes > stderrCap) return overflow();
       err.push(chunk);
     });
     const finish = (exitCode) => {
@@ -75,7 +77,7 @@ export function runCodegraph({ cli, argv, tree, tmpRoot, timeoutMs = QUERY_TIMEO
         resolve({
           exitCode,
           stdout: overCap ? null : Buffer.concat(out),
-          stderr: Buffer.concat(err).subarray(0, STDERR_CAP),
+          stderr: overCap ? null : Buffer.concat(err),
           timedOut,
           overCap,
           ms: Date.now() - started,

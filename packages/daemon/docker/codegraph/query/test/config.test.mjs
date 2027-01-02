@@ -1,0 +1,83 @@
+// serve's settings come from the environment that the deploy's server Job sets (deploy/server-job.yaml), so every
+// CODEGRAPH_QUERY_* name that file sets or exports must change a setting, and the defaults are the cluster's.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { loadSettings } from "../src/config.mjs";
+import { QUERY_DIR } from "./helpers.mjs";
+
+const JOB = fs.readFileSync(path.join(QUERY_DIR, "deploy", "server-job.yaml"), "utf8");
+const SAMPLES = {
+  CODEGRAPH_QUERY_LISTEN: "127.0.0.1:9123",
+  CODEGRAPH_QUERY_KUBE_AUTH: "serviceaccount",
+};
+
+test("every CODEGRAPH_QUERY_* name of the server Job changes a setting", () => {
+  const names = [...new Set(JOB.match(/\bCODEGRAPH_QUERY_[A-Z0-9_]+\b/g))].sort();
+  assert.ok(names.length >= 12, `server-job.yaml names ${names.length} variables`);
+  const base = loadSettings({});
+  for (const name of names) {
+    const changed = loadSettings({ [name]: SAMPLES[name] ?? `/sample/${name.toLowerCase()}` });
+    assert.notDeepEqual(changed, base, `${name} changes no setting`);
+  }
+});
+
+test("the names map to the settings the service reads", () => {
+  const s = loadSettings({
+    CODEGRAPH_QUERY_LISTEN: "127.0.0.1:9123",
+    CODEGRAPH_QUERY_DATA: "/d",
+    CODEGRAPH_QUERY_NAMESPACE: "ns",
+    CODEGRAPH_QUERY_POD_NAME: "codegraph-query-abcde",
+    CODEGRAPH_QUERY_SERVICE_URL: "http://svc:8080",
+    CODEGRAPH_QUERY_IMAGE: "registry.example/worker@sha256:1",
+    CODEGRAPH_QUERY_CODE_CONFIGMAP: "codegraph-query-code",
+    CODEGRAPH_QUERY_ENTRY: "/opt/codegraph-query/src/main.mjs",
+    CODEGRAPH_QUERY_CODE_SHA256: "a".repeat(64),
+    CODEGRAPH_QUERY_CODE_COMMIT: "b".repeat(40),
+    CODEGRAPH_QUERY_BUILD_STORAGE_CLASS: "legion-dynamic",
+    CODEGRAPH_QUERY_KUBE_API: "https://kubernetes.default.svc",
+    CODEGRAPH_QUERY_KUBE_CA: "/ca.crt",
+  });
+  assert.equal(s.host, "127.0.0.1");
+  assert.equal(s.port, 9123);
+  assert.equal(s.dataRoot, "/d");
+  assert.equal(s.namespace, "ns");
+  assert.equal(s.podName, "codegraph-query-abcde");
+  assert.equal(s.selfUrl, "http://svc:8080");
+  assert.equal(s.jobImage, "registry.example/worker@sha256:1");
+  assert.equal(s.codeConfigMap, "codegraph-query-code");
+  assert.equal(s.entry, "/opt/codegraph-query/src/main.mjs");
+  assert.equal(s.codeSha256, "a".repeat(64));
+  assert.equal(s.codeCommit, "b".repeat(40));
+  assert.equal(s.storageClass, "legion-dynamic");
+  assert.equal(s.k8sApi, "https://kubernetes.default.svc");
+  assert.equal(s.k8sCaFile, "/ca.crt");
+});
+
+test("defaults: listen on 0.0.0.0:8080, store at /data, Kubernetes auth by the metadata server, the deploy's entry", () => {
+  const s = loadSettings({});
+  assert.equal(s.host, "0.0.0.0");
+  assert.equal(s.port, 8080);
+  assert.equal(s.dataRoot, "/data");
+  assert.equal(s.namespace, "engineering");
+  assert.equal(s.k8sAuth, "metadata");
+  assert.equal(s.entry, "/opt/codegraph-query/src/main.mjs");
+  assert.equal(s.storageClass, "standard-rwo");
+  assert.equal(s.maxBuilds, 2);
+  assert.equal(s.maxQueries, 8);
+  assert.deepEqual(
+    s.repos.map((r) => [r.repo, r.repositoryId]),
+    [
+      ["github.com/cybermonklabs/legion", 1146927990],
+      ["github.com/theorem-labs/agent-infra", 1418087578],
+    ],
+  );
+});
+
+test("an IPv6 listen address and a bad one", () => {
+  const s = loadSettings({ CODEGRAPH_QUERY_LISTEN: "[::]:8081" });
+  assert.equal(s.host, "::");
+  assert.equal(s.port, 8081);
+  assert.throws(() => loadSettings({ CODEGRAPH_QUERY_LISTEN: "8080" }), /host:port/);
+});

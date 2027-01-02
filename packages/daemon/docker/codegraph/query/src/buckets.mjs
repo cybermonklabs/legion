@@ -42,10 +42,39 @@ function usable(index) {
   return (index?.entries ?? []).filter((e) => e && !e.withdrawn && !withdrawn.has(e.generation));
 }
 
+// A base that does not match its index entry. field names the entry's field that the objects contradict (for example
+// "database.sha256"); the message holds nothing else, so a log line of it holds no path.
+export class BaseRefused extends Error {
+  constructor(field) {
+    super(`the base's ${field} does not match its index entry`);
+    this.field = field;
+  }
+}
+
+export const REFUSAL_FIELDS = [
+  "manifest.object",
+  "manifest.objectGeneration",
+  "manifest.size",
+  "manifest.sha256",
+  "database.object",
+  "database.objectGeneration",
+  "database.size",
+  "database.sha256",
+  "raw.size",
+  "raw.sha256",
+  "repo",
+  "repositoryId",
+  "generation",
+  "commit",
+  "tree",
+  "engine",
+];
+
 export function createBucketReader({ buckets, endpoint = "https://storage.googleapis.com", tokenSource, engine }) {
   const base = endpoint.replace(/\/$/, "");
   const prefix = (repo, id) => `v1/${repo}/repositories/${id}/engines/${engine.hash}/`;
 
+  // The answer of a GET (any status), or null with no token.
   async function get(bucket, name, { generation, sink } = {}) {
     const token = await tokenSource();
     if (!token) return null;
@@ -53,29 +82,43 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
     if (generation !== undefined) query.set("generation", String(generation));
     const api = generation !== undefined ? "download/storage/v1" : "storage/v1";
     const url = `${base}/${api}/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(name)}?${query}`;
-    const res = await request(url, { headers: { Authorization: `Bearer ${token}` }, sink, timeoutMs: 30 * 60_000 });
-    return res.status === 200 ? res : null;
+    return request(url, { headers: { Authorization: `Bearer ${token}` }, sink, timeoutMs: 30 * 60_000 });
+  }
+
+  // An object at exactly the generation the entry names: a 404 there, or an answer of another generation, refuses the
+  // base by field; a storage error is no refusal, only no base now.
+  async function getAt(bucket, name, generation, field, sink) {
+    const res = await get(bucket, name, { generation, sink });
+    if (!res) throw new Error("no token for the buckets");
+    if (res.status === 404) throw new BaseRefused(field);
+    if (res.status !== 200) throw new Error(`the bucket answered ${res.status}`);
+    if (String(res.headers["x-goog-generation"] ?? "") !== String(generation)) throw new BaseRefused(field);
+    return res;
   }
 
   async function readIndex(bucket, repo, id) {
     try {
       const res = await get(bucket, `${prefix(repo, id)}index.json`);
-      const index = res ? json(res) : null;
+      const index = res?.status === 200 ? json(res) : null;
       return index && index.engine?.hash === engine.hash ? index : null;
     } catch {
       return null;
     }
   }
 
-  // The newest usable entry (in index order) that names commit, from the first bucket that has one; else null.
-  async function findEntry({ repo, repositoryId, commit }) {
+  // Every usable entry that names commit: the buckets in order, each one's newest entry first.
+  async function findEntries({ repo, repositoryId, commit }) {
+    const found = [];
     for (const bucket of buckets) {
-      const entry = usable(await readIndex(bucket, repo, repositoryId))
-        .filter((e) => e.commit === commit)
-        .at(-1);
-      if (entry) return { bucket, entry };
+      const entries = usable(await readIndex(bucket, repo, repositoryId)).filter((e) => e.commit === commit);
+      for (const entry of entries.reverse()) found.push({ bucket, entry });
     }
-    return null;
+    return found;
+  }
+
+  // The newest usable entry (in index order) that names commit, from the first bucket that has one; else null.
+  async function findEntry(query) {
+    return (await findEntries(query))[0] ?? null;
   }
 
   async function newestEntry({ repo, repositoryId }) {
@@ -86,34 +129,30 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
     return null;
   }
 
-  // Downloads entry's database to dest after checking the manifest, the compressed and the raw digests against the
-  // entry. Returns the raw { sha256, size }; throws (leaving no file) on any difference.
+  // Downloads entry's database to dest after checking, against the entry, the manifest's object generation, size,
+  // SHA-256 and content, and the database's object generation, compressed size, compressed SHA-256, raw size and raw
+  // SHA-256. Returns the raw { sha256, size }. Throws BaseRefused (field) on any difference, leaving no file.
   async function download({ bucket, entry, repo, dest }) {
     const p = prefix(repo, entry.repositoryId);
     const names = { manifest: `${p}generations/${entry.generation}/manifest.json`, database: `${p}generations/${entry.generation}/codegraph.db.zst` };
-    if (entry.manifest?.object !== names.manifest || entry.database?.object !== names.database) throw new Error("the entry names other objects");
+    if (entry.manifest?.object !== names.manifest) throw new BaseRefused("manifest.object");
+    if (entry.database?.object !== names.database) throw new BaseRefused("database.object");
     const packed = `${dest}.zst.part`;
     const part = `${dest}.part`;
     try {
-      const m = await get(bucket, names.manifest, { generation: entry.manifest.objectGeneration });
-      if (!m) throw new Error("the manifest cannot be read");
-      if (m.body.length !== entry.manifest.size || crypto.createHash("sha256").update(m.body).digest("hex") !== entry.manifest.sha256)
-        throw new Error("the manifest's digest differs from the entry");
-      const manifest = json(m);
-      if (
-        !manifest ||
-        manifest.repo !== repo ||
-        manifest.repositoryId !== entry.repositoryId ||
-        manifest.generation !== entry.generation ||
-        manifest.commit !== entry.commit ||
-        manifest.tree !== entry.tree ||
-        hashOf(manifest.engine) !== engine.hash
-      )
-        throw new Error("the manifest names another base");
-      const d = await get(bucket, names.database, { generation: entry.database.objectGeneration, sink: packed });
-      if (!d) throw new Error("the database cannot be read");
+      const m = await getAt(bucket, names.manifest, entry.manifest.objectGeneration, "manifest.objectGeneration");
+      if (m.body.length !== entry.manifest.size) throw new BaseRefused("manifest.size");
+      if (crypto.createHash("sha256").update(m.body).digest("hex") !== entry.manifest.sha256) throw new BaseRefused("manifest.sha256");
+      const manifest = json(m) ?? {};
+      for (const field of ["repo", "repositoryId", "generation", "commit", "tree"]) {
+        const want = field === "repo" ? repo : entry[field];
+        if (manifest[field] !== want) throw new BaseRefused(field);
+      }
+      if (!manifest.engine || hashOf(manifest.engine) !== engine.hash) throw new BaseRefused("engine");
+      await getAt(bucket, names.database, entry.database.objectGeneration, "database.objectGeneration", packed);
       const got = sha256File(packed);
-      if (got.size !== entry.database.size || got.sha256 !== entry.database.sha256) throw new Error("the compressed digest differs from the entry");
+      if (got.size !== entry.database.size) throw new BaseRefused("database.size");
+      if (got.sha256 !== entry.database.sha256) throw new BaseRefused("database.sha256");
       const hash = crypto.createHash("sha256");
       let size = 0;
       const count = new Transform({
@@ -123,9 +162,14 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
           done(null, chunk);
         },
       });
-      await pipeline(fs.createReadStream(packed), zlib.createZstdDecompress(), count, fs.createWriteStream(part, { mode: 0o600 }));
+      try {
+        await pipeline(fs.createReadStream(packed), zlib.createZstdDecompress(), count, fs.createWriteStream(part, { mode: 0o600 }));
+      } catch {
+        throw new BaseRefused("raw.sha256"); // the entry's compressed object is no whole zstd stream
+      }
       const raw = { sha256: hash.digest("hex"), size };
-      if (raw.size !== entry.raw.size || raw.sha256 !== entry.raw.sha256) throw new Error("the raw SHA-256 or size differs from the entry");
+      if (raw.size !== entry.raw?.size) throw new BaseRefused("raw.size");
+      if (raw.sha256 !== entry.raw?.sha256) throw new BaseRefused("raw.sha256");
       fs.renameSync(part, dest);
       return raw;
     } finally {
@@ -134,5 +178,5 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
     }
   }
 
-  return { findEntry, newestEntry, download, engineHash: engine.hash };
+  return { findEntries, findEntry, newestEntry, download, engineHash: engine.hash };
 }

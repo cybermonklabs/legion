@@ -1,6 +1,7 @@
 // Log lines of codegraph-query: one JSON object per line on stdout. Only the fields below reach a line, each only in its
 // own shape, so a token, a query text, a symbol, a path or source can never be written (rulings 102, 145).
 import { ACTIONS } from "./argv.mjs";
+import { REFUSAL_FIELDS } from "./buckets.mjs";
 
 const WORD = /^[a-z][a-z0-9-]{0,39}$/;
 const COUNT = (v) => Number.isSafeInteger(v) && v >= 0;
@@ -22,6 +23,11 @@ const FIELDS = {
   count: COUNT,
   ms: COUNT,
   port: COUNT,
+  compressedBytes: COUNT,
+  initMs: COUNT,
+  field: (v) => REFUSAL_FIELDS.includes(v),
+  objectGeneration: (v) => (Number.isSafeInteger(v) && v >= 0) || (typeof v === "string" && /^[0-9]{1,20}$/.test(v)),
+  sha256: (v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v),
 };
 
 export function createLogger(write = (line) => process.stdout.write(line)) {
