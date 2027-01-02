@@ -51,6 +51,8 @@ type eventStoreHost struct {
 	image, readerImage, envoyImage     string
 	readerEnv                          []eventstore.EnvVar
 	natsAudience, passwordSecret       string
+	natsURLs                           []string
+	roleArn                            string
 	logGroup, region                   string
 	metricNamespace, metricEnvironment string
 	usersXML                           string
@@ -120,6 +122,7 @@ func (h eventStoreHost) commandDocument() (string, error) {
 		files = append(files, hostFile{Path: eventStoreKeeperWait, Permissions: "0755", Content: eventstore.KeeperWaitScript()})
 	}
 	files = append(files, eventStoreTokenFiles()...)
+	files = append(files, hostFile{Path: eventStoreSignIn, Permissions: "0755", Content: h.signInScript()})
 	units := []unitFile{
 		{eventStoreDataService, h.dataUnit()},
 		{eventStoreServerService, h.serverUnit()},
@@ -148,11 +151,11 @@ func (h eventStoreHost) commandDocument() (string, error) {
 		stopped = append([]string{name + ".timer", name + ".service"}, stopped...)
 	}
 	return renderEventStoreCommand(files, units, eventStoreServerService, enabled, stopped,
-		[]string{h.image, h.readerImage, h.envoyImage}, "curl --noproxy '*' --fail --silent --max-time 5 http://127.0.0.1:"+strconv.Itoa(eventstore.HTTPPort)+"/ping >/dev/null")
+		[]string{h.image, h.readerImage, h.envoyImage}, eventStoreSignInPreflight, "curl --noproxy '*' --fail --silent --max-time 5 http://127.0.0.1:"+strconv.Itoa(eventstore.HTTPPort)+"/ping >/dev/null")
 }
 
 func renderEventStoreCommand(files []hostFile, units []unitFile, service string, enabled, stopped, images []string,
-	probe string,
+	preflight, probe string,
 ) (string, error) {
 	for _, u := range units {
 		files = append(files, hostFile{Path: unitDirectory + u.name, Permissions: "0644", Content: u.text})
@@ -179,6 +182,7 @@ systemctl enable --now docker.service`)
 	for _, file := range files {
 		fmt.Fprintf(&apply, "put %s %s %s\n", file.Path, file.Permissions, base64.StdEncoding.EncodeToString([]byte(file.Content)))
 	}
+	apply.WriteString(preflight)
 	fmt.Fprintf(&apply, `previous=no
 if [ -f "$installed" ]; then previous=yes; fi
 pending_revision=$(mktemp "$stage/revision.XXXXXX")

@@ -12,8 +12,13 @@ import (
 	"testing"
 	"time"
 
+	p "github.com/pulumi/pulumi-go-provider"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
 const (
@@ -97,6 +102,22 @@ func TestEventStoreAlarmsWhenAHostLacksACurrentToken(t *testing.T) {
 	children, _ = mustRunStore(t, exampleStoreArgs())
 	require.NotContains(t, inputsOf(t, children, "example-store-nats-token-stale"), "alarmActions")
 	require.NotContains(t, children, "example-store-replica-nats-token-stale", "a store without a copy has one alarm")
+}
+
+func TestEventStoreAlarmTakesATopicFromAnotherResource(t *testing.T) {
+	const topic = "arn:aws:sns:example-region-1:000000000000:example-alarms"
+	m := newStoreMocks()
+	args := inputs(t, exampleStoreArgs(), fromUpstream)
+	args["alarmTopicArn"] = fromUpstream(topic)
+	_, err := pulumitest.Construct(t, m, eventStoreType, "example-store", args, false,
+		map[tokens.Package]p.ProviderReference{
+			"aws":    {Urn: resource.URN(providerURN), ID: "example-aws-id"},
+			"random": {Urn: "urn:pulumi:s::p::pulumi:providers:random::example-random", ID: "example-random-id"},
+		})
+	require.NoError(t, err)
+	children := childrenOf(t, m)
+	require.Equal(t, []any{topic}, inputsOf(t, children, "example-store-nats-token-stale")["alarmActions"])
+	require.Contains(t, children["example-store-nats-token-stale"].RPC.GetPropertyDependencies()["alarmActions"].GetUrns(), string(upstream))
 }
 
 type storeTokenRig struct {

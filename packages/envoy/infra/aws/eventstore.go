@@ -313,11 +313,11 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	}
 
 	metricNamespace := "Envoy/" + name
-	start := func(machine eventStoreMachine, hostRole pulumi.StringInput, hostProfile *iam.InstanceProfile, standby bool,
+	start := func(machine eventStoreMachine, hostRole, hostRoleArn pulumi.StringInput, hostProfile *iam.InstanceProfile, standby bool,
 		hostWaits []pulumi.Resource, waitFor ...pulumi.Resource,
 	) (*ec2.Instance, *ssm.Association, error) {
 		config := pulumi.All(machine.volume.ID(), args.NatsUrls, logins.busWriter.secretArn, logGroup.Name, region,
-			logins.usersXML(), machine.eni.PrivateIp, keeperHosts, backupURL).ApplyT(func(v []any) (string, error) {
+			logins.usersXML(), machine.eni.PrivateIp, keeperHosts, backupURL, hostRoleArn).ApplyT(func(v []any) (string, error) {
 			readerEnv, err := eventstore.ReaderTokenEnv(v[1].([]string), eventStoreServer+":"+strconv.Itoa(eventstore.NativePort))
 			if err != nil {
 				return "", fmt.Errorf("%s %s: %w", eventStoreType, name, err)
@@ -331,6 +331,8 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 				envoyImage:        args.EnvoyImage,
 				readerEnv:         readerEnv,
 				natsAudience:      args.NatsAudience,
+				natsURLs:          v[1].([]string),
+				roleArn:           v[9].(string),
 				passwordSecret:    v[2].(string),
 				logGroup:          v[3].(string),
 				region:            v[4].(string),
@@ -352,7 +354,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		association, err := newEventStoreAssociation(ctx, machine.name, instance, hostRole, config, args.SsmSessions, tags, child, dependencies)
 		return instance, association, err
 	}
-	instance, primaryConfig, err := start(primary, role, profile, false, nil)
+	instance, primaryConfig, err := start(primary, role, args.InstanceRoleArn, profile, false, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +384,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		if err != nil {
 			return nil, err
 		}
-		instance, _, err := start(replica, replicaRole, replicaProfile, true, append(replicaWaits, readBackups), primaryConfig)
+		instance, _, err := start(replica, replicaRole, copyRole, replicaProfile, true, append(replicaWaits, readBackups), primaryConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -503,7 +505,7 @@ func newEventStoreRole(ctx *pulumi.Context, component, name, input string, roleA
 	}).(pulumi.StringOutput)
 	profile, err := iam.NewInstanceProfile(ctx, name+"-instance-profile", &iam.InstanceProfileArgs{
 		Role: role, Path: pulumi.String(cmp.Or(args.IamPath, "/")), Tags: tags,
-	}, child...)
+	}, withOpts(child, pulumi.ReplaceOnChanges([]string{"role"}))...)
 	if err != nil {
 		return pulumi.StringOutput{}, nil, nil, err
 	}

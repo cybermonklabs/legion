@@ -21,8 +21,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
+	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -1014,5 +1016,113 @@ func withoutAWSCredentials(t *testing.T) {
 	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE",
 		"AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN"} {
 		t.Setenv(name, "")
+	}
+}
+
+func TestAWSRoleTokenSignInChecksTheRoleAndTheLogin(t *testing.T) {
+	const token = "fixture-header.fixture-payload.fixture_signature-0"
+	const audience = "https://broker.example.test/nats"
+	const role = "arn:aws:iam::000000000000:role/envoy/example-store-reader"
+	var caller atomic.Value
+	caller.Store("arn:aws:sts::000000000000:assumed-role/example-store-reader/i-0123456789abcdef0")
+	var identities, mints atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		switch r.PostForm.Get("Action") {
+		case "GetCallerIdentity":
+			identities.Add(1)
+			_, _ = fmt.Fprintf(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult>`+
+				`<Arn>%s</Arn><UserId>AROAEXAMPLE:i-0123456789abcdef0</UserId><Account>000000000000</Account></GetCallerIdentityResult>`+
+				`<ResponseMetadata><RequestId>fixture-identity</RequestId></ResponseMetadata></GetCallerIdentityResponse>`, caller.Load())
+		case "GetWebIdentityToken":
+			mints.Add(1)
+			if r.PostForm.Get("Audience.member.1") != audience {
+				t.Error("STS received the wrong audience")
+			}
+			writeRoleTokenFixture(w, token, time.Now().Add(time.Hour))
+		default:
+			t.Errorf("unexpected STS action %q", r.PostForm.Get("Action"))
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	setRoleTokenFixtureEnv(t, server.URL)
+	hub := testnats.StartGranted(t, testnats.GrantedUser{User: natscred.ClickHouseUser, Password: token})
+	signIn := func(t *testing.T, args ...string) (int, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		code := run(ctx, append([]string{"aws-role-token"}, args...), &stdout, &stderr, openers{})
+		require.Empty(t, stdout.String())
+		if strings.Contains(stderr.String(), token) {
+			t.Fatal("the command printed the token")
+		}
+		return code, stderr.String()
+	}
+	as := func(role, user string) []string {
+		return []string{"--sign-in", "--audience", audience, "--role", role, "--nats", hub.URL(), "--nats-user", user}
+	}
+
+	for _, tc := range []struct{ name, flag string }{
+		{"a file", "--file"},
+		{"an owner", "--owner"},
+	} {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			code, out := signIn(t, append(as(role, natscred.ClickHouseUser), tc.flag, "/run/token")...)
+			require.Equal(t, 2, code)
+			require.Contains(t, out, "--sign-in writes no file")
+		})
+	}
+	for _, tc := range []struct{ name, role string }{
+		{"a user ARN", "arn:aws:iam::000000000000:user/example"},
+		{"a role ARN without a name", "arn:aws:iam::000000000000:role/"},
+		{"no ARN", "example-store-reader"},
+	} {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			code, out := signIn(t, as(tc.role, natscred.ClickHouseUser)...)
+			require.Equal(t, 2, code)
+			require.Contains(t, out, "--role must be the ARN of an IAM role")
+		})
+	}
+	t.Run("refuses a URL with a password", func(t *testing.T) {
+		args := as(role, natscred.ClickHouseUser)
+		args[6] = "nats://clickhouse:fixture-url-password@" + strings.TrimPrefix(hub.URL(), "nats://")
+		code, out := signIn(t, args...)
+		require.Equal(t, 2, code)
+		require.Contains(t, out, "--nats needs the NATS servers")
+		require.NotContains(t, out, "fixture-url-password")
+	})
+	t.Run("refuses --role without --sign-in", func(t *testing.T) {
+		code, out := signIn(t, "--audience", audience, "--file", filepath.Join(t.TempDir(), "token"), "--role", role)
+		require.Equal(t, 2, code)
+		require.Contains(t, out, "--role, --nats and --nats-user go with --sign-in")
+	})
+	require.Zero(t, identities.Load()+mints.Load(), "a refused invocation calls no STS")
+
+	code, out := signIn(t, as(role, natscred.ClickHouseUser)...)
+	require.Equal(t, 0, code, out)
+	require.Contains(t, out, "admitted the token of "+role+" as clickhouse")
+	require.EqualValues(t, 1, mints.Load())
+
+	code, out = signIn(t, as(role, natscred.ServiceUser)...)
+	require.Equal(t, 1, code, "control: NATS refuses the token as another user")
+	require.Contains(t, out, "NATS did not admit the token of "+role+" as service")
+	require.Contains(t, strings.ToLower(out), "authorization violation")
+
+	for _, other := range []string{
+		"arn:aws:sts::000000000000:assumed-role/example-store-instance-role/i-0123456789abcdef0",
+		"arn:aws:sts::111111111111:assumed-role/example-store-reader/i-0123456789abcdef0",
+	} {
+		caller.Store(other)
+		before := mints.Load()
+		code, out = signIn(t, as(role, natscred.ClickHouseUser)...)
+		require.Equal(t, 1, code, "credentials of another role do not pass: %s", other)
+		require.Contains(t, out, "the AWS credentials are "+other+", not a session of "+role)
+		require.Equal(t, before, mints.Load(), "the command asks for no token with the credentials of another role")
 	}
 }

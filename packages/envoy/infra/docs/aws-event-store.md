@@ -51,17 +51,42 @@ It also makes each host's instance profile.
 `iamPath` and `permissionsBoundaryArn` apply to the roles that the component still makes, such as the keepers' and the seed role, and not to the roles you give.
 
 List each role in the broker's `BROKER_NATS_SERVICES` as `clickhouse/-/*=<role ARN>`, one entry for the primary and one for the copy.
+Roll out those entries before the first apply that uses the roles, because each host signs in to NATS before the apply changes it (below).
 Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` as for a listener with `natsAudience`.
 The broker needs a release with the `clickhouse` service kind. An older one takes the password of the user `clickhouse` for a NATS user JWT and refuses the token.
 Run `aws iam enable-outbound-web-identity-federation` once in the AWS account that owns the roles.
 
 Set `envoyImage` to a digest-pinned Envoy image that includes `envoy-infra`.
 On each host, `event-store-nats-token.service` runs `envoy-infra aws-role-token` from that image on the host network, writes the token to `/run/event-store/nats-token/token` and renews it before it ends.
-Before each start, the reader's unit waits up to 240 seconds for a current token, then writes it with the user to `/run/event-store/reader-nats.env`, which only root can read.
+Before each start, the reader's unit waits up to 240 seconds for a current token, then writes it as the NATS password to `/run/event-store/reader-nats.env`, which only root can read.
+The NATS user `clickhouse` is in `/etc/event-store/reader.env`.
 When the token file changes, `event-store-reader-token.path` restarts the reader with the new token.
 `event-store-reader-token.timer` checks again each minute, in case the path unit misses a change.
-`event-store-nats-token-monitor.service` reports the metric `RoleTokenFresh` in the namespace `Envoy/<name>` each minute.
-The alarm `<name>-nats-token-stale` fires after three minutes in which a host lacks a current token or no monitor reports, and notifies `alarmTopicArn` when you set it.
+`event-store-nats-token-monitor.service` reports the metric `RoleTokenFresh` in the namespace `Envoy/<name>` each minute, with the dimension `Environment` set to the host's name: `<name>` for the primary and `<name>-replica` for the copy.
+The alarm `<name>-nats-token-stale`, and `<name>-replica-nats-token-stale` for a copy, fires after three minutes in which its host lacks a current token or its monitor does not report, and notifies `alarmTopicArn` when you set it.
+
+### The sign-in check before an apply
+
+An apply that changes a host's NATS sign-in, that is its role, `natsAudience`, `natsUrls` or `envoyImage`, first runs the host's new `/etc/event-store/nats-sign-in` before it stops anything.
+The script runs `envoy-infra aws-role-token --sign-in` from `envoyImage` on the host network.
+It checks that the host's AWS credentials are a session of the host's role, asks STS for a token for `natsAudience`, and signs in to NATS with the token as `clickhouse`.
+It tries 40 times, 15 seconds apart.
+If NATS does not admit the token, the apply fails and changes nothing, and the running reader keeps its sign-in.
+The Systems Manager output names the cause, such as credentials of another role, a missing `clickhouse/-/*=<role ARN>` entry, a broker without the `clickhouse` kind, or another audience.
+Run `sudo /etc/event-store/nats-sign-in` on a host to repeat the check.
+
+A new role takes a new instance profile.
+EC2 then replaces the instance's profile association in place, so the host gets the new role's credentials without a wait for the next credential rotation, and the update deletes the old profile at its end.
+[Credentials for the wrong role](https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_iam-ec2.html#troubleshoot_iam-ec2_wrongrole)
+
+### Upgrade from the seed sign-in
+
+Make `instanceRoleArn`, and `replicaInstanceRoleArn` for a copy, roll out the broker entries and audience above, and enable outbound web identity federation.
+Then unset `natsSeedSecretArn`, set `natsAudience`, `instanceRoleArn` and `envoyImage`, and apply.
+The first apply moves each host to its new role and signs in as the reader before it replaces the seed reader.
+If the apply fails after that check, for example because ClickHouse does not become ready, it restores the earlier files, but the earlier reader cannot start again: the new role cannot read the seed.
+Fix the cause and apply again; the seed sign-in is not a rollback target.
+After the reader reads on, delete the seed secret that `natsSeedSecretArn` named.
 
 ## Data volumes on a new install
 
@@ -409,7 +434,8 @@ After installation, Systems Manager applies Keeper configuration updates one mem
 EC2 instance replacements can run in parallel, including when `amiId` changes.
 ClickHouse starts only after a Keeper member reports that it has joined the quorum.
 
-For a new store, set `replicaSubnetIds` at installation and omit `replicaCount`, which defaults to two in this mode.
+For a new store, set `replicaSubnetIds` and `replicaInstanceRoleArn` at installation and omit `replicaCount`, which defaults to two in this mode.
+List the copy's role in the broker before that first apply, as [The reader's NATS sign-in](#the-readers-nats-sign-in) says.
 The primary and replica share the `events` database metadata and replicated table parts.
 `replicaHttpUrl` and `replicaNativeAddress` reach the copy directly with the existing ClickHouse logins.
 `httpUrl` and `nativeAddress` keep pointing at the primary.
@@ -486,7 +512,9 @@ sudo systemctl start event-store-reader.service
 sudo systemctl start event-store-backup.service
 ```
 
-Resume other writers and apply again with `replicaCount: 2` after the recovered database and roles are visible on the primary.
+Before the copy joins, make its role and set it as `replicaInstanceRoleArn`, a role other than `instanceRoleArn`, as [The reader's NATS sign-in](#the-readers-nats-sign-in) says.
+Add its `clickhouse/-/*=<role ARN>` entry to the broker's `BROKER_NATS_SERVICES` and roll out the broker: the copy's apply signs in as the reader with that role before it starts anything.
+Resume other writers and apply again with `replicaCount: 2` and `replicaInstanceRoleArn` after the recovered database and roles are visible on the primary.
 The copy then joins the recovered ensemble and fetches its data from the primary.
 
 After both stores answer, record each Keeper's instance, root and data volume IDs, interface, subnet and Raft ID, and the same inventory for the copy apart from the Raft ID.

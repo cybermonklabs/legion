@@ -86,6 +86,7 @@ go_library(
         "//packages/envoy/internal/cipher/identity/aws",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/topology",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "@com_github_aws_aws_sdk_go_v2//aws/arn",
         "@com_github_distribution_reference//:reference",

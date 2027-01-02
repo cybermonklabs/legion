@@ -113,7 +113,7 @@ func keeperCommandDocument(volumeID, image string, id int, hosts []string) (stri
 		probe = append(probe, eventStoreShellWord(arg))
 	}
 	return renderEventStoreCommand(files, units, eventStoreKeeperService, nil, []string{eventStoreKeeperService},
-		[]string{image}, `[ "$previous" = no ] || `+strings.Join(probe, " "))
+		[]string{image}, "", `[ "$previous" = no ] || `+strings.Join(probe, " "))
 }
 
 func keeperUnit(image string, id int) string {

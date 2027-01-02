@@ -1,8 +1,11 @@
 package aws
 
 import (
+	"strings"
+
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/eventstore"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const (
@@ -12,6 +15,7 @@ const (
 	eventStoreNATSEnvWriter = eventStoreHostDir + "/write-reader-nats-env"
 	eventStoreTokenRestart  = eventStoreHostDir + "/restart-reader-on-renewal"
 	eventStoreTokenMonitor  = eventStoreHostDir + "/nats-token-monitor"
+	eventStoreSignIn        = eventStoreHostDir + "/nats-sign-in"
 
 	eventStoreToken          = "event-store-nats-token"
 	eventStoreTokenService   = eventStoreToken + ".service"
@@ -91,6 +95,31 @@ func (h eventStoreHost) tokenUnits() []unitFile {
 		)},
 	}
 }
+
+func (h eventStoreHost) signInScript() string {
+	words := []string{"docker", "run", "--rm", "--network", "host", "-e", "AWS_REGION=" + h.region,
+		"--entrypoint", core.EnvoyInfraExecutable, h.envoyImage, "aws-role-token", "--sign-in",
+		"--audience", h.natsAudience, "--role", h.roleArn, "--nats", strings.Join(h.natsURLs, ","), "--nats-user", natscred.ClickHouseUser}
+	for i, word := range words {
+		words[i] = eventStoreShellWord(word)
+	}
+	return "#!/bin/sh\nexec " + strings.Join(words, " ") + " </dev/null\n"
+}
+
+const eventStoreSignInPreflight = `while read -r path pending; do
+  [ "$path" = ` + eventStoreSignIn + ` ] || continue
+  if cmp -s -- "$pending/new" "$path"; then break; fi
+  attempt=0
+  until "$pending/new" </dev/null; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge 40 ]; then
+      echo "Event-store apply refused: the reader could not sign in to NATS with this host's role in 40 tries, so the apply changed nothing and the running reader keeps its sign-in. Read the envoy-infra lines above, fix the role, the broker's clickhouse/-/*=<role ARN> entry or natsAudience, and apply again" >&2
+      exit 1
+    fi
+    sleep 15
+  done
+done < "$stage/files"
+`
 
 const eventStoreNATSEnvScript = `#!/bin/sh
 # write-reader-nats-env TOKEN ENV_FILE

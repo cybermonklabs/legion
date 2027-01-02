@@ -3,6 +3,7 @@ package aws_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -438,6 +439,73 @@ func TestEventStoreFailedApplyRestoresRuntime(t *testing.T) {
 	require.NoError(t, run(), "a completed rollback must allow the association to retry")
 }
 
+func TestEventStoreApplySignsInToNATSBeforeItStopsTheReader(t *testing.T) {
+	children, _, err := runStoreOn(t, zonedStoreMocks(), replicatedStoreArgs())
+	require.NoError(t, err)
+	for host, role := range map[string]string{"example-store": storeRoleArn, "example-store-replica": storeReplicaRoleArn} {
+		files, _ := eventStoreHostFiles(t, children, host)
+		require.Equal(t, "#!/bin/sh\nexec 'docker' 'run' '--rm' '--network' 'host' '-e' 'AWS_REGION=example-region-1' "+
+			"'--entrypoint' '/usr/local/bin/envoy-infra' 'example.registry/envoy@sha256:"+strings.Repeat("5", 64)+"' "+
+			"'aws-role-token' '--sign-in' '--audience' '"+storeNatsAudience+"' '--role' '"+role+"' "+
+			"'--nats' 'nats://example-bus.example-namespace.internal.example:4222' '--nats-user' 'clickhouse' </dev/null\n",
+			files["/etc/event-store/nats-sign-in"], "each host signs in as clickhouse with its own role")
+	}
+
+	root, run := eventStoreShell(t, eventStoreCommand(t, children, "example-store"))
+	systemDir := filepath.Join(root, "etc/systemd/system")
+	const old = "[Service]\n# the reader that signs in with a seed\n"
+	for _, unit := range []string{"event-store-data.service", "clickhouse.service", "event-store-reader.service"} {
+		require.NoError(t, os.WriteFile(filepath.Join(systemDir, unit), []byte(old), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(root, unit+".active"), nil, 0600))
+	}
+	signIns := func() int {
+		trace, err := os.ReadFile(filepath.Join(root, "sign-ins"))
+		if errors.Is(err, os.ErrNotExist) {
+			return 0
+		}
+		require.NoError(t, err)
+		return strings.Count(string(trace), "\n")
+	}
+
+	err = run("FAIL_SIGN_IN=1")
+	var failed *exec.ExitError
+	require.ErrorAs(t, err, &failed)
+	require.Equal(t, 1, failed.ExitCode())
+	require.ErrorContains(t, err, "the reader could not sign in to NATS with this host's role in 40 tries, so the apply changed nothing")
+	require.Equal(t, 40, signIns())
+	require.NoFileExists(t, filepath.Join(root, "stopped-units"), "a refused sign-in stops nothing")
+	require.FileExists(t, filepath.Join(root, "event-store-reader.service.active"), "the seed reader keeps running")
+	contents, err := os.ReadFile(filepath.Join(systemDir, "event-store-reader.service"))
+	require.NoError(t, err)
+	require.Equal(t, old, string(contents))
+	require.NoFileExists(t, filepath.Join(root, "etc/event-store/nats-sign-in"))
+	require.NoFileExists(t, filepath.Join(root, "etc/event-store/applied-config"))
+	staged, err := filepath.Glob(filepath.Join(root, "etc/event-store/.apply.*"))
+	require.NoError(t, err)
+	require.Empty(t, staged, "a refused apply leaves no transaction behind")
+
+	require.NoError(t, run(), "control: the same apply goes on once NATS admits the token")
+	require.Equal(t, 41, signIns())
+	require.FileExists(t, filepath.Join(root, "stopped-units"))
+	require.FileExists(t, filepath.Join(root, "etc/event-store/nats-sign-in"))
+
+	require.NoError(t, os.Remove(filepath.Join(root, "etc/event-store/applied-config")))
+	require.NoError(t, run("FAIL_SIGN_IN=1"), "an apply that keeps the sign-in as installed does not depend on NATS")
+	require.Equal(t, 41, signIns())
+}
+
+func TestEventStoreMovesAHostToANewRoleThroughANewInstanceProfile(t *testing.T) {
+	children, _, err := runStoreOn(t, zonedStoreMocks(), replicatedStoreArgs())
+	require.NoError(t, err)
+	for _, host := range []string{"example-store", "example-store-replica"} {
+		profile := children[host+"-instance-profile"]
+		require.Contains(t, profile.RPC.GetReplaceOnChanges(), "role",
+			"a new role takes a new profile, and EC2 replaces the instance's profile association, which brings the role's credentials at once")
+		require.False(t, profile.RPC.GetDeleteBeforeReplace(), "the instance keeps its profile until the new one is associated")
+		require.NotContains(t, inputsOf(t, children, host+"-instance-profile"), "name", "the new profile takes a new name beside the old one")
+	}
+}
+
 func TestEventStoreInterruptedApplyPreservesRollbackFiles(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	command := eventStoreCommand(t, children, "example-store")
@@ -581,8 +649,12 @@ sleep() {
 curl() { return "${FAIL_PROBE:-0}"; }
 ` + strings.TrimPrefix(script, "#!/bin/sh\n")
 	for name, contents := range map[string]string{
-		"apply":   script,
-		"docker":  "#!/bin/sh\nexit 0\n",
+		"apply": script,
+		"docker": `#!/bin/sh
+case " $* " in
+*" --sign-in "*) printf '%s\n' "$*" >> "$FIXTURE/sign-ins"; exit "${FAIL_SIGN_IN:-0}" ;;
+esac
+`,
 		"timeout": "#!/bin/sh\nexit 1\n",
 		"cp":      "#!/bin/sh\n[ \"${FAIL_STAGE:-0}\" = 0 ] || exit 43\nexec /usr/bin/cp \"$@\"\n",
 		"dnf": `#!/bin/sh
@@ -764,8 +836,9 @@ func TestEventStorePreservesPlacementWhenReplicaSubnetsAreReordered(t *testing.T
 func TestEventStoreAddsTheCopyAfterRecoveryWithoutChangingThePrimary(t *testing.T) {
 	args := replicatedStoreArgs()
 	args.ReplicaCount = pulumi.IntRef(1)
+	args.ReplicaInstanceRoleArn = nil
 	recovering, _, err := runStoreOn(t, zonedStoreMocks(), args)
-	require.NoError(t, err)
+	require.NoError(t, err, "the recovering store runs no copy and needs no role for it")
 	require.NotContains(t, recovering, "example-store-replica-instance")
 	require.Contains(t, recovering, "example-store-keeper-3-instance")
 	files, _ := eventStoreHostFiles(t, recovering, "example-store")
@@ -774,6 +847,11 @@ func TestEventStoreAddsTheCopyAfterRecoveryWithoutChangingThePrimary(t *testing.
 	}
 
 	args.ReplicaCount = pulumi.IntRef(2)
+	_, _, err = runStoreOn(t, zonedStoreMocks(), args)
+	requireInputError(t, err, "replicaInstanceRoleArn")
+	require.ErrorContains(t, err, "list it in BROKER_NATS_SERVICES as a second clickhouse/-/*=<role ARN> entry",
+		"the copy's step needs its own role, as the replication runbook says")
+	args.ReplicaInstanceRoleArn = pulumi.String(storeReplicaRoleArn)
 	replicated, _, err := runStoreOn(t, zonedStoreMocks(), args)
 	require.NoError(t, err)
 	require.Contains(t, replicated, "example-store-replica-instance")

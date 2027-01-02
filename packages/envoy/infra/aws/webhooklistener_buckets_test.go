@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	p "github.com/pulumi/pulumi-go-provider"
@@ -133,14 +134,33 @@ func TestWebhookListenerConstructWaitsForBucketTask(t *testing.T) {
 		require.NotEqual(t, "NATS_NKEY_SEED", secret.Name)
 	}
 
-	file := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(file, []byte(token), 0o600))
+	dir := t.TempDir()
+	file := filepath.Join(dir, "token")
 	script := strings.NewReplacer(bucketTokenFile, file, "/usr/local/bin/envoy-infra", binary).Replace(main.Command[0])
 	require.NotEqual(t, main.Command[0], script, "the rig runs the task's own command on a file and a binary of its own")
-	cmd := exec.CommandContext(testwait.Context(t), main.EntryPoint[0], append(main.EntryPoint[1:], script)...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin"}
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", output)
+	run := func(script string) ([]byte, error) {
+		cmd := exec.CommandContext(testwait.Context(t), main.EntryPoint[0], append(main.EntryPoint[1:], script)...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin"}
+		return cmd.CombinedOutput()
+	}
+	start := strings.Index(script, "\nexec ")
+	require.Positive(t, start)
+	output, err := run("set -eu" + script[start:])
+	require.Error(t, err, "control: the command without the wait starts before the sidecar writes the token, and fails: %s", output)
+
+	written := time.AfterFunc(3*time.Second, func() {
+		staged := filepath.Join(dir, "token.new")
+		if err := os.WriteFile(staged, []byte(token), 0o600); err != nil {
+			t.Errorf("write the token: %v", err)
+			return
+		}
+		if err := os.Rename(staged, file); err != nil {
+			t.Errorf("publish the token: %v", err)
+		}
+	})
+	defer written.Stop()
+	output, err = run(script)
+	require.NoError(t, err, "the task's command waits for the sidecar's token: %s", output)
 
 	conn, err := natsgo.Connect(hub.AdminURL)
 	require.NoError(t, err)
