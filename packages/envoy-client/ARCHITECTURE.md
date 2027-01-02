@@ -650,6 +650,7 @@ Each host supplies the session identity, working directory and shell environment
   An ask from before the native path ends with the removal where the session's records had it already (`savedHere`).
   At a stop nothing looks again between the read and the append, so a removal that is saved between them loses to an ask that waits.
   The session's own unfollow does not count, so an ask that follows it is saved.
+  A person's removal that comes as a message of Dispatch is saved as the session's own unfollow, so an ask that is saved after it brings the topic back.
   A topic that only Envoy's list lacks still stands in the saved one, so its ask is saved too.
   The append looks again, since another process of the session can save the removal after the first look.
   Each refused append leaves out at least one ask, so there is at most one refusal for each, and the asks that are left are saved.
