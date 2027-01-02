@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Operations is the module's set.
@@ -100,7 +99,7 @@ var Write = routing.Declare(Operations, routing.Operation[WriteInput, WriteAnswe
 		Versions: routing.OnlyV2,
 		Caller:   routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
 		Sight:    routing.SightPath, FullMembersOnly: true,
-		OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls, store.OwnerJudgesChecks},
+		OwnerRules: []ownerrule.Rule{ownerrule.AttributesTaskPulls, ownerrule.JudgesChecks},
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Resource: "plans", Kind: routing.KindItem, Key: "{id}",
 		IDs: &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
