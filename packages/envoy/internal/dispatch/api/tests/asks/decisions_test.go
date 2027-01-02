@@ -322,7 +322,7 @@ func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
 	keeps := func() int {
 		t.Helper()
 		var count int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from decision_keeps where artifact_id = $1`, decisions).Scan(&count); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select count(*) from agreements where artifact_id = $1`, decisions).Scan(&count); err != nil {
 			t.Fatalf("count the Keeps: %v", err)
 		}
 		return count

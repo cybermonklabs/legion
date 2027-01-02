@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -85,20 +86,55 @@ func (r failedCloseIssueRead) Issue(context.Context, pgx.Tx, string) (*record.Is
 	return nil, r.err
 }
 
+// failedLaterIssueRead answers the first read of an issue, the task notices' read, with no issue,
+// and fails each later read, such as the read for the committed close.
+type failedLaterIssueRead struct {
+	record.Store
+	err   error
+	reads *atomic.Int32
+}
+
+func (r failedLaterIssueRead) Issue(context.Context, pgx.Tx, string) (*record.Issue, error) {
+	if r.reads.Add(1) == 1 {
+		return nil, nil
+	}
+	return nil, r.err
+}
+
+func failedEveryIssueRead(err error) record.Store { return failedCloseIssueRead{err: err} }
+
 func requireMissingEventKeepsCloseReadFailure(t *testing.T) {
 	checkMissingEventKeepsCloseReadFailure(t, intake.IssueHint{
 		Issue: "LEGION-7", Kind: "issue.updated", Event: 7005, Revision: 5, Lifecycle: true,
-	})
+	}, failedEveryIssueRead)
 }
 
 func TestParentMoveOfADoneIssueKeepsTheCloseReadFailure(t *testing.T) {
 	t.Parallel()
 	checkMissingEventKeepsCloseReadFailure(t, intake.IssueHint{
 		Issue: "LEGION-7", Kind: "issue.updated", Event: 7005, Revision: 5, ParentChanged: true,
-	})
+	}, failedEveryIssueRead)
 }
 
-func checkMissingEventKeepsCloseReadFailure(t *testing.T, hint intake.IssueHint) {
+// TestAMissingEventBesideALaterFailedCloseReadKeepsBoth: the task notices read the issue and find
+// none, so they pass, and the read for the committed close fails later in the reconcile. The
+// answer holds the missing event beside that failure, as where the task notices' own read fails.
+func TestAMissingEventBesideALaterFailedCloseReadKeepsBoth(t *testing.T) {
+	t.Parallel()
+	for name, hint := range map[string]intake.IssueHint{
+		"a lifecycle notification": {Issue: "LEGION-7", Kind: "issue.updated", Event: 7005, Revision: 5, Lifecycle: true},
+		"a parent move":            {Issue: "LEGION-7", Kind: "issue.updated", Event: 7005, Revision: 5, ParentChanged: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkMissingEventKeepsCloseReadFailure(t, hint, func(err error) record.Store {
+				return failedLaterIssueRead{err: err, reads: new(atomic.Int32)}
+			})
+		})
+	}
+}
+
+func checkMissingEventKeepsCloseReadFailure(t *testing.T, hint intake.IssueHint, records func(error) record.Store) {
 	const project, issue = "LEGION", "LEGION-7"
 	closeReadErr := errors.New("could not read the issue for the committed close")
 	board := &countedEventBoard{}
@@ -106,7 +142,7 @@ func checkMissingEventKeepsCloseReadFailure(t *testing.T, hint intake.IssueHint)
 		Issue: issue, Project: project, Revision: 5, Status: record.DoneStatus, Labeled: true,
 	}}
 	q := &taskIssueQueue{client: client, work: &workflowRuntime{
-		pool: isolatedOutboxPool(t), records: failedCloseIssueRead{err: closeReadErr},
+		pool: isolatedOutboxPool(t), records: records(closeReadErr),
 		dispatch: board, dispatchProject: project,
 	}}
 	err := q.reconcile(t.Context(), hint)

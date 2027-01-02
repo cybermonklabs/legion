@@ -65,7 +65,7 @@ func newLossHTTP(t *testing.T) *lossHTTP {
 	s.logins = ciphertest.NewClient(t, s.broker.URL, strings.TrimPrefix(s.broker.URL, "http://"))
 	s.logins.UIToken, s.logins.DPoP = s.broker.UIToken, cipherclient.NewDPoPTransport
 	s.tokenFile = file("dispatch", s.broker.UIToken)
-	s.tokensAt = s.dispatch.ServeTokensOf(t, s.broker.URL, s.tokenFile, s.clock.Now)
+	s.tokensAt = s.dispatch.ServeTokensOf(t, s.broker.URL, s.tokenFile, s.clock.Now())
 
 	s.listener = listenertest.Start(t, listenertest.Options{
 		Binary: listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
@@ -103,9 +103,9 @@ func (s *lossHTTP) publicProject(t *testing.T) string {
 
 func (s *lossHTTP) tellBroker(t *testing.T) {
 	t.Helper()
-	s.dispatch.SendTo(s.broker.URL, s.tokenFile)
+	s.dispatch.SendTo(t, s.broker.URL, s.tokenFile)
 	s.dispatch.AwaitTold(t)
-	s.dispatch.StopSending()
+	s.dispatch.StopSending(t)
 }
 
 func (s *lossHTTP) signsIn(t *testing.T, person, project string) lossCaller {
@@ -132,6 +132,7 @@ func (s *lossHTTP) advance(t *testing.T, d time.Duration) {
 	t.Helper()
 	s.clock.Advance(d)
 	s.listener.Control.SetNamedClock(t, "token-lifecycle", s.clock.Now())
+	s.dispatch.SetClock(t, s.clock.Now())
 }
 
 func (s *lossHTTP) ask(t *testing.T, who lossCaller) map[string]int {

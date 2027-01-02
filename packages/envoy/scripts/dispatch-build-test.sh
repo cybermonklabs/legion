@@ -117,6 +117,7 @@ index=${TEST_SHARD_INDEX:-}
 checked=$guard
 [[ -z "$dedicated" || $total == 0 ]] || checked=1
 [[ -z "$tag" || -n "$test" || $total == 0 || $total == 1 ]] || checked=1
+[[ -n "$guard" || " $* " != *" -test.run"[=\ ]* ]] || checked=
 if [[ -n "$checked" ]]; then
   group_pattern='^Test[A-Za-z0-9_]+([,+]Test[A-Za-z0-9_]+)*$'
   [[ -z "$test" && -n "$tag" && (-z "$dedicated" || $dedicated =~ $group_pattern) &&
