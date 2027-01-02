@@ -54,6 +54,21 @@ func TestSkillsComeBeforeTheProgram(t *testing.T) {
 	})
 }
 
+func TestAProgramThatHasTheSkillsOfItsRoleStartsWithoutAnInstaller(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.settings.SkillInstaller = ""
+		r.launch()
+		if r.daemon.last().Conversation == "" {
+			t.Fatal("the program opened no conversation")
+		}
+		if len(r.host.commands) != 0 {
+			t.Fatalf("the runner ran the commands %+v before the program, want none", r.host.commands)
+		}
+	})
+}
+
 func TestProgramDoesNotStartWithoutItsSkills(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
