@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch verification` prints `revision <r>` first: the stored decision's revision, or 0 for a
+  decision made for the read. `--revision <r>` reads the stored decision of that revision, and
+  `--live` reads a decision made for the read whatever the writer stored; the command refuses both
+  together, and a revision below 1, before any request.
+time: 2027-01-02T06:33:33Z
+custom:
+  Issue: INFRA-4843
