@@ -1152,7 +1152,11 @@ func (r *askRefusals) ofAskedLocked() error {
 }
 
 func (r *askRefusals) heardAll(ctx context.Context, nc *nats.Conn) {
-	if ctx.Err() != nil || nc.IsConnected() {
+	if ctx.Err() != nil {
+		return
+	}
+	up, answered, _ := Bounded(ctx, nil, func() (bool, error) { return nc.IsConnected(), nil })
+	if up || !answered {
 		return
 	}
 	select {

@@ -749,7 +749,7 @@ func TestARefusedReplySubscriptionOfTheDefiniteRepeatLeavesTheSendUncertain(t *t
 			return reply, err
 		}},
 		{"window send", func(ctx context.Context, nc *nats.Conn) (any, error) {
-			reply, err := askAdmitted(ctx, nc, sent(), nil, admitted)
+			reply, err := askAdmitted(ctx, nc, sent(), nil, admitted, func() {})
 			return reply, err
 		}},
 	} {

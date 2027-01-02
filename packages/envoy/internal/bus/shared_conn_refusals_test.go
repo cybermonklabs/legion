@@ -756,3 +756,30 @@ func TestAnAskThatNatsGoRefusesBeforeItsSendGivesNoDefiniteAnswer(t *testing.T) 
 		t.Fatalf("the ask that nats.go refused before its send = %v, want no definite answer, as nats.go's error says nothing of an answer", err)
 	}
 }
+
+// TestTheRecordOfAnAsksRefusalsReadsTheConnectionWithinItsContext holds nats.go's lock of a
+// connection, as nats.go holds it through a reconnect's dial and handshake, and reads the record of
+// an ask's refusals under a deadline of 200ms. The read of whether the connection is up waits for
+// that lock, so it ends with the context and the record answers then. It catches a read of the
+// record that waits for the lock past its caller's deadline, which holds the answer of an ask whose
+// connection went down while its caller still had time.
+func TestTheRecordOfAnAsksRefusalsReadsTheConnectionWithinItsContext(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	nc := testnats.Connect(t, uri)
+	release := (&testnats.HandshakeHold{}).HoldWriteLockUnfrozen(t, nc)
+	defer release()
+	ctx, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer stop()
+	took := make(chan time.Duration, 1)
+	began := time.Now()
+	go func() {
+		newAskRefusals().heardAll(ctx, nc)
+		took <- time.Since(began)
+	}()
+	waited, ended := testwait.Within(took, 5*time.Second)
+	testnats.RequireLockHeld(t, nc)
+	if !ended || waited > time.Second {
+		t.Fatalf("the record of an ask's refusals read the held connection for %s (ended within 5s: %t), want it to end with its context after 200ms", waited, ended)
+	}
+}

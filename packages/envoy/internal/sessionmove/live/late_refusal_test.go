@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -776,6 +777,84 @@ func TestAReadLeftWaitingForTheHubsConnectionLockSendsTheBytesItWasGiven(t *test
 				data = sent.Data
 			}
 			t.Fatalf("send %d of the read carried %q, %v; want the bytes the read was given, {}", n+1, data, err)
+		}
+	}
+}
+
+// TestANewSidesStoreReadGetsItsAnswerOnAConnectionOfItsOwnWhileTheHubsConnectionLockIsHeld holds
+// nats.go's lock of the hub's connection, as nats.go holds it through a reconnect's dial and
+// handshake, and reads the log's state of the new side under a deadline of 2s. That read asks the
+// connection for its state as it goes, which waits for the lock, so the first read ends at half of
+// the caller's time and the read goes out again on a connection of its own, which answers while the
+// lock is still held. It catches a first read that waits for that lock past the caller's time, so
+// that the read on a connection of its own never starts.
+func TestANewSidesStoreReadGetsItsAnswerOnAConnectionOfItsOwnWhileTheHubsConnectionLockIsHeld(t *testing.T) {
+	t.Parallel()
+	const drawn, before = "33333333333333333333333333333333", "11111111111111111111111111111111"
+	s := livetest.Start(t, "")
+	s.Fanout(t)
+	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := native.FanoutLoss{Value: drawn, Before: before, Through: 7, At: 1, StreamID: "log-one"}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.JS.Publish("$KV."+native.FanoutBucket+"."+key, body); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(livetest.Token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hub, err := Open([]string{s.URL}, natscred.ServiceFile(file, "--token-file"), clock.Real())
+	if err != nil {
+		t.Fatalf("open the hub: %v", err)
+	}
+	t.Cleanup(hub.Close)
+	release := (&testnats.HandshakeHold{}).HoldWriteLockUnfrozen(t, hub.conn)
+	ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	type state struct {
+		log sessionmove.LogState
+		err error
+	}
+	done := make(chan state, 1)
+	go func() {
+		log, err := hub.NewSide(hub).Log(ctx)
+		done <- state{log, err}
+	}()
+	got, ended := testwait.Within(done, 3*time.Second)
+	testnats.RequireLockHeld(t, hub.conn)
+	release()
+	if !ended || got.err != nil || got.log.Unread != nil || got.log.ID != "log-one."+drawn {
+		t.Fatalf("the read of the stores under a deadline of 2s with the connection lock held ended %t within 3s, with %+v, %v; want the log of the stores from a connection of its own", ended, got.log, got.err)
+	}
+}
+
+// TestAReadOfTheStoresLostWithTheHubsConnectionGoesOutAgain pins which ends of a read that is safe to
+// send twice take it to a connection of its own. A read that the bus lost with the connection it went
+// out on (bus.ErrRequestLostWithConnection) is one of them: the answer can be on its way to a socket
+// that is gone, so the read went unanswered and the caller still has its time.
+func TestAReadOfTheStoresLostWithTheHubsConnectionGoesOutAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		err        error
+		unanswered bool
+	}{
+		{"lost with its connection", fmt.Errorf("read the row: %w", bus.ErrRequestLostWithConnection), true},
+		{"uncertain after a refusal of its subject", bus.ErrPublishUncertain, true},
+		{"its time ran out", context.DeadlineExceeded, true},
+		{"the connection was down", nats.ErrDisconnected, true},
+		{"the reconnect buffer is full", nats.ErrReconnectBufExceeded, true},
+		{"denied", bus.ErrPublishDenied, false},
+		{"nobody serves the subject", nats.ErrNoResponders, false},
+		{"the stream is missing", nats.ErrStreamNotFound, false},
+	} {
+		if got := leftUnanswered(row.err); got != row.unanswered {
+			t.Errorf("a read of the stores that ended %q goes out again: %t, want %t", row.name, got, row.unanswered)
 		}
 	}
 }

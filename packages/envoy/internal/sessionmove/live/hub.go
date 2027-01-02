@@ -25,7 +25,7 @@ import (
 
 const requestWait = 5 * time.Second
 
-var unansweredReads = []error{bus.ErrPublishUncertain, context.DeadlineExceeded, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded}
+var unansweredReads = []error{bus.ErrPublishUncertain, bus.ErrRequestLostWithConnection, context.DeadlineExceeded, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded}
 
 // Hub is the command's connection. Each of its requests names its answer under
 // natsgrant.SessionMoveInbox. A request that is safe to send twice (bus.SendsSafelyTwice) goes out
