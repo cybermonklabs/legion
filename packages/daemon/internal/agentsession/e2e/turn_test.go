@@ -1118,10 +1118,12 @@ func TestCancelStopsEveryRunningGroup(t *testing.T) {
 			members = append(members, m)
 		}
 	}
+	cancelAt := time.Now()
 	if err := c.conn.Cancel(c.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitEvent(sid, "the cancel to be applied", event.KindCancelApplied, nil)
+	t.Logf("diag: cancel_applied read %s after the cancel was sent", time.Since(cancelAt))
 	testwait.WithinPolling(t, 8*time.Second, 25*time.Millisecond, "a running group survived the cancel", func() bool {
 		for _, p := range members {
 			if toolwrap.Alive(p.pid, p.start) {
@@ -1130,9 +1132,11 @@ func TestCancelStopsEveryRunningGroup(t *testing.T) {
 		}
 		return true
 	})
+	t.Logf("diag: every member ended %s after the cancel was sent", time.Since(cancelAt))
 	if end := turn.wait(t, 10*time.Second); end.Code != string(event.CodeCancelled) {
 		t.Fatalf("turn ended %s, want cancelled", end.Code)
 	}
+	t.Errorf("diag: a forced failure, so the rig prints its process and session logs")
 }
 
 func auditProcessRelation(t *testing.T, pid int) (parent, group int) {

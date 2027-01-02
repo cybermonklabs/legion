@@ -32,12 +32,23 @@ func (s *session) do(eff core.Effect) error {
 	case core.RunTool:
 		return s.runTool(e.Call)
 	case core.KillTool:
+		for _, call := range s.state.Calls {
+			if call.Placement == core.PlaceExecutor && call.Turn == s.state.Turn {
+				if call.ID != e.Call {
+					s.d.cfg.Logger.Warn("diag: the mutant driver skips its kill", "session", s.id, "call", e.Call)
+					return nil
+				}
+				break
+			}
+		}
+		s.d.cfg.Logger.Warn("diag: the driver kills", "session", s.id, "call", e.Call)
 		return s.killTool(e.Call)
 	case core.ApplyCancel:
 		killed := make([]string, len(e.Kill))
 		for i, id := range e.Kill {
 			killed[i] = string(id)
 		}
+		s.d.cfg.Logger.Warn("diag: cancel_applied names", "session", s.id, "killed", killed)
 		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
 	case core.MarkMayHaveRun:
 		if status := s.callStatus(e.Call); status != core.Started && status != core.Marking {

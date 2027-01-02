@@ -154,7 +154,9 @@ func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client command.C
 			return
 		}
 		attempt, cancel := context.WithTimeout(ctx, driver.DefaultExecutorCallTimeout)
+		logger.Warn("diag: a durable stop kills", "session", stop.Session, "call", stop.Call)
 		err := client.Kill(attempt, command.Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch})
+		logger.Warn("diag: the durable stop's kill returned", "session", stop.Session, "call", stop.Call, "error", err)
 		if err == nil {
 			err = log.FinishExecutorStop(attempt, credential, stop)
 		}
