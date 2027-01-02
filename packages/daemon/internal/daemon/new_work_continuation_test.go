@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1036,11 +1037,13 @@ func (w *newWorkBoard) controllersChangeEnded(t *testing.T, d *newWorkDaemon, s 
 	if err != nil || len(queued) != 1 {
 		t.Fatalf("after the withdrawal %s queues the status rows %+v (%v); want its one verified close request", key, queued, err)
 	}
+	d.work.taskIssues = d.queue
 	runner := &outbox{dispatchProject: "LEGION", pool: d.pool, records: d.records, dispatch: w.daemon, handlers: []intake.Handler{d.engine},
-		requestClose: w.daemon.RequestClose, closeState: w.daemon.ReadCloseState,
+		requestClose: w.daemon.RequestClose, closeState: w.daemon.ReadCloseState, checkAutomaticClose: d.work.readAutomaticCloseWait,
 		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	if err := runner.execute(t.Context(), queued[0]); err != nil {
-		t.Fatalf("the outbox asked Dispatch for the verified close of %s: %v", key, err)
+	var finished *finishedWith
+	if err := runner.execute(t.Context(), queued[0]); !errors.As(err, &finished) || finished.closeHeld || finished.recheckClose {
+		t.Fatalf("the outbox with the daemon's check of an automatic close asked Dispatch for the verified close of %s: %v; want the close taken with its reason to post", key, err)
 	}
 	closed := w.eventAfter(t, key, "issue.closed", s.todo.Revision, "")
 	closed.Lifecycle = true
