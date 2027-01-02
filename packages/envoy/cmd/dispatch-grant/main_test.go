@@ -2,24 +2,18 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -53,23 +47,7 @@ func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 
 func TestTheListenersDocumentIsWhatTheAuthServiceGrantsEachEntryThatNamesAMachine(t *testing.T) {
 	t.Parallel()
-	now := time.Now()
-	granted := map[string]natsgrant.Permissions{}
-	for _, kind := range config.NATSServiceKinds() {
-		for _, scope := range []string{"*", "EXAMPLE"} {
-			services, err := config.ParseNATSServices(string(kind)+"/example-listener/"+scope+"=system:serviceaccount:example:listener", boot.Settings{})
-			if err != nil {
-				continue
-			}
-			token := func(context.Context, string) (identity.Caller, error) {
-				return identity.Caller{Account: services[0].Account, IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
-			}
-			decision, err := natscallout.Decide(t.Context(), natscallout.Deps{ServiceToken: token}, services,
-				natscallout.Request{User: natscred.ServiceUser, Password: "token", Received: time.Now()})
-			require.NoError(t, err, "%s", services[0].Text)
-			granted[string(kind)] = decision.Grant
-		}
-	}
+	granted := testnatscallout.ServiceGrants(t, "example-listener")
 	require.Contains(t, granted, "dispatch", "the app's own entry names a machine")
 	delete(granted, "dispatch")
 

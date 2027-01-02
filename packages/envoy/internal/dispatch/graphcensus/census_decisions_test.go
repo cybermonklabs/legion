@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -373,7 +376,7 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 	database := storetest.Open(t)
 	keys := explaintest.NewIndexKeys(database.Pool)
 	if keyed := requireKeyedTupleReads(t, keys, "the stored authors' one read",
-		planWithoutSeqScans(t, database, `select stored.kind, stored.id, stored.at from `+inlineAuthors)); keyed == 0 {
+		planWithoutSeqScans(t, database, censusAuthorsRead)); keyed == 0 {
 		t.Errorf("the stored authors' one read reads graph_tuples through no index")
 	}
 	bound := []any{[]string{}, []string{}, []time.Time{}}
@@ -484,6 +487,54 @@ func TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved(t *testing.T) {
 	if !slices.Contains(censusKind(t, report, "block").ReportedRows, Difference{Cause: gone, At: "block " + reading}) || !report.Refused() {
 		t.Fatalf("once the document owes nothing the census reads kind block as %+v and refused=%t, want the reading's row under %q and a refusal",
 			censusKind(t, report, "block").ReportedRows, report.Refused(), gone)
+	}
+}
+
+func TestTheCensusHoldsTheNodeOfEachPersonWhoAgreed(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	document := seedAgreeingStore(t, database).document
+	typedBlock(t, database, document, document.refKey+"#d1", refs.DecisionSupertag, graphstore.StateLive)
+	decision := agreements.Decision{ArtifactID: document.artifactID, BlockID: "d1", TextSHA256: strings.Repeat("a", 64), ChangedVersion: 1}
+	differences := func(when string) (found []Difference) {
+		t.Helper()
+		var nodes int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'person' and id = 'dora'`).Scan(&nodes); err != nil || nodes != 1 {
+			t.Fatalf("%s the store holds %d nodes of dora (%v), want one", when, nodes, err)
+		}
+		held := censusKind(t, storeCensusOf(t, database), graphstore.KindPerson)
+		return append(slices.Clone(held.ReportedRows), held.ReportedNodes...)
+	}
+	write := func(act func(pgx.Tx) error) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, database.Pool, act); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(tx pgx.Tx) error {
+		_, _, err := agreements.Agree(ctx, tx, "dora", decision, agreements.Maker{})
+		return err
+	})
+	if found := differences("while dora agrees"); len(found) > 0 {
+		t.Errorf("while dora agrees the census finds the differences %+v among the people", found)
+	}
+	write(func(tx pgx.Tx) error {
+		_, _, err := agreements.TakeBack(ctx, tx, "dora", decision, agreements.Maker{})
+		return err
+	})
+	if found := differences("with no event"); len(found) != 1 || !strings.Contains(found[0].At, "dora") {
+		t.Fatalf("with neither an agreement nor an event of dora the census finds %+v, want one difference, about dora: this test would hold nothing", found)
+	}
+	write(func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `with bumped as (update issues set last_seq = last_seq + 1 where key = 'CORE-1' returning last_seq)
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'CORE-1', last_seq, 'decision.kept', '{"kind":"user","id":"dora"}',
+				jsonb_build_object('artifact_id', $1::text, 'block_id', 'd1', 'changed_version', 1), false from bumped`, document.artifactID)
+		return err
+	})
+	if found := differences("once dora took it back"); len(found) > 0 {
+		t.Errorf("once dora took it back the census finds the differences %+v among the people", found)
 	}
 }
 

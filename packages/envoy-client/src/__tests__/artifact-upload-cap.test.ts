@@ -19,26 +19,22 @@ const TOO_LARGE =
   "file too large: this Dispatch stores at most 26 MiB; put a larger file at " +
   "https://files.internal.example/large and link it";
 
-const LIMIT_SET = "/api/v2/limit-set";
+const SCHEMA = "/api/v2/schema";
 const ARTIFACTS = "/api/v1/issues/DSP-1/artifacts";
 const UPLOADS = "/api/v2/issues/DSP-1/artifacts";
 
 const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
 
-const LIMITS = {
-  block_units: 8000,
-  item_blocks: 500,
-  ask_options: 10,
-  ask_units: 2000,
-  event_body_units: 4000,
-  request_bytes: 1048576,
-  document_bytes: 1048576,
-  handoff_bytes: 262144,
-};
+const answerOfCap = (cap: number) => () =>
+  Response.json(
+    routeAnswer("GET /api/v2/schema", {
+      limits: { file_bytes: cap, file_too_large: TOO_LARGE },
+    })
+  );
 
 const GZIP_HEAD = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]);
 
-let limitSet: () => Response;
+let schema: () => Response;
 let upload: () => Response;
 const requests: string[] = [];
 let stateDir = "";
@@ -67,7 +63,7 @@ const stubDispatch = keyedLayer(
     const method = init?.method ?? "GET";
     const { pathname } = new URL(String(input));
     requests.push(`${method} ${pathname}`);
-    if (method === "GET" && pathname === LIMIT_SET) return limitSet();
+    if (method === "GET" && pathname === SCHEMA) return schema();
     if (method === "GET" && pathname === ARTIFACTS) return Response.json([]);
     if (method === "POST" && pathname === UPLOADS) return upload();
     return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
@@ -76,7 +72,7 @@ const stubDispatch = keyedLayer(
 ) as typeof fetch;
 
 beforeEach(() => {
-  limitSet = () => Response.json({ ...LIMITS, file_bytes: CAP, file_too_large: TOO_LARGE });
+  schema = answerOfCap(CAP);
   upload = stored;
   requests.length = 0;
   stateDir = makeDirectory();
@@ -119,39 +115,39 @@ async function uploadOf(
 }
 
 describe("dispatch artifact --path of a file past the most one upload carries", () => {
-  test("refuses a file one byte past the cap the limit set names in the server's words, as the server's upload refuses it, and sends no upload", async () => {
+  test("refuses a file one byte past the cap the server's limits name in the server's words, as the server's upload refuses it, and sends no upload", async () => {
     const path = sparseArchive(CAP + 1);
-    limitSet = () =>
-      Response.json({ code: "NO_ROUTE", error: `no route for GET ${LIMIT_SET}` }, { status: 404 });
+    schema = () =>
+      Response.json({ code: "NO_ROUTE", error: `no route for GET ${SCHEMA}` }, { status: 404 });
     upload = () => Response.json({ code: "CAP_EXCEEDED", error: TOO_LARGE }, { status: 413 });
     const refusedByUpload = await uploadOf(path);
-    expect(requests).toEqual([`GET ${LIMIT_SET}`, `GET ${ARTIFACTS}`, `POST ${UPLOADS}`]);
+    expect(requests).toEqual([`GET ${SCHEMA}`, `GET ${ARTIFACTS}`, `POST ${UPLOADS}`]);
 
     requests.length = 0;
-    limitSet = () => Response.json({ ...LIMITS, file_bytes: CAP, file_too_large: TOO_LARGE });
+    schema = answerOfCap(CAP);
     upload = stored;
     const refused = await uploadOf(path);
     expect(refused).toEqual({ code: 1, stdout: `CAP_EXCEEDED: ${TOO_LARGE}\n` });
     expect(refused).toEqual(refusedByUpload);
-    expect(requests).toEqual([`GET ${LIMIT_SET}`]);
+    expect(requests).toEqual([`GET ${SCHEMA}`]);
   });
 
-  test("refuses that file in its dry run as the call does, sending nothing but the limit set's read", async () => {
+  test("refuses that file in its dry run as the call does, sending nothing but the read of the limits", async () => {
     const path = sparseArchive(CAP + 1);
     const dry = await uploadOf(path, ["--dry-run"]);
-    expect(requests).toEqual([`GET ${LIMIT_SET}`]);
+    expect(requests).toEqual([`GET ${SCHEMA}`]);
 
     requests.length = 0;
     const call = await uploadOf(path);
     expect(call).toEqual({ code: 1, stdout: `CAP_EXCEEDED: ${TOO_LARGE}\n` });
     expect(dry).toEqual(call);
-    expect(requests).toEqual([`GET ${LIMIT_SET}`]);
+    expect(requests).toEqual([`GET ${SCHEMA}`]);
   });
 
-  test("uploads a file exactly at the cap the limit set names", async () => {
+  test("uploads a file exactly at the cap the server's limits name", async () => {
     const written = await uploadOf(sparseArchive(CAP));
     expect(written.code, written.stdout).toBe(0);
-    expect(requests).toEqual([`GET ${LIMIT_SET}`, `GET ${ARTIFACTS}`, `POST ${UPLOADS}`]);
+    expect(requests).toEqual([`GET ${SCHEMA}`, `GET ${ARTIFACTS}`, `POST ${UPLOADS}`]);
   });
 
   test.each([
@@ -162,18 +158,13 @@ describe("dispatch artifact --path of a file past the most one upload carries", 
         Response.json(
           {
             code: "NO_ROUTE",
-            error: `no route for GET ${LIMIT_SET}`,
+            error: `no route for GET ${SCHEMA}`,
             hint: "GET /api/v2 lists every route",
           },
           { status: 404 }
         ),
     ],
-    [
-      "answers no file_bytes, as a server older than the file cap does",
-      1,
-      () => Response.json(LIMITS),
-    ],
-    ["answers 200 with null in place of the limits", 1, () => Response.json(null)],
+    ["answers 200 with null", 1, () => Response.json(null)],
     [
       "fails with Dispatch's 500",
       1,
@@ -189,26 +180,21 @@ describe("dispatch artifact --path of a file past the most one upload carries", 
       },
     ],
   ])(
-    "uploads a file one byte past the cap where the limit set's read %s",
+    "uploads a file one byte past the cap where the read of the limits %s",
     async (_how, reads, answer) => {
-      limitSet = answer;
+      schema = answer;
       const written = await uploadOf(sparseArchive(CAP + 1));
       expect(written.code, written.stdout).toBe(0);
       expect(requests).toEqual([
-        ...Array<string>(reads).fill(`GET ${LIMIT_SET}`),
+        ...Array<string>(reads).fill(`GET ${SCHEMA}`),
         `GET ${ARTIFACTS}`,
         `POST ${UPLOADS}`,
       ]);
     }
   );
 
-  test("uploads a file at the client's own bound without reading the limit set", async () => {
-    limitSet = () =>
-      Response.json({
-        ...LIMITS,
-        file_bytes: PICTURE_UPLOAD_MAX_BYTES - 1,
-        file_too_large: TOO_LARGE,
-      });
+  test("uploads a file at the client's own bound without reading the limits", async () => {
+    schema = answerOfCap(PICTURE_UPLOAD_MAX_BYTES - 1);
     const written = await uploadOf(sparseArchive(PICTURE_UPLOAD_MAX_BYTES));
     expect(written.code, written.stdout).toBe(0);
     expect(requests).toEqual([`GET ${ARTIFACTS}`, `POST ${UPLOADS}`]);

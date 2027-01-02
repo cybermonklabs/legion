@@ -110,6 +110,21 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    []string{"ISSUE_CHANGED"},
 		routes:      []string{"PATCH /api/v2/issues/{key}"},
 	},
+	"IssueStepEnds": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.IssueStepEnds(ctx, callIssue))
+		},
+		answer: map[string]any{"issue": callIssue},
+		routes: []string{"GET /api/v2/issues/{key}/runs"},
+	},
+	"PutDesignGates": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PutDesignGates(ctx, callIssue, []dispatch.DesignGateDocument{{Step: "spec", ArtifactID: callUUID, Holds: new(true)}}, new(true))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound},
+		routes:      []string{"PATCH /api/v2/issues/{key}"},
+	},
 	"PutGatedSteps": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.PutGatedSteps(ctx, callProject, []string{"criteria", "spec"})
@@ -121,7 +136,7 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.PutProjectController(ctx, callProject, dispatch.ProjectControllerPublication{Session: new("ses-1"), StatusSession: new("ses-1"), Revision: 1}))
 		},
-		routes: []string{"PUT /api/v2/projects/{key}/controller"},
+		routes: []string{"PUT /api/internal/projects/{key}/controller"},
 	},
 	"ReleaseClaim": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -341,7 +356,7 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.WebhookAppInstalled(ctx, "acme/app"))
 		},
-		routes: []string{"GET /api/v2/repositories/{owner}/{repo}/app-installation"},
+		routes: []string{"GET /api/internal/repositories/{owner}/{repo}"},
 	},
 	"RankOrder": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -402,7 +417,7 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.OutageJoin(ctx, dispatch.OutageJoin{Project: callProject, Item: 1, Effect: 1, Kind: "launch", Subject: "s", Episode: 1, LastError: "e"}))
 		},
 		refusals: slices.Concat(keyedRefusals, []string{dispatch.ParentContended}),
-		routes:   []string{"POST /api/v2/projects/{key}/legion-outages"},
+		routes:   []string{"POST /api/internal/projects/{key}/outages"},
 	},
 	"OutageEnd": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -410,7 +425,7 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    slices.Concat(keyedRefusals, []string{dispatch.ParentContended}),
-		routes:      []string{"POST /api/v2/projects/{key}/legion-outages"},
+		routes:      []string{"POST /api/internal/projects/{key}/outages"},
 	},
 	"PostRoleFailure": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -688,6 +703,17 @@ var documentedCalls = map[string]documentedCall{
 		routes:   []string{"POST /api/v2/issues/{key}/tasks/{task}/release/open"},
 		refusals: []string{dispatch.IssueClosedCode},
 	},
+	"HandBackTaskRelease": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			open, act := sampled[dispatch.TaskReleaseOpen](d, "TaskOpenInput"), sampled[report.TaskHandback](d, "TaskHandback")
+			return errorOf(c.HandBackTaskRelease(ctx, callIssue, "build", dispatch.TaskReleaseHandback{
+				TeamRun: callUUID, Attempt: act.Attempt, Launch: uint64(act.Launch), BindingID: act.BindingID, ReleaseID: open.ReleaseID,
+			}))
+		},
+		answer:   map[string]any{"task": "build"},
+		routes:   []string{"POST /api/v2/issues/{key}/tasks/{task}/release/open"},
+		refusals: []string{"TASK_HANDBACK_MISMATCH", "RUN_REPORT_CONFLICT"},
+	},
 	"ImportTaskWorkflow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			body, err := json.Marshal(sampled[dispatch.TaskWorkflowImport](d, "TaskWorkflowImport"))
@@ -697,6 +723,13 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.ImportTaskWorkflow(ctx, callIssue, body))
 		},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/import"},
+	},
+	"ReadTaskImportSteps": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ReadTaskImportSteps(ctx, callIssue))
+		},
+		refusals: []string{dispatch.IssueNotFound},
+		routes:   []string{"GET /api/v2/issues/{key}/steps"},
 	},
 	"ContinueTaskWorkflow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -829,7 +862,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskNeed task_key",
 			"TaskPull base_commit github_readiness merge pull_id repository_id",
 			"TaskRelease closed_at retired_without_end scope_end_census",
-			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
+			"TaskSlot attempt authored cancellation child_closed_seq closed_at completed_without_commit delivery_ready dependency_inputs last_moved_at release_id release_required state take_repository team_run",
 			"WorkflowAskRead waiting_on",
 			"WorkflowAttemptRead bound_pull check_serial checks_not_passed custody_previous decision failure_round fix_check held_work legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type round_state started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
@@ -919,6 +952,7 @@ var ownStructs = map[string][]string{
 		"dispatch.artifactResponse",
 		"dispatch.askReadResponse",
 		"dispatch.claimResponse",
+		"dispatch.designGatesWrite",
 		"dispatch.issueResponse",
 		"dispatch.issueSummaryResponse",
 		"dispatch.noticePost",
@@ -939,6 +973,7 @@ var ownStructs = map[string][]string{
 		"unnamed CommentReplyInput",
 		"unnamed CreateCommentInput",
 		"unnamed IssuePatchAnswerWithWriteAdvice",
+		"unnamed IssueRuns",
 		"unnamed JsonArtifactUpload",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",
@@ -957,6 +992,7 @@ var ownStructs = map[string][]string{
 		"unnamed WorkflowWait",
 	},
 	besideActor: {
+		"dispatch.DesignGateDocument",
 		"dispatch.IssueLink",
 		"dispatch.PlanDocument",
 		"dispatch.RoleFailure",
@@ -993,6 +1029,7 @@ var ownStructs = map[string][]string{
 		"dispatch.WorkflowPull",
 		"dispatch.WorkflowQualifiedNeed",
 		"dispatch.WorkflowTask",
+		"dispatch.WorkflowTaskCancellation",
 		"dispatch.WorkflowTaskGuidance",
 		"dispatch.WorkflowTaskReference",
 		"dispatch.WorkflowTaskSlot",

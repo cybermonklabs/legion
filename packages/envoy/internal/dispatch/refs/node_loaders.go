@@ -404,7 +404,7 @@ func loadBlockNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2
 // time. An array tells a generic plan nothing about its length,
 // so that plan reads it as an unknown-length scalar-array operation rather than a constant it can
 // hash: measured on this pod over a document of 8,001 blocks, 460 ms against 90 ms with the
-// values in hand. They are also held to the documents they name (blockDocuments), which every
+// values in hand. They are also held to the documents they name (graphstore.BlockDocuments), which every
 // one of them is a block of: PlanBlocks writes a row's node_id as the ref_key of the row's own
 // document, '#' and its block id (blockNodeAddress), nothing rewrites it, and no ref_key changes
 // once written. That narrows nothing, and it is there for the plan: it lets Postgres read a
@@ -433,13 +433,13 @@ func blockNodesAddressed(ids []string, who model.Actor) (held string, args []any
 	case len(ids) == 1:
 		return `d.node_id = $1`, []any{ids[0], VisibilityArg(who)}, false
 	case len(ids) <= blockNodesKeptPlan:
-		return blockNodesKeptPlanPredicate, []any{ids, VisibilityArg(who), blockDocuments(ids)}, false
+		return blockNodesKeptPlanPredicate, []any{ids, VisibilityArg(who), graphstore.BlockDocuments(slices.Values(ids))}, false
 	}
-	return blockNodesDescribedPredicate, []any{ids, VisibilityArg(who), blockDocuments(ids)}, true
+	return blockNodesDescribedPredicate, []any{ids, VisibilityArg(who), graphstore.BlockDocuments(slices.Values(ids))}, true
 }
 
 // blockNodesByIDs is the predicate of a read of two or more blocks: the ids, $1, held to the
-// documents they name, $3 (blockDocuments), as one array of their uuids the read computes once.
+// documents they name, $3 (graphstore.BlockDocuments), as one array of their uuids the read computes once.
 // blockNodesKeptPlanPredicate reads each array as a value Postgres reads once, before the read;
 // blockNodesDescribedPredicate binds them as they are.
 const blockNodesByIDs = `d.node_id = any(%[1]s) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any(%[2]s)))`
@@ -454,22 +454,6 @@ var (
 // read-cost corpus, the kept plan read 2, 20 and 50 blocks in 0.3, 0.7 and 2.4 ms against 1.7, 4.6
 // and 6.0 ms planned each time, and the two met at 100: 5.9 ms against 5.6.
 const blockNodesKeptPlan = 100
-
-// blockDocuments is the ref_key of the document each block node id of ids names, each once: the
-// part of the id before its first '#', since a ref_key holds none.
-func blockDocuments(ids []string) []string {
-	held := make(map[string]struct{}, 2)
-	documents := make([]string, 0, 2)
-	for _, id := range ids {
-		document, _, _ := strings.Cut(id, "#")
-		if _, named := held[document]; named {
-			continue
-		}
-		held[document] = struct{}{}
-		documents = append(documents, document)
-	}
-	return documents
-}
 
 // anchorVersion is the version an item's anchor (alias.anchor) names, null when it names none a
 // version number can be: the anchor is written by the server, and the read never fails on it.

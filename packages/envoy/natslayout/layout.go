@@ -38,6 +38,7 @@ const (
 	RedeliveryAccount     = "REDELIVERY"
 	StoreAccount          = "STORE"
 	SessionAccount        = "SESSION"
+	ProgramsAccount       = "PROGRAMS"
 	TopologyAccount       = "TOPOLOGY"
 	StepDownAccount       = "STEPDOWN"
 )
@@ -68,10 +69,12 @@ func ReaderAccount(storeAccount string) string { return readerAccountPrefix + st
 const CatchupSessionResponseThreshold = 30 * time.Minute
 
 // The occupant kinds a placement names beside natsgrant's: every static user of a hub's render,
-// every session, and whoever copies the stores of one account.
+// every session, every program that follows topics under its own name (natsgrant.Program), and whoever
+// copies the stores of one account.
 const (
 	KindStatic  = "static"
 	KindSession = "session"
+	KindProgram = "program"
 	KindBackup  = "backup"
 )
 
@@ -87,10 +90,13 @@ const LiveSubjects = native.SessionLivePrefix + "*.*"
 func SessionServices() []string {
 	return []string{
 		LiveSubjects,
-		native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>",
+		ReadServiceAnswers,
 		native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>",
 	}
 }
+
+// ReadServiceAnswers are the addresses on which the read service answers sessions and programs.
+const ReadServiceAnswers = native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>"
 
 // SessionCallSubjects are the subjects on which a session asks the read service and the role service.
 func SessionCallSubjects() []string {
@@ -314,6 +320,15 @@ func AccountWord(account string) string {
 		return "notifications"
 	}
 	return strings.ToLower(account)
+}
+
+// WakeAdvisoriesInbox is the inbox prefix of the wake-advisories subscriber (natsgrant.WakeAdvisories),
+// _INBOX.notifications.wake-advisories: natsgrant.WakeAdvisoriesInbox with the word of JETSTREAM. It
+// lies under _INBOX.<word of JETSTREAM>, which declare streams from JETSTREAM to CLIENTS at each step,
+// so the answers to the subscriber's creates and its consumers' deliveries reach it in CLIENTS. The
+// subscriber names it as its connection's inbox prefix and puts each deliver subject under it.
+func WakeAdvisoriesInbox() string {
+	return natsgrant.WakeAdvisoriesInbox(AccountWord(JetStreamAccount))
 }
 
 // OperatorUser is the CONNECT user of the held operator's user in storeAccount.
