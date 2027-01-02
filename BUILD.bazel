@@ -474,10 +474,12 @@ tool_harness_test(
     ],
 )
 
-# ReplayClosureTest lists and dry-runs the builds of a Go workspace. Its tests took 93.9 s in one target (remote
-# run 20270102T061026Z-5459df63c954-7f21), over the 60 s of a small test, so they run in parts, each a small
-# test. By that run's times, the slowest of 6 parts takes about 25 s.
-_CI_DAEMON_ROLLBACK_CLOSURE_PARTS = 6
+# ReplayClosureTest lists and dry-runs the builds of a Go workspace: 44 tests, which took 94.0 s alone in remote
+# run 20270102T072437Z-4940bebd2277-648f, the slowest of four runs of them (about 66 s in the others). A part uses
+# all the cores it gets (2.28 at the busiest minute of that run), so each reserves 4 (cpu:4): at most 2 parts run
+# at once where Bazel counts 8 processors, and 1 where it counts 2. The largest of 12 parts took 12.1 s there.
+# With 2 parts at once on 2 cores it takes 12.1 s x 2 x 2.28 / 2 = 27.5 s, under half of a small test's 60 s.
+_CI_DAEMON_ROLLBACK_CLOSURE_PARTS = 12
 
 # keep
 [tool_harness_test(
@@ -500,7 +502,10 @@ _CI_DAEMON_ROLLBACK_CLOSURE_PARTS = 6
         ".github/workflows/ci-full.yaml",
         ".github/workflows/daemon-rollback.yaml",
     ],
-    tags = ["block-network"],
+    tags = [
+        "block-network",
+        "cpu:4",
+    ],
     tools = [
         "git",
         "go_sdk",

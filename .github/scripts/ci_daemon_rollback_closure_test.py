@@ -356,11 +356,43 @@ class ReplayClosureTest(unittest.TestCase):
         # Control: git sees the change as a rename.
         self.assertEqual("R", self.repo.git("diff", "--name-status", "-M", held, "HEAD")[0])
 
+    def assertUnknownRuns(self, later, broken):
+        """Each earlier tree edit of broken makes the closure unknown, so the later change runs the template
+        replay. Each group of edits is a test of its own, so that no part of //:ci_daemon_rollback_closure_test
+        runs them all: in one test they took 7 s."""
+        for case, files in broken.items():
+            with self.subTest(case=case):
+                reasons = self.assertSelects(self.tree_edit(files), later)
+                self.assertIn("is unknown, so it runs", reasons[-1])
+
     def test_a_closure_go_cannot_list_runs_the_template_replay(self):
         later = {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}
-        # Control: with a closure go can list, the same change selects nothing, also when the checker reads
-        # replayPackages in each form of a read that plan takes.
+        # Control: with a closure go can list, the same change selects nothing.
         self.assertSelectsNothing(self.base, later)
+        self.assertUnknownRuns(later, {
+            "a go.mod go cannot read": {GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n\nrequire (\n"},
+            "a replayed package that is gone": {REPLAY_GO: REPLAY_SOURCE.replace('"internal/record"', '"internal/gone"')},
+            # go parses the package clause and imports of each test file of a package it loads, also of one
+            # whose tests the replay does not build (Reviewer19718's R2-L3 of round 2).
+            "a test file the replay does not build with another package clause": {
+                PG + "pg_test.go": GO_TREE[PG + "pg_test.go"].replace("package pg", "package wrong")},
+            # go list reads a file only up to its imports. It keeps the Dir of a package whose import block
+            # does not parse, and sets its Error and Incomplete.
+            "a closure package whose import block does not parse": {PG + "tx.go": 'package pg\n\nimport (\n\t"fmt"\n\nfunc begin() {}\n'},
+            # Reviewer19718's n1 of round 3: go list reads a file only up to its imports, and go refuses these
+            # escapes when it compiles.
+            **{f"a string literal with {form}": {STORE + "escape.go": f'package store\n\nvar escaped = "{escape}"\n'}
+               for form, escape in (("an octal escape above 255", "\\400"), ("an escape of no code point", "\\U00110000"),
+                                    ("an escape of a surrogate half", "\\uD800"),
+                                    # Reviewer19718's n-b of round 4: escapes a string literal may not hold.
+                                    ("an unknown escape", "\\q"), ("a hex escape of one digit", "\\x1"),
+                                    ("a quote escape of a rune literal", "\\'"))},
+        })
+
+    def test_replayed_packages_plan_cannot_read_run_the_template_replay(self):
+        later = {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}
+        # Control: the same change selects nothing when the checker reads replayPackages in each form of a
+        # read that plan takes.
         reads = ('if replayPackages[0] == "x" { y := 1; _ = y }; x := replayPackages[0]; _ = x; '
                  'for i := 0; replayPackages[i] != ""; i++ { }; seen := map[string]bool{}; seen[replayPackages[0]] = true; '
                  'f := func(string, func()) {}; f(replayPackages[0], func() { x = "" }); '
@@ -377,8 +409,7 @@ class ReplayClosureTest(unittest.TestCase):
         method = "\ntype lenT struct{}\n\nfunc (lenT) len(s []string) int { return len(s) }\n"
         with self.subTest(case="control: each form of a read"):
             self.assertSelectsNothing(self.tree_edit({CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\nfunc init() {{ {reads} }}\n" + method}), later)
-        broken = {
-            "a go.mod go cannot read": {GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n\nrequire (\n"},
+        self.assertUnknownRuns(later, {
             "replayPackages from a function": {REPLAY_GO: f'package main\n\nconst replayModule = "{DAEMON_MODULE}/"\n\n'
                                                           'var replayPackages = packages()\n\nfunc packages() []string { return nil }\n'},
             "replayPackages set again in another file": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + '\nfunc init() { replayPackages = append(replayPackages, "x") }\n'},
@@ -439,28 +470,8 @@ class ReplayClosureTest(unittest.TestCase):
                    ("daemon", "a type parameter", "func shadow[daemon any]() {}"),
                    ("replayModule", "a local constant", 'func shadow() string { const replayModule = "x/"; return replayModule }'),
                    ("replayModule", "a function literal's parameter", "var shadow = func(replayModule string) string { return replayModule }"))},
-            "a replayed package that is gone": {REPLAY_GO: REPLAY_SOURCE.replace('"internal/record"', '"internal/gone"')},
-            # go parses the package clause and imports of each test file of a package it loads, also of one
-            # whose tests the replay does not build (Reviewer19718's R2-L3 of round 2).
-            "a test file the replay does not build with another package clause": {
-                PG + "pg_test.go": GO_TREE[PG + "pg_test.go"].replace("package pg", "package wrong")},
             "no daemon directory": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN].replace("const daemon", "var daemon")},
-            # go list reads a file only up to its imports. It keeps the Dir of a package whose import block
-            # does not parse, and sets its Error and Incomplete.
-            "a closure package whose import block does not parse": {PG + "tx.go": 'package pg\n\nimport (\n\t"fmt"\n\nfunc begin() {}\n'},
-            # Reviewer19718's n1 of round 3: go list reads a file only up to its imports, and go refuses these
-            # escapes when it compiles.
-            **{f"a string literal with {form}": {STORE + "escape.go": f'package store\n\nvar escaped = "{escape}"\n'}
-               for form, escape in (("an octal escape above 255", "\\400"), ("an escape of no code point", "\\U00110000"),
-                                    ("an escape of a surrogate half", "\\uD800"),
-                                    # Reviewer19718's n-b of round 4: escapes a string literal may not hold.
-                                    ("an unknown escape", "\\q"), ("a hex escape of one digit", "\\x1"),
-                                    ("a quote escape of a rune literal", "\\'"))},
-        }
-        for case, files in broken.items():
-            with self.subTest(case=case):
-                reasons = self.assertSelects(self.tree_edit(files), later)
-                self.assertIn("is unknown, so it runs", reasons[-1])
+        })
 
     def test_the_replayed_packages_come_from_the_checker_s_code_not_a_comment(self):
         # Reviewer19718's R3-L1 of round 3: a block comment holds a declaration in gofmt's form that names
@@ -569,48 +580,68 @@ class ReplayClosureTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertSelectsNothing(self.base, {path: text})
 
-    def test_a_file_a_replayed_test_names_selects_the_template_replay(self):
-        # Tester19718's finding: record's tests read packages/contracts/fixtures, where no Go package is, with
-        # paths such as filepath.Join("..", "..", "..", "contracts", "fixtures", "dedupe-keys.json"). The test
-        # below reads each file in one form of path, and so does testdb's code, from the directory where the
-        # test runs.
-        reads = self.tree_edit({RECORD + "reads_test.go": READS_TEST, "packages/envoy/text/text.go": "package text\n",
-                                "packages/daemon/internal/testpg/testdb/seed.go":
-                                    'package testdb\n\n// seedFile names a file from the directory of the test that runs.\nconst seedFile = "../../../contracts/seed.sql"\n'})
-        named = {
-            "a Join of literals": "packages/contracts/fixtures/dedupe-keys.json",
-            "a file in a directory that a Join of literals names": "packages/contracts/fixtures/dispatch-results/closed.json",
-            "a new file in that directory": "packages/contracts/fixtures/dispatch-results/new.json",
-            "one literal": "packages/contracts/notes/one.txt",
-            "a raw literal": "packages/contracts/raw.json",
-            "a literal with escapes": "packages/contracts/escaped.json",
-            "a Join over lines with a comment": "packages/envoy/text/testdata/cases.json",
-            "a literal in a package the replay runs no test of": "packages/contracts/seed.sql",
-            # Tester19718's R5-L1 of round 5: a directory above a named file, and above no pattern's directory.
-            "a .gitattributes above a named file": "packages/contracts/notes/.gitattributes",
-            # Reviewer19718's R3-L3 of round 3 and R4-L2 of round 4: a pattern of filepath.Glob names the paths
-            # it matches, element by element as Glob matches them, also where its directory is above the
-            # package's; and a literal path names itself, also where it holds a pattern character.
-            "a file a pattern of a Join matches": "packages/contracts/globbed/one.json",
-            "a file a pattern in one literal matches": "packages/contracts/patterns/a.txt",
-            # Reviewer19718's n2 of round 3.
-            "a Join whose first element is empty": "packages/contracts/empty-first.json",
-            "a Join with a comment before its (": "packages/contracts/commented.json",
-            "a raw literal with a carriage return": "packages/contracts/bare.json",
-            # Reviewer19718's R4-L2 of round 4.
-            "a literal path with a pattern character": "packages/daemon/internal/[v1]/x.json",
-            "a file a pattern above the package matches": "packages/payload.json",
-            "a file in a directory a pattern matches": "packages/daemon/internal/v/x.json",
-            "a .gitattributes in a directory a pattern matches": "packages/daemon/internal/v/.gitattributes",
-        }
+    def reads_tree(self):
+        """Tester19718's finding: record's tests read packages/contracts/fixtures, where no Go package is,
+        with paths such as filepath.Join("..", "..", "..", "contracts", "fixtures", "dedupe-keys.json"). The
+        base's record test reads a file in each form of path (READS_TEST), and so does testdb's code, from the
+        directory where the test runs."""
+        return self.tree_edit({RECORD + "reads_test.go": READS_TEST, "packages/envoy/text/text.go": "package text\n",
+                               "packages/daemon/internal/testpg/testdb/seed.go":
+                                   'package testdb\n\n// seedFile names a file from the directory of the test that runs.\nconst seedFile = "../../../contracts/seed.sql"\n'})
+
+    def assertNamedSelects(self, named):
+        """Each path of named, by the form of path that names it, selects the template replay once the test
+        names it (reads_tree). A form of its own is a test of its own, so that no part of
+        //:ci_daemon_rollback_closure_test runs them all: in one test they took 13 s."""
+        reads = self.reads_tree()
         for form, path in named.items():
             with self.subTest(form=form):
                 reasons = self.assertSelects(reads, {path: "changed\n"})
                 self.assertIn(f"changes: {path}", reasons[-1])
                 # Control: before the test names it, the same change selects nothing.
                 self.assertSelectsNothing(self.base, {path: "changed\n"})
-        # Controls: files beside the named ones, which no test names, and one below packages/daemon/internal,
-        # the directory above record that the test's ".." names before it joins more.
+
+    def test_a_file_a_replayed_test_names_selects_the_template_replay(self):
+        self.assertNamedSelects({
+            "a Join of literals": "packages/contracts/fixtures/dedupe-keys.json",
+            "a file in a directory that a Join of literals names": "packages/contracts/fixtures/dispatch-results/closed.json",
+            "a new file in that directory": "packages/contracts/fixtures/dispatch-results/new.json",
+            "a Join over lines with a comment": "packages/envoy/text/testdata/cases.json",
+            # Reviewer19718's n2 of round 3.
+            "a Join whose first element is empty": "packages/contracts/empty-first.json",
+            "a Join with a comment before its (": "packages/contracts/commented.json",
+        })
+
+    def test_a_file_a_replayed_test_names_in_one_literal_selects_the_template_replay(self):
+        self.assertNamedSelects({
+            "one literal": "packages/contracts/notes/one.txt",
+            "a raw literal": "packages/contracts/raw.json",
+            "a literal with escapes": "packages/contracts/escaped.json",
+            "a literal in a package the replay runs no test of": "packages/contracts/seed.sql",
+            # Tester19718's R5-L1 of round 5: a directory above a named file, and above no pattern's directory.
+            "a .gitattributes above a named file": "packages/contracts/notes/.gitattributes",
+            # Reviewer19718's n2 of round 3.
+            "a raw literal with a carriage return": "packages/contracts/bare.json",
+        })
+
+    def test_a_file_a_pattern_a_replayed_test_names_matches_selects_the_template_replay(self):
+        # Reviewer19718's R3-L3 of round 3 and R4-L2 of round 4: a pattern of filepath.Glob names the paths it
+        # matches, element by element as Glob matches them, also where its directory is above the package's;
+        # and a literal path names itself, also where it holds a pattern character.
+        self.assertNamedSelects({
+            "a file a pattern of a Join matches": "packages/contracts/globbed/one.json",
+            "a file a pattern in one literal matches": "packages/contracts/patterns/a.txt",
+            # Reviewer19718's R4-L2 of round 4.
+            "a literal path with a pattern character": "packages/daemon/internal/[v1]/x.json",
+            "a file a pattern above the package matches": "packages/payload.json",
+            "a file in a directory a pattern matches": "packages/daemon/internal/v/x.json",
+            "a .gitattributes in a directory a pattern matches": "packages/daemon/internal/v/.gitattributes",
+        })
+
+    def test_a_file_beside_one_a_replayed_test_names_selects_nothing(self):
+        # Controls of the three tests above: files beside the named ones, which no test names, and one below
+        # packages/daemon/internal, the directory above record that the test's ".." names before it joins more.
+        reads = self.reads_tree()
         for path in ("packages/contracts/fixtures/other.json", "packages/contracts/notes/two.txt",
                      "packages/envoy/text/testdata/other.json", "packages/contracts/other/.gitattributes",
                      "packages/daemon/internal/unrelated/testdata/golden.txt", "packages/contracts/unglobbed/one.json",
@@ -896,8 +927,13 @@ class ReplayClosureTest(unittest.TestCase):
         """Perturbation: after the earlier tree edit files, a later edit of each Go file and each embedded
         file selects the template replay exactly when go's dry run of the builds the closure covers
         (replay_build) compiles a file of that file's directory, or embeds the file. Return whether the
-        later edit of UNRELATED selected it. Each earlier edit is a test of its own, so that no part of
-        //:ci_daemon_rollback_closure_test runs them all: in one test they took 40 s."""
+        later edit of UNRELATED selected it.
+
+        The later edits are one change, and plan's reason names each path that it selects (replayed_changes).
+        Each later edit adds a comment to a Go file or a line to an embedded file, which change no import, no
+        name and no embed pattern, so the closure of the merge is the one it has with that edit alone. One
+        plan for each file took 40 s for the 8 earlier edits, more than a part of
+        //:ci_daemon_rollback_closure_test has."""
         base = self.tree_edit(files)
         built = self.replay_build(base)
         directories = {posixpath.dirname(path) for path in built if path.endswith(".go")}
@@ -905,20 +941,24 @@ class ReplayClosureTest(unittest.TestCase):
         tracked = self.repo.git("ls-files").splitlines()
         self.assertIn(STORE + "store.go", built, "the dry run names no file the replay compiles")
         self.assertIn(MIGRATION, built, "the dry run names no file the replay embeds")
-        selected_unrelated = None
+        wants, later = {}, {}
         for path in tracked:
             # The checker is CHECK, and a migration file selects the migration jobs: both select every job.
             if not (path.endswith(".go") or path in built) or path.startswith((CLOSURE_CHECKER, rollback.MIGRATIONS)):
                 continue
             # A test file is compiled only where the dry run compiles the package's tests.
-            want = path in built or posixpath.dirname(path) in (tested if path.endswith("_test.go") else directories)
+            wants[path] = path in built or posixpath.dirname(path) in (tested if path.endswith("_test.go") else directories)
+            later[path] = Path(self.repo.root, path).read_text() + ("\n// edited\n" if path.endswith(".go") else "-- edited\n")
+        self.assertIn(UNRELATED, later)
+        templates, reasons = self.templates(base, later)
+        named = "the template replay's Go closure changes: "
+        selected = {path for reason in reasons if reason.startswith(named) for path in reason[len(named):].split(", ")}
+        # Each reason names the closure's changes, or none does, as an unknown closure would.
+        self.assertEqual(bool(selected), templates, reasons)
+        for path, want in wants.items():
             with self.subTest(edit=edit, path=path, want=want):
-                text = Path(self.repo.root, path).read_text()
-                templates, reasons = self.templates(base, {path: text + ("\n// edited\n" if path.endswith(".go") else "-- edited\n")})
-                self.assertEqual(want, templates, reasons)
-            if path == UNRELATED:
-                selected_unrelated = templates
-        return selected_unrelated
+                self.assertEqual(want, path in selected, reasons)
+        return UNRELATED in selected
 
     def test_perturbation_with_no_earlier_edit(self):
         # Control: the instrument fires. The unrelated package selects nothing here, and selects once a replayed
