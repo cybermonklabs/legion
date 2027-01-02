@@ -20,7 +20,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // index probes per root: the person's roots (comments_direct_roots), the replies of one root's
 // thread, every one stored against the root (comments_reply_to), the dismissal mark
 // (user_agent_comment_thread_dismissed's primary key, or its login/dismissed_at index when the
-// marks are what is read), the session's marks and the replies read by id.
+// marks are what is read, and its index on the few that leave a reply out), the session's marks and
+// the replies read by id.
 //
 // The definition of "a reply this login has not read in this session" is unread_replies.go's
 // (UnreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
@@ -171,10 +172,10 @@ func UncoveredReplies(viewer string) string {
 //
 // The set is read once and hashed rather than probed per root, which is the difference between
 // reading the person's marks and reading one index entry for every thread they have ever
-// dismissed: the probe was 66 ms of the Inbox read's 69 at 10,000 of them, and
-// the set is one scan of the index of the same marks. `not in` over a materialized set is what asks
-// the planner for the hash; a correlated `not exists` leaves it free to loop, and with the roots
-// estimated at one row it does.
+// dismissed: the probe was 66 ms of the Inbox read's 69 at 10,000 of them, and the set is one
+// index-only scan of the same marks and one read of the few that leave a reply out. `not in` over a
+// materialized set is what asks the planner for the hash; a correlated `not exists` leaves it free to
+// loop, and with the roots estimated at one row it does.
 func myAgentDismissedRootSet(viewer string) string {
 	return `
 	dismissed_roots as materialized (
