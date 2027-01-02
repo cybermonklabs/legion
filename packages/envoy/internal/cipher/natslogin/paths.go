@@ -53,6 +53,7 @@ type Paths struct {
 	// Install says which versions of the listener can run native.
 	Install string
 	metrics *natscallout.Metrics
+	log     *slog.Logger
 	judges  bool
 }
 
@@ -84,7 +85,7 @@ func NewPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPath
 	writes := logindb.NewWrites(pool)
 	return Paths{
 		Store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, Lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Writes: writes},
-		Rules: settings.Rules, Install: settings.Install, metrics: metrics,
+		Rules: settings.Rules, Install: settings.Install, metrics: metrics, log: slog.Default(),
 	}
 }
 
@@ -181,7 +182,7 @@ func (p Paths) Log() {
 	if newSessions == "" {
 		newSessions = sessionpath.Legacy
 	}
-	slog.Info("session mail paths", "profiles", offers[p.Rules.Offer], "named_sessions", len(p.Rules.OfferedTo), "new_sessions", string(newSessions))
+	p.log.Info("session mail paths", "profiles", offers[p.Rules.Offer], "named_sessions", len(p.Rules.OfferedTo), "new_sessions", string(newSessions))
 }
 
 // Sweep deletes, at once and then at each every until ctx ends, the rows that count no more.
@@ -197,9 +198,9 @@ func (p Paths) Sweep(ctx context.Context, every time.Duration) {
 		case ctx.Err() != nil:
 			return
 		case err != nil && !failing:
-			slog.Warn("broker: delete the mail paths and the lists of projects that count as none, and the ends of paths whose connections were cut a day ago", "error", err)
+			p.log.Warn("broker: delete the mail paths and the lists of projects that count as none, and the ends of paths whose connections were cut a day ago", "error", err)
 		case err == nil && failing:
-			slog.Info("broker: the mail paths, the lists of projects and the ends of paths that count no more are deleted again")
+			p.log.Info("broker: the mail paths, the lists of projects and the ends of paths that count no more are deleted again")
 		}
 		failing = err != nil
 		select {

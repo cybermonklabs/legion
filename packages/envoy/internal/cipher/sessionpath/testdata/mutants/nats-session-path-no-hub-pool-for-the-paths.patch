@@ -5,7 +5,7 @@
 +++ b/packages/envoy/internal/cipher/natslogin/login.go
 @@ -83,7 +83,7 @@
  	}
- 	database.waits = !makesTables
+ 	database.waits, database.log = !makesTables, options.Log
  	pathPool := database.Pool
 -	if nats.Enabled() {
 +	if nats.Enabled() || nats.SessionPaths.Install != "" {

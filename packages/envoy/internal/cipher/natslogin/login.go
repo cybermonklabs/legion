@@ -2,7 +2,6 @@ package natslogin
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -69,7 +68,7 @@ func OpenToJudge(ctx context.Context, options Options) (*Login, error) {
 func open(ctx context.Context, options Options, makesTables, judges bool) (*Login, error) {
 	nats := options.NATS
 	if nats.LoginDatabaseURL == "" && options.Fallback == nil {
-		return nil, errors.New(config.NATSLoginDatabaseVariable + " is not set, and this program has no other database for the tables of the NATS login")
+		return nil, errNoDatabase
 	}
 	measured := natscallout.NewMetrics(options.Registry)
 	var pools []store.Option
@@ -81,7 +80,7 @@ func open(ctx context.Context, options Options, makesTables, judges bool) (*Logi
 	if err != nil {
 		return nil, err
 	}
-	database.waits = !makesTables
+	database.waits, database.log = !makesTables, options.Log
 	pathPool := database.Pool
 	if nats.Enabled() {
 		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, prepare(database.Schema))
@@ -91,7 +90,7 @@ func open(ctx context.Context, options Options, makesTables, judges bool) (*Logi
 		}
 	}
 	login := &Login{Database: database, Metrics: measured, options: options, judges: judges, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
-	login.Paths.Store.PoolReadsByKey, login.Paths.judges = pathPool != database.Pool, judges
+	login.Paths.Store.PoolReadsByKey, login.Paths.judges, login.Paths.log = pathPool != database.Pool, judges, options.Log
 	if nats.Enabled() && nats.ServerNames != nil {
 		login.Ends, err = database.OpenPool("the ended pods and accounts", EndsPoolSize, ends.Store{Schema: database.Schema}.PrepareIsEnded)
 		if err != nil {

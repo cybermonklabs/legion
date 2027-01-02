@@ -36,6 +36,7 @@ const (
 type Database struct {
 	*logindb.Database
 	metrics *natscallout.Metrics
+	log     *slog.Logger
 	waits   bool
 	newer   sync.Once
 	label   atomic.Pointer[func(kind, id string) string]
@@ -45,9 +46,14 @@ type Database struct {
 	id      atomic.Pointer[string]
 }
 
+var errNoDatabase = errors.New(config.NATSLoginDatabaseVariable + " is not set, and this program has no other database for the tables of the NATS login")
+
 // OpenDatabase opens the database that cfg names for the login's tables, or takes broker's where it names none. It asks
 // the login's own database nothing yet: Start does.
 func OpenDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Store, metrics *natscallout.Metrics) (*Database, error) {
+	if cfg.LoginDatabaseURL == "" && broker == nil {
+		return nil, errNoDatabase
+	}
 	return openDatabase(ctx, cfg, broker, metrics)
 }
 
@@ -61,7 +67,7 @@ func openDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Sto
 		if err != nil {
 			return nil, err
 		}
-		return &Database{Database: logindb.In(broker, schema), metrics: metrics, ready: make(chan struct{})}, nil
+		return &Database{Database: logindb.In(broker, schema), metrics: metrics, log: slog.Default(), ready: make(chan struct{})}, nil
 	}
 	opts, err := signin.Options(ctx, cfg.LoginDatabaseIAM)
 	if err != nil {
@@ -71,7 +77,7 @@ func openDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Sto
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	return &Database{Database: database, metrics: metrics, ready: make(chan struct{})}, nil
+	return &Database{Database: database, metrics: metrics, log: slog.Default(), ready: make(chan struct{})}, nil
 }
 
 // Start makes the login's tables where they are missing and reads what a sign-in needs. The broker's own database has to
@@ -106,7 +112,7 @@ func (l *Database) keepPreparing(ctx context.Context, refused chan<- error) {
 		case ctx.Err() != nil:
 			return
 		case err == nil:
-			slog.Info("the NATS login's database", "state", "ready", "schema", l.Schema)
+			l.log.Info("the NATS login's database", "state", "ready", "schema", l.Schema)
 			return
 		case refusal && !l.waits:
 			select {
@@ -115,7 +121,7 @@ func (l *Database) keepPreparing(ctx context.Context, refused chan<- error) {
 			}
 		}
 		if why := l.unready(err); why != said || refusal && !refusing {
-			slog.Error(why, "error", err)
+			l.log.Error(why, "error", err)
 			said, refusing = why, refusal
 		}
 		pause := time.NewTimer(loginDatabasePause)
@@ -179,7 +185,7 @@ func (l *Database) migrateWhereDue(ctx context.Context) error {
 		return err
 	}
 	l.due.Do(func() {
-		slog.Info("the NATS login's database", "state", "migrating", "schema", l.Schema, "limit", loginDatabaseMigration.String())
+		l.log.Info("the NATS login's database", "state", "migrating", "schema", l.Schema, "limit", loginDatabaseMigration.String())
 	})
 	migrating, cancel := context.WithTimeout(ctx, loginDatabaseMigration)
 	defer cancel()
@@ -201,7 +207,7 @@ func (l *Database) tablesMade(ctx context.Context) error {
 		return fmt.Errorf("%w: %s lacks %s", errTablesMissing, check.Table, strings.Join(check.Pending, ", "))
 	case len(check.NoFile) > 0:
 		l.newer.Do(func() {
-			slog.Warn("the NATS login's database is newer than this release, which has no file for some of its changes", "table", check.Table, "changes", check.NoFile)
+			l.log.Warn("the NATS login's database is newer than this release, which has no file for some of its changes", "table", check.Table, "changes", check.NoFile)
 		})
 	}
 	return nil
@@ -219,7 +225,7 @@ func (l *Database) learnID(ctx context.Context) {
 		cancel()
 		if err == nil {
 			l.id.Store(&id)
-			slog.Info("the NATS login's database", "id", id)
+			l.log.Info("the NATS login's database", "id", id)
 			return
 		}
 		if !failing && ctx.Err() == nil {
@@ -227,7 +233,7 @@ func (l *Database) learnID(ctx context.Context) {
 			if l.waits {
 				unknown = "this program does not know until then whether it has the broker's database"
 			}
-			slog.Warn("the id of the NATS login's database cannot be read: "+unknown, "error", err)
+			l.log.Warn("the id of the NATS login's database cannot be read: "+unknown, "error", err)
 		}
 		pause := time.NewTimer(loginDatabasePause)
 		select {

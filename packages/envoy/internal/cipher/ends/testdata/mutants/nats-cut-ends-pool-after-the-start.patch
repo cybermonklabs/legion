@@ -6,7 +6,7 @@
 @@ -92,13 +92,6 @@
  	}
  	login := &Login{Database: database, Metrics: measured, options: options, judges: judges, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
- 	login.Paths.Store.PoolReadsByKey, login.Paths.judges = pathPool != database.Pool, judges
+ 	login.Paths.Store.PoolReadsByKey, login.Paths.judges, login.Paths.log = pathPool != database.Pool, judges, options.Log
 -	if nats.Enabled() && nats.ServerNames != nil {
 -		login.Ends, err = database.OpenPool("the ended pods and accounts", EndsPoolSize, ends.Store{Schema: database.Schema}.PrepareIsEnded)
 -		if err != nil {
