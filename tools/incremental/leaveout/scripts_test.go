@@ -45,9 +45,9 @@ esac
 echo "targets $MODULE" >> "$ASKED"
 [[ $MODULE != "${BREAKS:-}" ]] || exit 1
 while (($#)); do case $1 in -out) out=$2 ;; -tests) tests=$2 ;; esac; shift; done
-if [[ -n ${tests:-} ]]; then echo '{}' > "$out"; else printf -- '-race\texample.com/%s\n' "$MODULE" > "$out"; fi
+if [[ -n ${tests:-} ]]; then echo '{}' > "$out"; else printf '\texample.com/plain\n-race\texample.com/%s\n' "$MODULE" > "$out"; fi
 `)
-	c.write("bin/gotests", "#!/bin/bash\necho 'example.com/x TestA: TestA'\n")
+	c.write("bin/gotests", "#!/bin/bash\necho \"gotests $*\" >> \"$ASKED\"; cat > /dev/null; echo 'example.com/x TestA: TestA'\n")
 	c.write("bin/incremental-engine", "#!/bin/bash\necho \"engine $1 in ${PWD##*/}\" >> \"$ASKED\"\n[[ $1 != run ]] || exit \"${ENGINE_ENDS:-0}\"\n")
 	c.write("bin/leaveout", `#!/bin/bash
 while (($#)); do case $1 in -list) list=$2 ;; -report) report=$2 ;; esac; shift; done
@@ -94,6 +94,20 @@ func TestTheOtherRunLeavesOutWhatThisOneTakes(t *testing.T) {
 	c.write("tools/incremental/on-main.txt", "a/one\na/gone\nb since today\n")
 	if out, _, err := c.onMain(nil, "patterns"); out != "-//a/one:all\n-//b:all\n" || err != nil {
 		t.Errorf("the patterns are %q (%v)", out, err)
+	}
+}
+
+func TestPackagesWithAndWithoutOptionsAreAskedFor(t *testing.T) {
+	c := newCheckout(t)
+	c.write("tools/incremental/on-main.txt", "a/one\n")
+	_, asked, err := c.onMain(nil, "run", "state", "report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"gotests -keep ", "-list example.com/plain\n", "gotests -race -keep ", "-list example.com/a\n"} {
+		if !strings.Contains(asked, want) {
+			t.Errorf("nothing was asked with %q:\n%s", want, asked)
+		}
 	}
 }
 

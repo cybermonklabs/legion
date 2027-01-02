@@ -40,7 +40,9 @@ step 'Bazel says their variables'
 targets -list "$work/labels" -steps "$work/steps.json" -base "$base" -root "$root" -out "$work/programs"
 says=() status=() start=0
 export GOCACHE=$state/gocache GOFLAGS=${GOFLAGS:-}
-while IFS=$'\t' read -r options packages; do
+# A line of packages without options begins with the tab, which read takes away when it splits by tabs itself. The plug-in reads its standard input.
+while IFS= read -r line <&3; do
+  options=${line%%$'\t'*} packages=${line#*$'\t'}
   start=$((start + 1))
   read -ra options <<< "$options"; read -ra packages <<< "$packages"
   plugin=(gotests "${options[@]}" -keep "$state/keep" -where /etc/hosts -where /etc/resolv.conf)
@@ -55,7 +57,7 @@ while IFS=$'\t' read -r options packages; do
   cd "$root"
   says+=(-says "$work/says.$start") status+=(-status "$work/status.$start")
   step "what holds of ${#packages[@]} packages with ${options[*]:-no options}"
-done < "$work/programs"
+done 3< "$work/programs"
 cat "$work"/tests.* > "$work/tests"
 targets -list "$work/labels" -steps "$work/steps.json" -environment "$work/environment" -tests "$work/tests" -base "$base" -root "$root" -out "$work/targets.json"
 [[ -z ${TARGETS_OUT:-} ]] || cp "$work/targets.json" "$TARGETS_OUT"
