@@ -15,8 +15,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { engineRoot, readEngine } from "./engine.mjs";
 import { isHeld, processAlive, procStat } from "./holds.mjs";
+import { bucketNames, isWithdrawn, knownChains, readChains } from "./marks.mjs";
 import { collectRepository, storeRepositories, storeRoot, storeState } from "./podstore.mjs";
 import { errorReason } from "./reason.mjs";
+import { openBackend } from "./store.mjs";
 
 export const INTERVAL_MS = 30 * 60 * 1000;
 const SLICE_MS = 5000;
@@ -30,16 +32,32 @@ export function loopLockPath(root) {
   return path.join(root, "gc-loop.lock");
 }
 
-// What each pass of the loop runs before gc: async ({ root, env }) => a JSON summary. R20's read of the withdrawal
-// marks goes here, so gc deletes the bases it marks in the same pass.
-export function loopHooks(_env) {
-  return [];
+// R20's read of the withdrawal marks: both buckets' index of every chain the store knows (its engine and repository
+// directories and marks.json), recorded in <root>/marks.json.
+export async function readMarks({ root, env }) {
+  const keys = knownChains(root);
+  if (keys.length === 0) return { state: "nothing-to-read", chains: 0 };
+  const backend = openBackend(env.CODEGRAPH_BASES_BACKEND || "gcs", env);
+  const counts = await readChains({
+    backend,
+    buckets: bucketNames(env),
+    root,
+    keys,
+    now: Date.now,
+  });
+  return { state: counts.failed ? "partial" : "read", chains: keys.length, ...counts };
 }
 
-// Whether a stored generation is withdrawn: (root, repo, repositoryId, engineHash, generation) => boolean. gc deletes a
-// withdrawn base that no hold covers, the newest too. R20 wires its marks (lib/marks.mjs isWithdrawn) here.
+// What each pass of the loop runs before gc: async ({ root, env }) => a JSON summary. The marks read runs first, so gc
+// deletes the bases it marks in the same pass.
+export function loopHooks(_env) {
+  return [readMarks];
+}
+
+// Whether a stored generation is withdrawn: (root, repo, repositoryId, engineHash, generation) => boolean, from what
+// the pod read of the marks (lib/marks.mjs). gc deletes a withdrawn base that no hold covers, the newest too.
 export function withdrawalMarks(_env) {
-  return () => false;
+  return isWithdrawn;
 }
 
 // gc's own engine (spec v46 R5's exception): the engine of the pod's CodeGraph under this environment, as the pod step

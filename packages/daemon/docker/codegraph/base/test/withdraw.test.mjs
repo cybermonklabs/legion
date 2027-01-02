@@ -8,7 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { createFileBackend } from "../lib/file-backend.mjs";
 import { indexName } from "../lib/model.mjs";
-import { commitWithdrawn, TEST_ACCOUNT } from "../lib/withdraw.mjs";
+import { commitWithdrawn, generationWithdrawn, TEST_ACCOUNT } from "../lib/withdraw.mjs";
 import { bucketsOf, ENGINE, ID, index, REPO } from "./flow-helpers.mjs";
 import { env, run, TOOL } from "./helpers.mjs";
 import { AS_TEST, fourBases, PAIR, withdraw } from "./withdraw-helpers.mjs";
@@ -102,6 +102,9 @@ test("withdraw marks each bucket on its own, keeps a record of who and why, and 
   assert.equal(partial.code, 1, partial.stdout);
   const west = await index(e, "west");
   assert.ok(west.withdrawn.includes(gens[1]));
+  const backendNow = createFileBackend(bucketsOf(e));
+  assert.equal(await generationWithdrawn(backendNow, "west", REPO, ID, ENGINE, gens[1]), true);
+  assert.equal(await generationWithdrawn(backendNow, "central", REPO, ID, ENGINE, gens[1]), false);
   assert.equal(west.entries.find((x) => x.generation === gens[1]).withdrawn, true);
   fs.chmodSync(central, 0o755);
   const full = withdraw(e, gens[1]);

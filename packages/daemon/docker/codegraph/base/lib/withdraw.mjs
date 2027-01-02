@@ -13,6 +13,7 @@
 // mark, 1 a bucket failed, 3 refused (identity or bucket role), 2 usage error.
 import http from "node:http";
 import { BUILDER_IDENTITY, TEST_BUILDER_IDENTITY } from "./identity.mjs";
+import { indexWithdrawals } from "./marks.mjs";
 import { indexName, ROLE_NAME, validEngineHash, validGeneration } from "./model.mjs";
 import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.mjs";
 
@@ -105,6 +106,20 @@ function withdrawalRecordName(repo, repositoryId, engineHash, generation) {
     /index\.json$/,
     `withdrawals/${generation}.json`
   );
+}
+
+// Whether bucket's index of (repo, repositoryId, engineHash) withdraws generation: the trigger's test that a withdrawal
+// it was asked for is done there.
+export async function generationWithdrawn(
+  backend,
+  bucket,
+  repo,
+  repositoryId,
+  engineHash,
+  generation
+) {
+  const got = await readJson(backend, bucket, indexName(repo, repositoryId, engineHash));
+  return Boolean(got) && indexWithdrawals(got.value).has(generation);
 }
 
 // Whether a commit-level mark exists in bucket: the trigger creates no builder Job for that commit, and the builder
