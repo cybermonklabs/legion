@@ -50,9 +50,8 @@ func readDraft(ctx context.Context, in *readDraftInput) (*JSONOrEvents[draftedWo
 
 func eventsOperation() Operation[readDraftInput, JSONOrEvents[draftedWords]] {
 	return Operation[readDraftInput, JSONOrEvents[draftedWords]]{
-		Huma:    huma.Operation{Method: http.MethodGet, Path: "/issues/{issue}/draft"},
-		Policy:  Policy{Versions: OnlyV2},
-		Answers: AnswerForm{Opaque: "the draft, or its events", OpaqueContentTypes: []string{EventStreamType}},
+		Huma:   huma.Operation{Method: http.MethodGet, Path: "/issues/{issue}/draft"},
+		Policy: Policy{Versions: OnlyV2},
 	}
 }
 
@@ -160,11 +159,18 @@ func TestAnAnswerOfJSONOrEventsDecodesByItsContentType(t *testing.T) {
 	}
 }
 
-// TestAnOperationOfJSONOrEventsStatesBoth: its output names the type of the JSON, and its declaration
-// the event stream.
+// TestAnOperationOfJSONOrEventsStatesBoth from its output alone: the type of the JSON and the event stream,
+// with the operation's own words for the stream where it gives some.
 func TestAnOperationOfJSONOrEventsStatesBoth(t *testing.T) {
-	stated := eventsOperation().Facts().Answers
-	if stated.Response != (draftedWords{}) || stated.Status != http.StatusOK || !slices.Equal(stated.OpaqueContentTypes, []string{EventStreamType}) {
-		t.Errorf("the operation states %+v, want 200 with its JSON type and the event stream", stated)
+	silent, worded := eventsOperation(), eventsOperation()
+	worded.Answers.Opaque = "the draft's events"
+	for want, operation := range map[string]Operation[readDraftInput, JSONOrEvents[draftedWords]]{
+		"a request accepting text/event-stream gets event:/data: frames and not one JSON body": silent,
+		"the draft's events": worded,
+	} {
+		stated := operation.Facts().Answers
+		if stated.Response != (draftedWords{}) || stated.Status != http.StatusOK || stated.Opaque != want || !slices.Equal(stated.OpaqueContentTypes, []string{EventStreamType}) {
+			t.Errorf("the operation states %+v, want 200 with its JSON type and the event stream as %q", stated, want)
+		}
 	}
 }

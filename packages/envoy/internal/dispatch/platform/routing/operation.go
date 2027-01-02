@@ -156,6 +156,10 @@ func (op Operation[I, O]) answers() (AnswerSet, error) {
 		Headers: form.Headers, Nullable: form.Nullable, Advice: form.Advice, OtherAdvice: form.OtherAdvice, Also: form.Also, Refusals: form.Refusals,
 		Opaque: form.Opaque, OpaqueContentTypes: form.OpaqueContentTypes, NoETag: form.NoETag, TaggedAtV1: form.TaggedAtV1,
 	}
+	if _, either := any(new(O)).(jsonOrEvents); either {
+		answers.Opaque = cmp.Or(form.Opaque, "a request accepting text/event-stream gets event:/data: frames and not one JSON body")
+		answers.OpaqueContentTypes = []string{EventStreamType}
+	}
 	typ, err := answerType(reflect.TypeFor[O]())
 	if err != nil {
 		return answers, err

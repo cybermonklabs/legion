@@ -17,7 +17,9 @@ const EventStreamType = "text/event-stream"
 
 // JSONOrEvents is an answer that is JSON or an event stream by request: AsJSON holds a T, which is
 // written as every JSON answer is, and AsEvents a stream, for a request that asks for one (AsksEvents).
-// A refusal is the handler's error in place of it: once Body runs, the request has its answer.
+// A refusal is the handler's error in place of it: once Body runs, the request has its answer. The type
+// states both to the API's document, so an operation names no content type, and can give its own words
+// for the stream (AnswerForm.Opaque).
 type JSONOrEvents[T any] struct {
 	JSONOf[T]
 	Body func(huma.Context)

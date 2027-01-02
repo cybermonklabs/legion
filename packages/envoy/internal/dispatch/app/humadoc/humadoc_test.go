@@ -352,13 +352,12 @@ func TestTheHumaPartStatesBytesByTheirMediaTypesAlone(t *testing.T) {
 	}
 }
 
-// TestTheHumaPartStatesAnAnswerOfJSONOrEvents: the JSON has the schema of the type that the output names,
-// and the event stream beside it has none.
+// TestTheHumaPartStatesAnAnswerOfJSONOrEvents, of which the operation says nothing: the JSON has the schema
+// of the type that the output names, and the event stream beside it has none.
 func TestTheHumaPartStatesAnAnswerOfJSONOrEvents(t *testing.T) {
 	set := routing.NewSet("drafts", routing.Policy{NoSession: true})
 	routing.Declare(set, routing.Operation[struct{}, routing.JSONOrEvents[note]]{
-		Huma:    huma.Operation{Method: http.MethodGet, Path: "/drafts", Description: "Read a draft."},
-		Answers: routing.AnswerForm{Opaque: "the events of a draft", OpaqueContentTypes: []string{routing.EventStreamType}},
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/drafts", Description: "Read a draft."},
 	})
 	for reader, facts := range map[string]routing.OperationFacts{"Huma": set.Operations()[0], "the decoder": servedBefore(set)[0]} {
 		inputs := testInputs(2)
