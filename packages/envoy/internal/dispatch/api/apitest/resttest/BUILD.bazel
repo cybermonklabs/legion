@@ -10,6 +10,9 @@ go_library(
         "moved_posts_inbox.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest",
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
     deps = ["//packages/envoy/internal/dispatch/store"],
 )

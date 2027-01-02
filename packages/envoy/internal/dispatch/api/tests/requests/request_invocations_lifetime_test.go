@@ -180,7 +180,7 @@ func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 	}
 	var message string
 	if err := database.Pool.QueryRow(t.Context(), `
-		insert into messages (author, body, target) values ($1, 'Owed invocation send', 'session:s1') returning id::text
+		insert into comments (direct_session_id, author, body, moved) values ('s1', $1, 'Owed invocation send', true) returning id::text
 	`, author).Scan(&message); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `with released as (
 		update delivery_intents set claimed_at = null where post_id = $1 returning post_id
 	)
-	update message_deliveries set claimed_at = null from released where message_id = released.post_id`, message); err != nil {
+	update comment_deliveries set claimed_at = null from released where comment_id = released.post_id`, message); err != nil {
 		t.Fatalf("release the dead sender's claim: %v", err)
 	}
 	var generation string

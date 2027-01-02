@@ -54,9 +54,9 @@ func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, 
 func (s *modeStepStore) ClaimOutcomeStep(context.Context, string, time.Duration) (bool, error) {
 	return false, nil
 }
-func (s *modeStepStore) ClaimStagingStep(context.Context, string, time.Duration) (bool, error) {
+func (s *modeStepStore) ClaimStagingStep(context.Context, string, time.Duration) (time.Time, bool, error) {
 	s.stagingClaims++
-	return false, nil
+	return time.Time{}, false, nil
 }
 
 func TestMergeBotDoesNotRereadTheLastGroupWithoutAWindowPass(t *testing.T) {

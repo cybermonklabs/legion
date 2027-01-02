@@ -418,7 +418,7 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 		}
 	}
 	access := projectaccesstest.NewServer(t,
-		map[string]projectaccesstest.Row{relaySocketProject: {Visibility: "private", Owner: "owner@example.com", Listed: []string{person}}},
+		map[string]projectaccesstest.Row{relaySocketProject: {Visibility: "public", Owner: "owner@example.com", Listed: []string{person}}},
 		map[string]string{person: "restricted"})
 	broker := ciphertest.NewRig(t, ciphertest.WithProjectAccess(projectaccess.New(access.URL, access.Account, nil)))
 	a := startEdgeListenerProcess(t, relayFixtureListenerBinary(t), uri, owner, relaySocketProject, broker.URL, broker.ListenerToken,

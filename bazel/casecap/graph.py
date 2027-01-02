@@ -135,7 +135,7 @@ def fragment_text(rows):
     return "".join(f"{case}\t{cap}\n" for case, cap in sorted(rows.items()))
 
 
-def compare(head, before, defaults, problems, *, base_tests=None):
+def compare(head, before, defaults, problems, *, base_tests=None, unloaded_packages=()):
     moved = {}
     for current, row in sorted(head.items()):
         label, runner, case = current
@@ -170,11 +170,13 @@ def compare(head, before, defaults, problems, *, base_tests=None):
             )
         if row.cap > old.cap:
             problems.append(f"{where}: cap rose from {old.cap} to {row.cap} seconds")
+        same_unread_case = source == current and label.partition(":")[0] in unloaded_packages
         if (
             base_tests is not None
             and label in defaults
             and not runs_of(source[0]) & base_tests
             and row.cap > DEFAULT
+            and not same_unread_case
         ):
             problems.append(
                 f"{where}: no target at the change base for cap {row.cap}; "
@@ -452,7 +454,8 @@ def transitive_readers(graph, file):
     return reached
 
 
-def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None):
+def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None,
+          unloaded_packages=()):
     try:
         adopted = bool(base and (files / CHECK_PATH).is_file())
         if adopted and not (root / EXCEPTIONS).is_file():
@@ -475,7 +478,7 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
             return
         before, source = trusted_rows(base, files)
         if check_declarations:
-            compare(head, before, defaults, problems, base_tests=base_tests)
+            compare(head, before, defaults, problems, base_tests=base_tests, unloaded_packages=unloaded_packages)
         if adopted and (go_actions or central_changed):
             touched = {key[0] for key in head if head[key] != before.get(key)} if central_changed else set()
             check_go(

@@ -43,10 +43,22 @@ func (r *outbox) nowFor(kinds ...record.OutboxKind) time.Time {
 	if slices.Contains(kinds, record.OutboxKindCorePoint) {
 		return r.coreTime()
 	}
-	return r.now().UTC()
+	return r.clockNow().UTC()
+}
+
+// clockNow reads the outbox's clock. newOutbox sets now to time.Now; an outbox that a test builds
+// as a literal can leave it nil, and then reads the wall clock, as timers does for its timers.
+func (r *outbox) clockNow() time.Time {
+	if r.now == nil {
+		return time.Now()
+	}
+	return r.now()
 }
 
 func (r *outbox) coreTime() time.Time {
+	if r.coreNow == nil {
+		return r.clockNow().UTC()
+	}
 	return r.coreNow().UTC()
 }
 

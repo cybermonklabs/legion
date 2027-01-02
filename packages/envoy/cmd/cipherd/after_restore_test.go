@@ -186,12 +186,14 @@ func TestARestoredBrokerDatabaseGivesNothingBack(t *testing.T) {
 	}
 	dispatch.SetDown(false)
 	token := login()
-	testwait.UntilPolling(t, pathAskEvery, "a token for "+keptProject+" once Dispatch answers again", func() (map[string]any, bool) {
+	testwait.UntilPolling(t, pathAskEvery, "a token of the machine login once Dispatch answers again", func() (map[string]any, bool) {
 		status, body := box.exchange(t, machineTrade(token, boxSession, keptProject))
 		return body, status == http.StatusOK
 	})
-	if status, body := box.exchange(t, machineTrade(token, boxSession, privateProject)); status != http.StatusBadRequest || body["access_token"] != nil {
-		t.Errorf("the machine login's trade for %s, which its person lost = %d %v, want 400 and no token", privateProject, status, body)
+	status, body := box.exchange(t, machineTrade(token, boxSession, privateProject))
+	given, _ := body["access_token"].(string)
+	if _, answer := box.introspect(t, given, apiToken); status != http.StatusOK || answer["active"] != true || len(projectsOf(t, answer)) != 0 {
+		t.Errorf("the machine login's trade for %s, which its person lost = %d %v, and its token introspects %v; want 200 and a good token that names no project", privateProject, status, body, answer)
 	}
 }
 

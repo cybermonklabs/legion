@@ -331,7 +331,7 @@ func (fixture *retentionFixture) scenario(t *testing.T, kind string, artifact bo
 	var issue struct {
 		Key string `json:"key"`
 	}
-	dispatchCall(t, fixture.scratch.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": t.Name()}, &issue)
+	dispatchCall(t, fixture.scratch.base, http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": "LEGION", "title": t.Name()}, &issue)
 	setDispatchStatus(t, fixture.scratch.base, issue.Key, "in_progress")
 	if _, err := fixture.database.Exec(context.Background(), "update projects set gated_steps = '{}' where key = 'LEGION'"); err != nil {
 		t.Fatal(err)
@@ -559,7 +559,7 @@ func (run *retentionRun) repeatedOnce() {
 
 func (run *retentionRun) refuseNotice(refuse bool) {
 	run.t.Helper()
-	dispatchCall(run.t, run.fixture.scratch.base, http.MethodPost, "/api/v1/writes/_test/slow",
+	dispatchCall(run.t, run.fixture.scratch.base, http.MethodPost, "/api/v2/_test/writes/slow",
 		map[string]any{"method": "POST", "path": "/api/v2/issues/" + run.issue + "/notice-comments", "delay_ms": 0, "refuse_notice": refuse}, nil)
 }
 

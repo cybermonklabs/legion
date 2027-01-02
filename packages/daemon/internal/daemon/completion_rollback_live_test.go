@@ -314,7 +314,7 @@ func (r *lateCompletionLive) rollbackRows(query string) []string {
 func (r *lateCompletionLive) rollbackStepRecords(name string) stepRecordsRead {
 	r.t.Helper()
 	var read stepRecordsRead
-	r.dispatch.user(http.MethodGet, "/api/v1/issues/"+r.key+"/steps", nil, http.StatusOK, &read)
+	r.dispatch.user(http.MethodGet, stepTasksPath(r.key), nil, http.StatusOK, &read)
 	body, err := json.Marshal(read)
 	if err != nil {
 		r.t.Fatal(err)

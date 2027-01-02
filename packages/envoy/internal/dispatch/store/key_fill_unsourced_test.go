@@ -306,7 +306,7 @@ func TestTheKeyFillEndsBesideAVectorOfAKindThatNobodyWrites(t *testing.T) {
 	}
 }
 
-// TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark: a delivery takes the mark of its message, whose
+// TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark: a delivery takes the mark of its post, whose
 // question is not there, and one missing question is one row to look at.
 func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *testing.T) {
 	t.Parallel()
@@ -315,7 +315,7 @@ func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *te
 		values ('list', 'standing', 'list', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
 	keyRows(t, database, classes, "graph_nodes", "priority_nodes")
 	const reviewed = "6e000000-0000-4000-8000-00000000000e"
-	want := map[string]int64{"messages": 1, "message_deliveries": 0}
+	want := map[string]int64{"comments": 1, "comment_deliveries": 0}
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			return err
@@ -330,11 +330,11 @@ func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *te
 				}
 			}
 		}
-		if _, err := tx.Exec(t.Context(), `insert into messages (id, issue_key, author, body)
-			values ($1, 'OPEN-1', '{"kind":"system","id":"dispatch-reviewer"}', 'Write question `+lostItem+` again, so that a reader understands it.')`, reviewed); err != nil {
+		if _, err := tx.Exec(t.Context(), `insert into comments (id, direct_session_id, author, body)
+			values ($1, 'ses-reader', '{"kind":"system","id":"dispatch-reviewer"}', 'Write question `+lostItem+` again, so that a reader understands it.')`, reviewed); err != nil {
 			return err
 		}
-		_, err := tx.Exec(t.Context(), `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', 'ses-reader', 'sent')`, reviewed)
+		_, err := tx.Exec(t.Context(), `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ($1, 'session:ses-reader', 1, 'btw', 'ses-reader', 'sent')`, reviewed)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -366,7 +366,7 @@ func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *te
 		t.Errorf("the fill names %q (%v), want %q", counted, err, named)
 	}
 	var took bool
-	if err := database.Pool.QueryRow(t.Context(), `select $2 = any(target_project_keys) from message_deliveries where message_id = $1`, reviewed, NobodyTarget).Scan(&took); err != nil || !took {
-		t.Errorf("the delivery took the mark of its message: %t (%v), want true, or the count of 0 says nothing", took, err)
+	if err := database.Pool.QueryRow(t.Context(), `select $2 = any(target_project_keys) from comment_deliveries where comment_id = $1`, reviewed, NobodyTarget).Scan(&took); err != nil || !took {
+		t.Errorf("the delivery took the mark of its post: %t (%v), want true, or the count of 0 says nothing", took, err)
 	}
 }

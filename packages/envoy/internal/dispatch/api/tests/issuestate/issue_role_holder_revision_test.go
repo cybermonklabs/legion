@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -178,7 +179,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				t.Helper()
 				response := rig.AsPerson(t, http.MethodGet, route.path(issue), nil)
 				revision := answeredRevision(t, "the read of "+issue, response)
-				return revision, sortedPairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, response).Holders)
+				return revision, sortedPairs(apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, response).Holders)
 			}
 			stores := func(t *testing.T, credential apitest.LegionCredential, issue string, holders []issues.IssueRoleHolderForTest, expected ...int64) int64 {
 				t.Helper()

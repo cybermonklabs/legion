@@ -11,7 +11,7 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
-import { dsGhostControl, PeopleIcon } from "../../components/design-controls";
+import { dsGhostControl } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
@@ -355,7 +355,9 @@ export function AskRecipients({
           ref={reachesRef}
           type="button"
         >
-          <PeopleIcon className="hidden max-md:block" />
+          <span className="hidden max-md:contents">
+            <Icon name="people" />
+          </span>
           <span className="grid tabular-nums *:col-start-1 *:row-start-1 max-md:sr-only">
             <span className="whitespace-nowrap">{heading}</span>
             <StripMeasure className="whitespace-nowrap" text="Recipients" />

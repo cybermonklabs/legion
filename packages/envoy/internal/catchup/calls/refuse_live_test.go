@@ -175,6 +175,25 @@ func TestARefusalReadsNothingItNeedNotRead(t *testing.T) {
 	require.Len(t, s.refused(session), len(full))
 	s.changeRecord(session, func(record *stores.Session) { record.Refused = nil })
 
+	reserved := []mailrules.RefusalReservation{{Seq: second.Seq, Notice: newID()}}
+	s.changeRecord(session, func(record *stores.Session) {
+		record.Fields["later"] = json.RawMessage(`""`)
+		taken := *record
+		require.NoError(t, putRefused(session, &taken, reserved))
+		body, err := stores.EncodeSession(taken)
+		require.NoError(t, err)
+		record.Fields["later"] = json.RawMessage(`"` + strings.Repeat("x", 344_064-len(body)) + `"`)
+	})
+	for _, saved := range [][]mailrules.RefusalReservation{nil, reserved} {
+		s.changeRecord(session, func(record *stores.Session) { require.NoError(t, putRefused(session, record, saved)) })
+		_, err = refuses(fullScope, second.Seq, true)
+		require.ErrorAs(t, err, &again)
+		require.ErrorIs(t, err, stores.ErrRecordTooLarge)
+		require.Len(t, s.refused(session), len(saved), "the number has room, and the word that its sender was told has none")
+		require.Empty(t, s.letters(), "nobody is told, neither at the first call nor at a repeat")
+	}
+	s.changeRecord(session, func(record *stores.Session) { record.Refused = nil; delete(record.Fields, "later") })
+
 	status, err = refuses(fullScope, foreign.Seq, true)
 	require.NoError(t, err)
 	require.Equal(t, native.SessionRefuseStatusNotHere, status, "the number is another session's copy")

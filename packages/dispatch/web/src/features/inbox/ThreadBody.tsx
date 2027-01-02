@@ -41,6 +41,7 @@ import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -147,7 +148,6 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
-import { UnreadDot } from "./UnreadDot";
 import { useAgentThread } from "./useAgentThread";
 
 const CheckInDivider = lazy(() =>
@@ -916,7 +916,9 @@ function CommentThreadBody({
   const known = root ?? (gone ? undefined : rootOfRow(thread));
   const checkIn = useQuery({
     ...issueCheckInQuery(issueKey ?? ""),
-    enabled: issueKey !== undefined && thread.check_in !== undefined,
+    enabled: ({ state }) =>
+      issueKey !== undefined &&
+      (thread.check_in !== undefined || state.data?.check_in?.thread_id === thread.thread_id),
   }).data?.check_in;
   const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
   const reminders = useQuery({

@@ -15,16 +15,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type CIRecords interface {
-	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
+	Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error)
 }
 
-func readWindowCIRecord(ctx context.Context, log *slog.Logger, reader CIRecords, owner, repo, number, sha string) (cistore.State, error) {
+func readWindowCIRecord(ctx context.Context, log *slog.Logger, reader CIRecords, owner, repo, number, sha string) (cirecord.State, error) {
 	state, _, err := reader.Head(ctx, owner, repo, number, sha)
 	if err != nil {
 		store.ReportDeadline(ctx, log, intakeMessageTimeout, "the CI record of a head")
@@ -41,11 +41,11 @@ const (
 )
 
 type windowRun struct {
-	ref   cistore.CheckRunRef
+	ref   cirecord.CheckRunRef
 	class windowRunClass
 }
 
-func windowCheckRuns(s cistore.Summary) map[string]windowRun {
+func windowCheckRuns(s cirecord.Summary) map[string]windowRun {
 	runs := make(map[string]windowRun, len(s.CheckRuns))
 	for _, ref := range s.CheckRuns {
 		class := windowRunNeither
@@ -60,7 +60,7 @@ func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 	return runs
 }
 
-func reduceWindowChecks(held *windowSettlement, in cistore.Summary) windowSettlement {
+func reduceWindowChecks(held *windowSettlement, in cirecord.Summary) windowSettlement {
 	if held == nil {
 		return legacyWindowView(in.CheckRuns, mergeWindowAppRuns(nil, windowAppRuns(in), true), in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
 			mergeWindowStatuses(nil, in.Statuses, false))
@@ -96,12 +96,12 @@ func reduceWindowChecks(held *windowSettlement, in cistore.Summary) windowSettle
 	return view
 }
 
-func statusesBothGive(held windowSettlement, in cistore.Summary) (windowSettlement, cistore.Summary) {
+func statusesBothGive(held windowSettlement, in cirecord.Summary) (windowSettlement, cirecord.Summary) {
 	type run struct {
 		name string
 		id   uint64
 	}
-	lists := []*[]cistore.CheckRunRef{&held.CheckRuns, &held.CheckRunsByApp, &held.RunsWithoutApp, &in.CheckRuns, &in.CheckRunsByApp}
+	lists := []*[]cirecord.CheckRunRef{&held.CheckRuns, &held.CheckRunsByApp, &held.RunsWithoutApp, &in.CheckRuns, &in.CheckRunsByApp}
 	without := map[run]bool{}
 	for _, refs := range lists {
 		for _, ref := range *refs {
@@ -119,7 +119,7 @@ func statusesBothGive(held windowSettlement, in cistore.Summary) (windowSettleme
 	return held, in
 }
 
-func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []string) {
+func windowCheckResults(s cirecord.Summary) (failed, passed, running, strict []string) {
 	type result struct {
 		produced, failed, notPassed, notStrict, running bool
 	}
@@ -173,7 +173,7 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 	return failed, passed, running, strict
 }
 
-func windowStatuses(s cistore.Summary) []mergewindow.CommitStatus {
+func windowStatuses(s cirecord.Summary) []mergewindow.CommitStatus {
 	if len(s.Statuses) == 0 {
 		return nil
 	}
@@ -183,7 +183,7 @@ func windowStatuses(s cistore.Summary) []mergewindow.CommitStatus {
 	}
 	return statuses
 }
-func legacyWindowCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
+func legacyWindowCheckRuns(s cirecord.Summary) []mergewindow.CheckRun {
 	refs := windowAppRuns(s)
 	if len(refs) == 0 {
 		return nil
@@ -197,7 +197,7 @@ func legacyWindowCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
 	return runs
 }
 
-func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
+func windowAppRuns(s cirecord.Summary) []cirecord.CheckRunRef {
 	if len(s.CheckRunsByApp) > 0 {
 		return s.CheckRunsByApp
 	}
@@ -205,17 +205,17 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 }
 
 type windowSettlement struct {
-	cistore.Summary
-	RunsWithoutApp []cistore.CheckRunRef `json:"check_runs_without_app,omitempty"`
+	cirecord.Summary
+	RunsWithoutApp []cirecord.CheckRunRef `json:"check_runs_without_app,omitempty"`
 }
 
-func (s windowSettlement) evidence() []cistore.CheckRunRef {
+func (s windowSettlement) evidence() []cirecord.CheckRunRef {
 	return slices.Concat(windowAppRuns(s.Summary), s.RunsWithoutApp)
 }
 
 func (s *windowSettlement) UnmarshalJSON(data []byte) error {
 	var extra struct {
-		RunsWithoutApp []cistore.CheckRunRef `json:"check_runs_without_app"`
+		RunsWithoutApp []cirecord.CheckRunRef `json:"check_runs_without_app"`
 	}
 	if err := json.Unmarshal(data, &s.Summary); err != nil {
 		return err
@@ -227,7 +227,7 @@ func (s *windowSettlement) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func windowSettlementAppRuns(settlement []byte) ([]cistore.CheckRunRef, error) {
+func windowSettlementAppRuns(settlement []byte) ([]cirecord.CheckRunRef, error) {
 	var s windowSettlement
 	if err := json.Unmarshal(settlement, &s); err != nil {
 		return nil, err
@@ -235,7 +235,7 @@ func windowSettlementAppRuns(settlement []byte) ([]cistore.CheckRunRef, error) {
 	return s.evidence(), nil
 }
 
-func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool) []cistore.CheckRunRef {
+func mergeWindowAppRuns(held, incoming []cirecord.CheckRunRef, incomingNewer bool) []cirecord.CheckRunRef {
 	type run struct {
 		name string
 		id   uint64
@@ -250,7 +250,7 @@ func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool
 		name     string
 		app, run uint64
 	}
-	keyOf := func(ref cistore.CheckRunRef) (key, cistore.CheckRunRef) {
+	keyOf := func(ref cirecord.CheckRunRef) (key, cirecord.CheckRunRef) {
 		if ref.AppID == 0 {
 			ref.AppID = apps[run{ref.Name, ref.ID}]
 		}
@@ -259,7 +259,7 @@ func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool
 		}
 		return key{name: ref.Name, app: ref.AppID}, ref
 	}
-	runs := make(map[key]cistore.CheckRunRef, len(held)+len(incoming))
+	runs := make(map[key]cirecord.CheckRunRef, len(held)+len(incoming))
 	for _, ref := range held {
 		k, ref := keyOf(ref)
 		if kept, found := runs[k]; !found || ref.ID > kept.ID {
@@ -276,18 +276,18 @@ func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool
 		return nil
 	}
 	merged := slices.Collect(maps.Values(runs))
-	slices.SortFunc(merged, func(a, b cistore.CheckRunRef) int {
+	slices.SortFunc(merged, func(a, b cirecord.CheckRunRef) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(a.AppID, b.AppID), cmp.Compare(a.ID, b.ID))
 	})
 	return merged
 }
 
-func windowViewAppRuns(runs, merged []cistore.CheckRunRef) (appRuns, withoutApp []cistore.CheckRunRef) {
+func windowViewAppRuns(runs, merged []cirecord.CheckRunRef) (appRuns, withoutApp []cirecord.CheckRunRef) {
 	for _, ref := range merged {
 		switch {
 		case ref.AppID != 0 || slices.Contains(runs, ref):
 			appRuns = append(appRuns, ref)
-		case !slices.ContainsFunc(runs, func(run cistore.CheckRunRef) bool { return run.Name == ref.Name && run.ID == ref.ID }):
+		case !slices.ContainsFunc(runs, func(run cirecord.CheckRunRef) bool { return run.Name == ref.Name && run.ID == ref.ID }):
 			withoutApp = append(withoutApp, ref)
 		}
 	}
@@ -297,7 +297,7 @@ func windowViewAppRuns(runs, merged []cistore.CheckRunRef) (appRuns, withoutApp 
 	return appRuns, withoutApp
 }
 
-func applyWindowChecks(held windowSettlement, known map[string]windowRun, in cistore.Summary) windowSettlement {
+func applyWindowChecks(held windowSettlement, known map[string]windowRun, in cirecord.Summary) windowSettlement {
 	fence := known
 	for name, run := range windowCheckRuns(in) {
 		if kept, found := fence[name]; !found || run.ref.ID >= kept.ref.ID {
@@ -334,7 +334,7 @@ func applyWindowChecks(held windowSettlement, known map[string]windowRun, in cis
 		}
 		return names
 	}
-	refs := make([]cistore.CheckRunRef, 0, len(fence))
+	refs := make([]cirecord.CheckRunRef, 0, len(fence))
 	for _, run := range fence {
 		refs = append(refs, run.ref)
 	}
@@ -344,9 +344,9 @@ func applyWindowChecks(held windowSettlement, known map[string]windowRun, in cis
 		mergeWindowStatuses(held.Statuses, in.Statuses, false))
 }
 
-func legacyWindowView(runs, appRuns []cistore.CheckRunRef, generation uint64, snapshot string, failed, cancelled []string, statuses []cistore.StatusRef) windowSettlement {
+func legacyWindowView(runs, appRuns []cirecord.CheckRunRef, generation uint64, snapshot string, failed, cancelled []string, statuses []cirecord.StatusRef) windowSettlement {
 	runs = slices.Clone(runs)
-	slices.SortFunc(runs, func(a, b cistore.CheckRunRef) int {
+	slices.SortFunc(runs, func(a, b cirecord.CheckRunRef) int {
 		switch {
 		case a.Name < b.Name:
 			return -1
@@ -355,19 +355,19 @@ func legacyWindowView(runs, appRuns []cistore.CheckRunRef, generation uint64, sn
 		}
 		return 0
 	})
-	set := func(names []string) cistore.StatusGroup {
+	set := func(names []string) cirecord.StatusGroup {
 		names = slices.Compact(slices.Sorted(slices.Values(names)))
 		if names == nil {
 			names = []string{}
 		}
-		return cistore.StatusGroup{Count: len(names), Checks: names}
+		return cirecord.StatusGroup{Count: len(names), Checks: names}
 	}
 	byApp, withoutApp := windowViewAppRuns(runs, appRuns)
-	return windowSettlement{Summary: cistore.Summary{Kind: "checks", CheckRuns: runs, CheckRunsByApp: byApp, Generation: generation, Snapshot: snapshot,
+	return windowSettlement{Summary: cirecord.Summary{Kind: "checks", CheckRuns: runs, CheckRunsByApp: byApp, Generation: generation, Snapshot: snapshot,
 		Failed: set(failed), Cancelled: set(cancelled), Statuses: statuses}, RunsWithoutApp: withoutApp}
 }
 
-func windowStatusCreated(status cistore.StatusRef) time.Time {
+func windowStatusCreated(status cirecord.StatusRef) time.Time {
 	at, err := time.Parse(time.RFC3339Nano, status.CreatedAt)
 	if err != nil {
 		return time.Time{}
@@ -375,9 +375,9 @@ func windowStatusCreated(status cistore.StatusRef) time.Time {
 	return at
 }
 
-func windowStatusNews(held, incoming []cistore.StatusRef) bool {
+func windowStatusNews(held, incoming []cirecord.StatusRef) bool {
 	for _, status := range incoming {
-		i := slices.IndexFunc(held, func(h cistore.StatusRef) bool { return h.Context == status.Context })
+		i := slices.IndexFunc(held, func(h cirecord.StatusRef) bool { return h.Context == status.Context })
 		if i < 0 || windowStatusCreated(status).After(windowStatusCreated(held[i])) {
 			return true
 		}
@@ -385,8 +385,8 @@ func windowStatusNews(held, incoming []cistore.StatusRef) bool {
 	return false
 }
 
-func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) []cistore.StatusRef {
-	byContext := make(map[string]cistore.StatusRef, len(held)+len(incoming))
+func mergeWindowStatuses(held, incoming []cirecord.StatusRef, statusesOnly bool) []cirecord.StatusRef {
+	byContext := make(map[string]cirecord.StatusRef, len(held)+len(incoming))
 	for _, status := range held {
 		byContext[status.Context] = status
 	}
@@ -402,11 +402,11 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 	if len(byContext) == 0 {
 		return nil
 	}
-	statuses := make([]cistore.StatusRef, 0, len(byContext))
+	statuses := make([]cirecord.StatusRef, 0, len(byContext))
 	for _, status := range byContext {
 		statuses = append(statuses, status)
 	}
-	slices.SortFunc(statuses, func(a, b cistore.StatusRef) int {
+	slices.SortFunc(statuses, func(a, b cirecord.StatusRef) int {
 		switch {
 		case a.Context < b.Context:
 			return -1
@@ -503,7 +503,7 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	return tag.RowsAffected() != 0, err
 }
 
-func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
+func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string, number int, head string, in cirecord.Summary, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
@@ -561,7 +561,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	return true, commitWindowObservation(ctx, tx, then)
 }
 
-func recordWindowRunApps(ctx context.Context, db windowDB, repo string, number int, head string, named []cistore.CheckRunRef) error {
+func recordWindowRunApps(ctx context.Context, db windowDB, repo string, number int, head string, named []cirecord.CheckRunRef) error {
 	tx, err := beginWindowWrite(ctx, db)
 	if err != nil {
 		return err
@@ -610,8 +610,8 @@ func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope
 	return recordLegacyWindowObservation(ctx, db, e.repo, number, e.p["sha"], settlement, nil)
 }
 
-func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
-	var settlement cistore.Summary
+func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cirecord.Summary, error) {
+	var settlement cirecord.Summary
 	for _, field := range []struct {
 		name string
 		into any
@@ -623,7 +623,7 @@ func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Su
 		name, into := field.name, field.into
 		if raw, ok := fields[name]; ok {
 			if err := json.Unmarshal(raw, into); err != nil {
-				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)
+				return cirecord.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)
 			}
 		}
 	}

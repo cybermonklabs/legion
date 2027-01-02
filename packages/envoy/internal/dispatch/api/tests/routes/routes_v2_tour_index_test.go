@@ -66,3 +66,32 @@ func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
 		t.Fatalf("GET /api/v2/asks's index entry states the bounds %+v, want default 50, max 200, min 1", asks)
 	}
 }
+
+// TestTheV2IndexListsTheQueryKeysEachRouteReads holds each entry's query to the keys its route reads:
+// a client finds there whether a route takes a query key, such as the dry run of the ask writes,
+// before it sends one.
+func TestTheV2IndexListsTheQueryKeysEachRouteReads(t *testing.T) {
+	t.Parallel()
+	entries := map[string]core.RouteIndexV2EntryForTest{}
+	for _, entry := range requestkit.RouteIndexV2EntriesForTest(requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(true))) {
+		if entry.Query == nil || !slices.IsSorted(entry.Query) {
+			t.Errorf("%s %s lists the query keys %v, want a sorted list", entry.Method, entry.Path, entry.Query)
+		}
+		entries[entry.Method+" "+entry.Path] = entry
+	}
+	for route, want := range map[string][]string{
+		"POST /api/v2/issues/{key}/asks":     {"dry_run", "session"},
+		"POST /api/v2/artifacts/{id}/asks":   {"dry_run", "session"},
+		"PATCH /api/v2/asks/{id}":            {"dry_run", "session"},
+		"POST /api/v2/issues/{key}/comments": {"session"},
+		"POST /api/v2/session-moves":         {},
+	} {
+		entry, served := entries[route]
+		if !served || !slices.Equal(entry.Query, want) {
+			t.Errorf("%s's index entry (served %v) lists the query keys %v, want %v", route, served, entry.Query, want)
+		}
+	}
+	if asks := entries["GET /api/v2/asks"].Query; !slices.Contains(asks, "limit") || !slices.Contains(asks, "session") {
+		t.Errorf("GET /api/v2/asks's index entry lists the query keys %v, want limit and session among them", asks)
+	}
+}

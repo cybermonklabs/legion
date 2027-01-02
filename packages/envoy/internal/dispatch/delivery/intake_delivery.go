@@ -77,6 +77,8 @@ func (d *heldDurable) subscribeWith(handling context.Context, abandon context.Ca
 	if d.subscribing != nil {
 		d.subscribing()
 	}
+	// arch: receives id=daemon-dispatch-state at="Dispatch server"
+	// arch: receives id=listener-dispatch-github-events at="Dispatch server"
 	sub, err := subscribeDurable(d.nats, wanted, deliverSubject, delivery.receive)
 	if err != nil {
 		abandon()

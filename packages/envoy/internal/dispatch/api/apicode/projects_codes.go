@@ -39,7 +39,7 @@ var (
 	// since only a full member owns one.
 	MemberOwns = v2Only("MEMBER_OWNS", http.StatusConflict, "The person owns a project or an access group, and only a full member owns one, so they are not made restricted.")
 
-	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden, "Only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers.")
+	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden, "Only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers and records a login.")
 	PrivacyStoreRequired  = v2Only("PRIVACY_STORE_REQUIRED", http.StatusForbidden, "The caller is not a listed privacy store, or acknowledges for a store other than its own.")
 	PrivacyRevisionStale  = v2Only("PRIVACY_REVISION_STALE", http.StatusConflict, "The revision is not the project's open privacy preparation.")
 )

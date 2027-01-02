@@ -47,6 +47,8 @@ const groupMainFailureFrom = `from merge_bot_build_journal j
 		where (r.repo,r.staging,r.push)=(j.repo,j.staging,j.push) and r.kind='result'
 		order by r.id limit 1
 	) accepted on accepted.id<j.id and accepted.payload->>'Result'='failed'
+		and j.id=(select min(c.id) from merge_bot_build_journal c where (c.repo,c.staging,c.push)=(j.repo,j.staging,j.push)
+			and c.kind='evidence' and c.job='' and c.payload ? 'Cause' and c.id>accepted.id)
 	cross join lateral (
 		select last_layer->>'commit' as commit
 		from merge_bot_merges a cross join lateral (select a.layers->(-1) as last_layer) tail

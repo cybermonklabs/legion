@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/launchreport"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -121,6 +122,34 @@ type Config struct {
 	watchmanLaunch                                       func(WatchmanConfig) ([]string, []string, error)
 	watchmanRestartDelay                                 time.Duration
 	testPG                                               testPGConfig
+
+	// Bootstrap is the installed agent-start's hand-off, which the launcher's entry takes from its
+	// environment.
+	Bootstrap Bootstrap
+	// reporter decides whether an agent entry has the installed launch reporting files, and returns
+	// the verified outer wrapper. Tests set it; the default checks the root-owned installation.
+	reporter                               func(entry string) (outer string, ok bool, err error)
+	recordedHelperPath, recordedReaderPath string
+	// isolateShim puts a reporting controller's shim in a user namespace of its generation.
+	isolateShim func(attr *syscall.SysProcAttr) error
+	// holdShim opens the user namespace of an isolated controller's shim.
+	holdShim func(pid int) (*os.File, error)
+	// launchReceiveGate runs in a reporting generation's receiver before its first read.
+	launchReceiveGate func(generation uint64)
+	// launchClock is the monotonic clock a reporting generation's decision reads, in nanoseconds:
+	// launchreport.MonotonicNow where nil. Tests move it to cross a report's deadline.
+	launchClock func() (int64, error)
+	// launchTaken runs in a reporting generation's receiver after each packet it read, before the
+	// generation's decision takes that packet.
+	launchTaken func(generation uint64, kind launchreport.Kind)
+	// launchAdmitWait is told when an admission of pid starts to wait for its generation's report.
+	launchAdmitWait func(generation uint64, pid int)
+	// sessionStep is told of each step a connection to a generation's session proxy reaches, on that
+	// connection's goroutine, before the proxy goes on.
+	sessionStep func(generation uint64, step sessionproxy.Step, peer sessionproxy.Peer)
+	// sweepFault, when it returns an error, fails one look for what a generation left, before the
+	// look itself runs.
+	sweepFault func(generation uint64) error
 }
 
 func (c Config) cover() RoleCover {
@@ -163,6 +192,13 @@ type redialClock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
 }
+
+// reapsOrphans says that the launcher adopts and ends every orphan of what it starts: it was told to,
+// or it serves one role as the first process of its PID namespace, which is their parent already.
+// Outside a microVM only the first process starts an isolated controller (isolateShim), and a launcher
+// of one role that is the first process reaps orphans, so the end of each of its generations drains
+// what the shim left (endScope).
+func (c Config) reapsOrphans() bool { return c.ReapOrphans || c.RolesDir == "" && os.Getpid() == 1 }
 
 func Run(ctx context.Context, cfg Config) error {
 	if cfg.StopGrace == 0 {
@@ -248,7 +284,7 @@ func Run(ctx context.Context, cfg Config) error {
 			cfg.Roles = link.adoptedRoles()
 		}
 	}
-	cfg.ReapOrphans = cfg.ReapOrphans || cfg.RolesDir == "" && os.Getpid() == 1
+	cfg.ReapOrphans = cfg.reapsOrphans()
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
@@ -475,7 +511,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
-		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(),
+		TaskWorktrees: m.namespaced, SendsReports: true, RecordedStarts: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(),
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -854,6 +890,8 @@ type child struct {
 	status       *os.File
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
+	// lifetime bounds the generation's writer connections and its admissions' waits.
+	lifetime     *sessionproxy.Generation
 	sessions     string // the launcher's own URL of the session database through proxy
 	keeper       *claudeKeeper
 	newWorkspace time.Time
@@ -864,6 +902,31 @@ type child struct {
 	unheld       bool
 	unproven     chan struct{}
 	done         chan struct{}
+	// report is a reporting generation's receive end. isolated says that the launcher started the
+	// generation's direct shim in a user namespace of its own, which signer holds on gVisor, and
+	// whose process group or session every signal of the generation goes to.
+	report   *launchReceiver
+	isolated bool
+	signer   *os.File
+}
+
+// retire ends the generation's lifetime: no writer dial starts, and each admission waiting for its
+// report and each writer dial in flight is cancelled. A report that has not decided falls back, so a
+// packet the receiver read before the end and takes after it changes nothing. It runs before the
+// report's receive end closes.
+func (c *child) retire() {
+	if c.lifetime != nil {
+		c.lifetime.End()
+	}
+	c.reportState().end("the generation ended")
+}
+
+// reportState is the generation's report decision, or nil for a launch without a report.
+func (c *child) reportState() *launchState {
+	if c.report == nil {
+		return nil
+	}
+	return c.report.state
 }
 
 // A roleSpace is the user namespace of a role-init in a microVM, and so of every process that came from
@@ -971,6 +1034,11 @@ type manager struct {
 	commandsLeft       atomic.Int64
 	paneState          string // Where the agent of a tmux pane keeps its files, as its last order says.
 	agentCalls         *agentCalls
+
+	// recordedLookupStarting and reportSocketMade let tests observe a recorded look-up and a
+	// generation's report socket.
+	recordedLookupStarting func()
+	reportSocketMade       func(generation uint64, receiver, sender *os.File)
 
 	// scope is the generation begun last. Only it can have a process below a launcher with
 	// Config.ReapOrphans. Both locks are held to change it.
@@ -1193,10 +1261,30 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		// end of the run is proved, and tmux then takes the server of the user.
 		env = mergeEnv(shimwire.WithoutEnv(env, "TMUX", "TMUX_PANE"), []string{"TMUX_TMPDIR=" + m.private})
 	}
-	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
+	env = shimwire.WithoutEnv(env, launchChainNames()...)
+	plan, err := m.planLaunch(ctx, command, env, mark)
+	if err != nil {
+		endSession(nil, dir)
+		return refuse(errors.Join(err, m.endScope(command.Generation)))
+	}
+	if plan.reporting {
+		env = shimwire.WithoutReserved(env)
+	}
+	if plan.recorded != nil {
+		if err := m.recordedEnded(ctx, command.Generation, mark); err != nil {
+			endSession(nil, dir)
+			return refuse(errors.Join(err, m.endScope(command.Generation)))
+		}
+	}
+	agent, agentErr := plan.agent, plan.agentErr
+	// The generation's lifetime bounds its writer connections from before the proxy starts: every
+	// end of the generation retires it before the report's receive end closes.
+	lifetime := sessionproxy.NewGeneration()
+	proxy, clientURL, err := m.startSessionWithAgent(ctx, command, dir, agent, agentErr, lifetime)
 	var keeper *claudeKeeper
 	var login *AgentLogin
 	abandon := func(cause error) shimwire.LauncherStartResult {
+		lifetime.End()
 		if m.namespaced {
 			m.endRoleCommands(command.Generation) // The look below counts only those that are left.
 		}
@@ -1293,13 +1381,13 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		if err != nil {
 			return abandon(err)
 		}
-		made, err := keeper.newWorkspace(ctx, env, m.stderr)
+		made, err := newWorkspaceOf(ctx, command, env, clientURL, m.cfg.resumeLookup, keeper, m.stderr)
 		if err != nil {
 			return abandon(err)
 		}
 		login = NewAgentLogin(m, command)
 		active := &child{generation: command.Generation, agent: agent, dir: dir, proxy: proxy, sessions: clientURL, keeper: keeper, taskScope: command.TaskScope,
-			login: login, newWorkspace: made,
+			login: login, lifetime: lifetime, newWorkspace: made,
 			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 		m.mu.Lock()
@@ -1330,11 +1418,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		_ = m.state()
 		return result
 	}
-	process, err := m.command(command, env, false)
+	process, err := m.commandWith(command, env, plan, false)
 	if err != nil {
 		return abandon(err)
 	}
-	agent, _ := resolveAgentExecutable(command, env)
 	if m.childStarting != nil {
 		m.childStarting(mark)
 	}
@@ -1353,6 +1440,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			_ = process.status.Close()
 			_ = process.write.Close()
 		}
+		process.closeReport()
 		return abandon(refusal)
 	}
 	startedBefore := m.startMayHaveRun
@@ -1360,10 +1448,27 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err := process.start(); err != nil {
 		m.startMayHaveRun = startedBefore
 		m.mu.Unlock()
+		process.closeReport()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
 	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper,
-		unproven: make(chan struct{}), done: make(chan struct{}), taskScope: command.TaskScope}
+		lifetime: lifetime, unproven: make(chan struct{}), done: make(chan struct{}), taskScope: command.TaskScope}
+	if process.receiver != nil {
+		active.report = newLaunchReceiver(command.Generation, process.receiver, active.pid, !m.namespaced, m.cfg.launchReceiveGate,
+			newLaunchState(command.Generation, m.cfg.launchClock))
+		active.report.taken = m.cfg.launchTaken
+		process.receiver = nil
+	}
+	if plan.reporting && !m.namespaced {
+		if err := m.holdControllerIsolation(active); err != nil {
+			endUnisolatedShim(process.cmd)
+			lifetime.End()
+			active.report.close()
+			flushRoleOutput(process.output)
+			m.mu.Unlock()
+			return abandon(fmt.Errorf("isolate the controller's shim in a user namespace of its generation: %w", err))
+		}
+	}
 	if m.namespaced && m.cfg.MicroVM {
 		if active.space, err = m.holdLocked(active.pid); err != nil {
 			active.cmd, active.unheld = process.cmd, true
@@ -1376,6 +1481,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
 	m.requests[command.ID] = request{body: body, result: result}
 	m.mu.Unlock()
+	active.report.start()
 	go keeper.run()
 	go m.wait(process.cmd, active)
 	_ = m.state()
@@ -1493,25 +1599,71 @@ func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 // command is the process of a start. preloads says that role-init starts Oh My Pi itself, with no shim that would
 // give it the preload.
 func (m *manager) command(start shimwire.LauncherStart, env []string, preloads bool) (*roleProcess, error) {
+	return m.commandWith(start, env, launchPlan{}, preloads)
+}
+
+// commandWith is the generation's process for plan. A reporting plan gets the generation's report
+// socket: the shim's end goes to role-init, which hands it on, or straight to the controller's shim,
+// at a descriptor that the private flag names, and the launcher keeps the receive end. preloads is
+// command's.
+func (m *manager) commandWith(start shimwire.LauncherStart, env []string, plan launchPlan, preloads bool) (*roleProcess, error) {
+	var receiver, sender *os.File
+	if plan.reporting {
+		var err error
+		if receiver, sender, err = launchreport.Socketpair(); err != nil {
+			return nil, fmt.Errorf("make the generation's launch report socket: %w", err)
+		}
+		if m.reportSocketMade != nil {
+			m.reportSocketMade(start.Generation, receiver, sender)
+		}
+	}
+	argv := withShimFlags(start.Argv, plan.shimFlags(start.Generation)...)
 	if m.namespaced {
 		stdout, stderr := m.log.writers(m.role)
-		process, err := newRoleProcess(RoleInitConfig{
-			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
+		process, err := newRoleProcessWith(RoleInitConfig{
+			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: argv,
 			launch:  m.cfg.roleInitLaunch,
 			MicroVM: m.cfg.MicroVM, Preloads: preloads,
-		}, env, stdout, stderr)
+		}, env, stdout, stderr, sender)
 		if err != nil {
+			closeFiles(receiver, sender)
 			return nil, err
 		}
 		process.output = []io.Writer{stdout, stderr}
+		process.receiver = receiver
 		return process, nil
 	}
-	argv := reapingShim(start.Argv)
+	argv = reapingShim(argv)
+	process := &roleProcess{}
+	attr := &syscall.SysProcAttr{Setpgid: true}
+	if plan.reporting {
+		argv = withShimFlags(argv, launchReportFlag(shimReportFD))
+		process.report, process.receiver = sender, receiver
+		if err := m.isolateShim(attr); err != nil {
+			process.closeReport()
+			return nil, err
+		}
+	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = m.cfg.Stdout, m.cfg.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	return &roleProcess{cmd: cmd}, nil
+	cmd.SysProcAttr = attr
+	if sender != nil {
+		cmd.ExtraFiles = []*os.File{sender}
+	}
+	process.cmd = cmd
+	return process, nil
+}
+
+// shimReportFD is the descriptor of the report endpoint in a worker shim: the first one past stdio.
+const shimReportFD = 3
+
+func closeFiles(files ...*os.File) {
+	for _, file := range files {
+		if file != nil {
+			_ = file.Close()
+		}
+	}
 }
 
 const reapOrphansFlag = "--" + shimwire.ReapOrphansFlag
@@ -1574,7 +1726,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if forced != nil {
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: *forced}
 	}
-	seesScope := active.taskScope && (m.namespaced || m.cfg.ReapOrphans) && cmd.ProcessState != nil
+	seesScope := active.taskScope && (m.namespaced || m.cfg.ReapOrphans || active.isolated) && cmd.ProcessState != nil
 	exit.ScopeEnded = seesScope && sweepErr == nil
 	m.mu.Lock()
 	end := active.stopBy
@@ -1583,6 +1735,8 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		end = time.Now().Add(m.cfg.StopGrace)
 	}
 	active.keeper.finish(end.Add(-sessionDrain))
+	active.retire()
+	active.report.close()
 	m.mu.Lock()
 	unsaved := active.unsaved != nil
 	m.mu.Unlock()
@@ -1602,6 +1756,16 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		close(active.unproven)
 		m.endScopeUntilSeen(active.generation)
 		exit.ScopeEnded = seesScope
+	}
+	if active.isolated {
+		// Nothing of the generation is left, so the launcher lets go of the shim's namespace.
+		m.mu.Lock()
+		m.letGoLocked(active.space)
+		if active.signer != nil {
+			_ = active.signer.Close()
+			active.signer = nil
+		}
+		m.mu.Unlock()
 	}
 	active.login.Close()
 	m.endRoleCommands(active.generation)
@@ -1732,8 +1896,14 @@ func (m *manager) seesTheEnd() bool { return m.cfg.ReapOrphans || m.namespaced &
 // was looked for before that one began. After an error the launcher owes the end and goes on by itself,
 // so no caller has to ask again. In a pod's own namespaces outside a microVM the kernel ends each of
 // them with its first process, and only a command that outlived its end is left. In a microVM such a
-// command can stand outside the namespaces.
+// command can stand outside the namespaces. A microVM launcher that is not namespaced holds the
+// namespace of an isolated controller's shim, and ends it here too.
 func (m *manager) endScope(generation uint64) error {
+	if m.cfg.sweepFault != nil {
+		if err := m.cfg.sweepFault(generation); err != nil {
+			return err
+		}
+	}
 	m.scopeMu.Lock()
 	defer m.scopeMu.Unlock()
 	return m.endScopeLocked(generation)
@@ -1747,7 +1917,10 @@ func (m *manager) endScopeLocked(generation uint64) error {
 	if m.namespaced && m.commandsLeft.Load() > 0 {
 		left = fmt.Errorf("%w: %w", errRoleMayRun, errCommandLeft)
 	}
-	if !m.seesTheEnd() || m.scope == 0 {
+	m.mu.Lock()
+	held := len(m.spaces) != 0
+	m.mu.Unlock()
+	if !m.seesTheEnd() && !held || m.scope == 0 {
 		return left
 	}
 	m.cancelRoleCommands(m.scope)
@@ -1930,6 +2103,11 @@ func writeCredential(path, content string) error {
 }
 
 func (m *manager) startSession(ctx context.Context, command shimwire.LauncherStart, env []string, dir string) (*sessionproxy.Proxy, string, error) {
+	agent, err := resolveAgentExecutable(command, env)
+	return m.startSessionWithAgent(ctx, command, dir, agent, err, sessionproxy.NewGeneration())
+}
+
+func (m *manager) startSessionWithAgent(ctx context.Context, command shimwire.LauncherStart, dir, agentExecutable string, agentErr error, lifetime *sessionproxy.Generation) (*sessionproxy.Proxy, string, error) {
 	database := m.cfg.SessionDatabase
 	if database == (ompsessions.Database{}) || shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
 		return nil, "", nil
@@ -1945,13 +2123,21 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 				return nil, "", fmt.Errorf("generation %d: %v", generation, err)
 			}
 		}
-		peer, err := newSessionPeer(m, command, env)
+		if agentErr != nil {
+			return nil, "", fmt.Errorf("generation %d: %v", generation, agentErr)
+		}
+		peer, err := sessionPeerForAgent(m, generation, agentExecutable, command.Agent != nil)
 		if err != nil {
 			return nil, "", fmt.Errorf("generation %d: %v", generation, err)
 		}
+		peer.lifetime = lifetime
 		config.WriterAudience = database.WriterAudience
 		config.WriterTokenFile = filepath.Join(m.cfg.RolesDir, SessionWriterDirName, SessionWriterTokenFile)
 		config.Admit = peer.admit
+		config.Generation = lifetime
+	}
+	if step := m.cfg.sessionStep; step != nil {
+		config.OnStep = func(at sessionproxy.Step, peer sessionproxy.Peer) { step(generation, at, peer) }
 	}
 	local := ompsessions.Endpoint{SocketDir: dir, Database: database.Name, User: database.User}
 	agent := local
@@ -2006,6 +2192,35 @@ func workspaceMadeAfter(written time.Time, env []string, file string, log io.Wri
 		return time.Time{}
 	}
 	return created
+}
+
+// newWorkspaceOf is when the workspace was made, if that was after the last line of the conversation that the agent goes on
+// with, and zero otherwise. Oh My Pi keeps its conversations itself, so no keeper knows when that line was written.
+func newWorkspaceOf(ctx context.Context, command shimwire.LauncherStart, env []string, clientURL string, lookup resumeLookup,
+	keeper *claudeKeeper, log io.Writer) (time.Time, error) {
+	conversation := command.Agent.Conversation
+	if command.Agent.Program != shimwire.AgentProgramOhMyPi {
+		return keeper.newWorkspace(ctx, env, log)
+	}
+	if conversation == "" || shimwire.EnvValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
+		return time.Time{}, nil
+	}
+	file, err := sessionByID(ctx, env, conversation, clientURL, lookup, log)
+	if err == nil {
+		var sessions sessionDial
+		if sessions, err = newSessionDial(env, clientURL, lookup); err == nil {
+			var written time.Time
+			var conn *ompsessions.Conn
+			if written, conn, err = sessionWritten(ctx, sessions, file); err == nil {
+				closeSessions(conn)
+				return workspaceMadeAfter(written, env, file, log), nil
+			}
+		}
+	}
+	if errors.Is(err, shimwire.SessionGone) {
+		return time.Time{}, nil
+	}
+	return time.Time{}, err
 }
 
 func sessionWritten(parent context.Context, sessions sessionDial, file string) (time.Time, *ompsessions.Conn, error) {

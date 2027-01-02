@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A save of a plan, and each other read of a pull request's head, finds by its number whether the repository
+  of the head is gone. It read the stored heads of every pull request for that, several times in one read.
+time: 2027-01-02T07:10:00Z
+custom:
+  Issue: INFRA-10020

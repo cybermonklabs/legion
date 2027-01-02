@@ -23,7 +23,7 @@ import (
 
 func addAnAskBlock(t *testing.T, handler http.Handler, artifactID string, actor map[string]any, blockID, question string) string {
 	t.Helper()
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{
 			"op": "insert", "markdown": ":::ask{#" + blockID + "}\n" + question + "\n:::", "after": "end",
 		}},
@@ -68,7 +68,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		}
 		testserver.RequireNamesTheDeclinedAsk(t, "the edit that added an ask block", edit, declined)
 
-		plain := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		plain := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{
 				"op": "insert", "markdown": "The exporter runs nightly.", "after": "end",
 			}},

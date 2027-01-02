@@ -1,0 +1,33 @@
+kind: Fixed
+body: |-
+  The merge bot's staging step of a repository now holds the lease `merge-bot-staging:<repo>` for
+  its whole length. Before, two Dispatch processes could step one repository's stagings at the same
+  time when a step took longer than the 2-minute staging claim. A process now takes the lease before
+  the claim, and skips its step while another process holds the lease. While a step runs, it keeps
+  the claim from coming due, so a process of an earlier release waits for the step too. A step keeps
+  the claim only while it still holds the step's own time: where a process of an earlier release
+  took the claim after the step's keeps failed, the step stops and leaves that claim as it is.
+  Dispatch refuses to start when a repository is in `land` mode and its merge bot has no staging
+  lease; in another mode such a bot steps under the claim alone and logs that once.
+  The writes of a staging step are fenced by the lease's generation, the claim's too. The merge
+  bot's page of the docs site lists the writes and effects that are not fenced, and why each is
+  safe when it lands late, except two effects of a landing: a late merge call can merge a pull
+  request onto a default branch that moved after the test, and a late success post of the
+  `merge-bot` check can stand until the sweep at the next start of a process takes it back. If the
+  lease's connection dies and another process takes the lease, each fenced write of the first step
+  after that process advances the lease's generation is refused, and that step stops. If no process
+  takes the lease, the step's next keep that the database answers finds that no session holds it,
+  and the step stops. The keeps run one at a time, one at each eighth of the claim interval, so a
+  slow keep delays the next one, and a keep that fails is tried again at the next one.
+  The build tester now records one result for each run. A step that reads a result after another
+  step recorded one acts on the recorded result, and the cause of a failed result is the first cause
+  recorded after the run's first result. Before, the cause of a second result could be bound to the
+  first result. A process of an earlier release can still write a second result. A step of this
+  release reads the first result again after it records its own and acts on the earlier result it
+  finds; only one that commits after that read can still stand first.
+  The lease takes one more connection of the lease pool: `store.LeasePoolSize` is 52, a process with
+  `worker` opens up to 142 connections at the default pool sizes, with or without `api`
+  (`store.ConnectionsPerProcess`), and `gcp:Dispatch`'s `dispatchConnectionsPerPod` is 142.
+time: 2026-12-31T19:51:28Z
+custom:
+  Issue: INFRA-7964
