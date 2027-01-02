@@ -103,6 +103,8 @@ static MappingFd *mapping_fds;
 
 static void reap_retired(const char *path);
 static void reap_orphans(const char *path);
+static size_t generation_prefix(const char *container);
+static bool has_pointer(const char *container, char *pointer, size_t capacity);
 
 static uint64_t blocks_for(uint64_t size) {
     return (size + BLOCK - 1) / BLOCK;
@@ -614,6 +616,14 @@ static int file_control(sqlite3_file *file, int op, void *arg) {
         case SQLITE_FCNTL_VFSNAME:
             *(char **)arg = sqlite3_mprintf("cgcow");
             return *(char **)arg ? SQLITE_OK : SQLITE_NOMEM;
+        case SQLITE_FCNTL_HAS_MOVED: {
+            int rc = f->real->pMethods->xFileControl(f->real, op, arg);
+            int *moved = arg;
+            char pointer[PATH_MAX];
+            if (rc == SQLITE_OK && !*moved && generation_prefix(f->path))
+                *moved = !has_pointer(f->path, pointer, sizeof(pointer));
+            return rc;
+        }
         }
     }
     return f->real->pMethods->xFileControl(f->real, op, arg);

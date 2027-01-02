@@ -82,6 +82,28 @@ function unsealedBase(attach, dir) {
   cow.close();
 }
 
+function retiredRollback(attach, dir, base) {
+  const pointer = join(dir, 'retired-rollback.db');
+  const old = JSON.parse(attach.get(pointer, base).receipt);
+  const container = join(dir, old.container);
+  const reader = new DatabaseSync(pointer);
+  reader.exec('PRAGMA journal_mode=DELETE; UPDATE t SET x=11; BEGIN');
+  assert.equal(row(reader), 11);
+  const stale = new DatabaseSync(pointer);
+  assert.equal(row(stale), 11);
+  attach.get(pointer, base);
+  assert(fs.existsSync(container));
+  assert.equal(row(reader), 11);
+  const current = new DatabaseSync(pointer);
+  assert.equal(row(current), 42);
+  current.close();
+  reader.close();
+  assert.throws(() => stale.exec('UPDATE t SET x=12'), /attempt to write a readonly database/);
+  assert.equal(row(stale), 11);
+  stale.close();
+  assert.equal(fs.existsSync(container), false);
+}
+
 function crossDevice(dir, extension) {
   const other = fs.mkdtempSync('/dev/shm/cgcow-smoke-');
   try {
@@ -154,6 +176,7 @@ async function main(dir, extension) {
   const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');
   changedBase(attach, join(dir, 'identity-link.db'), join(dir, 'identity.db'), 'link');
   unsealedBase(attach, dir);
+  retiredRollback(attach, dir, basePath);
   assert.throws(() => attach.get(pointer, extension), /SQLite/);
   const alias = join(dir, 'symlink.db');
   fs.symlinkSync(basePath, alias);
