@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
 func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
@@ -230,13 +229,6 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 		t.Helper()
 		work := pg.Worker(ctx, pg.ClassSupervise)
 		for paid := 0; ; paid++ {
-			answers, err := w.readOwedTaskAdmission(work)
-			if err != nil {
-				t.Fatalf("read Dispatch's admission answers after %s: %v", id, err)
-			}
-			if err := testrank.Order(answers, w.pool, w.dispatchProject, w.handlers...); err != nil {
-				t.Fatalf("give the daemon its order after %s: %v", id, err)
-			}
 			owed, settled, last := w.admission.OwedPasses()
 			if owed <= settled {
 				return
