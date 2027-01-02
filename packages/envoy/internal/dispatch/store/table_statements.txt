@@ -60,7 +60,6 @@ backlink_count_epochs duty | the number that, raised by one, makes every kept co
 backlink_counts view | how many items link to a question, for the page that shows the number | from artifacts, ask_block_refs, ask_blocks, block_refs, comment_block_refs, comment_blocks, document_blocks, graph_nodes, graph_tuples, message_block_refs, message_blocks, refs
 backlink_marks duty | the questions whose kept count of links is out of date
 backlink_pending duty | the changed items for which the worker has still to find the questions whose count changed
-block_grammar_owed duty | the comments, questions and messages whose links to single blocks are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 block_index_event_cursors duty | how far in the event log each build's upkeep of blocks is
 block_refs link | the links that each block of a document contains, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 branch_commits observation | whether a branch contains a commit
@@ -372,15 +371,7 @@ reference_excerpt_backoff duty | the documents whose quoted lines could not be m
 reference_excerpt_freshness duty | the version of a document that its quoted lines at other items show
 reference_excerpt_owed duty | the documents whose quoted lines at other items have to be made again
 refs link | the links that a whole item's text contains, one for each item that the text names, and since when
-refs_decisions_forms_owed duty | the texts that are read again in case they hold a link to a decision | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
-refs_decisions_forms_seed_owed duty | the older texts whose links to decisions are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_forms_owed duty | every text that was written or lost a link, whose links are read again under the present rules
-refs_grammar_owed duty | the texts whose links to single blocks are read again, and the documents whose question blocks changed so that the links around them are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
-refs_one_source_owed duty | the texts whose links are read again because one link had two sources | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
-refs_one_source_seed_cursor duty | how far the search for older texts with a link of two sources is | until refs_one_source_seed_owed goes, then INFRA-10507 deletes it
-refs_one_source_seed_owed duty | the older texts whose links are read again because one link had two sources | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
-refs_result_forms_owed duty | the texts that are read again in case they hold a link to a check result | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
-refs_store_forms_owed duty | the texts that are read again in case they hold a link to a risk, a constraint or a lens | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 related_checks event | each search for items like a new issue, question or decision block, with the words that it used, its time and how many it found
 release_pass_receipts duty | which one-time passes of a release are done, and by which build
 repo_projects setting | which project a repository belonged to, as a person once set it | until a drop that also locks projects, then INFRA-10507 deletes it

@@ -241,9 +241,8 @@ restore_data() {
 }
 
 forget_indexed_texts() {
-  sql_dispatch -c 'truncate refs_grammar_owed, refs_forms_owed, refs_decisions_forms_owed, refs_decisions_forms_seed_owed,
-    refs_store_forms_owed, refs_result_forms_owed, refs_one_source_owed, refs_one_source_seed_owed' >/dev/null ||
-    fail "could not empty the queues of the texts whose references the seed indexed"
+  sql_dispatch -c 'truncate refs_forms_owed' >/dev/null ||
+    fail "could not empty the queue of the texts whose references the seed indexed"
 }
 
 wait_until_nothing_is_owed() {

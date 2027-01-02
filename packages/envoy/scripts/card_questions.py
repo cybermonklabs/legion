@@ -306,8 +306,8 @@ def load_plan(args):
     re-index deletes their blocks. In a database the release before migrated, a
     delete from refs_forms_owed relays its row into refs_one_source_owed, so that queue is cleared
     after it, and the seed's artifact cursor is ended, or that release's server would seed the
-    loaded documents. --one-source-tables names those tables the database has, since an older
-    build migrates none."""
+    loaded documents. --earlier-queues names the tables of this kind that the database has: a
+    build drops them once no release reads them."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
     by_kind = {}
     for item in items:
@@ -420,16 +420,13 @@ def load_plan(args):
                       lit(body.get("created_at")), lit(body.get("target")), lit(body.get("edited_at")), lit(body.get("deleted_at"))))
     if loaded_documents:
         ids = "array[" + ", ".join(lit(ident) for ident in sorted(loaded_documents)) + "]::uuid[]"
-        for queue in ("refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
-                      "refs_result_forms_owed", "refs_store_forms_owed", "block_grammar_owed"):
+        cursor = "refs_one_source_seed_cursor"
+        for queue in ["refs_forms_owed"] + [table for table in args.earlier_queues if table != cursor]:
             out.append("delete from %s where id = any(%s);" % (queue, ids))
         for queue in ("reference_excerpt_owed", "doc_compaction_owed"):
             out.append("delete from %s where artifact_id = any(%s);" % (queue, ids))
-        for queue in ("refs_one_source_owed", "refs_one_source_seed_owed"):
-            if queue in args.one_source_tables:
-                out.append("delete from %s where kind = 'artifact' and id = any(%s);" % (queue, ids))
-        if "refs_one_source_seed_cursor" in args.one_source_tables:
-            out.append("update refs_one_source_seed_cursor set done_at = coalesce(done_at, now()) where kind = 'artifact';")
+        if cursor in args.earlier_queues:
+            out.append("update %s set done_at = coalesce(done_at, now()) where kind = 'artifact';" % cursor)
     out += stated
     for step in out:
         sys.stdout.write(json.dumps(step if isinstance(step, dict) else {"sql": step}) + "\n")
@@ -878,7 +875,7 @@ def main():
     reading.add_argument("--out", default=None)
     loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
-    loading.add_argument("--one-source-tables", nargs="*", default=[])
+    loading.add_argument("--earlier-queues", nargs="*", default=[])
     planning = commands.add_parser("plan-sql")
     planning.add_argument("--plan", required=True)
     verifying = commands.add_parser("verify")

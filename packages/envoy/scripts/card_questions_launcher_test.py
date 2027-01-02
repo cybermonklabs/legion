@@ -22,10 +22,13 @@ ACCESSOR_READ = (
     "select (to_regprocedure('public.artifact_version_text(uuid, integer)') "
     "is not null)::text"
 )
-ONE_SOURCE_READ = (
-    "select t.name from unnest(array['refs_one_source_owed', "
-    "'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) as t(name)\n"
-    "       where to_regclass('public.' || t.name) is not null"
+EARLIER_QUEUES_READ = (
+    "select t.name from unnest(array['refs_grammar_owed', 'refs_decisions_forms_owed', "
+    "'refs_decisions_forms_seed_owed',\n"
+    "         'refs_result_forms_owed', 'refs_store_forms_owed', 'block_grammar_owed',\n"
+    "         'refs_one_source_owed', 'refs_one_source_seed_owed', "
+    "'refs_one_source_seed_cursor']) with ordinality as t(name, place)\n"
+    "       where to_regclass('public.' || t.name) is not null order by t.place"
 )
 UNKNOWN_SETTINGS = (
     'envoy-dispatch: unknown subcommand "settings"; the subcommands are census, migrate, '
@@ -273,9 +276,9 @@ class SuppliedBinaryTest(unittest.TestCase):
         )
         self.assertEqual(launched.code, 2, launched.output)
         self.assertIn("the corpus could not be loaded", launched.stdout)
-        one_source, accessor, prepared, removed = launched.statements
+        earlier_queues, accessor, prepared, removed = launched.statements
         self.assertEqual({call[0] for call in launched.statements}, {FIXTURE_DATABASE})
-        self.assertEqual(one_source[-2:], ["-c", ONE_SOURCE_READ])
+        self.assertEqual(earlier_queues[-2:], ["-c", EARLIER_QUEUES_READ])
         self.assertEqual(accessor[-2:], ["-c", ACCESSOR_READ])
         self.assertEqual(prepared[-2], "-f")
         self.assertTrue(prepared[-1].endswith(FACTS), prepared)

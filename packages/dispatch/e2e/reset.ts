@@ -155,11 +155,6 @@ const tables = [
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
   "refs_forms_owed",
-  "refs_decisions_forms_owed",
-  "refs_decisions_forms_seed_owed",
-  "refs_store_forms_owed",
-  "refs_grammar_owed",
-  "block_grammar_owed",
   "doc_compaction_owed",
   "request_keys",
   "request_invocations",
@@ -269,9 +264,6 @@ const tablesIfPresent = [
   "ask_rewrites",
   "definitions",
   "issue_task_progress_rules",
-  "refs_result_forms_owed",
-  "refs_one_source_owed",
-  "refs_one_source_seed_owed",
   "merge_bot_build_journal",
   "merge_bot_first_readiness",
   "merge_bot_groups",
@@ -624,11 +616,6 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
-  },
-  refs_one_source_seed_cursor: {
-    class: "server",
-    reason:
-      "no server of this build reads it, and the release before's forms duty would start its stored-edge repair again from an emptied one",
   },
   qualified_need_legacy_instances: {
     class: "server",

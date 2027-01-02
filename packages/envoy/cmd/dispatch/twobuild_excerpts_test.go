@@ -29,12 +29,7 @@ import (
 )
 
 const (
-	excerptLeaseNamespace   int32 = 0x4C4F4F50
-	previousRefsFormsLease        = "refs-forms-one-source"
-	resultRefsFormsLease          = "refs-forms-result"
-	storeRefsFormsLease           = "refs-forms-store"
-	decisionsRefsFormsLease       = "refs-forms-decisions"
-	legacyRefsFormsLease          = "refs-forms"
+	excerptLeaseNamespace int32 = 0x4C4F4F50
 
 	excerptLeaseRan = "dispatch duty: leased pass ran"
 
@@ -165,11 +160,9 @@ func (o processOutputs) String() string {
 
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, resultRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
-
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
-	release := holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
+	release := holdWorkerLeases(t, label, database, []string{docs.ReferenceExcerptLease, docs.BlockIndexLease, docs.RefsFormsLease}, processes...)
 	return func() {
 		release()
 		wakeTwoBuildBlockIndex(t, database)
@@ -1427,27 +1420,13 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	rewindBehind := func(side *excerptSide, docID string, v1Row storedExcerptRow) {
 		t.Helper()
-		var owedQueues []string
-		for _, queue := range []string{
-			"refs_forms_owed",
-			"refs_decisions_forms_owed",
-			"refs_store_forms_owed",
-			"refs_result_forms_owed",
-			"refs_one_source_owed",
-		} {
-			if hasTable(t, side.database, queue) {
-				owedQueues = append(owedQueues, queue)
-			}
-		}
 		hasFreshness := hasTable(t, side.database, "reference_excerpt_freshness")
 		if err := pgx.BeginFunc(ctx, side.database.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, docID); err != nil {
 				return err
 			}
-			for _, queue := range owedQueues {
-				if _, err := tx.Exec(ctx, `delete from `+queue+` where kind = 'artifact' and id = $1::uuid`, docID); err != nil {
-					return err
-				}
+			if _, err := tx.Exec(ctx, `delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid`, docID); err != nil {
+				return err
 			}
 			if _, err := tx.Exec(ctx, `
 				update refs set excerpt_block_id = $2, excerpt_text = $3, excerpt_version = 1
@@ -1479,11 +1458,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		if err := side.database.Pool.QueryRow(ctx, `select count(*) from block_refs where artifact_id = $1::uuid`, docID).Scan(&blockRefCount); err != nil || blockRefCount != 0 {
 			t.Fatalf("%s: behind.md block_refs count = %d (%v), want 0", side.name, blockRefCount, err)
 		}
-		for _, queue := range owedQueues {
-			var owedCount int
-			if err := side.database.Pool.QueryRow(ctx, `select count(*) from `+queue+` where kind = 'artifact' and id = $1::uuid`, docID).Scan(&owedCount); err != nil || owedCount != 0 {
-				t.Fatalf("%s: behind.md %s count = %d (%v), want 0", side.name, queue, owedCount, err)
-			}
+		var owedCount int
+		if err := side.database.Pool.QueryRow(ctx, `select count(*) from refs_forms_owed where kind = 'artifact' and id = $1::uuid`, docID).Scan(&owedCount); err != nil || owedCount != 0 {
+			t.Fatalf("%s: behind.md refs_forms_owed count = %d (%v), want 0", side.name, owedCount, err)
 		}
 	}
 	rewindBehind(prev, behindPrev.ID, behindV1RowPrev)
@@ -2152,7 +2129,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	}
 
 	releaseSharedExcerpts := holdWorkerLeases(t, alone.name, alone.database, []string{docs.ReferenceExcerptLease}, curr)
-	releaseSharedIndex := holdWorkerLeases(t, alone.name, alone.database, append([]string{docs.BlockIndexLease}, formsLeases...), curr)
+	releaseSharedIndex := holdWorkerLeases(t, alone.name, alone.database, []string{docs.BlockIndexLease, docs.RefsFormsLease}, curr)
 	releaseTwin := holdExcerptWorkerLeases(t, twin.name, twin.database, twin.process)
 	for _, s := range sides {
 		if _, err := s.side.database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, s.docID); err != nil {

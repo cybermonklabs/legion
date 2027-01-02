@@ -150,17 +150,17 @@ func TestRunStoredQuestionsRefusesAnExplicitApplicationName(t *testing.T) {
 	}
 }
 
-// The seed writes the events after the issues, the documents and the comments. Without this refusal it filled those tables first.
-func TestRunRefusesASchemaWithoutTheEventDeliveryStateBeforeWritingARow(t *testing.T) {
+// The seed indexes the references after it wrote the issues, the documents and the comments. Without this refusal it fills those tables first.
+func TestRunRefusesASchemaWithoutTheRuleOfOwedTextsBeforeWritingARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	_, err := database.Pool.Exec(t.Context(), `drop table event_delivery_state cascade`)
+	_, err := database.Pool.Exec(t.Context(), `alter table refs_forms_owed drop column rule cascade`)
 	seedRequire(t, err)
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database), "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 1 {
-		t.Errorf("run on a schema without event_delivery_state = %d, want 1; stderr %q", code, stderr.String())
+		t.Errorf("run on a schema without refs_forms_owed.rule = %d, want 1; stderr %q", code, stderr.String())
 	}
-	if want := "dispatch-seed: the database has no table event_delivery_state"; !strings.HasPrefix(stderr.String(), want) {
+	if want := "dispatch-seed: the database has no column refs_forms_owed.rule"; !strings.HasPrefix(stderr.String(), want) {
 		t.Errorf("stderr = %q, want %q", stderr.String(), want)
 	}
 	if err := refuseFilledDatabase(t.Context(), database); err != nil {

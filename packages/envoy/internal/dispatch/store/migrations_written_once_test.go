@@ -117,6 +117,7 @@ var writtenAgainBy = map[string]string{
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
+	"20270104050000_refs_forms_owe_by_any_key.up.sql":       "the first forms owe the same texts by a statement that names the key of refs_forms_owed, which 20270104050001 makes wider",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

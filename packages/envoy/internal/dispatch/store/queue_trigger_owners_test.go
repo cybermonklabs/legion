@@ -11,14 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-var queueTables = []string{
-	"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed",
-}
-
-const queueRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry collate "C"), '') from (
-	select 'forms:' || kind || ':' || right(id::text, 2) as entry from refs_forms_owed
-	union all select 'grammar:' || kind || ':' || right(id::text, 2) from refs_grammar_owed
-	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed) stored`
+var queueTables = []string{"refs_forms_owed"}
 
 type queueWrite struct {
 	name, function, before, write, stored string
@@ -30,18 +23,18 @@ var queueWrites = []queueWrite{
 		stored: "forms:comment:c2"},
 	{name: "a document version queues its forms", function: "refs_forms_owe_version()",
 		write:  `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`,
-		stored: "forms:artifact:d1 forms:scope:d1 grammar:scope:d1"},
+		stored: "forms:artifact:d1 forms:scope:d1"},
 	{name: "a document version queues its scope", function: "refs_grammar_owe_version()",
 		write:  `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`,
-		stored: "forms:artifact:d1 forms:scope:d1 grammar:scope:d1"},
+		stored: "forms:artifact:d1 forms:scope:d1"},
 	{name: "an ask that moves queues both documents", function: "refs_grammar_owe_ask_scope()",
 		write:  `update asks set block_artifact_id = '@d2', block_id = 'q2' where id = '@a1'`,
-		stored: "forms:ask:a1 forms:scope:d1 forms:scope:d2 grammar:scope:d1 grammar:scope:d2"},
+		stored: "forms:ask:a1 forms:scope:d1 forms:scope:d2"},
 	{name: "an ask that moves queues its comments and their replies", function: "refs_grammar_owe_ask_scope()",
 		before: `insert into comments (id, issue_key, author, body, ask_id, reply_to) values
 			('@c3', 'CORE-1', '@alice', 'On it', '@a1', null), ('@c4', 'CORE-1', '@alice', 'Yes', null, '@c3'), ('@c5', 'CORE-1', '@alice', 'No', null, '@c4')`,
 		write:  `update asks set block_artifact_id = '@d2' where id = '@a1'`,
-		stored: "forms:ask:a1 forms:comment:c3 forms:comment:c4 forms:comment:c5 forms:scope:d1 forms:scope:d2 grammar:comment:c3 grammar:comment:c4 grammar:comment:c5 grammar:scope:d1 grammar:scope:d2"},
+		stored: "forms:ask:a1 forms:comment:c3 forms:comment:c4 forms:comment:c5 forms:scope:d1 forms:scope:d2"},
 	{name: "deleted references queue their sources", function: "refs_forms_owe_deleted()",
 		before: `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', '@c1', 'issue', 'CORE-2'), ('ask', '@a1', 'issue', 'CORE-2')`,
 		write:  `delete from refs where to_kind = 'issue' and to_id = 'CORE-2'`,
@@ -65,21 +58,17 @@ func seedQueueRows(t *testing.T, database *Store) {
 		insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ('@a1', 'CORE-1', '@alice', 'Which?', '@d1', 'q1')`))
 }
 
-func inQueueTx(t *testing.T, database *Store, before string, run func(pgx.Tx)) {
+func inQueueTx(t *testing.T, database *Store, queues []string, before string, run func(pgx.Tx)) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-	statements := []string{}
 	if before != "" {
-		statements = append(statements, before)
+		queueExec(t, tx, before)
 	}
-	for _, table := range queueTables {
-		statements = append(statements, "delete from "+table)
-	}
-	for _, statement := range statements {
+	for _, statement := range deleteEach(queues) {
 		queueExec(t, tx, statement)
 	}
 	run(tx)
@@ -92,10 +81,16 @@ func queueExec(t *testing.T, tx pgx.Tx, statement string) {
 	}
 }
 
-func queueRows(t *testing.T, tx pgx.Tx) string {
+func queueRows(t *testing.T, tx pgx.Tx, queues []string) string {
 	t.Helper()
+	reads := make([]string, len(queues))
+	for i, queue := range queues {
+		label := strings.TrimSuffix(strings.TrimPrefix(queue, "refs_"), "_owed")
+		reads[i] = "select '" + label + ":' || kind || ':' || right(id::text, 2) as entry from " + queue
+	}
 	var stored string
-	if err := tx.QueryRow(t.Context(), queueRowsSQL).Scan(&stored); err != nil {
+	if err := tx.QueryRow(t.Context(), `select coalesce(string_agg(entry, ' ' order by entry collate "C"), '') from (`+
+		strings.Join(reads, " union all ")+`) stored`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	return stored
@@ -128,19 +123,19 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 	seedQueueRows(t, database)
 	for _, test := range queueWrites {
 		t.Run(test.name, func(t *testing.T) {
-			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
+			inQueueTx(t, database, queueTables, test.before, func(tx pgx.Tx) {
 				closeQueueTables(t, tx)
 				queueRequest(t, tx)
 				queueExec(t, tx, test.write)
-				if visible := queueRows(t, tx); visible != "" {
+				if visible := queueRows(t, tx, queueTables); visible != "" {
 					t.Errorf("the request reads %q itself, want nothing", visible)
 				}
 				queueExec(t, tx, "reset role")
-				if stored := queueRows(t, tx); stored != test.stored {
+				if stored := queueRows(t, tx, queueTables); stored != test.stored {
 					t.Errorf("the write stores %q, want %q", stored, test.stored)
 				}
 			})
-			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
+			inQueueTx(t, database, queueTables, test.before, func(tx pgx.Tx) {
 				closeQueueTables(t, tx)
 				queueExec(t, tx, "alter function public."+test.function+" security invoker")
 				queueRequest(t, tx)

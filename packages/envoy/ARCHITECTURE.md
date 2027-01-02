@@ -3271,7 +3271,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `refs_forms_owed` is the one queue of texts whose references a worker must index again, and each row names the rule that asked for it.
   A build settles only the rows of a rule that it knows (`refs.RefsFormsRule`), and its writes leave the others, so the release before a new rule can serve beside the new one and takes no row from it.
-  The scopes of documents go to `refs_grammar_owed` too, where the release before this queue held them looks for them; this build writes that queue and never reads it.
+  The rule is part of the key, so a write owes its text for the present rule beside what a later rule owes for it.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.

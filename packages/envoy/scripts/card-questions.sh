@@ -161,12 +161,14 @@ case "$command" in
     stop_server
     # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
     . "$(dirname "$0")/lib/pg-url.sh"
-    one_source="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
-      "select t.name from unnest(array['refs_one_source_owed', 'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) as t(name)
-       where to_regclass('public.' || t.name) is not null" 2>"${workdir}/one-source.err")" ||
-      { cat "${workdir}/one-source.err" >&2; unknown "the read of which one-source tables the database has failed"; }
-    # shellcheck disable=SC2086 # one_source is a list of table names, one argument each
-    python3 "$measure" load-plan --corpus "$corpus" --one-source-tables $one_source >"${workdir}/load-plan.jsonl"
+    earlier_queues="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
+      "select t.name from unnest(array['refs_grammar_owed', 'refs_decisions_forms_owed', 'refs_decisions_forms_seed_owed',
+         'refs_result_forms_owed', 'refs_store_forms_owed', 'block_grammar_owed',
+         'refs_one_source_owed', 'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) with ordinality as t(name, place)
+       where to_regclass('public.' || t.name) is not null order by t.place" 2>"${workdir}/earlier-queues.err")" ||
+      { cat "${workdir}/earlier-queues.err" >&2; unknown "the read of which queues of an earlier build the database has failed"; }
+    # shellcheck disable=SC2086 # earlier_queues is a list of table names, one argument each
+    python3 "$measure" load-plan --corpus "$corpus" --earlier-queues $earlier_queues >"${workdir}/load-plan.jsonl"
     accessor="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
       "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text" 2>"${workdir}/accessor.err")" ||
       { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }

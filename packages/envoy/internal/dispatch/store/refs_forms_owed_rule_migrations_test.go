@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -15,12 +14,15 @@ const (
 	beforeTheRefsFormsRule        = 20270101049999
 	refsScopesOweBothQueues       = 20270101050001
 	refsFormsOwedTakesWaitingRows = 20270101050002
+	refsTextsLeaveGrammarQueues   = 20270101050009
 )
 
 var queuesNoBuildDrains = []string{
 	"refs_grammar_owed", "block_grammar_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
 	"refs_store_forms_owed", "refs_result_forms_owed", "refs_one_source_owed", "refs_one_source_seed_owed",
 }
+
+var queuesOfTheReleaseBefore = []string{"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed"}
 
 func storedQueueRows(stored string, queues ...string) []string {
 	var rows []string
@@ -35,8 +37,7 @@ func storedQueueRows(stored string, queues ...string) []string {
 
 func TestTheFormsQueueOwesWhatAWriteOwedInTheGrammarQueues(t *testing.T) {
 	t.Parallel()
-	earlier, current := openMigratedTestStore(t, beforeTheRefsFormsRule), openTestStore(t)
-	facts.LoadHandWrittenRows(t, current.Pool)
+	earlier, current := openMigratedTestStore(t, beforeTheRefsFormsRule), openMigratedTestStore(t, refsTextsLeaveGrammarQueues)
 	seedQueueRows(t, earlier)
 	seedQueueRows(t, current)
 	const thread = `insert into comments (id, issue_key, author, body, ask_id, reply_to) values
@@ -85,9 +86,9 @@ func TestTheFormsQueueOwesWhatAWriteOwedInTheGrammarQueues(t *testing.T) {
 	} {
 		stored := map[*Store]string{}
 		for _, database := range []*Store{earlier, current} {
-			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
+			inQueueTx(t, database, queuesOfTheReleaseBefore, test.before, func(tx pgx.Tx) {
 				queueExec(t, tx, test.write)
-				stored[database] = queueRows(t, tx)
+				stored[database] = queueRows(t, tx, queuesOfTheReleaseBefore)
 			})
 		}
 		if grammar := storedQueueRows(stored[earlier], "grammar", "block"); !slices.Equal(grammar, storedQueueRows(test.owed, "grammar", "block")) {
@@ -207,9 +208,9 @@ func TestTheScopesLeaveTheFormsQueueAfterARollback(t *testing.T) {
 	down := readMigrationText(t, "20270101050001_refs_scopes_owe_both_queues.down.sql")
 	execFixture(t, t.Context(), database, "roll back", down)
 	const write = `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`
-	inQueueTx(t, database, "", func(tx pgx.Tx) {
+	inQueueTx(t, database, queuesOfTheReleaseBefore, "", func(tx pgx.Tx) {
 		queueExec(t, tx, write)
-		if stored := queueRows(t, tx); stored != "forms:artifact:d1 grammar:artifact:d1 grammar:scope:d1" {
+		if stored := queueRows(t, tx, queuesOfTheReleaseBefore); stored != "forms:artifact:d1 grammar:artifact:d1 grammar:scope:d1" {
 			t.Errorf("after the rollback a version stores %q, want its scope in refs_grammar_owed alone", stored)
 		}
 	})

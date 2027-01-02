@@ -81,6 +81,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"refs_forms_owed": {"AccessExclusiveLock"},
 		},
 		"20270101050001_refs_scopes_owe_both_queues": {},
+		"20270104050000_refs_forms_owe_by_any_key":   {},
+		"20270104050001_refs_forms_owed_key_holds_the_rule": {
+			"refs_forms_owed": {"AccessExclusiveLock"},
+		},
 		"20270101050002_refs_forms_owed_takes_waiting_texts": {
 			"refs_forms_owed":   {"RowExclusiveLock"},
 			"refs_grammar_owed": {"ShareLock"},

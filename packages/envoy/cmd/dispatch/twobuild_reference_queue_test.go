@@ -11,9 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const lateQuestion = "q1"
@@ -140,59 +138,5 @@ func TestTextsThatNameAQuestionWrittenLaterKeepTheirLinksAcrossBuilds(t *testing
 		if strings.Contains(line, "refs_") || strings.Contains(line, "block_grammar_") {
 			t.Errorf("the previous build misses a thing of the queues of references: %s", line)
 		}
-	}
-}
-
-func TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		kept bool
-	}{
-		{"its rows stand", true},
-		{"control: its rows are gone", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			builds := newTwoBuildsOnThePreviousSchema(t)
-			dispatchSlots.reserve(t, 1)
-			env := map[string]string{blockIndexWakeSetting: "1"}
-			previous := builds.startPrevious(t, env)
-			project := uniqueProjectKey(t, "WAIT")
-			previous.createProject(t, project, "Texts that wait in a queue of the previous build")
-			target, _ := createDocument(t, previous, project, "The issue each text names", "Context\n")
-			w := newLateQuestionWorld(t, builds, previous, project, target)
-			release := holdWorkerLeases(t, "before the question is written", builds.database, append([]string{docs.BlockIndexLease}, formsLeases...), previous)
-			w.addQuestion(t, previous)
-			stop(t, previous)
-			if waiting := queryRows(t, builds, "read the document's scope in the previous build's queue",
-				`select kind from refs_grammar_owed where kind = 'scope' and id = $1::uuid`, w.spec); len(waiting) != 1 {
-				t.Fatalf("the previous build's queue holds %d scopes of the document, want 1: this row proves nothing", len(waiting))
-			}
-			if _, err := builds.database.Pool.Exec(testwait.Context(t), `
-				with seeded as (delete from refs_one_source_seed_owed)
-				update refs_one_source_seed_cursor set done_at = now() where done_at is null
-			`); err != nil {
-				t.Fatalf("end the previous build's seed, so that the scope alone owes the texts: %v", err)
-			}
-			if !row.kept {
-				if _, err := builds.database.Pool.Exec(testwait.Context(t), `with grammar as (delete from refs_grammar_owed) delete from refs_forms_owed where kind = 'scope'`); err != nil {
-					t.Fatalf("take the scope from each queue that holds it: %v", err)
-				}
-			}
-			release()
-
-			builds.migrateLane(t, builds.executable)
-			current := builds.startCurrent(t, env)
-			if row.kept {
-				w.requireLinked(t, "owed by the previous build alone", current)
-				return
-			}
-			awaitNothingOwed(t, builds.database)
-			want := []string{"ask to ask " + w.question, "comment to ask " + w.question, "message to ask " + w.question}
-			if missing := w.unlinked(t, current); !slices.Equal(missing, want) {
-				t.Fatalf("with the scope in no queue, the texts miss the links %v, want %v", missing, want)
-			}
-		})
 	}
 }

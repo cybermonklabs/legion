@@ -73,10 +73,10 @@ func TestAnIDNamesTheRowThatMadeItAndNoQueuesRow(t *testing.T) {
 		return sidebyside.Change{Table: table, Op: "INSERT", New: json.RawMessage(`{"id":"` + id + `","kind":"ask"}`), Depth: depth}
 	}
 	var namer generate.Namer
-	namer.Wrote([]sidebyside.Change{insert("refs_forms_owed", askID, 2), insert("asks", askID, 1), insert("refs_store_forms_owed", askID, 2)})
+	namer.Wrote([]sidebyside.Change{insert("refs_forms_owed", askID, 2), insert("asks", askID, 1), insert("search_items_queue", askID, 2)})
 	namer.Wrote([]sidebyside.Change{insert("search_items", askID, 1)})
-	namer.Names(sidebyside.Request{Replay: []sidebyside.Change{insert("asks", keyID, 1), insert("refs_store_forms_owed", keyID, 2)}})
-	namer.Wrote([]sidebyside.Change{insert("refs_store_forms_owed", keyID, 2)})
+	namer.Names(sidebyside.Request{Replay: []sidebyside.Change{insert("asks", keyID, 1), insert("search_items_queue", keyID, 2)}})
+	namer.Wrote([]sidebyside.Change{insert("search_items_queue", keyID, 2)})
 	names := namer.Names(sidebyside.Request{Method: http.MethodPost, Target: "/api/v2/asks/" + askID + "/replies", Body: []byte(`{"about":"` + keyID + `"}`)})
 	if len(names) != 1 || names[0].Value != askID || names[0].Table != "asks" {
 		t.Fatalf("the reply names %+v, want the first ask by its row of asks, and not the replayed one", names)

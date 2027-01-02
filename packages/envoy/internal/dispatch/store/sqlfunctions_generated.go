@@ -245,7 +245,6 @@ var writingSQLFunctions = []string{
 	"question_project_bump",
 	"question_version_bump",
 	"recompute_issue_session",
-	"refs_decisions_forms_owe_inserted_comment_block_refs",
 	"refs_forms_owe",
 	"refs_forms_owe_deleted",
 	"refs_forms_owe_deleted_ask_block_refs",
