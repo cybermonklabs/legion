@@ -13,13 +13,39 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// A project's Legion daemon signs in with a token that names a person or none. Either sign-in tells a switch to private
+// that the project can have a session database, and only the first one is kept as the person's.
+func TestADaemonsSignInWithoutAPersonMakesASwitchWaitForTheSessionDatabase(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject)
+	caller := testserver.NewBrokerCaller(t)
+	held := func(want bool, when string) {
+		t.Helper()
+		if _, got, err := access.ReadPrivacyHeld(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, privateprojects.SessionDatabases); err != nil || got != want {
+			t.Fatalf("%s the store holds the project closed: %t (%v), want %t", when, got, err, want)
+		}
+	}
+	held(true, "before the daemon's first sign-in")
+	daemon := apitest.LiveJobNamedToken(caller.Jkt)
+	daemon.Session = core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
+	rig.Broker.Says("daemon-token", daemon)
+	testserver.PresentWhoami(t, rig, caller, "daemon-token")
+	var persons int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from session_owners where session_id = $1`, daemon.Session).Scan(&persons); err != nil || persons != 0 {
+		t.Fatalf("the daemon's sign-in without a person left %d persons (%v), want none", persons, err)
+	}
+	held(false, "after the daemon's sign-in without a person")
+}
 
 func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 	t.Parallel()

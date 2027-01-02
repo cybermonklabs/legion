@@ -33,7 +33,7 @@ import type { Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
-  | { kind: "visibility"; visibility: ProjectAccess["visibility"] }
+  | { kind: "visibility"; visibility: ProjectAccess["visibility"]; daemonPerson?: string }
   | { kind: "add-person" | "remove-person" | "transfer"; email: string };
 
 interface RefusedChange {
@@ -44,7 +44,10 @@ interface RefusedChange {
 function accessRequest(project: string, input: AccessChange): WriteRequest<ProjectAccess> {
   switch (input.kind) {
     case "visibility":
-      return projectAccessRequest(project, { visibility: input.visibility });
+      return projectAccessRequest(project, {
+        visibility: input.visibility,
+        add_daemon_person: input.daemonPerson,
+      });
     case "transfer":
       return projectAccessRequest(project, { owner: input.email });
     case "add-person":
@@ -61,10 +64,16 @@ function accessChange(request: WriteRequest): AccessChange {
       kind: request.method === "PUT" ? "add-person" : "remove-person",
     };
   }
-  const body = request.body as { owner: string } | { visibility: ProjectAccess["visibility"] };
+  const body = request.body as
+    | { owner: string }
+    | { visibility: ProjectAccess["visibility"]; add_daemon_person?: string };
   return "owner" in body
     ? { email: body.owner, kind: "transfer" }
-    : { kind: "visibility", visibility: body.visibility };
+    : {
+        daemonPerson: body.add_daemon_person,
+        kind: "visibility",
+        visibility: body.visibility,
+      };
 }
 
 function accessChangeLabel(project: string, input: AccessChange): string {
@@ -138,20 +147,37 @@ function asWanted(record: ProjectAccess, input: AccessChange): boolean {
   }
 }
 
-function envoyIsBehind({ error }: RefusedChange): boolean {
-  return error instanceof ApiError && error.code === "PRIVATE_LIST_BEHIND";
+const envoyBehind =
+  "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
+const sessionDatabaseBehind =
+  "The project is private in Dispatch. Its session database has not confirmed yet that it is closed to others. It keeps trying.";
+
+function stillBehind({ error }: RefusedChange): readonly string[] {
+  if (!(error instanceof ApiError)) return [];
+  if (error.code === "PRIVATE_STORE_BEHIND") return [sessionDatabaseBehind];
+  if (error.code !== "PRIVATE_LIST_BEHIND") return [];
+  return error.body.session_database_unconfirmed === true
+    ? [envoyBehind, sessionDatabaseBehind]
+    : [envoyBehind];
+}
+
+function daemonPersonLeftOut(error: Error): string | undefined {
+  if (!(error instanceof ApiError) || error.code !== "DAEMON_PERSON_NOT_LISTED") return undefined;
+  const { person } = error.body;
+  return typeof person === "string" ? person : undefined;
 }
 
 function stillHolds(record: ProjectAccess, change: RefusedChange): boolean {
-  if (envoyIsBehind(change)) return record.visibility === "private";
+  if (stillBehind(change).length > 0) return record.visibility === "private";
   return !asWanted(record, change.input);
 }
 
-function refusalText(change: RefusedChange): string {
-  const { error } = change;
-  if (envoyIsBehind(change)) {
-    return "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
-  }
+function refusalTexts(change: RefusedChange): readonly string[] {
+  const behind = stillBehind(change);
+  return behind.length > 0 ? behind : [refusalText(change.error)];
+}
+
+function refusalText(error: Error): string {
   if (error instanceof ApiError && error.code === "PRIVATE_SWITCH_UNAVAILABLE") {
     return "This project cannot be made private yet. It is still public.";
   }
@@ -192,6 +218,7 @@ export function ProjectAccessPanel({
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const removing = useRef<HTMLButtonElement>(null);
   const [askingPublic, setAskingPublic] = useState(false);
+  const [daemonPerson, setDaemonPerson] = useState<string>();
   const [newOwner, setNewOwner] = useState<string>();
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
@@ -203,8 +230,13 @@ export function ProjectAccessPanel({
     label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
     onError: (error, input) => {
+      const leftOut = daemonPersonLeftOut(error);
+      if (leftOut !== undefined) {
+        setDaemonPerson(leftOut);
+        return;
+      }
       setRefused((current) => [...current, { error, input }]);
-      if (envoyIsBehind({ error, input })) {
+      if (stillBehind({ error, input }).length > 0) {
         void queryClient.invalidateQueries({ exact: true, queryKey: query.queryKey });
       }
     },
@@ -269,7 +301,9 @@ export function ProjectAccessPanel({
   const refusals = new Set(
     refused
       .filter((change) => stillHolds(record, change))
-      .map((change) => `${accessChangeLabel(project, change.input)}: ${refusalText(change)}`)
+      .flatMap((change) =>
+        refusalTexts(change).map((text) => `${accessChangeLabel(project, change.input)}: ${text}`)
+      )
   );
   const restricted = me.data?.member_kind === "restricted";
   const person = me.data?.person;
@@ -454,6 +488,21 @@ export function ProjectAccessPanel({
           Everybody can then read it.
         </ConfirmDialog>
       ) : null}
+      {daemonPerson === undefined || !canEdit ? null : (
+        <ConfirmDialog
+          confirmLabel="Add and make private"
+          focusFirst="cancel"
+          onCancel={() => setDaemonPerson(undefined)}
+          onConfirm={() => {
+            submit({ daemonPerson, kind: "visibility", visibility: "private" });
+            setDaemonPerson(undefined);
+          }}
+          pressOutside="stays"
+          title={`This project's Legion daemon signs in for ${daemonPerson}.`}
+        >
+          Add them to the list and make the project private?
+        </ConfirmDialog>
+      )}
       {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog
           confirmLabel="Transfer ownership"

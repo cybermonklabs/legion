@@ -353,8 +353,13 @@ func await(t *testing.T, writer *Writer, project string) <-chan wait {
 
 func awaitGoingOn(t *testing.T, what string, listed <-chan wait) {
 	t.Helper()
-	testwait.UntilBeforeAnswer(t, what, "the wait", listed, func() ([]string, bool) {
-		parked := goroutinetest.AllParkedAt("select", "privateprojects.(*Writer).AwaitListed(")
+	parkedAt(t, what, "privateprojects.(*Writer).AwaitListed(", listed)
+}
+
+func parkedAt(t *testing.T, what, frame string, ended <-chan wait) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, what, "the wait", ended, func() ([]string, bool) {
+		parked := goroutinetest.AllParkedAt("select", frame)
 		return parked, len(parked) > 0
 	})
 }

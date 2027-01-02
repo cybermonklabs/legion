@@ -132,10 +132,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"on", "ACME,,BETA", "ACME BETA"} {
 			refusedWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH": value}, "invalid DISPATCH_PRIVATE_SWITCH")
 		}
-		staticUser := map[string]string{"DISPATCH_NATS_DISABLED": "", "NATS_NKEY_SEED": "seed"}
-		resolveWith(t, staticUser)
-		staticUser["DISPATCH_PRIVATE_SWITCH"] = "ACME"
-		refusedWith(t, staticUser, "DISPATCH_PRIVATE_SWITCH names a project, and NATS_NKEY_SEED makes Dispatch a static NATS user")
+		resolveWith(t, map[string]string{"DISPATCH_NATS_DISABLED": "", "NATS_NKEY_SEED": "seed", "DISPATCH_PRIVATE_SWITCH": "ACME"})
 	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {

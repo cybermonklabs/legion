@@ -88,7 +88,7 @@ A post named only in a text (a citation) holds no part of it and ends nothing.
 A stored refusal is otherwise replayed as it was.
 A replayed issue or status change leaves out a parent or a priority source that the caller may not see, and a replayed parent-and-child status conflict leaves out such issues.
 
-The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
+The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's newest switch to private, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again, because the stored answer could show a part that has become hidden.
 A run that its caller may no longer read answers `GOING_RUN_NOT_FOUND`.
 A plan review whose row targets an issue that has become hidden answers `GOING_PLAN_NOT_FOUND`, as a fresh read of the plan does.

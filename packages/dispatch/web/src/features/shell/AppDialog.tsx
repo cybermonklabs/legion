@@ -34,6 +34,7 @@ export interface AppDialogProps
   readonly onClose: () => void;
   readonly open?: boolean;
   readonly popupRef?: (popup: HTMLElement | null) => void;
+  readonly pressOutside?: "closes" | "stays";
   readonly restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
@@ -44,6 +45,7 @@ export function AppDialog({
   onClose,
   open = true,
   popupRef,
+  pressOutside = "closes",
   restoreFocusTo,
   ...popup
 }: AppDialogProps): ReactNode {
@@ -74,14 +76,14 @@ export function AppDialog({
         {...popup}
         aria-label={label}
         hidden={dialog.popup.hidden}
-        onPressBackdrop={onClose}
+        onPressBackdrop={pressOutside === "closes" ? onClose : () => {}}
         ref={ref}
       />
     );
   }
   const { Dialog, DialogPopup } = openedWith;
   return (
-    <Dialog {...dialog.root}>
+    <Dialog {...dialog.root} disablePointerDismissal={pressOutside === "stays"}>
       <DialogPopup {...popup} {...dialog.popup} aria-label={label} ref={ref} />
     </Dialog>
   );

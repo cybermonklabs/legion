@@ -41,14 +41,16 @@ var (
 
 	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden, "Only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers.")
 	PrivacyStoreRequired  = v2Only("PRIVACY_STORE_REQUIRED", http.StatusForbidden, "The caller is not a listed privacy store, or acknowledges for a store other than its own.")
-	PrivacyRevisionStale  = v2Only("PRIVACY_REVISION_STALE", http.StatusConflict, "The revision is not the project's open privacy preparation.")
+	PrivacyRevisionStale  = v2Only("PRIVACY_REVISION_STALE", http.StatusConflict, "The revision is not the project's newest switch to private.")
 )
 
 var (
-	PrivateSwitchUnavailable = v2Only("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "This Dispatch does not let the project be made private: DISPATCH_PRIVATE_SWITCH does not name it.")
+	PrivateSwitchUnavailable = v2Only("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "This Dispatch does not let the project be made private: DISPATCH_PRIVATE_SWITCH does not name it, or Dispatch signs in to NATS as a static user and so cannot tell Envoy which projects are private.")
 	// PrivateListBehind follows a switch that stands, so it is no 5xx: a client repeats a keyed write
 	// after one of those, and that repeat would read as done.
 	PrivateListBehind = v2Only("PRIVATE_LIST_BEHIND", http.StatusConflict, "The project is private, but Envoy's list of private projects does not hold it yet. Dispatch goes on adding it. Send the switch to private again, under a new Idempotency-Key if it was keyed, to learn whether the list holds it.")
+	// PrivateStoreBehind follows a switch that stands too.
+	PrivateStoreBehind = v2Only("PRIVATE_STORE_BEHIND", http.StatusConflict, "The project is private, but its session database has not confirmed yet that it is closed to others. It keeps trying. Send the switch to private again, under a new Idempotency-Key if it was keyed, to learn whether it has.")
 
 	RestrictedMemberUnavailable = v2Only("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict, "Making a person a restricted member is not available in this release.")
 )
