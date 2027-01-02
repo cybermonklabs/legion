@@ -49,9 +49,9 @@ func (h peopleHandlers) list(ctx context.Context, in *people.ListInput) (*people
 			found[i].MemberKind = model.MemberNone
 		}
 	}
-	items, next := keyset.Cut(page.Page, found, people.Person.Place)
+	items, _ := keyset.Cut(page.Page, found, people.Person.Place)
 	return &people.ListAnswer{Body: people.People{
-		List:    dispatchwire.List[people.Person]{Items: items, Total: total, Next: next},
+		List:    dispatchwire.List[people.Person]{Items: items, Total: total, Next: nil},
 		LeftOut: leftOut,
 	}}, nil
 }
