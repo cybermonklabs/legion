@@ -535,13 +535,8 @@ const server = Bun.serve({
         }))
       );
     }
-    if (
-      pathname === "/api/v1/issues/DSP-3/references" ||
-      pathname === "/api/v1/issues/DSP-4/references" ||
-      pathname === "/api/v1/issues/DSP-6/references" ||
-      pathname === "/api/v1/references"
-    ) {
-      return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
+    if (pathname === "/api/v2/references") {
+      return Response.json({ node: { kind: "issue", id: "DSP-3" }, items: [], total: 0 });
     }
     if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);

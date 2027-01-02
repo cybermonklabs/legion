@@ -499,7 +499,7 @@ export async function readCommand(
     text: issueSummary(
       read.issue,
       read.events,
-      await readIssueReferences(client, read.issue.key, references, setOnPurposeIn, cut),
+      readIssueReferences(read.issue.key, references, setOnPurposeIn),
       inside,
       pictures.lines,
       outgoing,

@@ -11,7 +11,6 @@ import type {
   IssueComponents,
   IssueCoverage,
   IssueProgress,
-  IssueReferencesAnswer,
   IssueRouteStatus,
   MessageEventPayload,
   ReferenceLink,
@@ -22,7 +21,6 @@ import {
   claimTakeableAt,
   graphNodeKey,
   ISSUE_ROUTE_STATUSES,
-  issueReferenceSections,
   POINTER_KINDS,
 } from "@legion/contracts";
 import type {
@@ -42,7 +40,6 @@ import {
   type IssueCheckInRead,
   type IssueWith,
 } from "../dispatch-http";
-import { dispatchIssueRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { humanEditHead } from "../human-edit";
 import { nodeChangeHead } from "../node-change";
@@ -337,8 +334,7 @@ interface ListedReferences {
 
 export type IssueReferencesRead = { readonly incoming: GraphReferences | string } & (
   | { readonly refusal: string }
-  | { readonly members: readonly string[] }
-  | { readonly listed: ListedReferences; readonly kindsIn: readonly GraphEdgeKind[] }
+  | { readonly listed: ListedReferences }
 );
 
 export function edgesSetOnPurposeIn(
@@ -349,33 +345,17 @@ export function edgesSetOnPurposeIn(
   return graphReferences(client, { to: issueRef, kind: SET_ON_PURPOSE_EDGES_IN }, cut);
 }
 
-export async function readIssueReferences(
-  client: DispatchClient,
+export function readIssueReferences(
   issueKey: string,
-  references: ReferenceSummaryV2 | IssueReferencesAnswer | string,
-  setOnPurposeIn: GraphReferences | string,
-  cut: ReadCut | undefined
-): Promise<IssueReferencesRead> {
+  references: ReferenceSummaryV2 | string,
+  setOnPurposeIn: GraphReferences | string
+): IssueReferencesRead {
   if (typeof references === "string") return { refusal: references, incoming: setOnPurposeIn };
-  if (!("members" in references)) {
-    return {
-      listed: {
-        references: summaryRows(references.links, "out", issueKey),
-        referencedBy: summaryRows(references.linked_from, "in", issueKey),
-      },
-      kindsIn: SET_ON_PURPOSE_EDGES_IN,
-      incoming: setOnPurposeIn,
-    };
-  }
-  if (references.links === undefined) {
-    return {
-      members: memberLines(references),
-      incoming: await graphReferences(client, { to: dispatchIssueRef(issueKey) }, cut),
-    };
-  }
   return {
-    listed: wholeRows(references),
-    kindsIn: STRUCTURAL_EDGES_IN,
+    listed: {
+      references: summaryRows(references.links, "out", issueKey),
+      referencedBy: summaryRows(references.linked_from, "in", issueKey),
+    },
     incoming: setOnPurposeIn,
   };
 }
@@ -397,19 +377,6 @@ interface ReferenceRow extends ReferenceLink {
 export function outgoingLine(row: ReferenceRow): string {
   const also = row.also_references ? " · also references this issue" : "";
   return `${referenceLinkLine(row, "via")}${also}`;
-}
-
-function memberLines(references: Pick<IssueReferencesAnswer, "members" | "truncated">): string[] {
-  const members = references.members ?? [];
-  return [
-    ...(members.length === 0
-      ? ["- none"]
-      : members.map(
-          ({ artifact, depth, via }) =>
-            `- ${artifact.project}/${artifact.slug} · depth ${depth} via ${via.kind} ${via.id}`
-        )),
-    ...(references.truncated ? ["- more references beyond 8 hops"] : []),
-  ];
 }
 
 interface ReferenceRows {
@@ -458,25 +425,11 @@ function summaryRows(
   };
 }
 
-function wholeRows(answer: IssueReferencesAnswer): ListedReferences {
-  const sections = issueReferenceSections(answer);
-  return {
-    references: {
-      rows: sections.references.map(({ row, alsoReferences }) => ({
-        ...row,
-        also_references: alsoReferences,
-      })),
-      cut: undefined,
-    },
-    referencedBy: { rows: sections.referencedBy, cut: undefined },
-  };
-}
-
 function referenceSections(
   read: IssueReferencesRead,
   inside: readonly string[],
   outgoing: GraphReferences | string
-): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
+): { readonly references: readonly string[]; readonly referencedBy: readonly string[] } {
   const incoming = read.incoming;
   if ("refusal" in read) {
     const references = [`- ${read.refusal}`];
@@ -492,12 +445,11 @@ function referenceSections(
       ],
     };
   }
-  if ("members" in read) return { references: read.members };
-  const { listed, kindsIn } = read;
+  const { listed } = read;
   const edgesIn =
     typeof incoming === "string"
       ? []
-      : (incoming.edges ?? []).filter((edge) => kindsIn.includes(edge.kind));
+      : (incoming.edges ?? []).filter((edge) => SET_ON_PURPOSE_EDGES_IN.includes(edge.kind));
   const structuralIn = edgesIn.filter((edge) => STRUCTURAL_EDGES_IN.includes(edge.kind));
   const outgoingEdges = typeof outgoing === "string" ? [] : (outgoing.edges ?? []);
   const elsewhere = [...outgoingEdges, ...structuralIn];
