@@ -28,15 +28,9 @@ import (
 // cases that a test makes of it.
 func ServedRow(t *testing.T, served *api.ServerForTest, method, pattern string) core.RouteRowForTest {
 	t.Helper()
-	for _, route := range ServedRoutes(served) {
-		if route.Method == method && route.Pattern == "/api/v2"+pattern {
-			row := route.RouteRow
-			row.Pattern = pattern
-			return row
-		}
-	}
-	t.Fatalf("the server serves no %s /api/v2%s", method, pattern)
-	return core.RouteRowForTest{}
+	row := servedRoute(t, served, method+" /api/v2"+pattern).RouteRow
+	row.Pattern = pattern
+	return row
 }
 
 // RegisteredRow is the row of method at pattern under /api/v2 as s itself builds it, as RowAmong finds

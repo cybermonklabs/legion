@@ -32,7 +32,7 @@ import (
 
 const agentMessagePattern = "/api/v1/agents/{session_id}/messages"
 
-func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery string, leasedAgo time.Duration, status *int) string {
+func commitKeyedMessage(t *testing.T, served *api.ServerForTest, key, body, delivery string, leasedAgo time.Duration, status *int) string {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	author, err := json.Marshal(alice)
@@ -40,13 +40,13 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 		t.Fatal(err)
 	}
 	var id string
-	if err := database.Pool.QueryRow(context.Background(), `
+	if err := api.ServerDepsForTest(served).Store.Pool.QueryRow(context.Background(), `
 		insert into messages (issue_key, author, body, target) values (null, $1, $2, 'session:s1')
 		returning id::text
 	`, author, body).Scan(&id); err != nil {
 		t.Fatalf("commit the message: %v", err)
 	}
-	testserver.HoldRequestKey(t, database, apitest.HeldKey{
+	testserver.HoldRequestKey(t, served, apitest.HeldKey{
 		Login: "alice", Key: key, Pattern: agentMessagePattern,
 		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": body, "delivery": delivery}, map[string]string{"session_id": "s1"}),
@@ -472,7 +472,7 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	lease := apitest.RunLeft(t)
 	(*api.ServerRequestKeyLeaseForTest(served)) = lease
-	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 0, nil)
+	id := commitKeyedMessage(t, served, "undelivered", "Still there?", "aside", 0, nil)
 	apitest.CommitKeyedDelivery(t, database, id, "aside")
 	retry := func() *httptest.ResponseRecorder {
 		t.Helper()
@@ -536,8 +536,8 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
 			lapsed, lapse := lapsedStore(t)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: lapsed, EnvoyURL: listener.URL})
-			id := commitKeyedMessage(t, database, "stranded", "Status?", "steer", 0, &created)
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: lapsed, EnvoyURL: listener.URL})
+			id := commitKeyedMessage(t, served, "stranded", "Status?", "steer", 0, &created)
 			strandAttempt(t, database, id, "steer", pinned, 0)
 			retry := func() model.Message {
 				t.Helper()
@@ -597,7 +597,7 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return true
 	})
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: clock})
 	input := map[string]any{"body": "Status?", "delivery": "btw"}
 	created := apitest.PostAgentMessageKeyed(t, handler, "s1", input, "alice", "before-the-outage")
 	if created.Code != http.StatusCreated {
@@ -617,7 +617,7 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 		t.Fatalf("the repeat asked the listener %d times, want none", n)
 	}
 
-	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 2*time.Minute, nil)
+	id := commitKeyedMessage(t, served, "undelivered", "Still there?", "aside", 2*time.Minute, nil)
 	apitest.CommitKeyedDelivery(t, database, id, "aside")
 	retry := answerWhileHeld(t, clock, calls, func() *httptest.ResponseRecorder {
 		return apitest.PostAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Still there?", "delivery": "aside"}, "alice", "undelivered")
@@ -644,8 +644,8 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
-	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
-	testserver.HoldRequestKey(t, database, apitest.HeldKey{
+	_, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	testserver.HoldRequestKey(t, served, apitest.HeldKey{
 		Login: "alice", Key: "slow", Pattern: agentMessagePattern,
 		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": "Status?", "delivery": "btw"}, map[string]string{"session_id": "s1"}),
@@ -681,8 +681,8 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
-	id := commitKeyedMessage(t, database, "failed-after-commit", "Status?", "btw", 0, nil)
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	id := commitKeyedMessage(t, served, "failed-after-commit", "Status?", "btw", 0, nil)
 	apitest.CommitKeyedDelivery(t, database, id, "btw")
 	api.ServerReleaseRequestKeyForTest(testserver.DirectServer(deps), context.Background(), testserver.ReadSeededRequestKeyClaim(t, database, "alice", "failed-after-commit", 1))
 	if rows := apitest.CountRequestKeys(t, database); rows != 1 {
@@ -705,7 +705,7 @@ func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 		t.Fatalf("listener sends = %v, want one frame", got)
 	}
 
-	testserver.HoldRequestKey(t, database, apitest.HeldKey{
+	testserver.HoldRequestKey(t, served, apitest.HeldKey{
 		Login: "alice", Key: "failed-before-commit", Pattern: agentMessagePattern,
 		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": "Status?", "delivery": "btw"}, map[string]string{"session_id": "s1"}),

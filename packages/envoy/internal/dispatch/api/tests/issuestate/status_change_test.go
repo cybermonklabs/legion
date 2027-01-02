@@ -2395,7 +2395,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		pattern := "/api/v1/issues/{key}/status-change"
 		holdSettled := func(t *testing.T, write apitest.RuleWrite, key, named string) {
 			t.Helper()
-			testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
+			testserver.HoldRequestKey(t, rig.Served, apitest.HeldKey{
 				Login: "alice", Key: key, Pattern: pattern, LeasedAgo: 2 * time.Minute,
 				Request: apitest.JsonRequest(t, write.Method, write.Path, write.Body, map[string]string{"key": named}),
 			})

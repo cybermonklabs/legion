@@ -335,7 +335,7 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	const key = "fixed-status-only"
 	body := map[string]any{"status": "in_progress"}
 	point := core.StatusChangeRecoveryForTest{Changed: []core.StatusChangeEntryForTest{{Key: "GOLD-1", Status: "in_progress", PreviousLastSeq: 7}}}
-	testserver.HoldRequestKey(t, database, apitest.HeldKey{
+	testserver.HoldRequestKey(t, rig.Server, apitest.HeldKey{
 		Login: "alice", Key: key, Status: new(http.StatusConflict), Recovery: point, Pattern: statusPattern,
 		Request: apitest.JsonRequest(t, http.MethodPost, target, body, map[string]string{"key": "GOLD-1"}),
 	})
@@ -350,7 +350,7 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 
 	keptRefusal := func(pattern, target string, pathValues map[string]string, key string, status int, stored string) *httptest.ResponseRecorder {
 		body := map[string]any{"state": "approved"}
-		testserver.HoldRequestKey(t, database, apitest.HeldKey{
+		testserver.HoldRequestKey(t, rig.Server, apitest.HeldKey{
 			Login: "alice", Key: key, Status: &status, Pattern: pattern,
 			Request: apitest.JsonRequest(t, http.MethodPost, target, body, pathValues),
 		})

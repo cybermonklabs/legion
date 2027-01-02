@@ -442,7 +442,7 @@ var keptUpstreamWords = map[apicode.Code]string{
 
 func apiKeptUpstreamRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(refusalFixtureTime), Store: database, Register: apptest.RegisterModules})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(refusalFixtureTime), Store: database, Register: apptest.RegisterModules})
 	cases, _ := fixedMessageCases(core.RoutesAndEntries(apptest.Table(false)), fixedMessageTables()[1])
 	for _, c := range cases {
 		words, request := keptUpstreamWords[c.code], keptUpstreamRequests[c.version]
@@ -461,7 +461,7 @@ func apiKeptUpstreamRefusalRows(t *testing.T, rows apiRefusalRows, database *sto
 		for name, value := range request.path {
 			held.SetPathValue(name, value)
 		}
-		testserver.HoldRequestKey(t, database, apitest.HeldKey{Login: "alice", Key: key, Status: &status, Pattern: request.pattern, Request: held})
+		testserver.HoldRequestKey(t, served, apitest.HeldKey{Login: "alice", Key: key, Status: &status, Pattern: request.pattern, Request: held})
 		apitest.SeedExec(t, database, "a refusal an earlier build kept",
 			`update request_keys set response = $2, headers = $3 where login = 'alice' and idempotency_key = $1`,
 			key, append(stored, '\n'), []byte(`{"Content-Type":["application/json"]}`))

@@ -1162,7 +1162,7 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 	}
 	held := httptest.NewRequest(http.MethodPut, path, nil)
 	held.SetPathValue("id", plan.Run)
-	testserver.HoldRequestKey(t, f.Db, apitest.HeldKey{Login: apitest.CommandWitnessAlice, Key: inFlight, Request: held, Pattern: "/api/v2/going-runs/{id}/reversal"})
+	testserver.HoldRequestKey(t, f.Server, apitest.HeldKey{Login: apitest.CommandWitnessAlice, Key: inFlight, Request: held, Pattern: "/api/v2/going-runs/{id}/reversal"})
 	token := apitest.MintPersonalToken(t, f.Alice, "", "reversal by token", []string{model.ScopePerson})
 	byToken := func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+token.Token) }
 	testserver.AwaitSettledDocuments(t, f.Db)

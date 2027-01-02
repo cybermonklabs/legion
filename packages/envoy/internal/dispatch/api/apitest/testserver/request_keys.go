@@ -30,6 +30,7 @@ type KeyedRig struct {
 	Database *store.Store
 	Server   *api.ServerForTest
 	Runs     atomic.Int32
+	route    core.ApiRouteForTest
 }
 
 func NewKeyedRig(t *testing.T, answer func(run int32, w http.ResponseWriter, r *http.Request)) *KeyedRig {
@@ -45,9 +46,9 @@ func NewKeyedRigAt(t *testing.T, pattern string, answer func(run int32, w http.R
 func NewKeyedRigWith(t *testing.T, options TestServerOptions, pattern string, answer func(run int32, w http.ResponseWriter, r *http.Request)) *KeyedRig {
 	t.Helper()
 	_, database, _, served := NewRegisteredTestServer(t, options)
-	rig := &KeyedRig{Database: database, Server: served}
-	mux := http.NewServeMux()
 	route := api.V1RouteForTest(served, KeyedRigRoute(pattern))
+	rig := &KeyedRig{Database: database, Server: served, route: route}
+	mux := http.NewServeMux()
 	mux.HandleFunc(http.MethodPost+" "+pattern, api.RouteContextForTest(api.ServerGateCallerScopesForTest(served, route, api.ServerKeyedWritesForTest(served,
 		route,
 		api.ServerWriteAttemptsForTest(served, http.MethodPost, pattern, api.SendAgain, nil, func(w http.ResponseWriter, r *http.Request) { answer(rig.Runs.Add(1), w, r) }),
@@ -158,17 +159,17 @@ func UnionProbe(route core.ApiRouteForTest, extra map[string]any) (body, member,
 	return string(encoded), member, arm, true
 }
 
-func RequestDigestOf(t *testing.T, request *http.Request, pattern string) string {
+// RequestDigestOf is the digest that served keeps of request under its key, at the route of pattern.
+func RequestDigestOf(t testing.TB, served *api.ServerForTest, request *http.Request, pattern string) string {
+	t.Helper()
+	return requestDigest(t, servedRoute(t, served, request.Method+" "+pattern), request)
+}
+
+func requestDigest(t testing.TB, route core.ApiRouteForTest, request *http.Request) string {
 	t.Helper()
 	digest := sha256.New()
-	limit := core.JsonBodyLimitForTest.Bytes
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
-		if route.Method == request.Method && route.Pattern == pattern {
-			limit = route.BodyLimit.Bytes
-		}
-	}
-	requestkit.WriteRequestFieldsForTest(digest, request, request.Method, pattern, core.PatternWildcards(pattern))
-	body, err := requestkit.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), limit)
+	requestkit.WriteRequestFieldsForTest(digest, request, route.Method, route.Pattern, core.PatternWildcards(route.Pattern))
+	body, err := requestkit.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), route.BodyLimit.Bytes)
 	defer core.KeyedBodyCloseForTest(body)
 	if err != nil {
 		t.Fatalf("read the request's body: %v", err)
@@ -176,7 +177,19 @@ func RequestDigestOf(t *testing.T, request *http.Request, pattern string) string
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
-func HoldRequestKey(t *testing.T, database *store.Store, held apitest.HeldKey) {
+// HoldRequestKey holds the key of a request to a route that served mounts.
+func HoldRequestKey(t *testing.T, served *api.ServerForTest, held apitest.HeldKey) {
+	t.Helper()
+	holdRequestKey(t, api.ServerDepsForTest(served).Store, held, RequestDigestOf(t, served, held.Request, held.Pattern))
+}
+
+// HoldRequestKey holds the key of a request to the rig's own route, which its server does not mount.
+func (rig *KeyedRig) HoldRequestKey(t *testing.T, held apitest.HeldKey) {
+	t.Helper()
+	holdRequestKey(t, rig.Database, held, requestDigest(t, rig.route, held.Request))
+}
+
+func holdRequestKey(t *testing.T, database *store.Store, held apitest.HeldKey, digest string) {
 	t.Helper()
 	var recovery []byte
 	if held.Recovery != nil {
@@ -191,7 +204,7 @@ func HoldRequestKey(t *testing.T, database *store.Store, held apitest.HeldKey) {
 		values ($1, $2, $3, $4, $5,
 		        case when $7::int is null then now() - make_interval(secs => $6) end,
 		        $7, case when $7::int is null then null else ''::bytea end, $8)
-	`, held.Login, held.Key, RequestDigestOf(t, held.Request, held.Pattern), held.Request.Method, held.Request.URL.Path,
+	`, held.Login, held.Key, digest, held.Request.Method, held.Request.URL.Path,
 		held.LeasedAgo.Seconds(), held.Status, recovery); err != nil {
 		t.Fatalf("hold the key %s: %v", held.Key, err)
 	}

@@ -5,19 +5,18 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
-// TableRoute is the route of name in package api's own table alone, bound to no server;
-// apptest.TableRoute reads the routes of every module.
+// TableRoute is the composed route of name, a method and a pattern, bound to no server.
 func TableRoute(t *testing.T, name string) core.ApiRouteForTest {
 	t.Helper()
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method+" "+route.Pattern == name {
-			return route
+	for _, composed := range app.Build(app.Modules(), core.Deps{}).Routes {
+		if composed.Key() == name {
+			return composed.Route.Route
 		}
 	}
-	t.Fatalf("the table holds no route %s", name)
+	t.Fatalf("the composition holds no route %s", name)
 	return core.ApiRouteForTest{}
 }

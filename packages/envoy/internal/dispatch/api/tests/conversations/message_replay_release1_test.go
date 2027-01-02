@@ -44,7 +44,7 @@ const (
 // headers and body, is the one the same repeat gets before any post of the later build exists.
 func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Posts of a later build", "before").Key
 	created := http.StatusCreated
 	versions := []string{"v1", "v2"}
@@ -101,7 +101,7 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 				continue
 			}
 			held[row.key] = true
-			testserver.HoldRequestKey(t, database, apitest.HeldKey{
+			testserver.HoldRequestKey(t, served, apitest.HeldKey{
 				Login: "alice", Key: row.key, Pattern: row.pattern,
 				Request: apitest.JsonRequest(t, http.MethodPost, row.target, row.body, row.path),
 				Status:  &created, Recovery: row.recovery,

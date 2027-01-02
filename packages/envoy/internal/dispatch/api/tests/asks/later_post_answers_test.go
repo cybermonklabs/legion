@@ -274,7 +274,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		for _, w := range writes {
 			what := "the later build stored its answer of " + w.method + " " + w.pattern
 			id, reply, key := apitest.SeedRelease1Comment(t, rig.Database, nil, nil), apitest.SeedRelease1Comment(t, rig.Database, nil, nil), uuid.NewString()
-			testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
+			testserver.HoldRequestKey(t, rig.Served, apitest.HeldKey{
 				Login: apitest.BrokerTestPerson, Key: key, Pattern: w.pattern, Status: &w.taken,
 				Request: apitest.JsonRequest(t, w.method, strings.NewReplacer("{id}", id, "{attempt}", "1").Replace(w.pattern), w.body,
 					map[string]string{"id": id, "attempt": "1"}),

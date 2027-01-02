@@ -390,7 +390,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	badRequest := http.StatusBadRequest
 	holdFinding := func(t *testing.T, login, key string, finding refusedFinding, status *int, recovery any) {
 		t.Helper()
-		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
+		testserver.HoldRequestKey(t, rig.Served, apitest.HeldKey{
 			Login: login, Key: key, Pattern: "/api/v1/issues/{key}/nodes/{id}/findings", Status: status, Recovery: recovery,
 			Request: apitest.JsonRequest(t, http.MethodPost, finding.path, finding.body, map[string]string{"key": own.Issue, "id": graphstore.KindLens + "/" + finding.reserved.ID}),
 		})
@@ -463,7 +463,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		const key = "repeat-earlier-other-route"
 		login := jobKeyLogin(t, "repeat-earlier-other-route-login")
 		finding := refuseFinding(t, "Every reader of the project would see this, on another route.")
-		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
+		testserver.HoldRequestKey(t, rig.Served, apitest.HeldKey{
 			Login: login, Key: key, Pattern: "/api/v1/issues", Status: &badRequest,
 			Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": own.Key, "title": "An issue an earlier build refused"}, nil),
 		})
@@ -479,7 +479,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		login := jobKeyLogin(t, "repeat-earlier-twice-login")
 		finding := refuseFinding(t, "Every reader of the project would see this, twice over.")
 		path, body := lenses, map[string]any{"on": spec, "kind": "botec"}
-		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
+		testserver.HoldRequestKey(t, rig.Served, apitest.HeldKey{
 			Login: login, Key: key, Pattern: "/api/v2/issues/{key}/lenses", Status: &badRequest,
 			Request: apitest.JsonRequest(t, http.MethodPost, path, body, map[string]string{"key": own.Issue}),
 		})

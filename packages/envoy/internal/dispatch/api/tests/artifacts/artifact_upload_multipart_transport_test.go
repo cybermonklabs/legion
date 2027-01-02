@@ -140,7 +140,7 @@ func artifactMultipartKeyedEOFDeliveryOverHTTP(t *testing.T, mount string) {
 				}
 				return r
 			}
-			digest := testserver.RequestDigestOf(t, makeRequest("", body), pattern)
+			digest := testserver.RequestDigestOf(t, rig.Served, makeRequest("", body), pattern)
 			var observed atomic.Int64
 			(*api.ServerRepeatFoundInFlightForTest(rig.Served)) = func() { observed.Add(1) }
 			surface := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -238,7 +238,7 @@ func artifactMultipartKeyedEOFDeliveryOverHTTP(t *testing.T, mount string) {
 						if state.different {
 							changed := bytes.Clone(body)
 							changed[len(changed)-1] = 'b'
-							heldDigest = testserver.RequestDigestOf(t, makeRequest("", changed), pattern)
+							heldDigest = testserver.RequestDigestOf(t, rig.Served, makeRequest("", changed), pattern)
 							if heldDigest == digest {
 								t.Fatal("different raw body has the same request digest")
 							}

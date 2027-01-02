@@ -160,7 +160,7 @@ func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk *ownerlessWalk
 					}
 					held := tour.Request(t, step.route, first, send.key)
 					held.SetPathValue("id", id)
-					testserver.HoldRequestKey(t, tour.Database, apitest.HeldKey{Login: "alice", Key: send.key, Request: held, Pattern: step.route.Pattern})
+					testserver.HoldRequestKey(t, tour.Served, apitest.HeldKey{Login: "alice", Key: send.key, Request: held, Pattern: step.route.Pattern})
 					heldBefore = heldState(send.key)
 				}
 				sending := tour.Request(t, step.route, keyed, send.key)

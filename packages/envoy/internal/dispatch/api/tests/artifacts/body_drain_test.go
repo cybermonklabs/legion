@@ -390,14 +390,14 @@ func TestADrainAnswersAtOnceAfterAFailedReadOrAtItsOwnDeadline(t *testing.T) {
 // of it read.
 func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
 	const uploadPattern = "/api/v1/issues/{key}/artifacts"
 	repeated := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+open.Key+"/artifacts", apitest.EndlessBody(core.KeyedBodyMaxForTest))
 	repeated.Header.Set("Content-Type", "multipart/form-data; boundary=x")
 	repeated.SetPathValue("key", open.Key)
-	apitest.HoldKeyInFlight(t, database, "alice", "held", repeated.URL.Path, testserver.RequestDigestOf(t, repeated, uploadPattern))
+	apitest.HoldKeyInFlight(t, database, "alice", "held", repeated.URL.Path, testserver.RequestDigestOf(t, served, repeated, uploadPattern))
 
 	multipartBody := map[string]string{"Content-Type": "multipart/form-data; boundary=x"}
 	keyed := func(key string, header map[string]string) map[string]string {

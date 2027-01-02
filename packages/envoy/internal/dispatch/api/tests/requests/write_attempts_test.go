@@ -316,12 +316,12 @@ func TestAWriteConflictAnswersInTheFormOfItsVersion(t *testing.T) {
 
 func TestAWriteConflictLeavesWhatAnEarlierHolderOfTheKeyCommitted(t *testing.T) {
 	t.Parallel()
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
 	issue := testserver.CreateTestIssue(t, handler, "RCV", "A status change that another request began")
 	path := "/api/v1/issues/" + issue + "/status-change"
 	body := map[string]any{"status": "in_progress"}
 	apitest.ArmConflict(t, handler, http.MethodPost, path, "every", store.BeforeFirstWrite, "")
-	testserver.HoldRequestKey(t, database, apitest.HeldKey{
+	testserver.HoldRequestKey(t, served, apitest.HeldKey{
 		Login: "alice", Key: "began-before", Request: apitest.JsonRequest(t, http.MethodPost, path, body, map[string]string{"key": issue}),
 		Pattern: "/api/v1/issues/{key}/status-change", LeasedAgo: 3 * time.Minute,
 		Recovery: core.StatusChangeRecoveryForTest{Changed: []core.StatusChangeEntryForTest{{Key: "OTHER-1", Status: "done"}}},

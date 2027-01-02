@@ -258,7 +258,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 			if run != "" {
 				digestRequest.Header.Set(contracts.GoingRunHeader, run)
 			}
-			digest := testserver.RequestDigestOf(t, digestRequest, pattern)
+			digest := testserver.RequestDigestOf(t, rig.Served, digestRequest, pattern)
 			var seed *httptest.ResponseRecorder
 			var landed documents.ArtifactUploadResponseForTest
 			var savedHeaders, savedResponse []byte
@@ -800,7 +800,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 			digestRequest.URL.RawQuery = input.query
 			digestRequest.Header.Set("Content-Type", input.contentType)
 			digestRequest.SetPathValue("session_id", apitest.AgentSession)
-			digest := testserver.RequestDigestOf(t, digestRequest, pattern)
+			digest := testserver.RequestDigestOf(t, rig.Served, digestRequest, pattern)
 			if len(input.body) == 0 || int64(len(input.body)) > core.KeyedBodyMaxForTest || digest == seedDigest {
 				t.Fatal("the malformed body must be complete, within the upload limit and different from the saved upload")
 			}
@@ -868,7 +868,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						heldRequest.Header.Set("Content-Type", input.contentType)
 						heldRequest.Header.Set(contracts.GoingRunHeader, run)
 						heldRequest.SetPathValue("session_id", apitest.AgentSession)
-						heldDigest = testserver.RequestDigestOf(t, heldRequest, pattern)
+						heldDigest = testserver.RequestDigestOf(t, rig.Served, heldRequest, pattern)
 					}
 					recoverSuccess := func(t *testing.T) {
 						t.Helper()

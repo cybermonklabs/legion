@@ -140,7 +140,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 
 	t.Run("discarded repeat inspector panic before drain", func(t *testing.T) {
 		const key = "prepared-repeat-inspector-panic"
-		testserver.HoldRequestKey(t, database, apitest.HeldKey{
+		testserver.HoldRequestKey(t, served, apitest.HeldKey{
 			Login: "alice", Key: key, Request: request(t, key, strings.NewReader(content)), Pattern: mounted.Pattern,
 		})
 		sentinel := errors.New("discarded repeat inspector panic before drain")

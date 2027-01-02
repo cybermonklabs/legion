@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,12 +29,13 @@ const ownerReadOfComment = "from public.comments c where c.id = $1"
 type probeRig struct {
 	handler  http.Handler
 	database *store.Store
+	served   *api.ServerForTest
 }
 
 func newProbeRig(t *testing.T, tracer pgx.QueryTracer) probeRig {
 	t.Helper()
 	database := storetest.Open(t)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, tracer)})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, tracer)})
 	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "PROBE", "name": "Probe project"}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create the public project: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -44,7 +46,7 @@ func newProbeRig(t *testing.T, tracer pgx.QueryTracer) probeRig {
 	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner_or_session`); err != nil {
 		t.Fatalf("drop comments_one_owner_or_session: %v", err)
 	}
-	return probeRig{handler: handler, database: database}
+	return probeRig{handler: handler, database: database, served: served}
 }
 
 func (rig probeRig) DirectMessage(t *testing.T) string {
@@ -160,7 +162,7 @@ func repeatOfAKeyInFlightHeldAtItsBody(t *testing.T) {
 		request.SetPathValue("id", message)
 		return request
 	}
-	testserver.HoldRequestKey(t, rig.database, apitest.HeldKey{Login: "alice", Key: key, Request: edit(), Pattern: "/api/v1/comments/{id}"})
+	testserver.HoldRequestKey(t, rig.served, apitest.HeldKey{Login: "alice", Key: key, Request: edit(), Pattern: "/api/v1/comments/{id}"})
 	body, served := serveHeldUnannounced(t, rig.handler, edit())
 	testwait.UntilBeforeAnswer(t, "it read its body", row, served, body.wasRead)
 	apitest.SeedExec(t, rig.database, "the first request's answer", `

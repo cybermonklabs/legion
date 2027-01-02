@@ -371,7 +371,7 @@ func agentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T, mount string) 
 		request := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(body))
 		request.Header.Set("Content-Type", contentType)
 		request.SetPathValue("session_id", sessionA)
-		want := testserver.RequestDigestOf(t, request, mount+"/agents/{session_id}/artifacts")
+		want := testserver.RequestDigestOf(t, rig.Served, request, mount+"/agents/{session_id}/artifacts")
 		var digest string
 		if err := rig.Database.Pool.QueryRow(context.Background(), `
 			select request_digest from request_keys where login = $1 and idempotency_key = $2

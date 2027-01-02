@@ -278,24 +278,16 @@ func (rig WriteRig) WithCallerTx(t *testing.T, class apitest.CredentialClass, fn
 var callRefusals struct {
 	mu       sync.Mutex
 	contract *TourContract
-	routes   map[string]core.ApiRouteForTest
 }
 
-func holdCallRefusal(t *testing.T, name string, response *httptest.ResponseRecorder) {
+func holdCallRefusal(t *testing.T, served *api.ServerForTest, name string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	callRefusals.mu.Lock()
 	defer callRefusals.mu.Unlock()
 	if callRefusals.contract == nil {
-		callRefusals.contract, callRefusals.routes = NewTourContract(t), map[string]core.ApiRouteForTest{}
-		for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
-			callRefusals.routes[route.Method+" "+route.Pattern] = route
-		}
+		callRefusals.contract = NewTourContract(t)
 	}
-	route, served := callRefusals.routes[name]
-	if !served {
-		t.Fatalf("the table holds no %s", name)
-	}
-	callRefusals.contract.HoldStatusOrDefault(t, route, response)
+	callRefusals.contract.HoldStatusOrDefault(t, servedRoute(t, served, name), response)
 }
 
 // MakeCall sends the call that command makes with arguments as class, and added to its body.
@@ -325,7 +317,7 @@ func (rig WriteRig) SendRequest(t *testing.T, pattern string, request *http.Requ
 	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
 	if response.Code >= http.StatusBadRequest {
 		result.Code = apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code
-		holdCallRefusal(t, request.Method+" "+pattern, response)
+		holdCallRefusal(t, rig.Served, request.Method+" "+pattern, response)
 	}
 	return result
 }

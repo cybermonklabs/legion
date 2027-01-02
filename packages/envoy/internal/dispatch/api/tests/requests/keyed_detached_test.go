@@ -166,7 +166,7 @@ func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	dead := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil)
 	dead.Header.Set("Content-Type", "application/json")
 	dead.SetPathValue("thing", "a")
-	testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{Login: "alice", Key: "dead-run", Request: dead, Pattern: apitest.KeyedRigPattern})
+	rig.HoldRequestKey(t, apitest.HeldKey{Login: "alice", Key: "dead-run", Request: dead})
 	if inside := rig.Send(t, "a", nil, "alice", "dead-run"); inside.Code != http.StatusConflict {
 		t.Fatalf("a repeat inside a dead holder's lease: status=%d body=%s, want 409", inside.Code, inside.Body.String())
 	}
@@ -262,7 +262,7 @@ func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
 	first := httptest.NewRequest(http.MethodPost, "/api/v1/issues/UP-1/artifacts", strings.NewReader(body))
 	first.Header.Set("Content-Type", "application/json")
 	first.SetPathValue("key", "UP-1")
-	testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{Login: "alice", Key: "slow-upload", Request: first, Pattern: pattern})
+	rig.HoldRequestKey(t, apitest.HeldKey{Login: "alice", Key: "slow-upload", Request: first})
 
 	sent := &apitest.CountingBody{Reader: strings.NewReader(body)}
 	repeat := httptest.NewRequest(http.MethodPost, "/api/v1/issues/UP-1/artifacts", sent)

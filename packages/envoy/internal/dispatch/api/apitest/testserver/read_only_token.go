@@ -71,6 +71,19 @@ func ServedRoutes(served *api.ServerForTest) []core.ApiRouteForTest {
 	return routes
 }
 
+// servedRoute is the route of name, a method and a pattern, that served mounts: a row of package api or
+// an operation of a module.
+func servedRoute(t testing.TB, served *api.ServerForTest, name string) core.ApiRouteForTest {
+	t.Helper()
+	for _, route := range ServedRoutes(served) {
+		if route.Method+" "+route.Pattern == name {
+			return route
+		}
+	}
+	t.Fatalf("the server serves no %s", name)
+	return core.ApiRouteForTest{}
+}
+
 type ReadOnlyWalkToken struct {
 	Name                      string
 	Token                     string

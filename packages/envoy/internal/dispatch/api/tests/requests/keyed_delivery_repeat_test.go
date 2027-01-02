@@ -25,7 +25,7 @@ import (
 func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := testserver.CreateTestIssue(t, handler, "KEYD", "Keyed issue messages")
 	const body = "Status before the deploy?"
 	input := map[string]any{"body": body, "target": "session:s1", "delivery": "steer"}
@@ -42,7 +42,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 		t.Fatalf("commit the message: %v", err)
 	}
 	apitest.CommitKeyedDelivery(t, database, messageID, "steer")
-	testserver.HoldRequestKey(t, database, apitest.HeldKey{
+	testserver.HoldRequestKey(t, served, apitest.HeldKey{
 		Login: "alice", Key: "press-1", Pattern: "/api/v1/issues/{key}/messages",
 		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", input,
 			map[string]string{"key": issue}),
