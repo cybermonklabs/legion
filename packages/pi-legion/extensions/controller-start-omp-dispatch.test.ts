@@ -18,14 +18,13 @@ import {
   COLD_PANE_GUARD_MS,
   conversation,
   createControllerFixture,
-  newHold,
-  START_MESSAGE,
+  START_COMMAND,
   START_MESSAGE_JSON,
 } from "../test/controller-start-omp-support";
 
 const REQUEST_PERSON = "alice";
 const { skip, setup } = ompNatsGuard();
-const { cleanup, startDaemonController } = createControllerFixture();
+const { cleanup, startRpcController } = createControllerFixture();
 const { dispatchListener, startCaseDispatch } = createDispatchFixture({
   cleanup,
   person: REQUEST_PERSON,
@@ -53,9 +52,9 @@ const dispatchServer = useControllerDispatchServer();
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip || !dispatchStackEnabled)(
-  "a daemon-launched controller receives Dispatch requests, peer messages and side turns",
+  "a controller receives Dispatch requests, peer messages and side turns",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(60_000);
     let stack: DispatchStack | undefined;
     const running = (): DispatchStack => {
       if (stack === undefined) throw new Error("the Dispatch stack did not start");
@@ -69,13 +68,11 @@ test.skipIf(skip || !dispatchStackEnabled)(
       directories: dispatchDirectories,
     });
     const listener = await dispatchListener(setup().nats);
-    const ready = newHold();
     let sid: string | undefined;
-    const session = await startDaemonController(
+    const session = await startRpcController(
       {
-        ready,
-        onRoleClaim: (claimed) => {
-          sid = claimed;
+        onListener: (listened) => {
+          if (listened !== "") sid ??= listened;
         },
         listener: listener.route,
         fault: listener.fault,
@@ -89,7 +86,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
             name: "Legion controller messaging",
           });
           return {
-            LEGION_ROLE_PROFILE: "rebuilt",
             DISPATCH_URL: running().url,
             DISPATCH_TOKEN: running().token,
           };
@@ -100,8 +96,8 @@ test.skipIf(skip || !dispatchStackEnabled)(
       await session.until(what, async () => ((await session.state()).isSettled ? true : undefined));
     };
 
-    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-    const controller = await session.until("the controller role's claim", () => sid);
+    await session.state();
+    const controller = await session.until("the session's listener registration", () => sid);
     listener.hold(controller);
     const earlyWords = `REQUEST-DONE-${randomUUID().slice(0, 8)}: please look at the board.`;
     await live.asPerson("POST", `/api/v1/agents/${controller}/messages`, {
@@ -125,9 +121,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     );
     expect(earlyOutcome).toBe("nak");
     expect(session.turns).toHaveLength(0);
-    ready.release();
-    await session.state();
-    session.deliver(START_MESSAGE);
+    session.deliver(START_COMMAND);
     const start = await session.nextTurn("the start turn's model request");
     expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
     start.reply("Start procedure done.");
@@ -246,5 +240,5 @@ test.skipIf(skip || !dispatchStackEnabled)(
       return JSON.stringify(read).includes(commentReply) || undefined;
     });
   },
-  COLD_PANE_GUARD_MS
+  60_000
 );

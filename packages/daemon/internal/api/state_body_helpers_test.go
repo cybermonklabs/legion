@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"slices"
 	"testing"
 	"time"
 )
@@ -28,11 +27,3 @@ func issueViews(t *testing.T, body []byte) map[string]map[string]any {
 	}
 	return state.Issues
 }
-
-var (
-	recordFieldClaimKeys = []string{
-		"servingGeneration", "updateReasons", "providerErrorRun", "pendingTask", "failure", "pendingCause",
-	}
-	recordFieldIssueKeys = []string{"heldFrom", "lingerUntil", "ancestry"}
-	recordFieldKeys      = slices.Concat(recordFieldClaimKeys, recordFieldIssueKeys)
-)

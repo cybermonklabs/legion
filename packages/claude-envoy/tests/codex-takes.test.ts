@@ -328,8 +328,7 @@ test("a store whose every save comes too late for a queue run is refused as an o
   jest.useFakeTimers()
   try {
     const saved = await hold.ask(
-      () =>
-        records.recordRun({ sessionId: thread, source: "dispatch", person }, "words", undefined),
+      () => records.recordRun({ sessionId: thread, source: "dispatch", person }, "words"),
       (work) => work,
     )
     expect(saved.kind).toBe("found")
@@ -941,7 +940,7 @@ test("a message that waits for a copy which this plugin still holds for the sess
     const settled = moved.settle({
       ...settleAlone,
       waits: passes.resolve,
-      isOwned: async (held) => held.entry === entry,
+      isOwned: (held) => held.entry === entry,
       endOf: (held) => (held.entry === entry ? end.promise : undefined),
     })
     await settledBeforeDeadline("later ones to pass", Promise.race([passes.promise, settled]))

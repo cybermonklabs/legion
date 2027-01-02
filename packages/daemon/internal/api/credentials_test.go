@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type tokenSource struct{}
@@ -60,45 +58,14 @@ func controllerGrant(t *testing.T, h *harness) GrantResponse {
 	return grant
 }
 
-func TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants(t *testing.T) {
+func TestAClaimsSessionGetsNoGrant(t *testing.T) {
 	t.Parallel()
-	for _, exit := range []string{"died", "ended", "stopped"} {
-		t.Run(exit, func(t *testing.T) {
-			h := newCredentialHarness(t, &tokenSource{})
-			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
-			registration := h.registered(boot, "ses_implementer")
-			machine, _ := h.supervisor.Machine(token)
-			if err := machine.Handle(h.ctx, supervise.RequestReady{Claim: token, Generation: machine.Claim().Generation, Session: "ses_implementer"}); err != nil {
-				t.Fatalf("ready: %v", err)
-			}
-			mint := func() *httptest.ResponseRecorder {
-				return h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{SessionID: "ses_implementer", Secret: registration.Secret, Tree: "LEGION-208", Issue: "LEGION-208"}, nil)
-			}
-			minted := mint()
-			if minted.Code != http.StatusOK {
-				t.Fatalf("mint while running = %d: %s", minted.Code, minted.Body)
-			}
-			var grant GrantResponse
-			decodeInto(t, minted, &grant)
-
-			switch exit {
-			case "died":
-				h.relaunch(token)
-			case "ended":
-				if err := machine.Handle(h.ctx, supervise.RequestEnd{Claim: token, Reason: "the daemon ended the session"}); err != nil {
-					t.Fatalf("end the session: %v", err)
-				}
-			case "stopped":
-				if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); err != nil {
-					t.Fatalf("stop: %v", err)
-				}
-			}
-			refused(t, mint(), http.StatusForbidden, "INVALID_SESSION_SECRET")
-			refused(t, h.request(http.MethodPost, "/legion/v1/issues/pod-update", PodUpdateRequest{GrantID: grant.GrantID, Issue: "LEGION-208"}, nil),
-				http.StatusForbidden, "GRANT_REVOKED")
-			if stored := h.stored(token); len(stored.CapabilityHash) != 0 {
-				t.Fatalf("stored claim after %s keeps capability hash %x", exit, stored.CapabilityHash)
-			}
-		})
+	h := newCredentialHarness(t, &tokenSource{})
+	token, _ := h.launch("LEGION-208", claim.RoleImplementer)
+	h.ready(token, "ses_implementer", 1)
+	refused(t, h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{SessionID: "ses_implementer", Secret: h.bootToken(token)}, nil),
+		http.StatusForbidden, "INVALID_SESSION_SECRET")
+	if stored := h.stored(token); len(stored.CapabilityHash) != 0 {
+		t.Fatalf("the running claim keeps capability hash %x, want none: its agent proves nothing to the daemon", stored.CapabilityHash)
 	}
 }

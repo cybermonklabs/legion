@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const controllerSessionFile = "/sessions/controller.jsonl"
@@ -234,11 +232,11 @@ func TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch(t *testing.T) {
 	})
 }
 
-func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
+func TestAControllerSessionReplacementIsLogged(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	old := sessionAged(now, 73*time.Hour)
-	k, sup, _, logs := keptController(t, supervise.Claim{State: supervise.StateIdle, Session: old,
+	_, sup, _, logs := keptController(t, supervise.Claim{State: supervise.StateIdle, Session: old,
 		LastTurnStart: now.Add(-2 * time.Hour), LastTurnEnd: now.Add(-time.Hour), SessionRun: supervise.SessionRun{TurnFinished: true}})
 	controllerDies(t, sup, false)
 
@@ -258,33 +256,17 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 
 	m, _ := sup.Machine(claim.ControllerToken("legion"))
 	token := m.Claim().Token
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	fresh := sessionAged(now, 0)
 	generation := m.Claim().Generation
 	handleAll(t, m,
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: fresh, SessionFile: "/sessions/fresh.jsonl",
-			CapabilityHash: []byte("capability"), PluginContract: sup.deps.PluginContract},
+			CapabilityHash: []byte("capability")},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: fresh})
 	ready := linesOf(t, logs, "supervise: the controller's fresh session is ready in place of the session it replaced")
 	if len(ready) != 1 || ready[0]["oldSession"] != old || ready[0]["newSession"] != fresh || ready[0]["claim"] != string(token) {
 		t.Fatalf("the fresh session's ready lines are %+v, want one naming %s and %s", ready, old, fresh)
-	}
-	k.ready(m.Claim())
-	testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
-	prompts := conn.Prompts()
-	if len(prompts) != 1 {
-		t.Fatalf("the fresh controller was prompted %d times, want the start message once", len(prompts))
-	}
-	first := prompts[0].Message
-	for _, want := range []string{strconv.Quote(old), "was replaced", "older than controller_session_max_age_hours", "Envoy messages sent to that session may be lost"} {
-		if !strings.Contains(first, want) {
-			t.Errorf("the fresh session's first prompt does not say %q:\n%s", want, first)
-		}
-	}
-	if !strings.HasSuffix(first, "\n\n"+ControllerStartMessage) {
-		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
 	}
 }
 

@@ -2,11 +2,6 @@ import { expect, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import {
-  clearUpdateAnswered,
-  hasUpdateAnswered,
-  markUpdateAnswered,
-} from "@legion/pi-shared/update-answered";
 import { settled } from "@legion/test-fixtures/wait";
 import {
   registerStaleAsksStop,
@@ -585,23 +580,6 @@ test.each([
   expect(session.appended).toEqual([]);
   expect(reminder(await session.stop())).toContain(`ask ${ASK_ID}`);
   expect(session.reads).toHaveLength(3);
-});
-
-test("a session that answered ready_for_update makes no stop read and is not continued until its next run starts", async () => {
-  const session = host("ses-update", { respond: () => snapshot(T, 25 * HOUR_SECONDS) });
-  await session.start();
-  markUpdateAnswered("ses-update");
-  try {
-    expect(await session.stop()).toEqual([]);
-    expect(session.reads).toHaveLength(1);
-
-    await session.start();
-    expect(hasUpdateAnswered("ses-update")).toBe(false);
-    reminder(await session.stop());
-    expect(session.reads).toHaveLength(3);
-  } finally {
-    clearUpdateAnswered("ses-update");
-  }
 });
 
 test("a run that starts while the last turn-start read is still out makes no second read and ends on that read's answer", async () => {

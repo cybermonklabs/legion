@@ -237,7 +237,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 			return err
 		}
 	}
-	if err := e.keepStartTotals(ctx, tx, run.Ref, &write); err != nil {
+	if err := e.keepStartLaunch(ctx, tx, run.Ref, claim.Token(write.Agent)); err != nil {
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, write)
@@ -297,7 +297,7 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	if read.Model != "" {
 		write.Model = new(read.Model)
 	}
-	if err := e.writeCounts(ctx, tx, ended, end.before, &write); err != nil {
+	if err := e.writeProfile(ctx, tx, ended, end.before, &write); err != nil {
 		return false, err
 	}
 	return true, e.enqueue(ctx, tx, ended.Ref.Issue(), write)
@@ -676,14 +676,14 @@ func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Iss
 		}
 		var switched uint64
 		var previous string
-		if run.StartTotals != nil {
-			if run.StartTotals.Generation >= launch {
+		if run.StartLaunch != nil {
+			if run.StartLaunch.Generation >= launch {
 				continue
 			}
 			now := launches
 			now.Generation, now.Live = launch, true
-			switched = switchedAt(*run.StartTotals, now)
-			previous = runProfile(*run.StartTotals, now)
+			switched = switchedAt(*run.StartLaunch, now)
+			previous = runProfile(*run.StartLaunch, now)
 		} else {
 			if launches.Generation != launch {
 				continue
@@ -707,8 +707,8 @@ func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Iss
 		if err != nil {
 			return err
 		}
-		if err := e.store.KeepStartTotals(ctx, tx, ref,
-			record.StartTotals{Generation: launch, FromZero: launch}); err != nil {
+		if err := e.store.KeepStartLaunch(ctx, tx, ref,
+			record.StartLaunch{Generation: launch, FromZero: launch}); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a relaunch on another role profile ends its agent's run and starts the step again",

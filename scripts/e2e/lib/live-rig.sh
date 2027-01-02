@@ -9,8 +9,6 @@ rig_machine=legion-rig
 
 live_rig_repository=https://github.com/cybermonklabs/legion.git
 
-live_rig_render_grants=yes
-
 live_rig_model() {
   local model=$1 key=${LEGION_E2E_MODEL_KEY_FILE:-}${LEGION_E2E_MODEL_KEY_COMMAND:-}
   if [ "$model" = either ]; then
@@ -164,33 +162,6 @@ live_rig_prepare_driver() {
   fi
 }
 
-live_rig_subtest_pattern() {
-  local script=$1 test=$2 name
-  local -a names=()
-  shift 2
-  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
-    names+=("$1")
-    shift
-  done
-  [ "$#" -eq 0 ] || shift
-  local usage
-  usage="usage: $script [$(IFS='|'; printf '%s' "${names[*]}")]"
-  if [ "$#" -eq 0 ]; then
-    printf '%s\n' "$test"
-    return 0
-  fi
-  if [ "$#" -eq 1 ]; then
-    for name in "${names[@]}"; do
-      if [ "$1" = "$name" ]; then
-        printf '%s/^%s$\n' "$test" "$1"
-        return 0
-      fi
-    done
-  fi
-  echo "$usage" >&2
-  return 2
-}
-
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
   local base model_id key_from name repo listener_from grants_from changed missing leftovers removed
@@ -312,9 +283,7 @@ live_rig_proof() {
   } >"$evidence/listener.txt"
   [[ " $build_info " == *" vcs.revision=$revision "* && " $build_info " == *" vcs.modified=false "* ]] ||
     fail "the listener built at $revision names $build_info, and testenvoy.CheckPinned takes only vcs.revision=$revision vcs.modified=false: Go reads vcs.modified from the tree's status, its untracked files among them"
-  if [ "$live_rig_render_grants" = no ]; then
-    note "the grants are left out: any $evidence/grants.json an earlier run left was removed before the build, none is written, and the driver is told that path all the same"
-  elif [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
     python3 - "$LIVE_RIG_PREBUILT/grants.json" "$grants_revision" >"$evidence/grants.json" <<'EOF' || fail "the prebuilt grants are not the grants of $grants_revision"
 import json, sys
 grants = json.load(open(sys.argv[1]))

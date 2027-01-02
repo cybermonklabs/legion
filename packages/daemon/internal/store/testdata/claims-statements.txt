@@ -55,7 +55,6 @@ internal/record Postgres.SessionClaim 1 token
 internal/record Postgres.SessionClaimsTree 1 session
 internal/record Postgres.SessionOfTree 1 session
 internal/record Postgres.SlottedIssues 1 token
-internal/record Postgres.StepAgentClaims 1 issue
 internal/record Postgres.StoppedStep 1 token
 internal/record Postgres.TaskActsOf 1 token
 internal/record Postgres.TaskActsOfIssue 1 token

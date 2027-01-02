@@ -60,7 +60,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		}
 		read := "GET /api/v2/issues/" + pair.key + "/events?ids=" + strconv.FormatInt(pair.id, 10)
 		r := newReadBack(t)
-		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport).IssueEvent
+		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, server.Client().Transport).IssueEvent
 
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
 		requireRequests(read)
@@ -95,7 +95,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 		r := newReadBack(t)
-		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport).IssueEvent
+		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, server.Client().Transport).IssueEvent
 
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
 		requireAsked(t, first, 0, 0, 1)

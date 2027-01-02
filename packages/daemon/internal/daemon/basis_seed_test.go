@@ -102,7 +102,7 @@ func newBasisSeedRig(t *testing.T) *basisSeedRig {
 		putOutboxIssue(t, pool, records, issue)
 		openTree(t, pool, "LEGION", issue.Key)
 	}
-	client.approvals[basisSeedRootDoc] = dispatch.Approval{IssueKey: basisSeedRoot, State: "draft", LatestVersion: 4, Primary: true}
+	client.approvals[basisSeedRootDoc] = dispatch.Approval{IssueKey: basisSeedRoot, State: "draft", LatestVersion: 4}
 	return rig
 }
 
@@ -370,7 +370,7 @@ func TestTheGateSeedOfABasisStepPassesOnTheAncestorsChangesRequestOnce(t *testin
 	t.Run("a newer version of the root's own document", func(t *testing.T) {
 		rig := newBasisSeedRig(t)
 		rig.openOnBasis(basisSeedRoot, basisSeedRootDoc)
-		rig.client.approvals[basisSeedRootDoc] = dispatch.Approval{IssueKey: basisSeedRoot, State: "draft", LatestVersion: 5, Primary: true}
+		rig.client.approvals[basisSeedRootDoc] = dispatch.Approval{IssueKey: basisSeedRoot, State: "draft", LatestVersion: 5}
 		rig.client.approvals[basisSeedDoc] = asked
 		rig.client.reviews[basisSeedDoc] = []dispatch.Review{firstAsked, approved}
 

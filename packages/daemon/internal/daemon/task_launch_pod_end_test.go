@@ -126,7 +126,7 @@ func podEndedTask(t *testing.T, ended runtime.Observation, reported bool) {
 	handle(supervise.StreamTurnStart{Claim: first.Claim, DeliveryID: task.ID})
 	session := persisted()
 	if reported {
-		handle(supervise.StreamTurnEnd{Claim: first.Claim, Generation: first.ProcessGeneration})
+		handle(supervise.StreamTurnEnd{Claim: first.Claim})
 	}
 
 	clock.advance(time.Second)

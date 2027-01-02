@@ -307,7 +307,7 @@ func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
 		Kubernetes: &config.Kubernetes{AgentSecrets: &config.AgentSecretsConfig{ExchangeAudience: "https://broker.example"}}}}
 	getenv := getenvOf(map[string]string{cipherclient.BrokerURLVar: broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: tokenFile(t, broker.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "the-daemons-pod"))})
-	settled, err := settleCredentials(t.Context(), cfg, "", "", contractDeclarationEvery, getenv, quietLogger())
+	settled, err := settleCredentials(t.Context(), cfg, "", "", getenv, quietLogger())
 	if err != nil {
 		t.Fatalf("settle the credentials of a daemon with a broker token: %v", err)
 	}

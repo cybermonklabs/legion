@@ -11,7 +11,7 @@ scripts/e2e/lib/install-key-file-model-route.sh --profile <name> --home <dir> --
 ```
 
 `--base-url` (default `https://api.anthropic.com`, so a caller that names none gets Anthropic's own endpoint) is the `anthropic` provider's `baseUrl`:
-an Anthropic-compatible model gateway (a LiteLLM proxy, say) whose gateway key `--key-file` holds, as [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) passes `LEGION_E2E_MODEL_BASE_URL`.
+an Anthropic-compatible model gateway (a LiteLLM proxy, say) whose gateway key `--key-file` holds, as [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh) passes `LEGION_E2E_MODEL_BASE_URL`.
 It must be an `http://` or `https://` URL of letters, digits and `:/._~-` alone, so no user or password, ending in neither a colon nor a slash, refused otherwise ([`lib/model-endpoint.sh`](./model-endpoint.md#libmodel-endpointsh)'s `model_base_url_refusal`).
 
 `--model` (default `anthropic/claude-opus-4-8`) is the one model every role of the profile runs, a model of the `anthropic` provider written `anthropic/<id>`, refused in any other shape, since that provider is the one the profile routes:

@@ -96,7 +96,7 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 		}
 		for _, key := range providerKeys {
 			if name == key || name == key+"_FILE" {
-				return fmt.Errorf("tmux runtime: pane variable %s would keep provider key %s from OMP: the shim refuses a key its environment already carries, and skips one whose pointer it carries", name, key)
+				return fmt.Errorf("tmux runtime: pane variable %s would keep provider key %s from OMP: the launcher refuses a key its environment already carries, and skips one whose pointer it carries", name, key)
 			}
 		}
 	}

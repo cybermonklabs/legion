@@ -259,7 +259,7 @@ MUTATIONS = [
         "label": "dispatch-http.ts (DispatchClient via DISPATCH_URL_SETTING constant)",
         "file": "packages/envoy-client/src/dispatch-http.ts",
         "sed": r's/const DISPATCH_URL_SETTING = "the configured Dispatch URL"/const DISPATCH_URL_SETTING = "the configured Dispatch URL endpoint"/',
-        "expected_changed": {"pi_envoy", "pi_legion", "pi_dispatch", "claude_envoy", "codex_envoy"},
+        "expected_changed": {"pi_envoy", "pi_dispatch", "claude_envoy", "codex_envoy"},
     },
     {
         "label": "card-age.ts (shipped module in pi-envoy/src)",
@@ -268,14 +268,14 @@ MUTATIONS = [
         "expected_changed": {"pi_envoy"},
     },
     {
-        "label": "legion-phase-ops.ts (Legion module in pi-shared/src)",
-        "file": "packages/pi-shared/src/legion-phase-ops.ts",
-        "sed": r"s/return grantId;/return String(grantId);/",
-        "expected_changed": {"pi_legion", "claude_envoy", "codex_envoy"},
+        "label": "daemon-client.ts (Legion module in pi-shared/src)",
+        "file": "packages/pi-shared/src/daemon-client.ts",
+        "sed": r's#"/legion/v1/claims/compact"#"/legion/v1/claims/compact-MUTATED"#',
+        "expected_changed": {"pi_legion"},
     },
     {
-        "label": "legion-phase-ops.test.ts (test file beside module)",
-        "file": "packages/pi-shared/src/legion-phase-ops.test.ts",
+        "label": "daemon-client.test.ts (test file beside module)",
+        "file": "packages/pi-shared/src/daemon-client.test.ts",
         "sed": r"$ a\// test-only mutation marker",
         "expected_changed": set(),
     },
@@ -304,6 +304,9 @@ _STAGE_DIRS = [
     "scripts",
     "skills",
 ]
+
+# scripts/daemon-contract.sh reads the contract that a packed pi-legion declares from this file.
+_CONTRACT_SOURCE = "packages/daemon/internal/api/version.go"
 
 # Only these root-level files are copied into the staging tree.
 _ROOT_ALLOW = frozenset({"package.json", "bun.lock", ".bun-version"})
@@ -372,6 +375,8 @@ def _stage_working_copy(tmpdir_path):
             CHECKOUT / d, work / d,
             symlinks=True, ignore=_copy_ignore,
         )
+    (work / _CONTRACT_SOURCE).parent.mkdir(parents=True)
+    shutil.copy2(CHECKOUT / _CONTRACT_SOURCE, work / _CONTRACT_SOURCE)
 
     _make_writable(work)
 
@@ -1090,7 +1095,7 @@ class PackContentControlTest(unittest.TestCase):
         The content-based decision correctly prevents this."""
         version_args = json.loads(
             (SCRIPTS.parent / "release-version-args.json").read_text())
-        test_file = "packages/pi-shared/src/legion-phase-ops.test.ts"
+        test_file = "packages/pi-shared/src/daemon-client.test.ts"
         old_trigger_families = set()
         for family, entry in version_args.items():
             if not entry.get("content_decision"):
@@ -1107,7 +1112,7 @@ class PackContentControlTest(unittest.TestCase):
         """Run bun require.resolve from cwd and return the resolved Path."""
         script = cwd / ".test-resolve.ts"
         script.write_text(
-            'const resolved = require.resolve("@legion/pi-shared/legion-phase-ops");\n'
+            'const resolved = require.resolve("@legion/pi-shared/daemon-client");\n'
             'console.log(resolved);\n'
         )
         try:

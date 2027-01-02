@@ -300,7 +300,6 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
 	}
 	contract := templateContract(annotations)
-	narrowed := r.contracts.NarrowedGitHub(contract)
 	repo, _ := fetchRepository(pod)
 	owners := make(map[appauth.AppRole][]string, len(appauth.Roles))
 	for _, app := range appauth.Roles {
@@ -323,7 +322,7 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 		lacked := slices.Contains(lacking, role)
 		facets := r.driftedFacets(pod, role, lacked)
 		if !lacked {
-			facet, err := r.slotGhOwnerDrift(ctx, pod, u.GetUID(), role, narrowed, owners, readHolders)
+			facet, err := r.slotGhOwnerDrift(ctx, pod, u.GetUID(), role, owners, readHolders)
 			if err != nil {
 				return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 			}

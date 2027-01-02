@@ -78,8 +78,8 @@ func input(t *testing.T, spec runtime.SpawnSpec) actorstart.Input {
 	t.Helper()
 	in := actorstart.Input{
 		Spec: spec, Project: testProject,
-		ActorUID: testActorUID, StopGrace: 45 * time.Second, Connect: testStream, StreamCAFile: testStreamCA,
-		Session: testSession, Legion: "/opt/legion/bin/legion", GH: "/usr/local/bin/gh", GitHubOwner: "sjawhar",
+		ActorUID: testActorUID,
+		Session:  testSession, Legion: "/opt/legion/bin/legion", GH: "/usr/local/bin/gh", GitHubOwner: "sjawhar",
 		BootTimeout: 120 * time.Second, RegistrationIntervals: 3,
 		DaemonURL: "https://legion.legion.example", EnvoyURL: "https://envoy.legion.example",
 		NATSURLs: []string{"wss://nats.legion.example:443"}, DispatchURL: "https://dispatch.legion.example",
@@ -89,9 +89,6 @@ func input(t *testing.T, spec runtime.SpawnSpec) actorstart.Input {
 		Operator: []string{"LEGION_OPERATOR_NOTE=actors", "PI_CONFIG_FILES=" + testOverlays,
 			"OTEL_RESOURCE_ATTRIBUTES=deployment.environment=staging"},
 		RoleConfigFiles: map[claim.Role][]string{claim.RoleTester: {testTesterOwn}},
-		OMPRules:        true,
-		Codex:           actorstart.Codex{BaseURL: "https://models.legion.example/v1", Model: "openai/gpt-5.5"},
-		ModelToken:      actorstart.ModelToken{Route: testTokenRoute, CAFile: testTokenCA},
 	}
 	if spec.Role != claim.RoleController {
 		workspace, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)

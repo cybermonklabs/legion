@@ -89,7 +89,6 @@ func (g *rig) startByID(generation uint64, dsnFile, session, told string) shimwi
 			"omp", "--mode", "rpc", "--resume=" + session},
 		Env: []string{"TOLD=" + told, "LEGION_WORKSPACE=" + filepath.Join(g.t.TempDir(), "workspace"),
 			ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile},
-		ResumeSession: session,
 	})
 }
 
@@ -237,11 +236,11 @@ func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 			start shimwire.LauncherStart
 			told  []string
 		}{
-			{"by its id", shimwire.LauncherStart{ResumeSession: session, Argv: []string{"--resume=" + session}},
+			{"by its id", shimwire.LauncherStart{Argv: []string{"--resume=" + session}},
 				[]string{"--resumed-session=" + session, "--resume=" + current}},
-			{"by its recorded file, with the id beside it", shimwire.LauncherStart{ResumeFile: current, ResumeSessionID: session, Argv: []string{"--resume=" + current}},
+			{"by its recorded file, with the id beside it", shimwire.LauncherStart{Argv: []string{"--resume=" + current}},
 				[]string{"--resumed-session=" + session, "--resume=" + current}},
-			{"by its recorded file alone, as an older daemon names it", shimwire.LauncherStart{ResumeFile: current, Argv: []string{"--resume=" + current}},
+			{"by its recorded file alone, as an older daemon names it", shimwire.LauncherStart{Argv: []string{"--resume=" + current}},
 				[]string{"--resume=" + current}},
 		} {
 			g := newRig(t)

@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -13,46 +12,20 @@ import (
 
 const SystemPromptFile = "system-prompt.md"
 
-const (
-	SystemPromptArmsSuffix   = ".arms.json"
-	SystemPromptArmsVariable = "LEGION_SYSTEM_PROMPT_ARMS_FILE"
-)
-
-type promptArm struct {
-	Experiment string `json:"experiment"`
-	Arm        string `json:"arm"`
-	Text       string `json:"text"`
-}
-
-type promptArmManifest struct {
-	Claim      claim.Token `json:"claim"`
-	Generation uint64      `json:"generation"`
-	Issue      string      `json:"issue"`
-	Arms       []promptArm `json:"arms"`
-}
-
 func ComposePrompt(parts PromptParts) (string, error) {
-	prompt, _, err := composePrompt(&parts, false)
-	return prompt, err
+	return composePrompt(&parts)
 }
 
-func ComposeLaunchPrompt(spec *SpawnSpec) (prompt, armsFile string, err error) {
-	prompt, arms, err := composePrompt(&spec.Prompt, Of(spec.Backend) == BackendOmp)
-	if err != nil || len(arms) == 0 {
-		return prompt, "", err
-	}
-	data, err := json.Marshal(promptArmManifest{
-		Claim: spec.Claim, Generation: spec.Generation, Issue: spec.Issue, Arms: arms,
-	})
-	return prompt, string(data), err
+func ComposeLaunchPrompt(spec *SpawnSpec) (string, error) {
+	return composePrompt(&spec.Prompt)
 }
 
-func composePrompt(parts *PromptParts, separateTrial bool) (string, []promptArm, error) {
+func composePrompt(parts *PromptParts) (string, error) {
 	var role strings.Builder
 	for _, path := range parts.RolePromptPaths {
 		text, err := os.ReadFile(path)
 		if err != nil {
-			return "", nil, fmt.Errorf("prompt file: %w", err)
+			return "", fmt.Errorf("prompt file: %w", err)
 		}
 		role.Write(text)
 	}
@@ -74,29 +47,18 @@ func composePrompt(parts *PromptParts, separateTrial bool) (string, []promptArm,
 	for _, path := range [...]string{parts.PlanGuidancePath, parts.DeploymentInstructionsPath} {
 		if path != "" {
 			if err := appendFile(path); err != nil {
-				return "", nil, err
+				return "", err
 			}
 		}
 	}
-	var arms []promptArm
 	for _, instruction := range parts.VariantInstructions {
-		if separateTrial && instruction.LiveTrial {
-			var passage string
-			if instruction.Path != "" {
-				text, err := os.ReadFile(instruction.Path)
-				if err != nil {
-					return "", nil, fmt.Errorf("prompt file: %w", err)
-				}
-				passage = strings.TrimRight(string(text), "\n")
-			}
-			arms = append(arms, promptArm{instruction.Experiment, instruction.Arm, passage})
-		} else if instruction.Path != "" {
+		if instruction.Path != "" {
 			if err := appendFile(instruction.Path); err != nil {
-				return "", nil, err
+				return "", err
 			}
 		}
 	}
-	return strings.Join(fragments, "\n\n"), arms, nil
+	return strings.Join(fragments, "\n\n"), nil
 }
 
 const RepositoryRolePreamble = "## Your repository's guidance for this role\n\n" +

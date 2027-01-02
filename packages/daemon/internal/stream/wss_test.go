@@ -34,7 +34,7 @@ func TestWorkerStreamOverTLS(t *testing.T) {
 	defer server.Close()
 	address := "wss://" + server.Listener.Addr().String() + "/stream"
 	var hello2s atomic.Int32
-	l, err := Listen(ctx, address, countBootTokens(&hello2s), Options{RPCTimeout: time.Second})
+	l, err := Listen(ctx, address, Options{RPCTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestALauncherRegistersEachRoleOnItsOwnWSSConnection(t *testing.T) {
 	defer server.Close()
 	address := "wss://" + server.Listener.Addr().String() + "/stream"
 	var hello2s atomic.Int32
-	l, err := Listen(ctx, address, countBootTokens(&hello2s), Options{RPCTimeout: time.Second})
+	l, err := Listen(ctx, address, Options{RPCTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestWSSHelloTimeoutLogsRefusal(t *testing.T) {
 	defer server.Close()
 	address := "wss://" + server.Listener.Addr().String() + "/stream"
 	logs := &logRecorder{}
-	l, err := Listen(ctx, address, defaultResolver().resolve, Options{
+	l, err := Listen(ctx, address, Options{
 		RPCTimeout: 50 * time.Millisecond,
 		Log:        slog.New(logs),
 	})

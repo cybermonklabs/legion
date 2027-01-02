@@ -71,7 +71,6 @@ const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "skill-notice": "Oh My Pi skill notice",
   "session-persistence-error": "Oh My Pi session persistence error",
   "skill-prompt": "Oh My Pi skill prompt",
-  "legion-phase-reminder": "Legion phase reminder",
   advisor: "Oh My Pi advisor",
   "autoresearch-resume": "Oh My Pi autoresearch",
   "chillax-notice": "Oh My Pi chillax keyword",
@@ -79,8 +78,6 @@ const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "goal-continuation": "Oh My Pi goal mode",
   "goal-mode-context": "Oh My Pi goal mode",
   "image-attachment": "Oh My Pi image attachment notice",
-  "legion-cyber-policy-retry": "Legion cyber policy retry",
-  "legion-stall-restart": "Legion stall restart",
   "live-delegation": "Oh My Pi live voice delegation",
   "memory-recall": "Oh My Pi memory",
   "memory-recall-changes": "Oh My Pi memory",
@@ -115,7 +112,6 @@ const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "goal-budget-limit": "Oh My Pi runtime",
   "image-attachment-description": "Oh My Pi runtime",
   "interrupted-thinking": "Oh My Pi runtime",
-  "legion-watched-workflows": "Legion watched workflows",
   "per-call-model-notice": "Oh My Pi runtime",
   "plan-mode-context": "Oh My Pi runtime",
   "plan-mode-reference": "Oh My Pi runtime",
@@ -1117,13 +1113,6 @@ export async function scenarios(
       "Pi /conversation-context and @file input",
       "Oh My Pi plug-in or hook context",
       (row) => custom("conversation-fixture")(row) && row.display === false,
-      customBody
-    ),
-    event(
-      "workspace recreation notice",
-      "Pi /conversation-context and @file input",
-      "Legion workspace notice",
-      custom("legion-workspace-recreated"),
       customBody
     ),
     event(

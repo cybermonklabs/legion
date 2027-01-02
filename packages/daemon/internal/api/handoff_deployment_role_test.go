@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -35,19 +33,5 @@ func seedCheckerStep(t *testing.T, h *harness, key string) {
 	})
 	if err != nil {
 		t.Fatalf("seed the checker's step of %s: %v", key, err)
-	}
-}
-
-func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status int, code, text string) {
-	t.Helper()
-	if recorder.Code != status {
-		t.Fatalf("status = %d, want %d; body %s", recorder.Code, status, recorder.Body)
-	}
-	var failure Failure
-	if err := json.Unmarshal(recorder.Body.Bytes(), &failure); err != nil {
-		t.Fatalf("decode %s: %v", recorder.Body, err)
-	}
-	if failure.Code != code || failure.Error != text {
-		t.Fatalf("refusal = %s %q, want %s %q", failure.Code, failure.Error, code, text)
 	}
 }

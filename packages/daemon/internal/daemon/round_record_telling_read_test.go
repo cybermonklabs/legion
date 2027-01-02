@@ -3,7 +3,6 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -13,7 +12,7 @@ func TestOverlappingPodReplacementRecordsSettleTheRoundAfterRestart(t *testing.T
 	for _, reasons := range []string{roundBreakingDrift, requestedPodUpdateReasons} {
 		t.Run(reasons, func(t *testing.T) {
 			rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
-				contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: reasons, unasked: true})
+				round: podUpdateRound, reasons: reasons, unasked: true})
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			if err := rig.s.recordLaunchTakes(rig.ctx, movedFacetTaken(rig, "launch-pod-1")); err != nil {
 				t.Fatal(err)

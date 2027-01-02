@@ -1,13 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { ModWithdrawal } from "../hooks/mod-protocol"
-import {
-  type BridgeStopOutcome,
-  type BridgeTurn,
-  type InboxNotifier,
-  stopTurn,
-  watchTurns,
-} from "./legion-inbox"
 import type { ModStopSession } from "./mod-session"
 import type { TmuxPaneInput } from "./session-title"
 
@@ -17,40 +10,33 @@ const NOT_TAKEN = "Claude Code did not end the turn after the interrupt; the tur
 export const NO_CLAUDE_STOP_PATH =
   "this Claude Code session has no verified tmux pane and is not behind the Legion bridge"
 
+export type ClaudeTurn =
+  | { readonly running: false }
+  | { readonly running: true; readonly turn: string }
+
 export type ClaudeStopOutcome =
   | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
   | { readonly outcome: "nothing" }
   | { readonly outcome: "cannot_stop"; readonly reason: string }
 
 export type ClaudeStopCapability =
-  | { readonly stoppable: true; readonly path: "bridge" | "tmux" }
+  | { readonly stoppable: true; readonly path: "tmux" }
   | { readonly stoppable: false; readonly reason: string }
 
 export interface StopQueueMark {
   ids?(): Promise<readonly string[]>
   noteRefused?(): void
-  finish(
-    stopped: readonly string[] | undefined,
-    withdrawnInputs?: readonly string[] | undefined,
-  ): readonly string[]
+  finish(stopped: readonly string[] | undefined): readonly string[]
 }
 
 export interface ClaudeStop {
   readonly capability: ClaudeStopCapability
   stopTurn(turn: string): Promise<ClaudeStopOutcome>
-  readonly watchTurns?: (report: (turn: BridgeTurn | undefined) => void) => () => void
+  readonly watchTurns?: (report: (turn: ClaudeTurn | undefined) => void) => () => void
 }
 
 export interface ClaudeStopHost {
-  readonly inboxSocket: string | undefined
-  readonly stopSocket: string | undefined
-  readonly inbox?: Pick<InboxNotifier, "stopTurn">
   readonly tmux?: { readonly pane: TmuxPaneInput; readonly mod: ModStopSession }
-  readonly bridgeSettled?: (outcome: BridgeStopOutcome["outcome"]) => void
-}
-
-export function bridgeSupportsStop(host: ClaudeStopHost): boolean {
-  return host.inboxSocket !== undefined && host.inboxSocket === host.stopSocket
 }
 
 interface ClaudeStopOptions extends ClaudeStopHost {
@@ -61,94 +47,27 @@ interface ClaudeStopOptions extends ClaudeStopHost {
 }
 
 export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
-  const { inbox, inboxSocket, signal } = host
-  if (inboxSocket === undefined && host.tmux !== undefined) return tmuxStop(host, host.tmux)
-  const log = (
-    session: string,
-    turn: string,
-    outcome: ClaudeStopOutcome["outcome"] | "not_taken",
-    withdrawn: readonly string[],
-    began: number,
-  ): void => {
-    const ms = Math.round(performance.now() - began)
-    host.log(
-      `envoy-channel: stop ${JSON.stringify({ session, path: "bridge", turn, outcome, withdrawn, ms })}\n`,
-    )
-  }
-
-  if (inboxSocket === undefined || !bridgeSupportsStop(host)) {
-    const reason =
-      inboxSocket === undefined
-        ? NO_CLAUDE_STOP_PATH
-        : "this Legion bridge does not advertise Stop for its inbox socket"
-    return {
-      capability: { stoppable: false, reason },
-      stopTurn() {
-        return Promise.resolve({ outcome: "cannot_stop", reason })
-      },
-    }
-  }
-
-  const inFlight = new Map<string, Promise<ClaudeStopOutcome>>()
-  const run = async (turn: string): Promise<ClaudeStopOutcome> => {
-    const began = performance.now()
-    const session = host.sessionId()
-    const marked = host.markWaiting()
-    let result: BridgeStopOutcome
-    try {
-      result = await (inbox === undefined
-        ? stopTurn(inboxSocket, turn, signal)
-        : inbox.stopTurn(turn, signal))
-    } catch (error) {
-      marked.finish(undefined)
-      log(session, turn, "cannot_stop", [], began)
-      return { outcome: "cannot_stop", reason: messageFor(error) }
-    }
-    const stopped = result.outcome === "stopped" ? result : undefined
-    const waiting = marked.finish(stopped?.withdrawn, stopped?.withdrawnInputs)
-    host.bridgeSettled?.(result.outcome)
-    if (result.outcome === "stopped") {
-      const ids = new Set(result.withdrawn)
-      for (const id of waiting) ids.add(id)
-      const withdrawn = [...ids]
-      log(session, turn, result.outcome, withdrawn, began)
-      return { outcome: "stopped", withdrawn }
-    }
-    log(session, turn, result.outcome, [], began)
-    if (result.outcome === "nothing") return { outcome: "nothing" }
-    return {
-      outcome: "cannot_stop",
-      reason: NOT_TAKEN,
-    }
-  }
-
+  if (host.tmux !== undefined) return tmuxStop(host, host.tmux)
   return {
-    capability: { stoppable: true, path: "bridge" },
-    stopTurn(turn) {
-      const pending = inFlight.get(turn)
-      if (pending !== undefined) return pending
-      const started = run(turn).finally(() => {
-        inFlight.delete(turn)
-      })
-      inFlight.set(turn, started)
-      return started
+    capability: { stoppable: false, reason: NO_CLAUDE_STOP_PATH },
+    stopTurn() {
+      return Promise.resolve({ outcome: "cannot_stop", reason: NO_CLAUDE_STOP_PATH })
     },
-    watchTurns: (report) => watchTurns(inboxSocket, report, signal),
   }
 }
 
 function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmux"]>): ClaudeStop {
   const { mod, pane } = tmux
   const inFlight = new Map<string, Promise<ClaudeStopOutcome>>()
-  const watchers = new Set<(turn: BridgeTurn | undefined) => void>()
-  let current: BridgeTurn | undefined
+  const watchers = new Set<(turn: ClaudeTurn | undefined) => void>()
+  let current: ClaudeTurn | undefined
   let turnRevision = 0
   let interactive = false
   const unverified = "this session's tmux pane has not been verified"
   let paneReason: string | undefined = unverified
   let paneCheck = 0
   let paneCheckOut = false
-  const update = (turn: BridgeTurn | undefined): void => {
+  const update = (turn: ClaudeTurn | undefined): void => {
     current = turn
     for (const report of watchers) report(current)
   }

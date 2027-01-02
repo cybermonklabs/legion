@@ -25,7 +25,6 @@ import (
 func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
 	return clicmd.Group(&cobra.Command{Use: "claims", Short: "the operator's hand on the daemon's claims"},
 		claimsCommand("spawn", "create a claim on a role of an issue and launch it", claimsSpawn, stdout, stderr),
-		claimsCommand("deliver", "give a claim a task", claimsDeliver, stdout, stderr),
 		claimsCommand("stop", "stop a claim's agent", claimRequest("stop"), stdout, stderr),
 		claimsCommand("retry", "retry a failed claim, or every failed claim; a claim with no process whose launch waits its paced turn launches now", claimsRetry, stdout, stderr),
 		claimsCommand("compact", "compact a claim's Oh My Pi session and send it the task it owes again", claimsCompact, stdout, stderr),
@@ -242,8 +241,8 @@ func issuesOrNone(name string, issues []string) string {
 }
 
 func writeClaimLine(w io.Writer, c api.OperatorClaim) {
-	fmt.Fprintf(w, "%s %s %s %s %s %d %d %s %s %s %s\n", c.Token, c.Role, c.Issue, claimStateWord(c), orNone(claimCauseWord(c)),
-		c.Generation, c.PluginContract,
+	fmt.Fprintf(w, "%s %s %s %s %s %d %s %s %s %s\n", c.Token, c.Role, c.Issue, claimStateWord(c), orNone(claimCauseWord(c)),
+		c.Generation,
 		orNone(c.UpdateRound), quotedOrNone(c.UpdateHead), quotedOrNone(openCallWord(c.Step)), quotedOrNone(c.LeakCheckCause))
 }
 
@@ -283,7 +282,6 @@ func claimsSpawn(c *claimsCall) clicmd.Action {
 	tree := c.flags.String("tree", "", "issue key of the tree's root (required)")
 	issue := c.flags.String("issue", "", "issue key the claim is on (required)")
 	role := c.flags.String("role", "", "role the claim holds on the issue (required)")
-	task := c.flags.String("task", "", "the claim's first task, sent once its agent is ready")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("tree", "issue", "role"); !ok {
 			return code
@@ -293,23 +291,8 @@ func claimsSpawn(c *claimsCall) clicmd.Action {
 			return 1
 		}
 		return c.send(ctx, op, http.MethodPost, "", api.SpawnRequest{
-			Tree: *tree, Issue: *issue, Role: legionclaim.Role(*role), Task: *task,
+			Tree: *tree, Issue: *issue, Role: legionclaim.Role(*role),
 		}, printClaim)
-	}
-}
-
-func claimsDeliver(c *claimsCall) clicmd.Action {
-	token := c.flags.String("claim", "", "the claim's token (required)")
-	task := c.flags.String("task", "", "the task (required)")
-	return func(ctx context.Context, _ []string) int {
-		if code, ok := c.check("claim", "task"); !ok {
-			return code
-		}
-		op, ok := c.connect()
-		if !ok {
-			return 1
-		}
-		return c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(*token)+"/deliver", api.DeliverRequest{Task: *task}, printClaim)
 	}
 }
 

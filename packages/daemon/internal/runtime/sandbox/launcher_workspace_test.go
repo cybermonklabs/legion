@@ -404,8 +404,8 @@ func TestAPodNoRoleRunsInWithNoReadingLauncherIsANoWorkspaceReaderError(t *testi
 		if !errors.As(got, &noReader) || !errors.Is(got, runtime.ErrNoWorkspaceReader) {
 			t.Fatalf("%s = %v, want a NoWorkspaceReaderError", name, got)
 		}
-		if noReader.Issue != testTree || noReader.PodUID != pod || len(noReader.Evidence) != 2 || noReader.ShimRefused {
-			t.Fatalf("%s = %+v, want issue %s, pod %s, the two launchers as evidence and no shim asked", name, noReader, testTree, pod)
+		if noReader.Issue != testTree || noReader.PodUID != pod || len(noReader.Evidence) != 2 {
+			t.Fatalf("%s = %+v, want issue %s, pod %s, the two launchers as evidence", name, noReader, testTree, pod)
 		}
 		evidence := strings.Join(noReader.Evidence, "\n")
 		for _, says := range []string{"launcher " + string(workerToken), "launcher " + string(otherToken)} {

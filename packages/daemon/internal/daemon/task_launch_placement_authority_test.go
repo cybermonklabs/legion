@@ -360,7 +360,7 @@ func checkReconnectedTaskPane(t *testing.T, w *workflowRuntime, r *issueRig, loc
 	defer unpin()
 	session, generation := "delayed-"+initial.Task, m.Claim().Generation
 	if err := m.Handle(ctx, supervise.RequestRegister{Claim: loc.Claim, Generation: generation, Session: session,
-		SessionFile: filepath.Join(t.TempDir(), session+".jsonl"), PluginContract: api.DaemonAPIVersion()}); err != nil {
+		SessionFile: filepath.Join(t.TempDir(), session+".jsonl")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Handle(ctx, supervise.RequestReady{Claim: loc.Claim, Generation: generation, Session: session}); err != nil {
@@ -395,7 +395,7 @@ func checkReconnectedTaskPane(t *testing.T, w *workflowRuntime, r *issueRig, loc
 	authority := reconnectTaskAuthority{snapshot: snapshot, held: held}
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{Supervisor: r.sup, BootTokens: api.NewBootTokens(st), Project: r.project,
 		DispatchProject: "LEGION", Pool: st.Pool(), Record: record.NewStore(), Trees: st, Dispatch: authority,
-		Pause: retroLaunchPause{store: st}, TaskDeliveryCheck: w.verifyTaskDeliveryPlacement, Log: quietLogger()}).Handler)
+		Pause: retroLaunchPause{store: st}, Log: quietLogger()}).Handler)
 	t.Cleanup(server.Close)
 	boot, err := os.ReadFile(filepath.Join(runtime.SecretsDir(stateDir), string(loc.Claim)))
 	if err != nil {
@@ -517,7 +517,7 @@ done
 		made, err := workspace.ProvisionTaskAt(ctx, runner, located, task.Name, task.Revision, func(string) {}, nil, workspace.ReviewOrigin{})
 		return made.Dir, err
 	}
-	started, err := openSupervision(t.Context(), cfg, log, *p, st, liveClaimsOf(t, st, p.project), nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+	started, err := openSupervision(t.Context(), cfg, log, *p, st, liveClaimsOf(t, st, p.project), nil, appauth.RoleApps{}, nil, nil, 0, nil)
 	if err != nil {
 		t.Fatalf("open tmux supervision: %v", err)
 	}

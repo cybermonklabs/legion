@@ -94,7 +94,7 @@ install_skill() {
   local dest="$target_dir/$name"
   mkdir -p "$dest"
   cp -R "$source_dir/." "$dest/"
-  chmod -R a+rX,go-w "$dest"
+  chmod -R u+w,a+rX,go-w "$dest"
   if model_invoked "$source_key" "$name"; then
     allow_model_invocation "$dest/SKILL.md"
   fi

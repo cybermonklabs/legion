@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -29,36 +30,42 @@ import (
 
 const testGhCallReportEveryEnv = "LEGION_TEST_GH_CALL_REPORT_EVERY"
 
-const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
+const testGhAgentPIDEnv = "LEGION_TEST_AGENT_PID"
 
-const ghShimScript = `cd "$LEGION_TEST_SHIM_DIR" || exit 125
-[ -n "$LEGION_TEST_SHIM_UNNAMED" ] || { ` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `; }
-if [ -n "$LEGION_TEST_SHIM_QUOTA_OTHER_ROOT" ]; then
-  LEGION_GH_OWNERS_DIR=$LEGION_TEST_SHIM_QUOTA_OTHER_ROOT
+// ghLauncherScript stands in for the launcher's role-init, whose child is the role's agent.
+const ghLauncherScript = `shift
+/bin/sh agent "$@"
+exit $?
+`
+
+const ghAgentScript = `cd "$LEGION_TEST_AGENT_DIR" || exit 125
+[ -n "$LEGION_TEST_AGENT_UNNAMED" ] || { ` + testGhAgentPIDEnv + `=$$; export ` + testGhAgentPIDEnv + `; }
+if [ -n "$LEGION_TEST_AGENT_QUOTA_OTHER_ROOT" ]; then
+  LEGION_GH_OWNERS_DIR=$LEGION_TEST_AGENT_QUOTA_OTHER_ROOT
   GH_CONFIG_DIR=$LEGION_GH_OWNERS_DIR/acme
   export LEGION_GH_OWNERS_DIR GH_CONFIG_DIR
 fi
-if [ "$LEGION_TEST_SHIM_CREDENTIAL" = 1 ]; then
+if [ "$LEGION_TEST_AGENT_CREDENTIAL" = 1 ]; then
   set -- git-credential "$@"
 else
   set -- gh "$@"
 fi
-if [ -n "$LEGION_TEST_SHIM_MERGE" ]; then
-  (exec "$LEGION_TEST_SHIM_LEGION" "$@" >"$LEGION_TEST_SHIM_OUT" 2>&1)
+if [ -n "$LEGION_TEST_AGENT_MERGE" ]; then
+  (exec "$LEGION_TEST_AGENT_LEGION" "$@" >"$LEGION_TEST_AGENT_OUT" 2>&1)
 else
-  (exec "$LEGION_TEST_SHIM_LEGION" "$@" >"$LEGION_TEST_SHIM_OUT" 2>"$LEGION_TEST_SHIM_ERR")
+  (exec "$LEGION_TEST_AGENT_LEGION" "$@" >"$LEGION_TEST_AGENT_OUT" 2>"$LEGION_TEST_AGENT_ERR")
 fi
 status=$?
 exit $status
 `
 
-type ghShimRun struct {
+type ghAgentRun struct {
 	code           int
 	stdout, stderr string
 	log            *testlog.Buffer
 }
 
-func (r ghShimRun) lines(t *testing.T) []map[string]any {
+func (r ghAgentRun) lines(t *testing.T) []map[string]any {
 	t.Helper()
 	return ghCallLines(t, r.log.String())
 }
@@ -79,11 +86,13 @@ func ghCallLines(t *testing.T, log string) []map[string]any {
 	return lines
 }
 
-func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin string, args ...string) (log *testlog.Buffer, wait func() ghShimRun) {
+func ghAgent(t *testing.T, dir, callerErr string, env map[string]string, stdin string, args ...string) (log *testlog.Buffer, wait func() ghAgentRun) {
 	t.Helper()
-	shimDir, records := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(shimDir, "worker-shim"), []byte(ghShimScript), 0o600); err != nil {
-		t.Fatal(err)
+	scripts, records := t.TempDir(), t.TempDir()
+	for name, script := range map[string]string{"launcher": ghLauncherScript, "agent": ghAgentScript} {
+		if err := os.WriteFile(filepath.Join(scripts, name), []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	out := filepath.Join(records, "stdout")
 	readErr := callerErr == ""
@@ -91,18 +100,18 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 		callerErr = filepath.Join(records, "stderr")
 	}
 	legion := legionCommand(t, dir, env, "gh")
-	shimEnd := testwait.Context(t)
-	shim := exec.CommandContext(shimEnd, "/bin/sh", append([]string{"worker-shim"}, args...)...)
-	shim.Dir = shimDir
-	shim.Env = append(legion.Env, "LEGION_TEST_SHIM_DIR="+dir, "LEGION_TEST_SHIM_LEGION="+legion.Path,
-		"LEGION_TEST_SHIM_OUT="+out, "LEGION_TEST_SHIM_ERR="+callerErr)
-	shim.Stdin = strings.NewReader(stdin)
+	end := testwait.Context(t)
+	roleInit := exec.CommandContext(end, "/bin/sh", append([]string{"launcher", launcher.RoleInitSubcommand}, args...)...)
+	roleInit.Dir = scripts
+	roleInit.Env = append(legion.Env, "LEGION_TEST_AGENT_DIR="+dir, "LEGION_TEST_AGENT_LEGION="+legion.Path,
+		"LEGION_TEST_AGENT_OUT="+out, "LEGION_TEST_AGENT_ERR="+callerErr)
+	roleInit.Stdin = strings.NewReader(stdin)
 	read, write, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	shim.Stderr = write
-	if err := shim.Start(); err != nil {
+	roleInit.Stderr = write
+	if err := roleInit.Start(); err != nil {
 		t.Fatal(err)
 	}
 	_ = write.Close()
@@ -113,11 +122,11 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 		_, _ = io.Copy(log, read)
 		_ = read.Close()
 	}()
-	return log, func() ghShimRun {
+	return log, func() ghAgentRun {
 		t.Helper()
-		err := shim.Wait()
-		if shimEnd.Err() != nil {
-			t.Fatalf("the stand-in shim had not ended at the end of its span: %v", err)
+		err := roleInit.Wait()
+		if end.Err() != nil {
+			t.Fatalf("the stand-in agent had not ended at the end of its span: %v", err)
 		}
 		code := 0
 		var exited *exec.ExitError
@@ -125,10 +134,10 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 		case errors.As(err, &exited):
 			code = exited.ExitCode()
 		case err != nil:
-			t.Fatalf("the stand-in shim: %v", err)
+			t.Fatalf("the stand-in agent: %v", err)
 		}
 		testwait.Receive(t, "the end of the container's log", copied)
-		run := ghShimRun{code: code, stdout: readRecord(t, out), log: log}
+		run := ghAgentRun{code: code, stdout: readRecord(t, out), log: log}
 		if readErr {
 			run.stderr = readRecord(t, callerErr)
 		}
@@ -272,7 +281,7 @@ func number(line map[string]any, key string) int {
 	return -1
 }
 
-func ghOneCallLine(t *testing.T, run ghShimRun) map[string]any {
+func ghOneCallLine(t *testing.T, run ghAgentRun) map[string]any {
 	t.Helper()
 	lines := run.lines(t)
 	if len(lines) != 1 {
@@ -300,8 +309,8 @@ func TestALegionGhCallEndsOnceGhsLeftoverProcessWritesNothing(t *testing.T) {
 	})
 	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
 	env["LEGION_GH_PATH"] = stub
-	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
-	ended := make(chan ghShimRun, 1)
+	_, wait := ghAgent(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
+	ended := make(chan ghAgentRun, 1)
 	go func() { ended <- wait() }()
 	run := testwait.Receive(t, "legion gh's end, gh having left a process holding its standard error", ended)
 	if run.code != 0 || run.stderr != "gh: its line\n" {
@@ -326,7 +335,7 @@ func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {
 	t.Parallel()
 	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
 	before := time.Now()
-	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
+	_, wait := ghAgent(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
 	run := wait()
 	if want, wantOut := ghOwnOf(true), ghOwnOf(false); run.code != 7 || run.stderr != want || run.stdout != wantOut {
 		t.Fatalf("legion gh = exit %d, stdout %q, stderr %q; want gh's own: exit 7, %q, %q", run.code, run.stdout, run.stderr, wantOut, want)
@@ -363,9 +372,9 @@ func TestLegionGhCountsGhAPIVerboseAtTheRelay(t *testing.T) {
 			t.Parallel()
 			env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
 			if merge {
-				env["LEGION_TEST_SHIM_MERGE"] = "1"
+				env["LEGION_TEST_AGENT_MERGE"] = "1"
 			}
-			_, wait := ghShim(t, t.TempDir(), "", env, "", "api", "--verbose", "repos/acme/widgets/pulls/1")
+			_, wait := ghAgent(t, t.TempDir(), "", env, "", "api", "--verbose", "repos/acme/widgets/pulls/1")
 			run := wait()
 			wrong := diff(run.stdout, ghVerboseExchange) + diff(run.stderr, ownErr)
 			if merge {
@@ -389,7 +398,7 @@ func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
 	release := filepath.Join(t.TempDir(), "release")
 	env["GH_STANDIN_RELEASE"], env[testGhCallReportEveryEnv] = release, "100ms"
-	log, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
+	log, wait := ghAgent(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
 	waiting := func(line map[string]any) bool { return line["final"] == false && number(line, "rest") == 1 }
 	testwait.Until(t, "a line of the call written while gh waits, counting the requests made before it", func() (string, bool) {
 		text := log.String()
@@ -463,7 +472,7 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 				env["HOME"] = home
 			}
 			dir := t.TempDir()
-			_, wait := ghShim(t, dir, "", env, "", tc.args...)
+			_, wait := ghAgent(t, dir, "", env, "", tc.args...)
 			run := wait()
 			if run.code != 7 {
 				t.Fatalf("legion gh %q = exit %d, stderr %q; want gh's exit 7", tc.args, run.code, run.stderr)
@@ -542,7 +551,7 @@ func TestTheCredentialHelpersForkReadIsCountedOnItsLine(t *testing.T) {
 			"LEGION_GH_PATH": filepath.Join(t.TempDir(), "gh"), "GH_CONFIG_DIR": acme, "LEGION_GH_OWNERS_DIR": root,
 			testCurlEnv: github.program, "LEGION_ROLE": "implementer", "LEGION_ISSUE": "ACME-9", "XDG_STATE_HOME": state,
 		}
-		_, wait := ghShim(t, t.TempDir(), "", env, forkRequest(tc.path), "auth", "git-credential", "get")
+		_, wait := ghAgent(t, t.TempDir(), "", env, forkRequest(tc.path), "auth", "git-credential", "get")
 		run := wait()
 		if run.code != 0 || run.stdout != "username=x-access-token\npassword=ghs_acme_write\n" {
 			t.Fatalf("%s: legion gh auth git-credential get = exit %d, stdout %q, stderr %q; want acme's token", tc.name, run.code, run.stdout, run.stderr)
@@ -673,9 +682,9 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 		}
 		runEnv := maps.Clone(env)
 		if tc.merge {
-			runEnv["LEGION_TEST_SHIM_MERGE"] = "1"
+			runEnv["LEGION_TEST_AGENT_MERGE"] = "1"
 		}
-		_, wait := ghShim(t, home, "", runEnv, "", tc.args...)
+		_, wait := ghAgent(t, home, "", runEnv, "", tc.args...)
 		run := wait()
 		sent := proxy.take()
 		proxy.clearAnswers()
@@ -1113,12 +1122,12 @@ func TestAMalformedRecordOfFinishedReadsIsReplaced(t *testing.T) {
 	}
 }
 
-func TestGhRoleShimTakesOnlyTheShimAboveARole(t *testing.T) {
+func TestTheLogOfGitHubCallsIsThatOfARolesAgentAlone(t *testing.T) {
 	t.Parallel()
-	if !ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2) {
-		t.Error("ghRoleShim refused the shim above a role's process")
+	if !ghRoleAgent(map[string]string{"LEGION_ROLE": "tester"}, 2) {
+		t.Error("ghRoleAgent refused the agent of a role")
 	}
-	if ghRoleShim(map[string]string{}, 2) {
-		t.Error("ghRoleShim took a shim above a process that names no role")
+	if ghRoleAgent(map[string]string{}, 2) {
+		t.Error("ghRoleAgent took a process that names no role")
 	}
 }

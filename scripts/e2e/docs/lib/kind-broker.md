@@ -1,7 +1,7 @@
 # lib/kind-broker.sh
 
 The secrets broker of a kind proof, run in the proof's kind cluster over https under a CA the run makes: `packages/envoy/cmd/cipher-fake` (`kind_broker_start`), or the real broker, `packages/envoy`'s `cmd/cipherd` (`kind_broker_start_cipherd`).
-`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh` and `gateway-class-kind.sh` source it for the fake, and `issue-create-production-kind.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
+`role-profile-kind.sh` and `gateway-class-kind.sh` source it for the fake, and `issue-create-production-kind.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
 
 ```sh
 . "$root/scripts/e2e/lib/kind-broker.sh"     # sourced, never run
@@ -39,8 +39,7 @@ It sets `kind_broker_url`, `kind_broker_token_file` and `kind_broker_ca_dir`, wh
 The broker lets `system:serviceaccount:legion:legion-daemon` log in as `legion-daemon`, register the pods of each pod namespace's `legion-worker` account (`system:serviceaccount:<namespace>:legion-worker`), and enrol them, since `legion-daemon` launches those services (`legion-worker` for `legion`, `legion-worker-<namespace>` for each other namespace).
 Every pod of the proofs runs as `legion-worker` (`kindBrokerPodAccount`).
 A namespace's `default` account would not do: the broker refuses it in every setting, since every pod of the namespace that names no account runs as it.
-Each of those accounts has one exchange entry, naming the project `KIND`, and no Dispatch of these proofs reads a token a pod trades for its project:
-the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back only at the driver's own broker, and the Dispatch front of the other proofs answers no pane's call.
+Each of those accounts has one exchange entry, naming the project `KIND`, and no Dispatch of these proofs reads a token a pod trades for its project: the Dispatch front of their drivers answers no pane's call.
 
 ## The real broker
 
@@ -74,7 +73,7 @@ each script calls it from its `EXIT` trap before the teardown, so the evidence h
 Each script calls it in its own shell and then reads that variable, so the read waits under `wait` and never in a command substitution.
 A read that fails or passes its deadline leaves the variable empty and returns 1, so the lines that read got before it ended are never counted.
 Each script fails the run when it returns 1 or counts zero, since then the proof did not go through the broker or its record of that is unread.
-`first-message-pod-kind.sh` and `issue-create-production-kind.sh` make that check their last step; the other scripts name it `broker-registrations`.
+`issue-create-production-kind.sh` makes that check its last step; the other scripts name it `broker-registrations`.
 
 ## Deadlines
 

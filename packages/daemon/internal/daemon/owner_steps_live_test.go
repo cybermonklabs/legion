@@ -80,7 +80,7 @@ func (l *ownerStepsLive) planWritten(steps []string) string {
 	if id == "" {
 		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", l.key, summary.Documents)
 	}
-	read, err := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
+	read, err := dispatch.New(l.dispatch.base, dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
 	if err != nil {
 		t.Fatalf("read %s at version 1 as the daemon: %v", id, err)
 	}
@@ -244,10 +244,6 @@ func decodeInto(t *testing.T, what, body string, into any) {
 	if err := json.Unmarshal([]byte(body), into); err != nil {
 		t.Fatalf("decode %s %q: %v", what, body, err)
 	}
-}
-
-func ownerStepsReport(issue, head, note string) string {
-	return fmt.Sprintf("{ \"schemaVersion\": 1,\n  \"phase\": \"implement\", \"issue\": %q,\n  \"head\": %q, \"note\": %q }", issue, head, note)
 }
 
 func (l *ownerStepsLive) oneCallImplementer(steps []string) *stepClaimant {

@@ -384,7 +384,7 @@ func TestAClaimThatEndsOrLeavesTheNewWayIsForgottenAtItsDurableState(t *testing.
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true },
 		recordsRuns{}, time.Now, quietLogger())
-	w := &workflowRuntime{agentRuns: runs, agentProgramOf: agentPrograms(func(role claim.Role) bool { return role == claim.RoleImplementer }, onClaudeCode)}
+	w := &workflowRuntime{agentRuns: runs}
 	for _, tc := range []struct {
 		name string
 		role claim.Role

@@ -76,23 +76,6 @@ func readSandbox(cfg config.Config, project string, credential sandbox.DispatchC
 	return sandboxReads{client: rc, opts: opts}, nil
 }
 
-const (
-	PluginsFromFile   = "legion.yaml"
-	PluginsFromBinary = "binary"
-)
-
-func ResolvedPlugins(cfg config.Config) (*runtime.PluginInstall, string) {
-	k := cfg.Runtime.Kubernetes
-	if k == nil || k.Plugins == nil {
-		return nil, ""
-	}
-	source := PluginsFromFile
-	if k.PluginsFromBinary {
-		source = PluginsFromBinary
-	}
-	return &runtime.PluginInstall{PiLegion: k.Plugins.PiLegion, PiEnvoy: k.Plugins.PiEnvoy, Contract: api.DaemonAPIVersion()}, source
-}
-
 const probeBudgetMargin = 60 * time.Second
 
 func ProbeBudget(cfg config.Config) (budget time.Duration, derived bool) {
@@ -120,14 +103,6 @@ func logProbeBudget(log *slog.Logger, cfg config.Config) {
 		"budgetSeconds", int(budget.Seconds()),
 		"slow_command_timeout_seconds", int(cfg.SlowCommandTimeout.Seconds()),
 		"worker_boot_timeout_seconds", int(cfg.WorkerBootTimeout.Seconds()))
-}
-
-func logPlugins(log *slog.Logger, plugins *runtime.PluginInstall, source string) {
-	if plugins == nil {
-		log.Warn("daemon: this daemon knows no plugin versions to relaunch a stale process onto; set runtime.kubernetes.plugins or run a release build")
-		return
-	}
-	log.Info("daemon: stale-plugin relaunches install", "piLegion", api.PluginSourceOf(plugins.PiLegion), "piEnvoy", api.PluginSourceOf(plugins.PiEnvoy), "source", source)
 }
 
 func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan) error {
@@ -231,7 +206,7 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 	}
 	budget, _ := ProbeBudget(cfg)
 	return sandbox.ImageProbe{
-		Contract: api.DaemonAPIVersion(), Budget: budget, Retry: imageProbeRetry,
+		Budget: budget, Retry: imageProbeRetry,
 		RoleReferences:     references,
 		RequireResumeInCWD: slices.Contains(cfg.Backends(), runtime.BackendOmp),
 		Resources:          resources,
@@ -330,7 +305,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 			MinAgeMinutes: t.MinAgeMinutes, IntervalSeconds: t.IntervalSeconds,
 		}
 	}
-	plugins, _ := ResolvedPlugins(cfg)
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, DispatchProject: cfg.Project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
@@ -349,9 +323,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		LaunchSecrets:          launchSecretNames(cfg, lookup),
 		ProvidersSecrets:       providersSecrets(cfg, lookup),
 		SessionStore:           k.SessionStore,
-		CaptureSessionEvidence: k.CaptureSessionEvidence,
 		Setup:                  k.Setup,
-		Plugins:                plugins,
 		TestPostgres:           k.TestPostgres,
 		TestPostgresDisk:       testPostgresDisk,
 		MemoryGuard:            launcherMemoryGuard(k.MemoryGuard.IssuePods),
@@ -382,10 +354,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 }
 
 func sandboxContracts() sandbox.Contracts {
-	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
-		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(), SHA256ReviewHeads: api.DaemonAPISHA256ReviewHeads(),
-		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
+	return sandbox.Contracts{Daemon: api.DaemonAPIVersion, Floor: api.DaemonAPIFloor}
 }
 
 func launcherMemoryGuard(g config.MemoryGuardPodConfig) *shimwire.LauncherMemoryGuard {
@@ -534,7 +503,7 @@ func sandboxRuntime(rc *rest.Config, configured *sandbox.Options, served func(gh
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
 		opts := *configured
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = address, st, cached, renames
 		opts.LaunchersClosed = listener.Closed()
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps

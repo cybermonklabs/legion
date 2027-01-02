@@ -1,14 +1,11 @@
 package daemon
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -30,10 +25,6 @@ import (
 type fixedClaimStore struct {
 	claim supervise.Claim
 	found bool
-}
-
-func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervise.Claim, bool, error) {
-	return s.claim, s.found, nil
 }
 
 func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T) {
@@ -110,12 +101,6 @@ func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingRea
 	}
 }
 
-type flakyClaimStore struct {
-	mu    sync.Mutex
-	reads int
-	claim supervise.Claim
-}
-
 func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervise.Claim, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -124,54 +109,6 @@ func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervi
 		return supervise.Claim{}, false, errors.New("read claim: context deadline exceeded")
 	}
 	return s.claim, true, nil
-}
-
-func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *testing.T) {
-	t.Parallel()
-	const token = claim.Token("legion-test-legion-1-implementer")
-	const bootToken = "the-pane-boot-token"
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
-	sup.members.Store(token, &member{})
-	close(sup.restored)
-	store := &flakyClaimStore{claim: supervise.Claim{Token: token, Generation: 1}}
-
-	logs := &syncBuffer{}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	listener, err := stream.Listen(ctx, "unix://"+filepath.Join(shortTempDir(t), "worker-stream.sock"),
-		sup.helloResolver(api.NewBootTokens(store), time.Second),
-		stream.Options{RPCTimeout: time.Second, Log: slog.New(slog.NewTextHandler(logs, nil))})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	conn, err := net.Dial("unix", strings.TrimPrefix(listener.Addr(), "unix://"))
-	if err != nil {
-		t.Fatalf("dial the worker stream: %v", err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	first := &shim{t: t, conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn)}
-	first.send(shimwire.Hello2{BootToken: bootToken})
-	first.closed()
-
-	dialShim(t, listener.Addr(), bootToken)
-	select {
-	case event := <-listener.Events():
-		if event != (stream.Hello{Claim: token, Generation: 1}) {
-			t.Fatalf("the listener reported %#v, want the redial's hello", event)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the redial's hello never reached the listener's events")
-	}
-
-	logged := logs.String()
-	if strings.Contains(logged, "rejected hello") {
-		t.Fatalf("a hello the store could not resolve was refused:\n%s", logged)
-	}
-	if n := strings.Count(logged, "worker-stream: could not resolve a hello's boot token"); n != 1 ||
-		!strings.Contains(logged, "read claim: context deadline exceeded") {
-		t.Fatalf("the listener logged the failed read %d times, want once with the store's error:\n%s", n, logged)
-	}
 }
 
 type relaunchingStore struct {
@@ -408,10 +345,8 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 		sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 		sup.deps = supervise.Deps{
 			Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-			Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-			PluginContract: api.DaemonAPIVersion(),
-			RefreshGate:    supervise.NewRefreshGate(0),
+			Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+			Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		}
 		if launches != nil {
 			sup.deps.Runtime = launches
@@ -439,7 +374,7 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	go func() {
 		registered <- m.Handle(context.Background(), supervise.RequestRegister{
 			Claim: token, Generation: 1, Session: "ses_late", SessionFile: "/sessions/late.jsonl",
-			CapabilityHash: []byte("late"), PluginContract: api.DaemonAPIVersion(),
+			CapabilityHash: []byte("late"),
 		})
 	}()
 	stop()
@@ -486,16 +421,14 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			rt := fake.NewRuntime()
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-				PluginContract: api.DaemonAPIVersion(),
-				Secrets:        enroller,
-				RefreshGate:    supervise.NewRefreshGate(0),
+				Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+				Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+				Secrets:  enroller,
 			}
 			t.Cleanup(sup.stop)
 			enrollment := supervise.Enrollment{ID: "enr-" + string(state), Incarnation: "pod-" + string(state)}
 			stored := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
-				Generation: 1, State: state, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl", PluginContract: api.DaemonAPIVersion(),
+				Generation: 1, State: state, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
 				CapabilityHash: []byte("known-registration-secret"), Enrollment: &enrollment}
 			claims := []supervise.Claim{stored}
 
@@ -529,7 +462,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 				t.Errorf("logged %q, want the repair named with the state it was stored in", got)
 			}
 
-			s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
+			s := &supervision{log: quietLogger(), supervisor: sup}
 			if refused := s.launchUnfinished(context.Background(), waitingLaunches(unfinished)); len(refused) != 0 {
 				t.Fatalf("the relaunch refused %v", refused)
 			}
@@ -591,9 +524,8 @@ func newIssueRig(t *testing.T) *issueRig {
 	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 	}
 	t.Cleanup(sup.stop)
 	return &issueRig{t: t, ctx: ctx, sup: sup, rt: rt, conns: conns, project: project}
@@ -628,7 +560,7 @@ func (r *issueRig) sayReady(token claim.Token, m *supervise.Machine) {
 	c := m.Claim()
 	for _, ev := range []supervise.Event{
 		supervise.RequestRegister{Claim: token, Generation: c.Generation, Session: "ses-" + string(c.Role),
-			SessionFile: "/sessions/" + string(c.Role) + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/" + string(c.Role) + ".jsonl"},
 		supervise.RequestReady{Claim: token, Generation: c.Generation, Session: "ses-" + string(c.Role)},
 	} {
 		if err := m.Handle(r.ctx, ev); err != nil {

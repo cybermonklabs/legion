@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -78,7 +76,6 @@ func composedFixture(t *testing.T, path string) State {
 	}
 	for key, issue := range state.Issues {
 		if line := issue.WaitingLine; line != nil && line.RootKey == key {
-			line.LegacyRootRank = line.OwnRank
 		}
 	}
 	withFixtureStoredStates(t, path, state)
@@ -117,7 +114,6 @@ func withFixtureStoredStates(t *testing.T, path string, state State) {
 			view.InTurn != nil && *view.InTurn != InTurn(held):
 			t.Fatalf("%s serves %s as %q, inTurn %v, which a claim fixtureStoredStates says is stored %s is not", path, at, view.State, view.InTurn, held)
 		}
-		view.stored = held
 		return view
 	}
 	for key, issue := range state.Issues {
@@ -164,16 +160,6 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 		}
 		state.Issues[key] = issue
 	}
-}
-
-func TestStateNarrowedRepositoriesGolden(t *testing.T) {
-	t.Parallel()
-	server := stateServer(t, populatedState(t), podClaims(repositoriesLiveContract-1))
-	body, taken := apifixture.WithoutContractMarks(t, stateStating(t, server, statePodAddr+":41000", repositoriesLiveContract-1), "daemon")
-	if want := map[string]int{"daemon": DaemonAPIVersion()}; !maps.Equal(taken, want) {
-		t.Errorf("the state served below repositoriesLiveContract has the daemon mark %v, want %v, this daemon's own contract", taken, want)
-	}
-	stateGolden(t, "state-narrowed-repositories.json", body)
 }
 
 func TestIssueRecordGolden(t *testing.T) {
@@ -314,37 +300,6 @@ func TestRegisterResponseGolden(t *testing.T) {
 	})
 }
 
-func TestReadyRequestGolden(t *testing.T) {
-	t.Parallel()
-	golden(t, "ready.json", claim.ReadyRequest{
-		ClaimToken: "legion-legion-legion-208-implementer",
-		SessionID:  "ses_implementer_208",
-		Secret:     "U3VwZXJ2aXNlZEJ5TGVnaW9u",
-		Generation: 5,
-		Capabilities: &claim.CapabilityReport{
-			MeasuredAt: time.Date(2026, 10, 10, 2, 18, 59, 0, time.UTC),
-			ElapsedMs:  1200,
-			Rows: []claim.CapabilityRow{
-				{Name: "subagents", OK: true, Detail: "6 task agents discovered: deep-worker, oracle, plan-gap-analyst, plan-reviewer, thermonuclear-code-quality, thermonuclear-deep-review"},
-				{Name: "dispatch-envoy-tools", OK: true, Detail: "dispatch read LEGION-208 answered; envoy_whoami is active"},
-				{Name: "github", OK: false, Detail: "gh api user: HTTP 401: Bad credentials"},
-			},
-		},
-	})
-}
-
-func TestReadyForUpdateRequestGolden(t *testing.T) {
-	t.Parallel()
-	golden(t, "ready-for-update.json", claim.ReadyForUpdateRequest{
-		ClaimToken: "legion-legion-legion-208-implementer",
-		SessionID:  "ses_implementer_208",
-		Secret:     "U3VwZXJ2aXNlZEJ5TGVnaW9u",
-		Generation: 5,
-		Round:      "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
-		Head:       "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
-	})
-}
-
 func TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull(t *testing.T) {
 	t.Parallel()
 	measured := time.Date(2026, 10, 10, 2, 18, 59, 0, time.UTC)
@@ -434,10 +389,6 @@ func TestControllerCredentialResponseGolden(t *testing.T) {
 func TestErrorResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "error.json", claim.SameAgentRefusal)
-	golden(t, "stale-plugin-refusals.json", map[string]claim.Refusal{
-		"stale":      claim.StalePluginContract(426, 427),
-		"unrecorded": claim.StalePluginContract(0, 427),
-	})
 }
 
 func operatorClaim() OperatorClaim {
@@ -506,7 +457,6 @@ func TestFailedOperatorClaimGolden(t *testing.T) {
 		SessionFile:     "/sessions/ses_architect.jsonl",
 		Budgets:         BudgetsView{LaunchFailures: 3},
 		UncertainStreak: 0,
-		PluginContract:  38,
 		Failure: &ClaimFailureView{
 			Cause:    supervise.CauseLaunchRefused,
 			Detail:   "launch failures ran out: resume the pane: the session table holds no such session",
@@ -572,7 +522,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 	golden(t, "grant.json", GrantResponse{
 		GrantID: "grant-for-one-command", ExpiresAt: "2026-09-23T12:01:00Z",
 	})
-	golden(t, "handoff-complete.json", HandoffCompleteResponse{})
 	golden(t, "issue-pod-update.json", PodUpdateResponse{
 		Round:   "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
 		Reasons: "the project's controller asked for the replacement of this pod",
@@ -585,35 +534,4 @@ func TestTask310RouteGoldens(t *testing.T) {
 		State:             string(ClaimFailedToStart),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
-	golden(t, "phase-backward.json", PhaseBackwardResponse{})
-	golden(t, "signoff.json", SignOffResponse{})
-	golden(t, "root-close.json", EmptyResponse{})
-}
-
-func TestOwnerPlanRouteGoldens(t *testing.T) {
-	t.Parallel()
-	golden(t, "plan-register.json", PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
-		ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
-		Version:    4,
-		Tasks: []plan.Task{{
-			ID:    "a",
-			Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
-		}},
-	}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})})
-	golden(t, "task-stop.json", EmptyResponse{})
-}
-
-func TestAnswersGolden(t *testing.T) {
-	t.Parallel()
-	golden(t, "answers.json", frozenAnswers)
-}
-
-func TestEnumeratedFieldsGolden(t *testing.T) {
-	t.Parallel()
-	golden(t, "enumerated-fields.json", enumeratedFields())
-}
-
-func TestTurnOutcomeResponseGolden(t *testing.T) {
-	t.Parallel()
-	golden(t, "turn-outcome.json", claim.TurnOutcomeResponse{RefusedRun: 3})
 }

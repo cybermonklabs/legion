@@ -69,12 +69,12 @@ func TestEveryReaderOfGHConfigDirInGhsTreeFindsTheRoutedDirectory(t *testing.T) 
 				delete(env, testGhChildEnv)
 				wantAuth = "token " + airlockPlaceholder
 			}
-			var run ghShimRun
+			var run ghAgentRun
 			switch {
 			case strings.HasPrefix(reader, "credential"):
 				env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
 				proxy.relayReplies("api.github.com", "GET", "/repos/outside-author/sample-project", ghRelayReply{Body: ghRelayForkBody})
-				_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
+				_, wait := ghAgent(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
 				run = wait()
 				wantAuth = "Bearer ghs_acme_write"
 			default:

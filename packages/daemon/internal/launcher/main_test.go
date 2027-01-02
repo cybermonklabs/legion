@@ -58,9 +58,6 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		}
 	}
-	if startedAsThePeerShim() {
-		os.Exit(sessionPeerShim())
-	}
 	for _, name := range helperChildVariables {
 		if os.Getenv(name) != "" {
 			os.Exit(testwait.Run(m))
@@ -103,10 +100,6 @@ func childRaceOptions(options string) string {
 	return options + " " + noSleep
 }
 
-func startedAsThePeerShim() bool {
-	return len(os.Args) > 1 && os.Args[1] == shimArgument && os.Getenv(peerPlanEnv) != ""
-}
-
 func helperCopyRefusal() error {
 	if startedAsTheAgentProgram() {
 		return fmt.Errorf("this process has %s as its first argument, so a test started it as the agent program of a run, but it runs the tests: this build of the tests has no TestMain that runs the program, and a copy started here would run the tests again", agentProgramArgument)
@@ -115,9 +108,6 @@ func helperCopyRefusal() error {
 		if os.Getenv(name) != "" {
 			return fmt.Errorf("this process has %s set, so a test started it as one of TestMain's helpers, but it runs the tests: this build of the tests has no TestMain that runs the helper, and a copy started here would run the tests again", name)
 		}
-	}
-	if startedAsThePeerShim() {
-		return fmt.Errorf("this process is `%s` with %s set, so a test started it as the session peer's shim stand-in, but it runs the tests: this build of the tests has no TestMain that runs the stand-in, and a copy started here would run the tests again", shimArgument, peerPlanEnv)
 	}
 	return nil
 }

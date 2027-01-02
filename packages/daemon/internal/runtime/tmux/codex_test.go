@@ -49,7 +49,7 @@ printf '%s\n' "$CODEX_HOME"
 	spec.Backend, spec.Role, spec.Claim = "codex", claim.RoleImplementer, "legion-omp-legion-43-implementer"
 	spec.Repository = ghrepo.MustParse("example/widgets")
 	spec.Model = "openai/gpt-6.2-sol-daybreak:xhigh"
-	host := Host{StateDir: dir, Legion: legion}
+	host := Host{StateDir: dir}
 	run := func(spec runtime.SpawnSpec) (string, error) {
 		t.Helper()
 		inner, pairs, err := launcher.Launch(spec, host, prompt)

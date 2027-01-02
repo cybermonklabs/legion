@@ -281,7 +281,7 @@ func selectedClaimChanges(old, next record.SelectedClaimBaseline, known, recorde
 			continue
 		}
 		change := stateevent.FieldChange{Field: stateevent.FieldClaim, Role: role, Old: encode(old.States[role]), New: encode(next.States[role])}
-		served, err := api.StateChangesAt([]stateevent.FieldChange{change}, api.DaemonAPIVersion())
+		served, err := api.StateChanges([]stateevent.FieldChange{change})
 		if err != nil {
 			return nil, err
 		}

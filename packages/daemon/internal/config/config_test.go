@@ -468,12 +468,12 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	}
 	const noAudience = "dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience: under the setting a launch carries no Dispatch token, and each role trades its pod's exchange identity for its own, which no pod carries while exchange_audience is unset"
 	for name, tc := range map[string]struct{ body, want string }{
-		"beside dispatch_token_file": {kubernetesWith(dispatchTokenLine, dispatchTokenLine+brokerOn) + exchangeAudienceBlock,
+		"beside dispatch_token_file": {kubernetesWith(dispatchTokenLine, dispatchTokenLine+brokerOn),
 			"dispatch_token_file and dispatch_token_broker are both set: under runtime kubernetes the daemon's Dispatch credential is its own pod identity traded at the secrets broker, and each role trades its pod's identity for its own, so nothing reads the file; remove dispatch_token_file"},
-		"without dispatch_url":                          {noURL + exchangeAudienceBlock, "dispatch_token_broker is set but dispatch_url is not"},
-		"with a broker that names no exchange_audience": {broker + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile, noAudience},
-		"with no broker block at all":                   {broker, noAudience},
-		"a setting that is no boolean":                  {kubernetesWith(dispatchTokenLine, "dispatch_token_broker: yes please\n") + exchangeAudienceBlock, "dispatch_token_broker must be true or false"},
+		"without dispatch_url":                          {noURL, "dispatch_token_broker is set but dispatch_url is not"},
+		"with a broker that names no exchange_audience": {withoutSecrets(broker) + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile, noAudience},
+		"with no broker block at all":                   {withoutSecrets(broker), noAudience},
+		"a setting that is no boolean":                  {kubernetesWith(dispatchTokenLine, "dispatch_token_broker: yes please\n"), "dispatch_token_broker must be true or false"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
@@ -483,7 +483,7 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 		})
 	}
 
-	cfg, err := LoadForValidation(writeConfigFile(t, broker+exchangeAudienceBlock), noEnv)
+	cfg, err := LoadForValidation(writeConfigFile(t, broker), noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation: %v", err)
 	}
@@ -493,14 +493,14 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	}
 }
 
-func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
+func TestATmuxDaemonTakesTheBrokerBesideThePanesBearer(t *testing.T) {
 	withFile := minimalFile + brokerOn
 	cfg, err := Load(writeConfigFile(t, withFile), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "/var/run/legion/DISPATCH_TOKEN" || cfg.Runtime.Name != "tmux" {
-		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, runtime %q; want the setting on beside the Claude Code panes' bearer under tmux",
+		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, runtime %q; want the setting on beside the panes' bearer under tmux",
 			cfg.DispatchTokenBroker, cfg.DispatchTokenFile, cfg.Runtime.Name)
 	}
 	withoutFile := strings.Replace(withFile, "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n", "", 1)
@@ -512,7 +512,7 @@ func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 		t.Fatal("minimalFile names no dispatch_url to take out")
 	}
 	for name, tc := range map[string]struct{ body, want string }{
-		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane and each agent of a role in acp_roles presents to Dispatch, where every other Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token"},
+		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer that the agent of each pane presents to Dispatch; the daemon's own calls present its traded token"},
 		"without dispatch_url":        {withoutURL, "dispatch_token_broker is set but dispatch_url is not"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -523,24 +523,12 @@ func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 	}
 }
 
-func TestBrokeredTmuxWithCodexNeedsASharedDispatchFileOnlyForClaude(t *testing.T) {
-	const codex = "runtime: {tmux: {pane_env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example, LEGION_CODEX_TOKEN_FILE: /var/run/operator/token}}}\n"
-	base := strings.Replace(minimalFile, "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n", "", 1) + brokerOn + codex
-	cfg, err := LoadForValidation(writeConfigFile(t, base+"worker_backends: {implementer: codex}\n"), noEnv)
-	if err != nil || !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "" {
-		t.Fatalf("broker-only tmux requires no shared Dispatch file, got %v", err)
-	}
-	if _, err := LoadForValidation(writeConfigFile(t, base+"worker_backends: {implementer: codex, reviewer: claude}\n"), noEnv); err == nil || !strings.Contains(err.Error(), "needs dispatch_token_file") {
-		t.Fatalf("combined Claude and Codex tmux without the Claude bearer's path: %v", err)
-	}
-}
-
 func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
 	const transition = "dispatch_token_transition_file: tokens/DISPATCH_TOKEN\n"
 	const refusal = "dispatch_token_transition_file is set but dispatch_token_broker is not true: the file holds the shared Dispatch token a pod built before dispatch_token_broker gets, so the daemon reads it only under that setting"
 	for name, body := range map[string]string{
-		"without dispatch_token_broker":    kubernetesWith(dispatchTokenLine, dispatchTokenLine+transition) + exchangeAudienceBlock,
-		"with dispatch_token_broker false": kubernetesWith(dispatchTokenLine, dispatchTokenLine+"dispatch_token_broker: false\n"+transition) + exchangeAudienceBlock,
+		"without dispatch_token_broker":    kubernetesWith(dispatchTokenLine, dispatchTokenLine+transition),
+		"with dispatch_token_broker false": kubernetesWith(dispatchTokenLine, dispatchTokenLine+"dispatch_token_broker: false\n"+transition),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, body), noEnv)
@@ -550,7 +538,7 @@ func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
 		})
 	}
 
-	path := writeConfigFile(t, kubernetesWith(dispatchTokenLine, brokerOn+transition)+exchangeAudienceBlock)
+	path := writeConfigFile(t, kubernetesWith(dispatchTokenLine, brokerOn+transition))
 	cfg, err := LoadForValidation(path, noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation: %v", err)

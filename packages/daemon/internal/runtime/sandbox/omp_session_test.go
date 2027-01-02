@@ -80,9 +80,6 @@ func TestAnOhMyPiRoleStartsUnderTheIdItsDaemonChose(t *testing.T) {
 	if got, want := sessionWords(fresh.Argv), []string{"--session-id", chosen}; !slices.Equal(got, want) {
 		t.Errorf("the fresh launch's agent command names its session as %q, want %q", got, want)
 	}
-	if fresh.ResumeFile != "" {
-		t.Errorf("the fresh launch's start command resumes %q, want nothing", fresh.ResumeFile)
-	}
 	if got := startEnv(fresh)["OMP_SESSION_EXCLUSIVE"]; got != "1" {
 		t.Errorf("the fresh launch's start command sets OMP_SESSION_EXCLUSIVE to %q, want 1", got)
 	}
@@ -97,9 +94,6 @@ func TestAnOhMyPiRoleStartsUnderTheIdItsDaemonChose(t *testing.T) {
 	}
 	if at := slices.IndexFunc(start.Argv, func(word string) bool { return strings.Contains(word, resumeSession) }); at >= 0 {
 		t.Errorf("the resumed launch's argv carries the recorded path in %q, want the session's id alone", start.Argv[at])
-	}
-	if start.ResumeFile != resumeSession {
-		t.Errorf("the resumed launch's start command resumes %q, want the recorded file %s for the launcher's own lookup", start.ResumeFile, resumeSession)
 	}
 	if session, named := g.r.LaunchSession(resumed); !named || session != recordedSessionID {
 		t.Errorf("LaunchSession of the resumed launch = %q, %t; want the id it resumes, %s", session, named, recordedSessionID)
@@ -186,9 +180,6 @@ func TestAnOldClaimResumesByTheIdInItsFileName(t *testing.T) {
 	if got, want := sessionWords(start.Argv), []string{"--resume", id}; !slices.Equal(got, want) {
 		t.Errorf("the resumed launch's agent command names its session as %q, want %q", got, want)
 	}
-	if start.ResumeFile != file {
-		t.Errorf("the resumed launch's start command resumes %q, want the recorded file %s", start.ResumeFile, file)
-	}
 	if session, named := g.r.LaunchSession(resumed); !named || session != id {
 		t.Errorf("LaunchSession of the resumed launch = %q, %t; want the id its file's name gives, %s", session, named, id)
 	}
@@ -267,13 +258,10 @@ func TestNothingChangesWithoutTheKey(t *testing.T) {
 			if tc.spec.ResumeSessionFile != "" {
 				session = []string{"--resume=" + tc.spec.ResumeSessionFile, "--resume-in-cwd"}
 			}
-			want := slices.Concat(r.agent, []string{"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default"},
+			want := slices.Concat(r.agent, []string{"--model", "@default"},
 				session, []string{"--mode", "rpc", "--append-system-prompt", systemPromptPath(tc.spec.Generation)})
 			if got := l.agentArgv(r.agent); !slices.Equal(got, want) {
 				t.Errorf("the agent command is %q, want %q", got, want)
-			}
-			if start := launcherCommand(l, r); start.ResumeFile != tc.spec.ResumeSessionFile {
-				t.Errorf("the start command resumes %q, want %q", start.ResumeFile, tc.spec.ResumeSessionFile)
 			}
 		})
 	}
@@ -336,9 +324,6 @@ func TestAKeptPodWithoutTheExchangeIdentityKeepsItsOhMyPiArgv(t *testing.T) {
 	start := lastStart(t, g, workerToken)
 	if got, want := sessionWords(start.Argv), []string{"--resume=" + resumeSession}; !slices.Equal(got, want) {
 		t.Errorf("the resumed role in the kept pod names its session as %q, want %q", got, want)
-	}
-	if start.ResumeFile != resumeSession {
-		t.Errorf("the start command resumes %q, want the recorded file %s", start.ResumeFile, resumeSession)
 	}
 	if session, named := r2.LaunchSession(kept); named {
 		t.Errorf("LaunchSession of the resumed role in the kept pod = %q, want none", session)

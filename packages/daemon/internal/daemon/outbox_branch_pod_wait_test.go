@@ -69,7 +69,7 @@ func TestAStepOfATaskOnItsOwnBranchStartsInAPodOfAnEarlierImage(t *testing.T) {
 	handleAll(t, machine,
 		supervise.StreamHello{Claim: token, Generation: launch},
 		supervise.RequestRegister{Claim: token, Generation: launch, Session: "ses-implementer",
-			SessionFile: "/sessions/implementer.jsonl", PluginContract: sup.deps.PluginContract},
+			SessionFile: "/sessions/implementer.jsonl"},
 		supervise.RequestReady{Claim: token, Generation: launch, Session: "ses-implementer"})
 	testwait.Eventually(t, "the task sent to the agent", func() bool {
 		return len(conn.Prompts()) != 0

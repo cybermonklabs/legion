@@ -195,7 +195,6 @@ _CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
 _CONTROLLER_P0_CASES = {
     "t36": _CONTROLLER_P0_SCORED_RUN_DATA,
     "t37": _CONTROLLER_P0_DATA,
-    "t38": _CONTROLLER_P0_SCORED_RUN_DATA,
     "texts": _CONTROLLER_P0_SCORED_RUN_DATA,
 }
 
@@ -209,6 +208,7 @@ _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
     "SKILL_SCENARIOS_PREBUILT_CIPHERFAKE": "//packages/envoy/cmd/cipher-fake:cipher-fake",
+    "SKILL_SCENARIOS_PREBUILT_LEGION": "//packages/daemon/cmd/legion:legion",
     "SKILL_SCENARIOS_PREBUILT_PLUGINS": ":rig_plugins",
 }
 
@@ -723,8 +723,6 @@ filegroup(
         "scripts/skill-scenarios/rig.sh",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rig-world.ts",
-        "src/context-reread.ts",
-        "src/goal-context-hook.ts",
         "src/tools.ts",
         "test/prebuilt.ts",
     ],
@@ -732,9 +730,9 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_claude_envoy",
+    name = "agents",
     srcs = glob(["agents/**"]),
-    visibility = ["//packages/claude-envoy:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 exports_files(
@@ -745,20 +743,6 @@ exports_files(
 exports_files(
     ["extensions/legion.ts"],
     visibility = ["//scripts:__pkg__"],
-)
-
-filegroup(
-    name = "owner_client",
-    srcs = [
-        "package.json",
-        "src/context-reread.ts",
-        "src/goal-context-hook.ts",
-        "src/tools.ts",
-    ],
-    visibility = [
-        "//scripts:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
-    ],
 )
 
 filegroup(

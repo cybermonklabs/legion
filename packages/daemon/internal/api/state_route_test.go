@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -131,7 +130,7 @@ func goalViewOptions(state State, board *httptest.Server, transactions store.TxP
 		options.StateTransactions = transactions
 	}
 	if board != nil {
-		options.Dispatch = dispatch.New(board.URL, DaemonAPIVersion(), board.Client().Transport)
+		options.Dispatch = dispatch.New(board.URL, board.Client().Transport)
 	}
 	return options
 }
@@ -142,7 +141,7 @@ func goalViewHandler(state State, board *httptest.Server, transactions store.TxP
 
 func goalRecord(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
-	return asked(t, handler, goalViewRemote, "/legion/v1/issues/"+goalViewIssue+"/record?view=goal", DaemonAPIVersion())
+	return asked(t, handler, goalViewRemote, "/legion/v1/issues/"+goalViewIssue+"/record?view=goal")
 }
 
 func TestThePlainRecordAnswersItsLocalTaskStateWhileTheDispatchReadFails(t *testing.T) {
@@ -153,7 +152,7 @@ func TestThePlainRecordAnswersItsLocalTaskStateWhileTheDispatchReadFails(t *test
 	log := &lockedLog{}
 	handler := goalViewHandler(goalViewState(), board, readableTaskClaims(), log)
 
-	plain := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+	plain := recordOf(t, handler, goalViewRemote, goalViewIssue)
 
 	if !strings.Contains(string(plain), "locally-recorded") {
 		t.Fatalf("the plain record = %s, want the task the daemon recorded itself", plain)
@@ -271,7 +270,7 @@ func TestTheGoalViewOfARecordRefusesEveryWayItsDispatchReadCanFail(t *testing.T)
 			state := goalViewState()
 			handler := goalViewHandler(state, board, transactions, log)
 
-			plain := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+			plain := recordOf(t, handler, goalViewRemote, goalViewIssue)
 			got := goalRecord(t, handler)
 
 			if got.Code != tc.want {
@@ -295,7 +294,7 @@ func TestTheGoalViewOfARecordRefusesEveryWayItsDispatchReadCanFail(t *testing.T)
 			if !strings.Contains(string(plain), "locally-recorded") {
 				t.Errorf("the plain record = %s, want the task the daemon recorded itself", plain)
 			}
-			after := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
+			after := recordOf(t, handler, goalViewRemote, goalViewIssue)
 			if string(after) != string(plain) {
 				t.Errorf("the plain record after the refusal = %s, want %s", after, plain)
 			}
@@ -333,7 +332,6 @@ func goalState(t *testing.T, options Options, root string) *httptest.ResponseRec
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state?view=goal", nil)
 	request.Header.Set(StateClaimHeader, root)
-	request.Header.Set(pluginContractHeader, strconv.Itoa(DaemonAPIVersion()))
 	recorder := httptest.NewRecorder()
 	newServer(options).stateRoute(recorder, request)
 	return recorder

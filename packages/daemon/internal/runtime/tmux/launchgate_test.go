@@ -115,7 +115,6 @@ func TestArchitectStopAtTmuxCreation(t *testing.T) {
 			ctx := t.Context()
 			const key = "TEST-1"
 			if split {
-				g.rt.markers = append(g.rt.markers, "sleep 60")
 				if _, err := g.rt.openPane(ctx, g.spec(key, key, claim.RoleTester), "", paneCommand(nil, "exec sleep 60"), runtime.TmuxLocator{}); err != nil {
 					t.Fatal(err)
 				}
@@ -193,7 +192,6 @@ func TestLostArchitectPaneReplyReapsOnlyThatStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.rt.markers = append(g.rt.markers, "sleep 60")
 	spec := g.spec(key, key, claim.RoleArchitect)
 	finished := false
 	spec.OrderProcessStart = func(context.Context, string, func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {

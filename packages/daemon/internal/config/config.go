@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
@@ -92,8 +91,6 @@ type Config struct {
 	ProbeInterval                           time.Duration
 
 	LaunchFailureLimit int
-	PromptFailureLimit int
-	PromptRetireLimit  int
 
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
@@ -129,8 +126,6 @@ type Config struct {
 	Capabilities                Capabilities
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
-	ACPRoles                    []claim.Role
-	CodexIssues                 []string
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -185,6 +180,8 @@ var warnedKeys = map[string]string{
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md.",
 	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
 	"private_name_rules_file":    "the leak guard runs no private-name rules, so the daemon reads no file this key names and hands none to a launch; remove private_name_rules_file from legion.yaml",
+	"prompt_failure_limit":       "the daemon sends no task to a worker, so it counts no sends that failed; remove prompt_failure_limit from legion.yaml",
+	"prompt_retire_limit":        "the daemon retires no worker over a task that it sent; remove prompt_retire_limit from legion.yaml",
 	"prepush_repositories":       "the key is retired and read by nothing, since a push from a pod runs no trusted-list step and the daemon hands no pod the list; remove prepush_repositories from legion.yaml",
 
 	"worker_stall_backstop_hours":   "the daemon ends no worker's turn for the time since its last step: a worker's status comes from its process, its turns and its transcript; remove worker_stall_backstop_hours from legion.yaml",
@@ -265,8 +262,6 @@ type fileConfig struct {
 	Counts                      map[string]int
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
-	ACPRoles                    []claim.Role
-	CodexIssues                 []string
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -374,8 +369,6 @@ func readKeys(root *yaml.Node) (fileConfig, error) {
 		var err error
 		descriptor, modelled := topLevelByName[key]
 		switch {
-		case key == codexIssuesKey && (keyNode.Kind != yaml.ScalarNode || keyNode.Tag != "!!str"):
-			return fileConfig{}, fmt.Errorf("%s must be a literal key", key)
 		case modelled:
 			err = descriptor.Read(value, key, &file)
 		case warnedKeys[key] != "":
@@ -1106,9 +1099,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
-	cfg.ACPRoles = file.ACPRoles
-	cfg.CodexIssues = file.CodexIssues
-	if err := checkACPRoles(cfg); err != nil {
+	if err := checkAgents(cfg); err != nil {
 		return Config{}, err
 	}
 	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models
@@ -1159,13 +1150,15 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 			return Config{}, err
 		}
 	}
-	if (cfg.Runtime.Name == "kubernetes" || cfg.Runtime.Name == RuntimeActors) && cfg.WorkerStopTimeout < shim.MinStopGrace {
-		return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is %s: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
-			int(shim.MinStopGrace/time.Second), cfg.Runtime.Name, shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
-			shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
+	if (cfg.Runtime.Name == "kubernetes" || cfg.Runtime.Name == RuntimeActors) && cfg.WorkerStopTimeout < minStopGrace {
+		return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is %s: a role's stop gives its agent this time to exit, to hand over its output and to release the lease of its CodeGraph warm-up",
+			int(minStopGrace/time.Second), cfg.Runtime.Name)
 	}
 	return cfg, nil
 }
+
+// minStopGrace is the least time in which a launcher ends an agent and what the agent started.
+const minStopGrace = 16 * time.Second
 
 func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	cfg.ControllerLaunch = ControllerLaunchOperator

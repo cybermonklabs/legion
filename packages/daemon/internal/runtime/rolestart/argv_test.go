@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -22,26 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func testPlugins() *runtime.PluginInstall {
-	return &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
-}
-
-func TestInstallScriptQuotesShellUnsafeSources(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no /bin/sh in this environment")
-	}
-	plugins := &runtime.PluginInstall{PiLegion: "/tmp/odd dir/pi-legion's.tgz", PiEnvoy: "/tmp/another 'one'.tgz", Contract: 24}
-	script := startScript("/home/legion/.local/state/tester", 3, plugins, "", InstallLockWait(2*time.Second, 3))
-	if !strings.Contains(script, "pi-legion") || !strings.Contains(script, "another") {
-		t.Fatalf("script does not carry the sources it quotes:\n%s", script)
-	}
-	cmd := exec.Command("sh", "-n", "-c", script, startName)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("sh -n the rendered script: %v\n%s\nscript:\n%s", err, out, script)
-	}
-}
-
 func requireFlock(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat("/usr/bin/flock"); err != nil {
@@ -49,73 +28,13 @@ func requireFlock(t *testing.T) {
 	}
 }
 
-func bunInstallArgs(t *testing.T, plugins *runtime.PluginInstall) []string {
-	t.Helper()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no /bin/sh in this environment")
-	}
-	requireFlock(t)
-	dir := t.TempDir()
-	recorded := filepath.Join(dir, "bun-args")
-	stub := filepath.Join(dir, "bun")
-	if err := execfile.Write(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+shellQuote(recorded)+"\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	script := startScript(filepath.Join(dir, "state"), 3, plugins, "", InstallLockWait(2*time.Second, 3))
-	if !strings.Contains(script, "/usr/local/bin/bun") {
-		t.Fatalf("the install script does not call bun by the image path:\n%s", script)
-	}
-	script = strings.Replace(script, "/usr/local/bin/bun", shellQuote(stub), 1)
-	cmd := exec.CommandContext(testwait.Context(t), "sh", "-c", script, startName, "0", "true")
-	cmd.WaitDelay = time.Second
-	cmd.Env = append(os.Environ(), "BUN_INSTALL_CACHE_DIR="+filepath.Join(dir, "cache"))
-	stdout, stderr, err := testcapture.Run(t, cmd)
-	if err == nil {
-		t.Fatalf("the script ran on past a failed install:\n%s%s", stdout, stderr)
-	}
-	args, err := os.ReadFile(recorded)
-	if err != nil {
-		t.Fatalf("the script never ran bun (%v):\n%s%s", err, stdout, stderr)
-	}
-	return strings.Split(strings.TrimRight(string(args), "\n"), "\n")
-}
-
-func TestAVersionSourceIsInstalledAsThePackageAtThatVersion(t *testing.T) {
-	t.Parallel()
-	args := bunInstallArgs(t, &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24})
-	if !slices.Contains(args, "@sjawhar/pi-legion@9.7.0") || !slices.Contains(args, "@sjawhar/pi-envoy@9.6.1") {
-		t.Fatalf("bun add was asked for %q, want @sjawhar/pi-legion@9.7.0 and @sjawhar/pi-envoy@9.6.1", args)
-	}
-	if slices.Contains(args, "9.7.0") || slices.Contains(args, "9.6.1") {
-		t.Fatalf("bun add was asked for a bare version in %q, which it reads as a package name", args)
-	}
-}
-
-func TestATarballOrURLSourceReachesBunVerbatim(t *testing.T) {
-	t.Parallel()
-	legion, envoy := "/tmp/plugins/sjawhar-pi-legion-9.7.0.tgz", "https://registry.example/pi-envoy-9.6.1.tgz"
-	args := bunInstallArgs(t, &runtime.PluginInstall{PiLegion: legion, PiEnvoy: envoy, Contract: 24})
-	if !slices.Contains(args, legion) || !slices.Contains(args, envoy) {
-		t.Fatalf("bun add was asked for %q, want %q and %q verbatim", args, legion, envoy)
-	}
-}
-
-func TestAnUppercaseSchemeReachesBunVerbatim(t *testing.T) {
-	t.Parallel()
-	legion := "HTTPS://cache/x.tgz"
-	args := bunInstallArgs(t, &runtime.PluginInstall{PiLegion: legion, PiEnvoy: "9.6.1", Contract: 24})
-	if !slices.Contains(args, legion) {
-		t.Fatalf("bun add was asked for %q, want %q verbatim", args, legion)
-	}
-}
-
-func TestStartArgvIsAgentUnchangedWithoutPluginsOrSetup(t *testing.T) {
+func TestStartArgvIsAgentUnchangedWithoutSetup(t *testing.T) {
 	t.Parallel()
 	agent := []string{"/opt/omp/bin/omp", "--mode", "rpc"}
 	for name, setup := range map[string][]string{"nil": nil, "empty": {}} {
-		got := StartArgv("/home/legion/.local/state/tester", 1, nil, "", setup, agent, InstallLockWait(2*time.Second, 3))
+		got := StartArgv("/home/legion/.local/state/tester", 1, "", setup, agent, InstallLockWait(2*time.Second, 3))
 		if !slices.Equal(got, agent) {
-			t.Fatalf("StartArgv(nil plugins, %s setup) = %q, want %q unchanged", name, got, agent)
+			t.Fatalf("StartArgv(%s setup) = %q, want %q unchanged", name, got, agent)
 		}
 	}
 }
@@ -177,7 +96,7 @@ func runClaudeStart(t *testing.T, machine, npmBody string, seedCache ...func(t *
 	if err := execfile.Write(filepath.Join(bin, "uname"), []byte(uname), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	script := startScript(run.stateHome, 3, nil, run.configDir, InstallLockWait(2*time.Second, 3))
+	script := startScript(run.stateHome, 3, run.configDir, InstallLockWait(2*time.Second, 3))
 	if !strings.Contains(script, "/usr/local/bin/npm ") || !strings.Contains(script, claudeCodePin+"/") {
 		t.Fatalf("the start script does not call npm by the image path or install from the image's pin:\n%s", script)
 	}
@@ -424,117 +343,6 @@ func TestAClaudeLaunchInstallsUnderTheSharedNpmCacheLockForAtMostTheInstallLockW
 	})
 }
 
-func installLockProbe(t *testing.T, unlock bool) []string {
-	t.Helper()
-	dir := t.TempDir()
-	logPath, cache, stub := filepath.Join(dir, "log"), filepath.Join(dir, "cache"), filepath.Join(dir, "bun")
-	body := "#!/bin/sh\n" +
-		"printf 'start %s\\n' \"$LEGION_TEST_ID\" >> \"$LEGION_TEST_LOG\"\n" +
-		"sleep 0.3\n" +
-		"printf 'end %s\\n' \"$LEGION_TEST_ID\" >> \"$LEGION_TEST_LOG\"\n" +
-		"exit 0\n"
-	if err := execfile.Write(stub, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	var wg sync.WaitGroup
-	for _, id := range []string{"a", "b"} {
-		script := startScript(filepath.Join(dir, "state-"+id), 3, testPlugins(), "", InstallLockWait(2*time.Second, 3))
-		script = strings.Replace(script, "/usr/local/bin/bun", shellQuote(stub), 1)
-		if unlock {
-			start := strings.Index(script, "/usr/bin/flock ")
-			end := strings.Index(script, "-- \"$cache\" ")
-			if start < 0 || end < start {
-				t.Fatalf("the rendered script does not take /usr/bin/flock on the cache, so the control cannot strip it:\n%s", script)
-			}
-			script = script[:start] + script[end+len("-- \"$cache\" "):]
-		}
-		cmd := exec.Command("sh", "-c", script, startName, "0", "true")
-		cmd.Env = append(os.Environ(),
-			"BUN_INSTALL_CACHE_DIR="+cache,
-			"LEGION_TEST_LOG="+logPath,
-			"LEGION_TEST_ID="+id,
-		)
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_ = cmd.Wait()
-		}()
-	}
-	testwait.Returns(t, "the two start scripts to exit", wg.Wait)
-	recorded, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("neither script ran the stand-in bun: %v", err)
-	}
-	return strings.Split(strings.TrimRight(string(recorded), "\n"), "\n")
-}
-
-func overlapped(lines []string) (overlap bool, err error) {
-	running := map[string]bool{}
-	done := map[string]bool{}
-	for _, line := range lines {
-		event, id, ok := strings.Cut(line, " ")
-		if !ok {
-			return false, fmt.Errorf("unreadable log line %q", line)
-		}
-		switch event {
-		case "start":
-			if running[id] || done[id] {
-				return false, fmt.Errorf("%q started twice", id)
-			}
-			if len(running) > 0 {
-				overlap = true
-			}
-			running[id] = true
-		case "end":
-			if !running[id] {
-				return false, fmt.Errorf("%q ended without starting", id)
-			}
-			delete(running, id)
-			done[id] = true
-		default:
-			return false, fmt.Errorf("unreadable log line %q", line)
-		}
-	}
-	if len(running) > 0 || len(done) != 2 {
-		return false, fmt.Errorf("the log is not two completed installs: %q", lines)
-	}
-	return overlap, nil
-}
-
-//nolint:paralleltest // its unlocked control needs two shells' 300 ms stand-in installs to overlap, which other tests' load could keep apart.
-func TestTwoRenderedInstallsSerialiseOnTheSharedBunCache(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no /bin/sh in this environment")
-	}
-	requireFlock(t)
-
-	locked := installLockProbe(t, false)
-	overlap, err := overlapped(locked)
-	if err != nil {
-		t.Fatalf("the locked run's log: %v", err)
-	}
-	if overlap {
-		t.Fatalf("two locked installs overlapped, so the lock serialises nothing: %q", locked)
-	}
-
-	const controlAttempts = 5
-	for attempt := 1; attempt <= controlAttempts; attempt++ {
-		unlocked := installLockProbe(t, true)
-		overlap, err := overlapped(unlocked)
-		if err != nil {
-			t.Fatalf("the control run's log: %v", err)
-		}
-		if overlap {
-			return
-		}
-		t.Logf("control attempt %d did not interleave: %q", attempt, unlocked)
-	}
-	t.Fatalf("the lockless control never interleaved in %d attempts: the harness proves nothing, so the locked run above passed vacuously", controlAttempts)
-}
-
 const (
 	queuedInstalls = 5
 	installBudget  = time.Second
@@ -594,29 +402,20 @@ type startRun struct {
 	stdout, stderr string
 }
 
-func runStart(t *testing.T, start, bin, bun, cache string, plugins *runtime.PluginInstall, setup, agent []string) startRun {
+func runStart(t *testing.T, start, bin string, setup, agent []string) startRun {
 	t.Helper()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no /bin/sh in this environment")
 	}
-	if plugins != nil {
-		requireFlock(t)
-	}
 	dir := t.TempDir()
-	if cache == "" {
-		cache = filepath.Join(dir, "cache")
-	}
-	argv := StartArgv(filepath.Join(dir, "state"), 3, plugins, "", setup, agent, InstallLockWait(2*time.Second, 3))
-	if bun != "" {
-		argv[2] = strings.Replace(argv[2], "/usr/local/bin/bun", shellQuote(bun), 1)
-	}
+	argv := StartArgv(filepath.Join(dir, "state"), 3, "", setup, agent, InstallLockWait(2*time.Second, 3))
 	cmd := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
 	cmd.WaitDelay = time.Second
 	cmd.Dir = start
 	cmd.Stdin = strings.NewReader("frame\n")
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"BUN_INSTALL_CACHE_DIR="+cache,
+		"BUN_INSTALL_CACHE_DIR="+filepath.Join(dir, "cache"),
 	)
 	stdout, stderr, err := testcapture.Run(t, cmd)
 	var exit *exec.ExitError
@@ -653,7 +452,7 @@ func TestASucceedingSetupCommandRunsBeforeTheAgentInTheStartDirectory(t *testing
 	}
 	setupLog, agentLog := filepath.Join(dir, "setup.log"), filepath.Join(dir, "agent.log")
 	words := []string{"a b", "it's", "$HOME", "*", "--"}
-	got := runStart(t, start, dir, "", "", nil,
+	got := runStart(t, start, dir,
 		recorder(setupLog, "setup-stdout", words...),
 		recorder(agentLog, "agent-stdout", "--mode", "rpc", "$PATH"))
 	if got.exit != 0 {
@@ -687,7 +486,7 @@ func TestAFailingSetupCommandNeverStartsTheAgent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			agentLog := filepath.Join(dir, "agent.log")
-			got := runStart(t, dir, dir, "", "", nil, tc.setup, recorder(agentLog, "agent-stdout"))
+			got := runStart(t, dir, dir, tc.setup, recorder(agentLog, "agent-stdout"))
 			if got.exit != tc.exit {
 				t.Errorf("the wrapper exited %d, want %d:\n%s", got.exit, tc.exit, got.stderr)
 			}
@@ -700,170 +499,6 @@ func TestAFailingSetupCommandNeverStartsTheAgent(t *testing.T) {
 			line := fmt.Sprintf("legion setup: runtime.kubernetes.setup exited %d; not starting Oh My Pi", tc.exit)
 			if !strings.Contains(got.stderr, tc.output) || !strings.Contains(got.stderr, line) {
 				t.Errorf("stderr is %q, want the command's %q and %q", got.stderr, tc.output, line)
-			}
-		})
-	}
-}
-
-func TestAnInstallRunsBeforeTheSetupCommandAndLeavesTheStartDirectory(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	start := filepath.Join(dir, "workspace")
-	if err := os.Mkdir(start, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	order := filepath.Join(dir, "order")
-	stub := "#!/bin/sh\necho \"$(basename \"$0\") $(pwd)\" >>" + shellQuote(order) + "\n"
-	for _, name := range []string{"bun", "node"} {
-		if err := execfile.Write(filepath.Join(dir, name), []byte(stub), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	record := func(what string) []string {
-		return []string{"/bin/sh", "-c", `echo "$1 $(pwd)" >>"$0"`, order, what}
-	}
-	got := runStart(t, start, dir, filepath.Join(dir, "bun"), "", testPlugins(), record("setup"), record("agent"))
-	if got.exit != 0 {
-		t.Fatalf("the wrapper exited %d:\n%s", got.exit, got.stderr)
-	}
-	lines := readLines(t, order)
-	if len(lines) != 4 {
-		t.Fatalf("the run recorded %q, want bun, node, setup, agent", lines)
-	}
-	for i, want := range []string{"bun ", "node ", "setup " + start, "agent " + start} {
-		if !strings.HasPrefix(lines[i], want) {
-			t.Errorf("step %d is %q, want %q", i, lines[i], want)
-		}
-	}
-	if strings.HasSuffix(lines[0], " "+start) || !strings.Contains(lines[0], "/legion-plugins/g3") {
-		t.Errorf("bun ran in %q, want the generation directory", lines[0])
-	}
-}
-
-func TestAFailingInstallNeverRunsTheSetupCommandOrTheAgent(t *testing.T) {
-	t.Parallel()
-	plugins := testPlugins()
-	failMsg := fmt.Sprintf("legion plugins: installing %s and %s failed",
-		bunSpec("@sjawhar/pi-legion", plugins.PiLegion), bunSpec("@sjawhar/pi-envoy", plugins.PiEnvoy))
-	for name, tc := range map[string]struct {
-		bun  string
-		exit int
-		ran  bool
-	}{
-		"an install that fails":    {"#!/bin/sh\necho 'bun: boom' >&2\nexit 1\n", 1, false},
-		"an install that succeeds": {"#!/bin/sh\nexit 0\n", 0, true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			for file, body := range map[string]string{"bun": tc.bun, "node": "#!/bin/sh\nexit 0\n"} {
-				if err := execfile.Write(filepath.Join(dir, file), []byte(body), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			setupLog, agentLog := filepath.Join(dir, "setup.log"), filepath.Join(dir, "agent.log")
-			got := runStart(t, dir, dir, filepath.Join(dir, "bun"), "", plugins,
-				recorder(setupLog, "setup-stdout"), recorder(agentLog, "agent-stdout"))
-			if got.exit != tc.exit {
-				t.Errorf("the wrapper exited %d, want %d:\n%s", got.exit, tc.exit, got.stderr)
-			}
-			for what, log := range map[string]string{"setup command": setupLog, "agent": agentLog} {
-				_, err := os.Stat(log)
-				switch {
-				case tc.ran && err != nil:
-					t.Errorf("the %s did not run (%v), so the absence the failing case asserts would prove nothing", what, err)
-				case !tc.ran && !errors.Is(err, os.ErrNotExist):
-					t.Errorf("the %s ran after a failed install (%v): the install's subshell exit did not end the wrapper", what, err)
-				}
-			}
-			switch {
-			case tc.ran:
-				return
-			case !strings.Contains(got.stderr, failMsg):
-				t.Errorf("stderr is %q, want the install's own failure %q", got.stderr, failMsg)
-			case got.stdout != "":
-				t.Errorf("the wrapper wrote %q to stdout, the shim's frame stream", got.stdout)
-			}
-		})
-	}
-}
-
-func TestAnInstallRemakesAPoisonedCacheAndSparesARealOne(t *testing.T) {
-	t.Parallel()
-	cached := map[string]string{"entry.txt": "cached bytes", "nested.json": "{\"v\":1}"}
-	fill := func(t *testing.T, dir string) string {
-		t.Helper()
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		for name, body := range cached {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return dir
-	}
-	for name, tc := range map[string]struct {
-		prepare func(t *testing.T, cache string) string
-		symlink bool
-	}{
-		"a regular file an interrupted flock left behind": {prepare: func(t *testing.T, cache string) string {
-			if err := os.WriteFile(cache, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return ""
-		}},
-		"a cache already filled": {prepare: func(t *testing.T, cache string) string {
-			return fill(t, cache)
-		}},
-		"a symlink to a filled cache": {prepare: func(t *testing.T, cache string) string {
-			target := fill(t, cache+"-target")
-			if err := os.Symlink(target, cache); err != nil {
-				t.Fatal(err)
-			}
-			return target
-		}, symlink: true},
-		"no cache at all": {prepare: func(t *testing.T, cache string) string { return "" }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			for _, file := range []string{"bun", "node"} {
-				if err := execfile.Write(filepath.Join(dir, file), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			cache := filepath.Join(dir, "cache")
-			kept := tc.prepare(t, cache)
-			agentLog := filepath.Join(dir, "agent.log")
-			got := runStart(t, dir, dir, filepath.Join(dir, "bun"), cache, testPlugins(),
-				nil, recorder(agentLog, "agent-stdout"))
-			if got.exit != 0 {
-				t.Fatalf("the wrapper exited %d with %s at the cache path, so every installing launch of this issue stays dead until a person clears it:\n%s", got.exit, name, got.stderr)
-			}
-			if _, err := os.Stat(agentLog); err != nil {
-				t.Errorf("Oh My Pi never started (%v), so this case says nothing about the install", err)
-			}
-			info, err := os.Lstat(cache)
-			if err != nil {
-				t.Fatalf("the cache path is gone after the install: %v", err)
-			}
-			switch {
-			case tc.symlink && info.Mode()&os.ModeSymlink == 0:
-				t.Errorf("the cache path is %s, want the symlink it was: the guard reaches past a cache it should leave alone", info.Mode().Type())
-			case !tc.symlink && !info.IsDir():
-				t.Errorf("the cache path is %s, want a directory: flock's lock inode is not a cache, and the next install dies on it", info.Mode().Type())
-			}
-			if kept == "" {
-				return
-			}
-			for file, want := range cached {
-				body, err := os.ReadFile(filepath.Join(kept, file))
-				if err != nil {
-					t.Errorf("the install took %s out of the cache (%v): every role of the pod pays a cold install for that", file, err)
-					continue
-				}
-				if string(body) != want {
-					t.Errorf("cached %s is %q, want the %q it held", file, body, want)
-				}
 			}
 		})
 	}
@@ -904,57 +539,6 @@ func TestTheClaudeRuntimeDirectoryIsMadeExactlyPrivate(t *testing.T) {
 	}
 }
 
-func TestTheKeptPodPluginCheckRefusesAManifestOfAnotherContract(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("no node in this environment: the install's contract check runs on it")
-	}
-	plugins := testPlugins()
-	for name, tc := range map[string]struct {
-		declared int
-		refused  bool
-	}{
-		"the daemon's own contract":       {declared: plugins.Contract},
-		"the contract below the daemon's": {declared: plugins.Contract - 1, refused: true},
-		"the contract above the daemon's": {declared: plugins.Contract + 1, refused: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, tc.declared)
-			bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\n"
-			if err := execfile.Write(filepath.Join(dir, "bun"), []byte(bun), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			agentLog := filepath.Join(dir, "agent.log")
-
-			got := runStart(t, dir, dir, filepath.Join(dir, "bun"), "", plugins, nil, recorder(agentLog, "agent-stdout"))
-
-			_, err := os.Stat(agentLog)
-			agentRan := err == nil
-			if !tc.refused {
-				if got.exit != 0 || !agentRan {
-					t.Fatalf("over a manifest of the daemon's own contract %d the wrapper exited %d and the agent ran: %v, want 0 and the agent started:\n%s",
-						tc.declared, got.exit, agentRan, got.stderr)
-				}
-				return
-			}
-			if got.exit != 1 {
-				t.Errorf("over a manifest of contract %d the wrapper exited %d, want 1, the check's own exit:\n%s", tc.declared, got.exit, got.stderr)
-			}
-			if agentRan {
-				t.Errorf("the agent started on a pi-legion of contract %d, where this daemon requires %d", tc.declared, plugins.Contract)
-			}
-			refusal := fmt.Sprintf("legion plugins: @sjawhar/pi-legion@%s declares daemon API contract %d; this daemon requires %d", plugins.PiLegion, tc.declared, plugins.Contract)
-			if !strings.Contains(got.stderr, refusal) {
-				t.Errorf("stderr is %q, want the check's refusal %q", got.stderr, refusal)
-			}
-			if got.stdout != "" {
-				t.Errorf("the wrapper wrote %q to stdout, the shim's frame stream", got.stdout)
-			}
-		})
-	}
-}
-
 // The standard output of a run of the new way is the connection the launcher speaks ACP on, so
 // nothing of the start script may write a byte there. This test runs the setup block and the exec
 // with a stub program; TestEachInstallOfTheStartScriptWritesItsOutputToTheErrorOutput runs the
@@ -962,7 +546,7 @@ func TestTheKeptPodPluginCheckRefusesAManifestOfAnotherContract(t *testing.T) {
 func TestTheStartScriptLeavesStandardOutputToTheProgram(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	argv := StartArgv(home, 7, nil, "", []string{"/bin/sh", "-c", "echo the setup speaks; echo its error 1>&2"},
+	argv := StartArgv(home, 7, "", []string{"/bin/sh", "-c", "echo the setup speaks; echo its error 1>&2"},
 		[]string{"/bin/echo", "the program speaks"}, 1)
 	if argv[0] != "/bin/sh" {
 		t.Fatalf("the start argv is %q, want the start script", argv)
@@ -983,31 +567,6 @@ func TestTheStartScriptLeavesStandardOutputToTheProgram(t *testing.T) {
 
 func TestEachInstallOfTheStartScriptWritesItsOutputToTheErrorOutput(t *testing.T) {
 	t.Parallel()
-	t.Run("the plugins", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		for name, body := range map[string]string{
-			"bun":  "#!/bin/sh\necho bun speaks\n",
-			"node": "#!/bin/sh\necho node speaks\n",
-		} {
-			if err := execfile.Write(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
-				t.Fatal(err)
-			}
-		}
-		got := runStart(t, dir, dir, filepath.Join(dir, "bun"), "", testPlugins(), nil,
-			recorder(filepath.Join(dir, "agent.log"), "agent-stdout"))
-		if got.exit != 0 {
-			t.Fatalf("the wrapper exited %d:\n%s", got.exit, got.stderr)
-		}
-		if got.stdout != "agent-stdout\n" {
-			t.Errorf("the wrapper's stdout is %q, want the agent's alone", got.stdout)
-		}
-		for _, line := range []string{"bun speaks", "node speaks"} {
-			if !strings.Contains(got.stderr, line) {
-				t.Errorf("the install's %q is not on stderr: %q", line, got.stderr)
-			}
-		}
-	})
 	t.Run("Claude Code", func(t *testing.T) {
 		t.Parallel()
 		run := runClaudeStart(t, "x86_64", "echo npm speaks\n"+claudeCodeStub("linux-x64", pinnedClaudeCode(t))+"exit 0\n")

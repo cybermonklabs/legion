@@ -285,17 +285,6 @@ func TestPaneShimCallersFindTheChildWithoutKernelLists(t *testing.T) {
 				t.Errorf("reconciliation attempted %d kills despite the shim running as the pane user", got)
 			}
 		})
-		t.Run(name+" as a task scope peer", func(t *testing.T) {
-			s := fixture(t, program)
-			ctx := context.Background()
-			loc := paneLocator()
-			if err := s.VerifyTaskScopePeer(ctx, loc, shim); err != nil {
-				t.Errorf("verify shim peer PID %d: %v", shim, err)
-			}
-			if err := s.VerifyTaskScopePeer(ctx, loc, wrapper); err == nil || !strings.Contains(err.Error(), "another process") {
-				t.Errorf("verify wrapper PID %d = %v, want a different-process refusal", wrapper, err)
-			}
-		})
 	}
 }
 

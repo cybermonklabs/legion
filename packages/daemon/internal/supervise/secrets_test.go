@@ -337,7 +337,7 @@ func TestAShimThatCannotReadItsTokenAgainWaitsForItsNextHello(t *testing.T) {
 	if reads := h.conn.TokenReads(); reads != 1 {
 		t.Fatalf("the shim was asked for its token %d times, want once: its refusal stands until its next hello", reads)
 	}
-	if lines := h.logs.lines("agent-secrets: the shim did not read its projected token again", "Unknown command"); len(lines) != 1 {
+	if lines := h.logs.lines("agent-secrets: the launcher did not read its projected token again", "Unknown command"); len(lines) != 1 {
 		t.Fatalf("log %q", h.logs.lines("agent-secrets"))
 	}
 	if refused := h.logs.lines("agent-secrets: enrollment refused"); len(refused) != 0 {

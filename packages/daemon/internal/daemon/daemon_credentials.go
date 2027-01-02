@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/tlstimeout"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -33,12 +32,12 @@ type brokerRenewalHooks struct {
 	renewed func(context.Context, *cipherclient.Token) error
 }
 
-func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, release string, declareEvery time.Duration, getenv func(string) string, log *slog.Logger, hooks ...brokerRenewalHooks) (credentials, error) {
+func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, release string, getenv func(string) string, log *slog.Logger, hooks ...brokerRenewalHooks) (credentials, error) {
 	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, log)
 	if err != nil {
 		return credentials{}, err
 	}
-	dispatchTransport, dispatchClient, err := dispatchCredential(ctx, cfg, release, brokerClient, log)
+	dispatchTransport, err := dispatchCredential(ctx, cfg, release, brokerClient, log)
 	if err != nil {
 		return credentials{}, err
 	}
@@ -54,27 +53,7 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 		}
 		go renewBrokerCredential(ctx, brokerClient, held, dispatch.DaemonSession(cfg.Project), log, renewal)
 	}
-	if dispatchClient != nil && declareEvery > 0 {
-		go declareContract(ctx, dispatchClient, declareEvery, log)
-	}
 	return settled, nil
-}
-
-const contractDeclarationEvery = 5 * time.Minute
-
-func declareContract(ctx context.Context, client *dispatch.HTTPClient, period time.Duration, log *slog.Logger) {
-	ticker := time.NewTicker(period)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if _, err := client.Whoami(ctx); err != nil && ctx.Err() == nil {
-				log.Warn("legion daemon's declaration of its contract to Dispatch failed; the next comes at its time", "every", period, "error", err)
-			}
-		}
-	}
 }
 
 func brokerReason(cfg config.Config) string {
@@ -114,9 +93,9 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 
 const dispatchCredentialLine = "legion daemon's Dispatch credential"
 
-func dispatchCredential(ctx context.Context, cfg config.Config, release string, brokerClient *cipherclient.Client, log *slog.Logger) (http.RoundTripper, *dispatch.HTTPClient, error) {
+func dispatchCredential(ctx context.Context, cfg config.Config, release string, brokerClient *cipherclient.Client, log *slog.Logger) (http.RoundTripper, error) {
 	if cfg.DispatchURL == "" {
-		return nil, nil, nil
+		return nil, nil
 	}
 	transport := cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)
 	daemonDispatch := daemonDispatchClient(cfg, transport, release)
@@ -127,27 +106,27 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 		return err
 	}, bootTimeoutOf(ctx), dispatch.Unreachable))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := checkDaemonCaller(caller, cfg.Project); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := bootprobe.Run(ctx, "Dispatch read of the daemon's project", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		return daemonDispatch.CheckProjectRead(ctx, cfg.Project)
 	}, bootTimeoutOf(ctx), dispatch.Unreachable)); err != nil {
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.ProjectNotFound {
-			return nil, nil, fmt.Errorf("Dispatch project %s does not exist or is not readable by %s, the person in the daemon's BROKER_EXCHANGE_ACCOUNTS entry: %w",
+			return nil, fmt.Errorf("Dispatch project %s does not exist or is not readable by %s, the person in the daemon's BROKER_EXCHANGE_ACCOUNTS entry: %w",
 				cfg.Project, whoamiValue(caller.Person), err)
 		}
-		return nil, nil, fmt.Errorf("check read access to Dispatch project %s: %w", cfg.Project, err)
+		return nil, fmt.Errorf("check read access to Dispatch project %s: %w", cfg.Project, err)
 	}
 	attrs := []any{"credential", "broker", "session", dispatch.DaemonSession(cfg.Project)}
 	if cfg.DispatchTokenTransitionFile != "" {
 		attrs = append(attrs, "transitionFile", cfg.DispatchTokenTransitionFile)
 	}
 	log.Info(dispatchCredentialLine, attrs...)
-	return transport, daemonDispatch, nil
+	return transport, nil
 }
 
 func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string) *dispatch.HTTPClient {
@@ -155,7 +134,7 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 	if cfg.DispatchTokenBroker {
 		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}
-	return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport, options...)
+	return dispatch.New(cfg.DispatchURL, transport, options...)
 }
 
 const listenerCredentialLine = "legion daemon's Envoy listener credential"

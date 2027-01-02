@@ -451,7 +451,7 @@ func TestAnOutsideTeamKeepsItsOriginalAttemptOfAGrandchildsTaskThroughItsGrandpa
 		http.Error(w, "the outside team holds the task", http.StatusConflict)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{pool: r.pool, bootStore: r.trees, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
 		outbox: r.runner, log: quietLogger()}
 	work.taskIssues = &taskIssueQueue{work: work, client: client}

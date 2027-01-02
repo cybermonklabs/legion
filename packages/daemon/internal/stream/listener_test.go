@@ -61,7 +61,7 @@ func TestListenRefusesAnAddressItDoesNotSpeak(t *testing.T) {
 		"wss://daemon.example.test:443/stream?token=example",
 	} {
 		ctx, cancel := context.WithCancel(context.Background())
-		_, err := Listen(ctx, addr, defaultResolver().resolve, Options{RPCTimeout: time.Second})
+		_, err := Listen(ctx, addr, Options{RPCTimeout: time.Second})
 		cancel()
 		if err == nil {
 			t.Errorf("Listen(%q) accepted an address it does not speak", addr)
@@ -70,7 +70,7 @@ func TestListenRefusesAnAddressItDoesNotSpeak(t *testing.T) {
 }
 
 func TestListenRefusesANonPositiveRPCTimeout(t *testing.T) {
-	_, err := Listen(context.Background(), "tcp://127.0.0.1:0", defaultResolver().resolve, Options{})
+	_, err := Listen(context.Background(), "tcp://127.0.0.1:0", Options{})
 	if err == nil {
 		t.Fatal("Listen accepted a zero RPCTimeout: every hello would time out at once")
 	}
@@ -407,7 +407,7 @@ func TestAUnixSocketLeftByADeadListenerIsTakenOver(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := Listen(ctx, "unix://"+path, defaultResolver().resolve, Options{RPCTimeout: time.Second}); err == nil {
+	if _, err := Listen(ctx, "unix://"+path, Options{RPCTimeout: time.Second}); err == nil {
 		t.Fatal("Listen took over a socket another listener is serving")
 	}
 
@@ -415,7 +415,7 @@ func TestAUnixSocketLeftByADeadListenerIsTakenOver(t *testing.T) {
 	if err := os.WriteFile(regular, []byte("not a socket"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Listen(ctx, "unix://"+regular, defaultResolver().resolve, Options{RPCTimeout: time.Second}); err == nil {
+	if _, err := Listen(ctx, "unix://"+regular, Options{RPCTimeout: time.Second}); err == nil {
 		t.Fatal("Listen bound over a regular file")
 	}
 	if content, err := os.ReadFile(regular); err != nil || string(content) != "not a socket" {

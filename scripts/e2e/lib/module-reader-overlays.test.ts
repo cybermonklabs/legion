@@ -143,7 +143,7 @@ const seedCases = [
   { contract: 371, native: 358, engine: 371 },
 ];
 
-function seedSource(contract: number) {
+function seedSource() {
   const root = scratch(`seed-templates-${contract}`);
   write(
     root,
@@ -180,12 +180,6 @@ func engine() string { return marker.Tree + ":engine-${engine}" }
 `
     );
   }
-  copy(root, "scripts/daemon-contract.sh");
-  write(
-    root,
-    "packages/daemon/internal/api/version.go",
-    `package api\nconst DaemonAPIVersion = ${contract}\n`
-  );
   return { root, revision: commit(root) };
 }
 
@@ -193,7 +187,7 @@ for (const layout of ["old", "root"] as const) {
   describe(`${layout}-layout target-owned overlays`, () => {
     for (const selected of seedCases) {
       test(`an archived tree builds the seed its contract ${selected.contract} selects against its own packages`, () => {
-        const templates = seedSource(selected.contract);
+        const templates = seedSource();
         const target = daemonTree(layout, `target-${selected.contract}`);
         const output = scratch("seed-evidence");
         const names = [
@@ -204,7 +198,7 @@ for (const layout of ["old", "root"] as const) {
         const raw = names.map((name) => readFileSync(join(templates.root, name)));
         const prepared = shell(`
 . ${shellQuote(twoTree)}
-two_tree_seed_prepare ${shellQuote(templates.root)} ${shellQuote(templates.revision)} ${shellQuote(target.root)} ${shellQuote(output)}
+two_tree_seed_prepare ${shellQuote(templates.root)} ${shellQuote(templates.revision)} ${shellQuote(target.root)} ${shellQuote(output)} ${selected.contract}
 `);
         success(prepared);
         const binary = join(output, "seed");
@@ -443,63 +437,6 @@ control_compat ${shellQuote(target.root)}
       goTest(target.root, "TestApprovedVersionOwnSeams");
     });
 
-    test("the live-daemon driver reports its selected-tree contract-order stamp", () => {
-      const target = daemonTree(layout, "live-daemon-stamp");
-      write(
-        target.root,
-        "packages/daemon/internal/api/order.go",
-        `package api
-var contractOrder = "unstamped"
-func ContractOrder() string { return contractOrder }
-`
-      );
-      write(
-        target.root,
-        "packages/daemon/internal/daemon/order_test.go",
-        `//go:build e2e
-
-package daemon
-import (
-  "os"
-  "testing"
-  "${target.prefix}/internal/api"
-  "${target.prefix}/internal/marker"
-)
-func TestSelectedTreeContractOrder(t *testing.T) {
-  if marker.Tree != "live-daemon-stamp" { t.Fatal(marker.Tree) }
-  if got, want := api.ContractOrder(), os.Getenv("FIXTURE_CONTRACT_ORDER"); got != want {
-    t.Fatalf("contract order=%q want=%q", got, want)
-  }
-}
-`
-      );
-      const buildDriver = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"))(
-        "build_daemon_driver"
-      );
-      const binary = join(scratch("live-daemon-stamp-binary"), "driver.test");
-      success(
-        shell(`
-root=${shellQuote(target.root)}
-${natsServer}
-${buildDriver}
-build_daemon_driver ${shellQuote(binary)} v1:20261201000000
-`)
-      );
-      success(
-        run([binary, "-test.run=^TestSelectedTreeContractOrder$", "-test.count=1"], repository, {
-          FIXTURE_CONTRACT_ORDER: "v1:20261201000000",
-        })
-      );
-      const wrong = run(
-        [binary, "-test.run=^TestSelectedTreeContractOrder$", "-test.count=1"],
-        repository,
-        {
-          FIXTURE_CONTRACT_ORDER: "v1:19990101000000",
-        }
-      );
-      expect(wrong.code).toBe(1);
-    });
-
     test("the composed-workflows driver reports the revision it was stamped with", () => {
       const target = daemonTree(layout, "composed-stamp");
       write(
@@ -539,7 +476,11 @@ func TestLoadedRevision(t *testing.T) {
     test("the two-tree build stamps the command and the legacy daemon in the tree's own packages", () => {
       const target = daemonTree(layout, "two-tree-command");
       copy(target.root, "scripts/daemon-contract.sh");
-      copy(target.root, "scripts/daemon-contract-order.sh");
+      write(
+        target.root,
+        "scripts/daemon-contract-order.sh",
+        `[ "$1" = --stamp ] && printf 'v1:${contractID}\\n'\n`
+      );
       write(
         target.root,
         `packages/daemon/internal/api/contract_${contractID}_fixture.go`,

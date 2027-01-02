@@ -1,6 +1,6 @@
 # lib/tmux-deployment.sh
 
-The scratch Legion deployment a stage proof on tmux runs its daemon in, which [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) and [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) share.
+The scratch Legion deployment a stage proof on tmux runs its daemon in, which [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) uses.
 
 ```sh
 . "$(dirname "$0")/lib/tmux-deployment.sh"     # sourced, never run, first thing
@@ -9,7 +9,7 @@ drop_role_environment
 
 Sourcing it sources [`lib/airlock.sh`](./airlock.md#libairlocksh), the daemon's airlock run and the guard on its grant.
 Its other functions call [`lib/rig.sh`](./rig.md#librigsh), `lib/dispatch-identity.sh`, [`lib/dispatch-broker.sh`](./dispatch-broker.md#libdispatch-brokersh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and `lib/nats-server.sh`, which the proof sources before it calls them.
-A proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, where its agents differ: the Claude Code proof puts its implementer on Claude Code, while [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh), whose every agent is an Oh My Pi pane, uses those of [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh).
+A proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, where its agents differ: [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh), whose every agent is an Oh My Pi pane, uses those of [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh).
 
 Each item below names a function, then what it does.
 
@@ -52,15 +52,15 @@ Each item below names a function, then what it does.
 
 - `start_daemon [VAR=VALUE…]`
 
-  the Go daemon built at `$work/legion`, under the proof's `legion.yaml`, on a port held until it serves, each `VAR=VALUE` a setting of the proof's own added to its environment, as the Claude Code proof adds its Claude Code launch;
+  the Go daemon built at `$work/legion`, under the proof's `legion.yaml`, on a port held until it serves, each `VAR=VALUE` a setting of the proof's own added to its environment;
   on the proxy route it runs inside the daemon's airlock run ([`airlock_daemon_run`](./airlock.md#libairlocksh)), whose proxy every GitHub call of the daemon's and its panes' goes through, and the multi-task proof reads that run's grant end (`airlock_grant_end`) and guards it (`airlock_guard`)
 
-- `claim_session_file`, `claim_session_text`, `workspace_jj`
+- `claim_session_file`, `claim_session_text`
 
-  the runtime seam [`lib/workflow.sh`](./workflow.md#libworkflowsh) reads a pane through on this host: a claim's session file from the operator's claims listing, and `jj` in an issue's workspace
+  a claim's session file, which the operator's claims listing names, and its text
 
-- `read_environ`, `pane_shim`, `claim_incarnation`, `endpoint_mismatch`, `pane_agent_read`, `assert_claim_endpoints`, `pane_watcher`, `unchecked_launches`, `no_unchecked_launches`, `report_unchecked_launches`
+- `read_environ`, `pane_shim`, `endpoint_mismatch`, `pane_watcher`, `unchecked_launches`, `no_unchecked_launches`, `report_unchecked_launches`
 
   the production guards: the watcher reads every pane the daemon launches as soon as its agent process exists, through the proof's `agent_descendant`, and kills the run's tmux server where the agent's environment names a Dispatch, a listener or a NATS outside the rig, or carries a model credential;
   the guard reads the pane's Dispatch credential in the order Dispatch's client chooses it: with `DISPATCH_TOKEN_BROKER=1`, an Oh My Pi pane under `dispatch_token_broker` trades a session of its own, so `AGENT_SECRETS_URL` must name the run's own secrets broker ([`lib/dispatch-broker.sh`](../../lib/dispatch-broker.sh)) and `AGENT_SECRETS_MACHINE_IDENTITY` must be `pane`; with `DISPATCH_TOKEN_BROKER` unset, the pane reads the daemon's copy of the shared bearer, `DISPATCH_TOKEN_FILE` under the run's `state/secrets`, and its machine identity is not `token-file`; any other `DISPATCH_TOKEN_BROKER`, a `DISPATCH_TOKEN_FILE` elsewhere, or a `DISPATCH_TOKEN`, `DISPATCH_TOKEN_BROKER_READ`, `DISPATCH_BROKER_TOKEN_FILE` or `DISPATCH_BROKER_DPOP_KEY_FILE`, each of which the client would use in place of the rig's credential, is a mismatch;
-  `assert_claim_endpoints` makes the same check of one role's pane before a proof instructs it, and `no_unchecked_launches` holds every launch the daemon logged to the watcher's record
+  `no_unchecked_launches` holds every launch the daemon logged to the watcher's record

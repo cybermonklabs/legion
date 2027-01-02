@@ -538,7 +538,7 @@ func TestProjectReleaseBootDistinguishesIssueAbsenceFromABare404(t *testing.T) {
 				answerRefusal(w, http.StatusNotFound, tc.code, "issue not found")
 			}))
 			t.Cleanup(server.Close)
-			rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+			rig.runner.dispatch = dispatch.New(server.URL, server.Client().Transport)
 
 			rig.enqueue(t, record.ReleaseStoppedStart(issue.Tree, claim.RoleArchitect, architect.Token, issue.GenerationOf("start", claim.RoleArchitect)))
 			rig.run(t)

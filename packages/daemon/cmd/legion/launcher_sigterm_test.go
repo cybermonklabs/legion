@@ -182,7 +182,7 @@ func testLauncherEnd(t *testing.T, network, sandbox string, end syscall.Signal) 
 		}
 		break
 	}
-	testwait.Eventually(t, "the stand-in shim to write its pid, or the launcher to exit", func() bool {
+	testwait.Eventually(t, "the stand-in agent to write its pid, or the launcher to exit", func() bool {
 		select {
 		case <-exited:
 			return true
@@ -207,10 +207,10 @@ func testLauncherEnd(t *testing.T, network, sandbox string, end syscall.Signal) 
 		t.Errorf("the launcher left its private directory %v (%v)", left, err)
 	}
 	if _, err := os.Stat(termed); err != nil {
-		t.Errorf("the stand-in shim had caught no SIGTERM by the launcher's exit (%v): the launcher did not ask its role to stop", err)
+		t.Errorf("the stand-in agent had caught no SIGTERM by the launcher's exit (%v): the launcher did not ask its role to stop", err)
 	}
 	if standInRuns(pid, script) {
-		t.Errorf("the stand-in shim (pid %d) still runs after the launcher exited: the launcher did not wait for its role to end", pid)
+		t.Errorf("the stand-in agent (pid %d) still runs after the launcher exited: the launcher did not wait for its role to end", pid)
 	}
 }
 

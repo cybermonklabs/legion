@@ -63,11 +63,11 @@ if [ "$role" != "reviewer" ]; then
   done
 fi
 
-# Claude Code reads its task agents from the directory beside its skills.
+# Oh My Pi and Claude Code read their task agents from the directory beside their skills.
 agents_dir=""
 agents_target=""
 staged_agents=()
-if [ "$host" = "claude" ]; then
+if [ "$host" != "codex" ]; then
   agents_dir="$staged_root/$role/$host/agents"
   agents_target="$(dirname "$target")/agents"
   for entry in "$agents_dir"/*.md; do

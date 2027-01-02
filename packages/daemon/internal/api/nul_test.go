@@ -235,47 +235,6 @@ func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharact
 	}
 }
 
-func TestADeliveredTaskWithNULReachesTheAgentAsItIsStored(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	token, boot := h.launch("LEGION-208", claim.RoleTester)
-	registered := h.registered(boot, "ses_tester")
-	conn := connected(h, token)
-	if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_tester", Secret: registered.Secret, Generation: registered.Generation,
-	}, nil); recorder.Code != http.StatusNoContent {
-		t.Fatalf("ready = %d %q, want 204", recorder.Code, recorder.Body)
-	}
-	settled(h, token)
-
-	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		DeliverRequest{Task: "Review\x00 the plan."}), http.StatusBadRequest, "invalid request body: "+nulError("task", 7))
-	machine, ok := h.supervisor.Machine(token)
-	if !ok {
-		t.Fatalf("no machine for %s", token)
-	}
-	if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: token, Task: "Review\x00 the plan."}); err != nil {
-		t.Fatalf("deliver below the API: %v", err)
-	}
-	settled(h, token)
-
-	const want = "Review\uFFFD the plan."
-	var stored string
-	if err := h.store.Pool().QueryRow(h.ctx, `select task from pending_task_deliveries where claim_token = $1`,
-		string(token)).Scan(&stored); err != nil {
-		t.Fatalf("read the stored delivery: %v", err)
-	}
-	if stored != want {
-		t.Fatalf("the stored task is %q, want %q", stored, want)
-	}
-	if listed := listedClaim(t, h, token); listed.Pending == nil || listed.Pending.Task != want {
-		t.Errorf("the operator's listing answers the pending task %+v, want %q, the task as stored", listed.Pending, want)
-	}
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].Message != want {
-		t.Errorf("the agent was sent %q, want one prompt of %q, the task as stored", prompts, want)
-	}
-}
-
 func TestARefusedTurnsMessageWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

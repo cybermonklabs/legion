@@ -98,20 +98,20 @@ func TestTheKeeperConfirmsTheGenerationWhoseReadyItTook(t *testing.T) {
 		confirmed = append(confirmed, c.Generation)
 		return answer
 	}
-	k.ready(controllerOf(t, sup))
+	k.confirmLaunch(controllerOf(t, sup))
 	if len(confirmed) != 1 || confirmed[0] != 1 {
 		t.Fatalf("the ready confirmed the generations %v, want 1 alone", confirmed)
 	}
 
 	launching := controllerOf(t, sup)
 	launching.State, launching.Generation = supervise.StateLaunching, 2
-	k.ready(launching)
+	k.confirmLaunch(launching)
 	if len(confirmed) != 1 {
 		t.Fatalf("a claim read launching at generation 2 confirmed %v, want nothing more", confirmed)
 	}
 
 	answer = fmt.Errorf("sandbox legion-legion-controller records generation 2: %w", runtime.ErrLaunchRecordMovedOn)
-	k.ready(controllerOf(t, sup))
+	k.confirmLaunch(controllerOf(t, sup))
 	if lines := linesOf(t, logs, "controller: the launch record names a later generation; the ready confirms nothing"); len(lines) != 1 {
 		t.Fatalf("the keeper wrote %d lines for a record a later generation holds, want one", len(lines))
 	}

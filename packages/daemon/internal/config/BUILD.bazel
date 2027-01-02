@@ -13,7 +13,6 @@ exports_files(
 go_library(
     name = "config",
     srcs = [
-        "acproles.go",
         "actors.go",
         "answers.go",
         "backends.go",
@@ -57,7 +56,6 @@ go_library(
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime",
-        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/workspace",
@@ -79,9 +77,9 @@ go_library(
 go_test(
     name = "config_test",
     srcs = [
-        "acproles_test.go",
         "actors_test.go",
         "admission_p0_bound_test.go",
+        "agents_test.go",
         "answers_paths_test.go",
         "answers_paths_written_test.go",
         "answers_routes_test.go",
@@ -135,7 +133,6 @@ go_test(
         "roles_test.go",
         "sandbox_test.go",
         "service_token_file_test.go",
-        "session_evidence_test.go",
         "spendattrs_test.go",
         "staged_join_test.go",
         "state_dir_line_break_test.go",
@@ -181,7 +178,6 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_aws_aws_sdk_go_v2_config//:config",
         "@com_github_aws_aws_sdk_go_v2_credentials//endpointcreds",
-        "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_api//core/v1:core",
         "@org_golang_x_net//http/httpproxy",
     ] + select({

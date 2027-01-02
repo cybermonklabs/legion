@@ -25,8 +25,6 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)
 
-- [`lib/claude-transcript.sh`](./lib/claude-transcript.md#libclaude-transcriptsh)
-
 - [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)
 
 - [`lib/omp-home.sh`](./lib/omp-home.md#libomp-homesh)
@@ -67,14 +65,11 @@ A kind proof's test driver containers on the kind network get `--cpus 2 --memory
 each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
 PostgreSQL and NATS containers that the kind proof scripts start with `docker run` use the service limits above.
 Kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)), has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
-The exceptions to the 2g rule are the driver containers of `first-message-pod-kind.sh`, `issue-create-production-kind.sh`, `project-release-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh` and `role-profile-kind.sh`.
-The first three driver containers get `--cpus 4 --memory 12g`: each runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it.
+The exceptions to the 2g rule are the driver containers of `issue-create-production-kind.sh` and `role-profile-kind.sh`.
+The driver container of `issue-create-production-kind.sh` gets `--cpus 4 --memory 12g`: it runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it.
 A cold build of that driver, `go -C packages/daemon test -c -tags e2e ./internal/daemon` with the default compiler flags, peaks at about 8.2 GiB of anonymous memory, so the limit is 12g.
-The other driver containers build nothing: they run binaries their scripts build on the host before the containers start.
-`claude-plugin-layout-kind.sh`'s driver container gets `--cpus 4 --memory 6g`: its driver boots the daemon twice and runs NATS and the listener beside it.
-The driver containers of `automatic-upgrade-kind.sh` and `role-profile-kind.sh` get `--cpus 4 --memory 6g` too.
-`first-message-pod-kind.sh`'s cleanup container, which gives the run's files back to the caller with `chown` before the script removes them, gets `--cpus 1 --memory 512m`.
-`host-records-pod-kind.sh`'s short reads of the candidate worker image, its `legion version`, Oh My Pi's version and the files that name its plugins' build commits and Claude Code pin, get `--cpus 1 --memory 512m` too.
+The driver container of `role-profile-kind.sh` gets `--cpus 4 --memory 6g` and builds nothing: it runs binaries the script builds on the host before the container starts.
+`host-records-pod-kind.sh`'s short reads of the candidate worker image, its `legion version`, Oh My Pi's version and the files that name its plugins' build commits and Claude Code pin, get `--cpus 1 --memory 512m`.
 `burstable-kind.sh`'s two issue pods each request 8 Gi of memory, with limits of 32 Gi and 8 Gi.
 The scheduler places a pod only where its memory request fits in the node's remaining allocatable memory, which the kubelet derives from the node's capacity.
 A memory cap on the kind node container can make the kernel kill pod processes before those pods reach their own memory limits.

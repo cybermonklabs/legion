@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -66,7 +65,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 			t.Fatal(err)
 		}
 		r.claims = append(r.claims, supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleTester,
-			Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
+			Generation: 1, State: supervise.StateLaunching,
 			Pending: &supervise.Delivery{ID: fmt.Sprintf("row-%d", i+1), Task: "test the change", QueuedAt: r.start.Add(-time.Duration(i+1) * time.Minute)}})
 	}
 	if edit != nil {
@@ -86,11 +85,9 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 	r.sup = newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	r.sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: bootRigProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
-		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), clock),
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: bootRigProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		WakePace: wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), clock),
 	}
 	r.pacer = r.sup.deps.WakePace.Pacer
 	t.Cleanup(r.sup.stop)
@@ -101,7 +98,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 	if len(unfinished) != n {
 		t.Fatalf("the unfinished launches = %v, want all %d claims", unfinished, n)
 	}
-	r.s = &supervision{log: quietLogger(), supervisor: r.sup, refreshGate: supervise.NewRefreshGate(0)}
+	r.s = &supervision{log: quietLogger(), supervisor: r.sup}
 	return r
 }
 
@@ -227,7 +224,7 @@ func recordedDeathOwed(t *testing.T, owed time.Time) supervise.Claim {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := liveClaim(90, token, api.DaemonAPIVersion())
+	c := liveClaim(90, token)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, project, "LEGION-90", "LEGION-90", claim.RoleImplementer
 	c.DeathCharged, c.Budgets.Deaths, c.LastDeathCause = true, 1, "gone: pane %90 is gone"
 	c.Pending = &supervise.Delivery{ID: "row-90", Task: "implement the change", QueuedAt: owed, ConfirmedAt: owed, Interrupted: true}

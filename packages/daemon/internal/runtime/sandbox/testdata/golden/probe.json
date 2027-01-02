@@ -28,12 +28,6 @@
             "command": [
               "/opt/legion/bin/legion",
               "probe-image",
-              "--daemon-api-version",
-              "3",
-              "--plugin-root",
-              "/opt/legion/pi-legion",
-              "--envoy-plugin-root",
-              "/opt/legion/pi-envoy",
               "--pod-safety",
               "--provider-env-dir",
               "/var/run/legion/providers",

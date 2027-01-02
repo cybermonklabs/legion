@@ -27,12 +27,13 @@ It carries:
   It carries a branch's edits across structural moves, as `tools/moves/README.md` describes.
   A runtime-stage build check carries edits across a file split and a rename with that binary, and fails the build on a wrong exit status, merge parent or carried tree.
 
-- `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed from that commit's `packages/pi-envoy` and `packages/pi-legion` (the exact `bun pm pack` steps `release.yaml`'s `pi_envoy_build` and `pi_legion_build` jobs run), unpacked at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, the two roots a pod names as Oh My Pi's explicit extensions
-  — a role relaunched onto a newer plugin contract in a kept pod loads the generation directory's copies instead, installed from npm at `$XDG_STATE_HOME/legion-plugins/g<generation>/node_modules/@sjawhar/{pi-envoy,pi-legion}`
-  — the Envoy plugin first, with extension discovery on.
-  In a start over the Agent Client Protocol, the launcher leaves out each extension, plugin directory and tool server whose file under `/opt/legion` the image does not hold, and its log names them (`withoutMissingPlugins`, `packages/daemon/internal/launcher/agentrun.go`).
-  Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
-  A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
+- what each role starts with, at `/opt/legion/role-files/<role>/<program>`:
+  its `skills` for Oh My Pi (`omp`), Claude Code (`claude`) and Codex (`codex`), and its task `agents` for the first two.
+  The skills are the role's row of `packages/pi-shared/src/role-skills.json`, the skills of `@sjawhar/pi-dispatch`, `agent-secrets` and `envoy`.
+  `scripts/stage-role-files.sh` makes these files from the same commit's sources in the build's `role-files` stage.
+  At an agent's start the launcher runs `/opt/legion/bin/activate-role`, which links the files of that role to where its program reads them.
+  The image holds no Legion or Envoy plugin.
+  A terminal session installs those from npm;
 
 - `not-dumpable.ts` at `/opt/legion/bin`, the module that the launcher of a microVM pod preloads into the agent (`AgentPreloadModule`, `packages/daemon/internal/launcher/sessionpeer.go`).
   Its source is in `packages/pi-legion/preload`, and it needs no plugin.
@@ -40,7 +41,7 @@ It carries:
 
 - no Oh My Pi rule as a file.
   Legion's GitHub API budget rule, `packages/daemon/internal/runtime/omprules/rules/github-api-budget.md`, is compiled into the daemon (`legiond`) by design, and the daemon writes it at each launch of an Oh My Pi role, as the start file `omp-rules/rules/github-api-budget.md` under the generation's private directory (`launcherCommand`, `packages/daemon/internal/runtime/sandbox/launcher.go`).
-  The pod names that `omp-rules` directory as a third `--extension`, after the Envoy and Legion plugins, and Oh My Pi loads each rule in its `rules/`.
+  The pod names that `omp-rules` directory as an `--extension`, and Oh My Pi loads each rule in its `rules/`.
   The launcher refuses a start whose files hold the rule while its command names no such extension of its generation, or whose command names an `omp-rules` extension, of any generation, while its files hold no rule, and the error names the rule and the extension; it writes no file of that generation and starts no process (`CheckLaunchRules`, `packages/daemon/internal/launcher/launchrules.go`).
   A start with neither, as every Claude Code and Codex start is, passes unchanged.
   A launcher whose hello does not say `nestedFiles` gets neither the file nor the extension, so a pod of an older image starts as before.
@@ -53,7 +54,7 @@ It carries:
   Without a version override the package keeps its source version.
   No pod names it as an extension.
   `/opt/legion/bin/dispatch`, on every agent's `PATH`, runs its command, so an agent has `dispatch` with no plugin loaded.
-  The image check runs `dispatch --help` from `PATH` and from `/opt/legion/pi-envoy/bin`;
+  The image check runs `dispatch --help` from `PATH`;
 
 - the pin of Claude Code (`@anthropic-ai/claude-code`) and nothing else of it:
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.
@@ -66,21 +67,11 @@ It carries:
   On any other machine the launch fails before npm runs, with `legion claude-code: uname -m answered <machine>, and Claude Code is installed only on x86_64 and aarch64`.
   A fetch that fails or does not verify prints a `legion claude-code: …` line and fails that launch loudly, before anything execs, and the daemon charges it as a launch failure;
   there is no Claude Code in the image to fall back to.
-  And `@sjawhar/claude-envoy` from the same commit at `/opt/legion/claude-envoy` — the plugin root a phase worker on the `claude` backend loads:
-  Its `dist/envoy-channel.js` is the worker's MCP server for the Legion tool, the claim, Envoy tools, and the phase reminder.
-  Claude Code loads the role's generated Legion plugin and one plugin for each community package Legion pins, under that package's original name, from `legion/roles/<role>/`.
-  Those plugins include the helpers the skills run, with their executable paths intact.
-  claude-envoy ships as a build of that commit's source, which the image's `plugin` stage makes (`scripts/build.ts --out` on the Bun `.bun-version` pins).
-  No commit holds its `dist/` and `legion/`, which the repository ignores (`.gitignore`), so a checkout has them only once it is built there, and the image installs no npm release of it.
-  The image is where a Kubernetes deployment gets it.
-  The image build's probe checks the Claude Code pin and plugin in `legion probe-image`'s Claude lane and its `claude-code` row.
-  The daemon's boot probe checks them in the `claude-code` row alone, which reads the pin and the root's files, `dist/envoy-channel.js` and each role's generated plugins, `legion/roles/<role>/<plugin>/.claude-plugin/plugin.json` for `legion`, `superpowers` and `compound-engineering`, but not the daemon API contract the root's manifest declares.
+  The image build's probe and the daemon's boot probe check that pin in the `claude-code` row.
   No build and no probe fetches Claude Code;
 
 - Codex CLI at `/opt/legion/codex/bin/codex`, installed from the npm archive named by `.codex-pin` and verified against its integrity.
-  The image carries the Codex Envoy and Dispatch plugin under `/opt/legion/codex-envoy` and the separate Legion role server under `/opt/legion/claude-envoy/legion/codex-role-server.js`.
-  A derived image that serves Codex workers needs these paths and Bun.
-  The native Codex worker replacement check, `scripts/e2e/codex-worker-release.sh`, checks the packages and the retained native thread on a replacement pod.
+  A derived image that serves Codex workers needs that path;
 
 - `@bopstack/pi-codegraph`, installed at `/opt/omp-plugins` from the committed lockfile at `packages/daemon/docker/omp-plugins` (its `package.json` is the pin;
   the build resolves nothing from npm) with the patch in that directory's `patches/`, which the frozen install applies, the one plugin linked into the OMP profile `legion` (`OMP_PROFILE=legion`;
@@ -110,7 +101,7 @@ It carries:
   The jj wrapper gives jj that wrapper as `git.executable-path` on every command line, and once more as the line's last layer after a push, which outranks every configuration file and a `[[--scope]]` for one command alike.
   It reads a command as jj does, aliases and `ui.default-command` expanded, runs the expansion it read, and before a `jj git push` or a `jj gerrit upload` checks that the git jj would run is that wrapper, by `PATH` and by jj's own `git.executable-path`, refusing the push with exit 2 and a `legion jj wrapper: refusing the push:` line where it is not, or where it cannot read the command, since jj's push would then run without the git wrapper and the includes would stay on it.
   Then it hands a `jj git push` to `legion jj --real /usr/local/bin/jj`, which runs the push step and then the real jj with the line it read, but for a revision argument whose meaning the rewrite changed, which then names the commits it named before the step, as the step left them, and with `--ignore-working-copy` where the step took its one snapshot of the working copy, so the push takes no second one.
-  The step gives each commit the push sends the author of the role its first `Legion-Role` trailer names, from `LEGION_ROLE_IDENTITIES` (contract entry `20261125161436`, `packages/daemon/internal/api/contract_20261125161436_role-identities.go`), and prints one `legion jj:` line for each commit it rewrote.
+  The step gives each commit the push sends the author of the role its first `Legion-Role` trailer names, from `LEGION_ROLE_IDENTITIES`, and prints one `legion jj:` line for each commit it rewrote.
   It sets no author on an immutable commit, one a remote bookmark holds, one only a git tag names or one whose role has no identity, nor, but for an empty author, where it prints that it could not.
   The step that runs the image's probes asserts that each wrapper is first on `PATH` with the real binary behind it;
 
@@ -152,9 +143,7 @@ It carries:
   A served digest other than the setting is drift that drains too, so the kept pod starts safely under its own pin and keeps it until the pod is next made.
   If its launcher holds an install from before, the role is told none and that install runs unhashed, as every check did before the setting, until the pod is next replaced.
   The role's name for the digest is not the daemon's, so a configuration a role loads, `legion config check` among them, never reads one half of the daemon's setting without the other.
-  Each role's `legion worker-shim` only reads the install, and starts no agent when the install is absent, records another tag, its tag file is refused, or it has a manifest digest other than the one the role is told (`leakguard.Installed`, read by `spawnOnce`, `internal/shim/shim.go`): so a pin moved without the deployment's `manifest_sha256` starts no role.
   Under the digest, the guard of every write holds the check it finds to it as well: a check whose manifest digest is anything else, or that misses a file of it, refuses the call, a `legion gh` read included, with `LEAK CHECK SETUP ERROR: <the write>: the shared public leak check found is not the one the deployment names`, naming the digest told and the digest found (`Guard.sharedCheck`, `internal/leakguard/check.go`).
-  Where the environment names no check, the shim names the install for everything it starts.
   The pod holds no credential for that repository and reads nothing of Dispatch.
 
 - the shared check's bytecode pair, which keeps each call from compiling the module:
@@ -169,10 +158,10 @@ It carries:
   A pair a role writes into the staging copy before then is replaced; a launcher a role puts there, or a pair it writes there after, lands in the install, and every role refuses that install, since its digests are not the ones the role is told.
   Where the install built a pair, the launcher tells every role it starts the pair's digest too, as `LEGION_LEAK_CHECKER_BYTECODE_SHA256`, `<cache tag>:<sha256>` (`bytecodeCheckerEnv`, `internal/launcher/leakcheck.go`).
   No runtime sets that name: `CheckPod` refuses it in `pod.env` and as a provider key (`launcherOwned`, `internal/runtime/sandbox/manifest.go`), the tmux runtime refuses it in a launch spec, a pane variable and a provider key, and the pod's launcher replaces any value a Kubernetes launch spec carries.
-  Where the role is told the pair's digest, its shim starts no agent unless the install holds that pair, built from the install's own program (`readHeldBytecode`, `internal/leakguard/setting.go`), and the guard holds the pair to it in the same read, refusing the call the same way for a missing or changed pair and copying the pair into its private copy beside the manifest files so the check loads verified bytecode and compiles nothing.
+  Where the role is told the pair's digest, the guard holds the pair to it (`readHeldBytecode`, `internal/leakguard/setting.go`), refusing the call the same way for a missing or changed pair and copying the pair into its private copy beside the manifest files so the check loads verified bytecode and compiles nothing.
 
 - a deployment that names no check, which runs none:
-  the daemon logs once at boot that the deployment leak check is not configured, naming the two variables; it pushes no check to any launcher, whatever pin its hello names; its roles are told neither `PUBLIC_LEAK_CHECK` nor the checker, so each shim reads no install and starts its agent; and a write with no check named anywhere is cleared with nothing read.
+  the daemon logs once at boot that the deployment leak check is not configured, naming the two variables; it pushes no check to any launcher, whatever pin its hello names; its roles are told neither `PUBLIC_LEAK_CHECK` nor the checker, and a write with no check named anywhere is cleared with nothing read.
 
 - the check's launches, rollbacks and tmux panes:
   a launcher whose process installed its pin says so in its hello and is pushed nothing, and a launcher of an older image names no tag and is pushed nothing.
@@ -181,8 +170,8 @@ It carries:
   A start whose check could not be installed is never sent, and is charged as a launch failure.
   The claim then carries the refusal's sentence as `leakCheckCause`, which begins `the shared public leak check could not be installed:` and says what failed.
   The daemon and the image pins move together, and a rollback of one is a rollback of the other:
-  an older daemon pushes nothing and tells no digest, so a new image's shim starts the role, and every write the guard checks is refused for the check its environment names and its pod does not hold.
-  A tag of that repository need not be protected for a role to run under the check the deployment named: a tag force-moved to other bytes has another manifest digest, which every shim and guard told the deployment's refuses; the daemon serves its earlier copy of the tag until it restarts.
+  an older daemon pushes nothing and tells no digest, so a new image starts the role, and every write the guard checks is refused for the check its environment names and its pod does not hold.
+  A tag of that repository need not be protected for a role to run under the check the deployment named: a tag force-moved to other bytes has another manifest digest, which every guard told the deployment's refuses; the daemon serves its earlier copy of the tag until it restarts.
   A tmux pane installs nothing, because no pin is set there and such a machine carries the check through the check's own installer.
   The daemon resolves that machine's check once per launch and tells the pane where it is, and the manifest digest as `LEGION_LEAK_CHECKER_MANIFEST_SHA256` where the deployment names one;
 
@@ -403,9 +392,8 @@ Like every variable the image's `ENV` sets, `runtime.kubernetes.pod.env` may not
 Mount writable volumes below the profile directory, never at `/home/legion` itself:
 everything the image-time probe proved lives under `HOME` — the CodeGraph plugin's link and the lock at `~/.omp/profiles/legion/plugins`, the natives at `~/.omp/natives`, the warm Go module cache at `~/go/pkg/mod/cache/download` — and a volume at `HOME` (an `emptyDir`, or a `HOME` volume under `readOnlyRootFilesystem`) shadows all of it silently.
 It is `linux/amd64` only: the OMP fork release has no linux/arm64 build.
-One commit ⇒ one image, with one exception:
-a fresh pod still loads the image's own copies of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from the commit, never from an npm release, but a role relaunched onto a newer plugin contract in a kept pod loads the release's published pair, installed from npm under the generation directory
-— what the image does take from npm is pinned:
+One commit ⇒ one image.
+What the image takes from npm is pinned:
 the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language servers all by the committed lockfiles under `packages/daemon/docker/` (`codegraph`, `omp-plugins`, `language-servers`), and `agent-browser`'s skill files by the sha512 the registry gives its package (`ARG AGENT_BROWSER_PACKAGE_SHA512`).
 
 ## Distribution image
@@ -441,9 +429,8 @@ The base provides the Legion user and writable home, the launcher mount points, 
 Install Git at `/usr/bin/git`, Jujutsu at `/usr/local/bin/jj`, and GitHub CLI at `/usr/local/libexec/gh-real` for the copied wrappers.
 Install stock kubectl at `/usr/local/bin/kubectl` in the base.
 Install any deployment-specific wrappers for the copied executables after this copy.
-Legion's bundled plugins run on Oh My Pi or Bun, both included.
-The image also carries Pi Dispatch at `/opt/legion/pi-dispatch`.
-The distribution includes the checksum-pinned Codex runtime and its notices, the Codex Envoy plugin and the Codex role server.
+The image also carries Pi Dispatch at `/opt/legion/pi-dispatch`, whose `dispatch` command runs on the included Bun, and each role's skills and task agents at `/opt/legion/role-files`.
+The distribution includes the checksum-pinned Codex runtime and its notices.
 The base must supply each capability the daemon checks at boot.
 Install `node`, `npm`, `gopls`, `typescript-language-server`, and `pyright-langserver` on `PATH`.
 Install Chromium on `PATH` or set `PUPPETEER_EXECUTABLE_PATH` to its executable.
@@ -477,9 +464,7 @@ The distribution does not carry cloud SDKs, build toolchains, browsers, CodeGrap
 Run the image build's probe as the Legion user on the completed image, with the base tools installed.
 
 ```sh
-legion probe-image \
-  --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy \
-  --skip-agent-models
+legion probe-image --skip-agent-models
 ```
 
 ## Moving the pin to a new upstream base
@@ -491,8 +476,8 @@ Before you move `.omp-pin` to a release on a new upstream base:
    Compare each with the release that runs today.
    The daemon's `omp-worker-settings.yml` (`OMPWorkerSettingsYAML` in `packages/daemon/internal/runtime/omp_worker_settings.go`) sets what a role must keep.
 
-2. Begin a session with the release that runs today, continue it with the new one in RPC mode, and have it call `handoff_complete`.
-   An old session goes on sending fields that the new release no longer takes off a call, and a tool that refuses an unknown field then refuses the handoff.
+2. Begin a session with the release that runs today, continue it with the new one in RPC mode, and have it report with `dispatch report`.
+   An old session goes on sending fields that the new release no longer takes off a call, and a tool that refuses an unknown field then refuses the call.
 
 3. Run `//packages/daemon/internal/daemon:daemon_step_models_chain_test`, in which several roles hand off to each other with the real program.
    The required `ci` does not run it.

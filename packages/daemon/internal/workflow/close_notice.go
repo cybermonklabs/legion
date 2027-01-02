@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -30,14 +29,6 @@ func closedTurnNotice(key, status, by string, at time.Time, retro bool) string {
 func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {
 	if held == nil || held.State != supervise.StateWorking {
 		return false
-	}
-	if task := held.Pending; task != nil && !task.ConfirmedAt.IsZero() {
-		switch {
-		case task.RetroRun != 0 || task.Phase == phase.Retro || task.CheckLook != (supervise.CheckLook{}):
-			return false
-		case task.Phase != "":
-			return true
-		}
 	}
 	if held.ServingRetroRun != 0 {
 		return false

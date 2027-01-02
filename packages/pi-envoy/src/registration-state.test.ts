@@ -1793,13 +1793,13 @@ describe("claimRole", () => {
 
 // If this test fails because it is brittle, delete it.
 describe("reassertRole", () => {
-  const reassert = (harness: Harness, afterOutage: boolean): Promise<unknown> =>
+  const reassert = (harness: Harness): Promise<unknown> =>
     harness.state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
-      return handle.reassertRole("alpha", afterOutage);
+      return handle.reassertRole("alpha");
     });
 
-  test("a healthy tick the listener still names writes nothing and asks for no regain", async () => {
+  test("a healthy tick the listener still names writes nothing", async () => {
     const harness = createHarness();
     await harness.hold("alpha", "ses_a");
     harness.control.getRole = async (role) => ({
@@ -1809,7 +1809,7 @@ describe("reassertRole", () => {
       state: "live",
     });
     harness.claims.length = 0;
-    expect(await reassert(harness, false)).toEqual({ decided: true });
+    expect(await reassert(harness)).toEqual({ decided: true });
     expect(harness.claims).toEqual([]);
     expect(harness.state.heldRole()).toBe("alpha");
   });
@@ -1825,7 +1825,7 @@ describe("reassertRole", () => {
       state: "live",
     });
     harness.claims.length = 0;
-    expect(await reassert(harness, false)).toEqual({ decided: true, regain: "reclaimed" });
+    expect(await reassert(harness)).toEqual({ decided: true });
     expect(harness.claims).toEqual([
       {
         sessionID: "ses_a",
@@ -1844,7 +1844,7 @@ describe("reassertRole", () => {
     const legacy = "alpha is the old form of ACME.alpha; claim ACME.alpha";
     harness.control.setRole = async () => grantFor("ses_a", [legacy]);
     harness.warnings.length = 0;
-    expect(await reassert(harness, false)).toEqual({ decided: true, regain: "reclaimed" });
+    expect(await reassert(harness)).toEqual({ decided: true });
     expect(harness.warnings[0]).toEqual({
       message: "envoy: the listener warned about a role claim",
       context: { role: "alpha", sessionID: "ses_a", warning: legacy },
@@ -1863,7 +1863,7 @@ describe("reassertRole", () => {
     });
     harness.control.setRole = async () => ({ claimed: false, holder: "ses_a" });
     harness.notices.length = 0;
-    expect(await reassert(harness, false)).toEqual({ decided: true });
+    expect(await reassert(harness)).toEqual({ decided: true });
     expect(harness.state.heldRole()).toBe("alpha");
     expect(harness.notices).toEqual([]);
   });
@@ -1879,7 +1879,7 @@ describe("reassertRole", () => {
       state: "live",
     });
     harness.claims.length = 0;
-    expect(await reassert(harness, false)).toEqual({ decided: true });
+    expect(await reassert(harness)).toEqual({ decided: true });
     expect(harness.claims).toEqual([]);
     expect(harness.state.heldRole()).toBe("alpha");
   });
@@ -1896,7 +1896,7 @@ describe("reassertRole", () => {
       state: "live",
     });
     harness.claims.length = 0;
-    expect(await reassert(harness, false)).toEqual({ decided: true, regain: "reclaimed" });
+    expect(await reassert(harness)).toEqual({ decided: true });
     expect(harness.claims).toEqual([
       {
         sessionID: "ses_a",
@@ -1919,30 +1919,18 @@ describe("reassertRole", () => {
       state: "live",
     });
     harness.control.setRole = async () => ({ claimed: false, holder: "ses_a" });
-    expect(await reassert(harness, false)).toEqual({ decided: true });
+    expect(await reassert(harness)).toEqual({ decided: true });
     expect(harness.state.refusalFor("ses_a")).toBeUndefined();
   });
 
-  test("the first healthy tick after an outage asks for a reregistered regain", async () => {
-    const harness = createHarness();
-    await harness.hold("alpha", "ses_a");
-    harness.control.getRole = async (role) => ({
-      role,
-      holder: "ses_a",
-      last_seen: 2,
-      state: "live",
-    });
-    expect(await reassert(harness, true)).toEqual({ decided: true, regain: "reregistered" });
-  });
-
-  test("a claim the listener lost is re-asserted and asks for a reclaimed regain", async () => {
+  test("a claim the listener lost is re-asserted", async () => {
     const harness = createHarness();
     await harness.hold("alpha", "ses_a");
     harness.control.getRole = async () => {
       throw apiError(404);
     };
     harness.claims.length = 0;
-    expect(await reassert(harness, false)).toEqual({ decided: true, regain: "reclaimed" });
+    expect(await reassert(harness)).toEqual({ decided: true });
     expect(harness.claims).toEqual([
       {
         sessionID: "ses_a",
@@ -1966,7 +1954,7 @@ describe("reassertRole", () => {
     });
     harness.control.setRole = async () => ({ claimed: false, holder: "ses_newer" });
     harness.notices.length = 0;
-    expect(await reassert(harness, false)).toEqual({ decided: true, lostTo: "ses_newer" });
+    expect(await reassert(harness)).toEqual({ decided: true, lostTo: "ses_newer" });
     expect(harness.state.heldRole()).toBeUndefined();
     expect(harness.state.refusalFor("ses_a")).toBe("alpha");
     expect(harness.notices).toEqual([
@@ -1984,7 +1972,7 @@ describe("reassertRole", () => {
     harness.control.getRole = async () => {
       throw apiError(503);
     };
-    await expect(reassert(harness, false)).rejects.toBeInstanceOf(EnvoyApiError);
+    await expect(reassert(harness)).rejects.toBeInstanceOf(EnvoyApiError);
   });
 
   test("decides nothing when the hold moved off the role while the listener was read", async () => {
@@ -2000,7 +1988,7 @@ describe("reassertRole", () => {
     };
     const running = state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
-      return handle.reassertRole("alpha", false);
+      return handle.reassertRole("alpha");
     });
     await reading.promise;
     state.endUnwantedRole("ses_a", null, ["ses_a"]);
@@ -2019,7 +2007,7 @@ describe("the process a role move names", () => {
     control.getRole = async (role) => ({ role, holder: "", last_seen: 1, state: "gone" });
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
-      return handle.reassertRole("alpha", false);
+      return handle.reassertRole("alpha");
     });
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
@@ -2468,7 +2456,7 @@ describe("the claim that a hand-back names", () => {
     const f = numberedListener();
     await f.as("ses_a", (handle) => handle.claimRole("alpha"));
     f.listener.granted.clear();
-    await f.as("ses_a", (handle) => handle.reassertRole("alpha", false));
+    await f.as("ses_a", (handle) => handle.reassertRole("alpha"));
     await giveUp(f);
     expect(f.named()).toEqual([{ sessionID: "ses_a", holderEpochs: { alpha: 2 } }]);
     expect(f.listener.granted.has("alpha")).toBe(false);
@@ -2497,8 +2485,8 @@ describe("the claim that a hand-back names", () => {
     async (_, giveUp) => {
       const f = numberedListener();
       await f.as("ses_a", (handle) => handle.claimRole("alpha"));
-      await landsUnanswered(f, (handle) => handle.reassertRole("alpha", false));
-      const next = await f.as("ses_a", (handle) => handle.reassertRole("alpha", false));
+      await landsUnanswered(f, (handle) => handle.reassertRole("alpha"));
+      const next = await f.as("ses_a", (handle) => handle.reassertRole("alpha"));
       expect(next).toEqual({ decided: true });
       await giveUp(f);
       expect(f.named()).toEqual([UNNUMBERED]);
@@ -2509,7 +2497,7 @@ describe("the claim that a hand-back names", () => {
   test("is left out once, where the session moves to another role after a new claim without an answer", async () => {
     const f = numberedListener();
     await f.as("ses_a", (handle) => handle.claimRole("alpha"));
-    await landsUnanswered(f, (handle) => handle.reassertRole("alpha", false));
+    await landsUnanswered(f, (handle) => handle.reassertRole("alpha"));
     await f.as("ses_a", (handle) => handle.claimRole("beta"));
     await f.as("ses_a", (handle) => handle.settleEndedHolds("beta"));
     expect(f.named()).toEqual([UNNUMBERED]);
@@ -2553,7 +2541,7 @@ describe("the claim that a hand-back names", () => {
     await f.as("ses_a", (handle) => handle.claimRole("alpha"));
     f.state.endUnwantedRole("ses_b", undefined, ["ses_b", "ses_a"]);
     f.listener.granted.clear();
-    await f.as("ses_b", (handle) => handle.reassertRole("alpha", false));
+    await f.as("ses_b", (handle) => handle.reassertRole("alpha"));
     expect(f.listener.granted.get("alpha")).toEqual({ sessionID: "ses_b", epoch: 2 });
     await f.as("ses_b", (handle) => handle.handBackHeldRole(false));
     expect(f.named()).toEqual([{ sessionID: "ses_b", holderEpochs: { alpha: 2 } }]);
@@ -2564,8 +2552,8 @@ describe("the claim that a hand-back names", () => {
     const f = numberedListener();
     await f.as("ses_a", (handle) => handle.claimRole("alpha"));
     f.state.endUnwantedRole("ses_b", undefined, ["ses_b", "ses_a"]);
-    await landsUnanswered(f, (handle) => handle.reassertRole("alpha", false), "ses_b");
-    const next = await f.as("ses_b", (handle) => handle.reassertRole("alpha", false));
+    await landsUnanswered(f, (handle) => handle.reassertRole("alpha"), "ses_b");
+    const next = await f.as("ses_b", (handle) => handle.reassertRole("alpha"));
     expect(next).toEqual({ decided: true });
     await f.as("ses_b", (handle) => handle.handBackHeldRole(false));
     expect(f.named()).toEqual([{ sessionID: "ses_b", holderEpochs: undefined }]);
@@ -2576,8 +2564,8 @@ describe("the claim that a hand-back names", () => {
     const f = numberedListener();
     await f.as("ses_a", (handle) => handle.claimRole("alpha"));
     f.listener.granted.clear();
-    await f.as("ses_a", (handle) => handle.reassertRole("alpha", false));
-    await f.as("ses_a", (handle) => handle.reassertRole("alpha", false));
+    await f.as("ses_a", (handle) => handle.reassertRole("alpha"));
+    await f.as("ses_a", (handle) => handle.reassertRole("alpha"));
     expect(f.claims).toHaveLength(2);
     await f.as("ses_a", (handle) => handle.handBackHeldRole(false));
     expect(f.named()).toEqual([{ sessionID: "ses_a", holderEpochs: { alpha: 2 } }]);

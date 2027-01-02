@@ -35,7 +35,6 @@ func TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce(t *tes
 	r := prepareDaemonTemplateAlongside(t, func() *keepsRig {
 		return newKeepsRig(t, "Outbox keeps a report")
 	})
-	r.cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
 	r.o.runtime = fakeRuntime(agentProgramRuntime{Runtime: r.rt}, r.built).runtime
 	r.boot()
 	// The parallel cases start after the daemon has stopped.

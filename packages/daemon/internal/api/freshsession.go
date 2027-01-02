@@ -1,16 +1,11 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -54,7 +49,7 @@ func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("api: "+callerName(target.by)+"'s fresh session did not start an agent that runs nothing",
 			"claim", target.token, "issue", target.issue, "role", target.role, "phaseNotRestarted", notRestarted)
 	}
-	s.writeAnswer(w, r, AnswerFreshSession, http.StatusOK, FreshSessionResponse{PhaseNotRestarted: notRestarted})
+	writeAnswer(w, http.StatusOK, FreshSessionResponse{PhaseNotRestarted: notRestarted})
 }
 
 type freshOutcome int
@@ -88,7 +83,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 		return 0, "", freshStarted, false
 	}
 	if c.State == supervise.StateQueued {
-		_, _, taskHeld, err := s.taskHeldRetry(r, c)
+		_, taskHeld, err := s.taskHeldRetry(r, c)
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read the task custody of a worker to start in a fresh session", "claim", token)
 			s.refuse(w, r, http.StatusInternalServerError,
@@ -148,23 +143,16 @@ func (s *server) startFresh(w http.ResponseWriter, r *http.Request, m *supervise
 		status = http.StatusAccepted
 	}
 	back := m.View().Claim
-	switch owes, err := s.owesTask(r.Context(), back); {
-	case err != nil:
-		s.logRequestFailure(r, err, "api: read whether a fresh session's task is of a production check look that still holds", "claim", token)
-		status, notRestarted = http.StatusOK, fmt.Sprintf("%s is back in a new session, and nothing restarted its phase: could not read the production check of %s: %v",
-			token, back.Issue, err)
-	case !owes:
-		if phaseStatus, refusal, waits, restarted := s.restartWorkedPhase(r, token, back, before.State == supervise.StateQueued); restarted {
-			status = phaseStatus
-			switch {
-			case refusal != "":
-				status, notRestarted = http.StatusOK, fmt.Sprintf(
-					"%s is back in a new session owing no task, and nothing restarted its phase: %s", token, refusal)
-				s.log.Info("api: a fresh session started a claim whose phase was not restarted",
-					"claim", token, "refusal", refusal)
-			case waits != nil:
-				notRestarted = s.waitNamed(r, token, waits.runs(token))
-			}
+	if phaseStatus, refusal, waits, restarted := s.restartWorkedPhase(r, token, back, before.State == supervise.StateQueued); restarted {
+		status = phaseStatus
+		switch {
+		case refusal != "":
+			status, notRestarted = http.StatusOK, fmt.Sprintf(
+				"%s is back in a new session owing no task, and nothing restarted its phase: %s", token, refusal)
+			s.log.Info("api: a fresh session started a claim whose phase was not restarted",
+				"claim", token, "refusal", refusal)
+		case waits != nil:
+			notRestarted = waits.runs(token)
 		}
 	}
 	s.log.Info("api: a fresh session started the claim in a new session", "claim", token, "underWay", underWay)
@@ -178,23 +166,6 @@ func changedBefore(before, after supervise.Claim) bool {
 func heldForItsFailedLaunches(c supervise.Claim, view supervise.ClaimView) bool {
 	return c.State == supervise.StateLaunching && c.Locator == nil &&
 		view.WakeWaiting != nil && view.WakeWaiting.Kind == supervise.WakeLaunchHeld
-}
-
-func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) {
-	pending := c.Pending
-	if !supervise.HoldsWork(pending) || pending.WaitID != "" {
-		return false, nil
-	}
-	if pending.CheckLook.Look <= 0 || s.pool == nil {
-		return true, nil
-	}
-	var holds bool
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		holds, err = record.ReadLookHolds(ctx, s.records, tx, c.Issue, c.Role, pending.CheckLook, pending.LookID)
-		return err
-	})
-	return holds, err
 }
 
 func (s *server) refuseInATurn(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction) {
@@ -308,28 +279,3 @@ func (s *server) refusedAfterTheStop(m *supervise.Machine, token claim.Token, er
 		"claim", token, "state", state, "error", err)
 	return http.StatusOK, notStartedAgain(token, state, err), freshStopped, true
 }
-
-func (s *server) answersAsBefore(r *http.Request) (placement, bool) {
-	at := s.contractsFor(r)
-	return at, at.restore < entryNumber(claimStartContract)
-}
-
-func (s *server) waitNamed(r *http.Request, token claim.Token, sentence string) string {
-	if at, below := s.answersAsBefore(r); below {
-		s.servedAsBefore(r, at, token, servedNoWait)
-		return ""
-	}
-	return sentence
-}
-
-func (s *server) servedAsBefore(r *http.Request, at placement, token claim.Token, served string) {
-	s.log.Info(servedAClaimStartAsBefore, "caller", r.RemoteAddr,
-		"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,
-		"claim", token, "served", served)
-}
-
-const (
-	servedAClaimStartAsBefore = "api: answered a claim's start to the caller's plugin contract"
-	servedNoWait              = "no phaseNotRestarted for a start that waits for its issue's admission slot, as before claimStartContract"
-	servedTheRefusal          = "the refusal of a start after the fresh session's forget, as before claimStartContract, in place of the 200 with phaseNotRestarted"
-)

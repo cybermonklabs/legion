@@ -57,9 +57,6 @@ func supersededStart(fence int64, c supervise.Claim) bool {
 }
 
 func (r *outbox) claimHoldsTask(ctx context.Context, c supervise.Claim) (bool, error) {
-	if c.Pending != nil && c.Pending.TaskLaunch != nil {
-		return true, nil
-	}
 	if r.supervisor.store == nil {
 		return false, nil
 	}
