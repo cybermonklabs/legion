@@ -1,7 +1,3 @@
-// c-r20 rows of the trigger's withdrawal items over a file:// bucket pair and the fake manager, whose withdrawal Jobs
-// run the real codegraph-base withdraw with the arguments the pod receives. An item is done in a bucket when that
-// bucket's index of (repository, engine) lists no usable entry of its generation or commit (no index lists none), and
-// for a commit item when the bucket also holds the commit mark; the item is done when it is done in both buckets.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
