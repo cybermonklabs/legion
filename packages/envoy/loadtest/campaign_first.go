@@ -37,7 +37,7 @@ const (
 )
 
 // campaignWordRun is a run that a person's word asks for before any report does: the second run of a shape
-// whose first goes on, or the first of a shape that the table starts on a word alone, and then its second too.
+// whose first goes on, or the first of a shape that the table starts on a word alone.
 type campaignWordRun struct {
 	Shape     string       `json:"shape"`
 	Kind      shapeRunKind `json:"kind"`
@@ -58,8 +58,8 @@ func (c *campaign) moveAwaitsWord(cp *campaignCopy) bool {
 	return !slices.ContainsFunc(cp.Shapes, func(shape string) bool { return !c.awaitsWord(shape) })
 }
 
-// takeRunWord takes each shape that the word in the ConfigMap names, as often as it names it and no oftener, since
-// the ConfigMap stays after its word is taken. A shape has one second run by word at most.
+// takeRunWord takes each shape that the word in the ConfigMap names, once for the whole campaign, since the
+// ConfigMap stays after its word is taken.
 func (c *campaign) takeRunWord(ctx context.Context) error {
 	if len(c.st.Waves) == 0 || c.st.Config.DryRun {
 		return nil
@@ -79,20 +79,12 @@ func (c *campaign) takeRunWord(ctx context.Context) error {
 		}
 		return nil
 	}
-	named := map[string]int{}
 	for _, shape := range word.Shapes {
-		named[shape]++
-		taken, second := 0, false
-		for _, w := range c.st.WordRuns {
-			if w.Shape == shape {
-				taken, second = taken+1, second || w.Kind == shapeKindSecond
-			}
-		}
-		if taken >= named[shape] || second {
+		if slices.ContainsFunc(c.st.WordRuns, func(w campaignWordRun) bool { return w.Shape == shape }) {
 			continue
 		}
 		w := campaignWordRun{Shape: shape, Kind: shapeKindFirst, Reference: word.Reference}
-		if taken > 0 || slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.Shape == shape }) {
+		if slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.Shape == shape }) {
 			w.Kind = shapeKindSecond
 		}
 		c.st.WordRuns = append(c.st.WordRuns, w)

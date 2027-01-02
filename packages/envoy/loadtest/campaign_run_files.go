@@ -62,10 +62,6 @@ func runFilesLacked(j *campaignJob) []runFileLacked {
 			Step       string `json:"step"`
 			SkipReason string `json:"skip_reason"`
 		} `json:"prewarm_steps"`
-		LeftOut []struct {
-			Step       string `json:"step"`
-			SkipReason string `json:"skip_reason"`
-		} `json:"left_out_steps"`
 	}](filepath.Join(j.Dir, shapeRecordFile), "run's record", "a "+shapeRecordFile, true)
 	noReplay, void, control := "", "", ""
 	if wasMeasured && measured.ReplayStart == nil {
@@ -89,9 +85,6 @@ func runFilesLacked(j *campaignJob) []runFileLacked {
 	look(noReplay, relatedChecksFile)
 	look(cmp.Or(noReplay, void), roundTripAfterFile, serverSpeedFile, networkLimitFile)
 	look(cmp.Or(control, noReplay), keptLinesFile, keptLinesGzFile)
-	for _, s := range rec.LeftOut {
-		look(s.SkipReason, shapeStepFile(summaryFileName, s.Step))
-	}
 	skipped := map[string]string{}
 	for _, s := range rec.PrewarmSteps {
 		skipped[s.Step+".json"] = s.SkipReason
