@@ -649,7 +649,7 @@ func (c *CommentRelay) settleAttemptRow(ctx context.Context, tx pgx.Tx, in Relay
 		if epoch, superseded, err = (&Server{Server: c.S}).fenceAnswered(ctx, tx, intent.Target, *in.answered, func() error {
 			return lockCommentAttemptTx(ctx, tx, intent.PostID, intent.Target, in.claim.attempt)
 		}); err != nil {
-			return settledAttempt{}, err
+			return model.CommentDelivery{}, err
 		}
 		resolveError = in.answered.resolveError
 		if !superseded {
