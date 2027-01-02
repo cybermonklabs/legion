@@ -338,26 +338,37 @@ type writerProcessVerdict struct {
 	confirmed  bool
 }
 
-func (r *writerProcessRig) verdict() (writerProcessVerdict, bool) {
+// verdict reads the journal's row of the head's run. ended is whether the test's wait ended the
+// read: testwait.Context ends where testwait.Until gives up.
+func (r *writerProcessRig) verdict() (v writerProcessVerdict, found, ended bool) {
 	r.t.Helper()
-	var v writerProcessVerdict
-	err := r.database.Pool.QueryRow(testwait.Context(r.t), `
+	ctx := testwait.Context(r.t)
+	err := r.database.Pool.QueryRow(ctx, `
 		select check_run_id, conclusion, decision_revision, confirmed from check_run_verdicts
 		where repo = $1 and head_sha = $2 and check_name = $3`,
 		mergewindowtest.Repo, writerProcessHead, checknames.DispatchVerificationCheck).Scan(&v.runID, &v.conclusion, &v.revision, &v.confirmed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return v, false
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return v, false, false
+	case err != nil && ctx.Err() != nil:
+		return v, false, true
+	case err != nil:
 		r.t.Fatalf("read the journal of the head's run: %v", err)
 	}
-	return v, true
+	return v, true, false
 }
 
+// awaitVerdict waits for the journal's row of the head's run to hold. A read the wait's end cuts
+// short answers not yet, so the wait reports what it waited for and the last row it read.
 func (r *writerProcessRig) awaitVerdict(what string, holds func(writerProcessVerdict) bool) writerProcessVerdict {
 	r.t.Helper()
+	var last writerProcessVerdict
 	return testwait.Until(r.t, what, func() (writerProcessVerdict, bool) {
-		v, found := r.verdict()
+		v, found, ended := r.verdict()
+		if ended {
+			return last, false
+		}
+		last = v
 		return v, found && holds(v)
 	})
 }
