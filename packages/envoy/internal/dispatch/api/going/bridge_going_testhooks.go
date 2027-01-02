@@ -42,7 +42,16 @@ var AgentListenerHelloForTest = (*AgentListener).hello
 
 func AgentListenerLeaseSlotsForTest(v *AgentListener) *atomic.Int64 { return &v.leaseSlots }
 
-var AgentListenerRecordReadForTest = (*AgentListener).recordRead
+// AgentListenerRecordReadForTest records into sources what the read of path answered, as
+// plannerRead records a leased run's read, without its refusal of a source it cannot name.
+func AgentListenerRecordReadForTest(v *AgentListener, ctx context.Context, sources *goingSourceList, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer) error {
+	read, mentioned, err := v.readSources(ctx, reader, before, path, answer, sources.offer)
+	if err != nil {
+		return err
+	}
+	sources.record(read, mentioned...)
+	return nil
+}
 
 var AgentListenerRenewForTest = (*AgentListener).renew
 
