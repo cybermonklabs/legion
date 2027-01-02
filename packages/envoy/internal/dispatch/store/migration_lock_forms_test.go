@@ -61,9 +61,11 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 			(select string_agg(concat_ws(' ', a.attname, a.atttypid, a.attnotnull, a.atthasdef, a.attisdropped), ', ' order by a.attnum) from pg_attribute a where a.attrelid = c.oid),
 			(select string_agg(concat_ws(' ', p.polname, md5(p.polqual::text), md5(p.polwithcheck::text)), ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid),
 			(select string_agg(g.tgname, ', ' order by g.tgname) from pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal),
-			(select string_agg(k.conname, ', ' order by k.conname) from pg_constraint k where k.confrelid = c.oid and k.contype = 'f'),
+			pointing.keys,
 			case when c.relkind = 'v' then pg_get_viewdef(c.oid) end)
-		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
+		from pg_class c
+		left join (select confrelid, string_agg(conname, ', ' order by conname) keys from pg_constraint where contype = 'f' group by confrelid) pointing on pointing.confrelid = c.oid
+		where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,12 +80,21 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 	return shapes
 }
 
-func droppedRelations(standing map[string]standingRelation, after map[string]string) map[string]bool {
+func droppedRelations(t *testing.T, ctx context.Context, q Queryer, standing map[string]standingRelation) map[string]bool {
+	t.Helper()
+	rows, err := q.Query(ctx, `
+		select name from unnest($1::text[]) name
+		where not exists (select from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relname = name)`, slices.Collect(maps.Keys(standing)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	dropped := map[string]bool{}
-	for name := range standing {
-		if _, stands := after[name]; !stands {
-			dropped[name] = true
-		}
+	var name string
+	if _, err := pgx.ForEachRow(rows, []any{&name}, func() error {
+		dropped[name] = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	return dropped
 }
@@ -204,7 +215,7 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 		trace.locks, modes = strong, held
 	}
 	after := readRelationShapes(t, p.ctx, tx)
-	trace.dropped = droppedRelations(standing, after)
+	trace.dropped = droppedRelations(t, p.ctx, tx, standing)
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		if trace.locks[name] == "AccessExclusiveLock" && before[name] == after[name] {
 			trace.idle = append(trace.idle, name)
