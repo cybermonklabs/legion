@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { type ContributionKind, stringField } from "../web/scripts/contributions/kind";
+import { kind as draftKind } from "../web/scripts/contributions/kinds/draft";
 import { kind as reviewKind } from "../web/scripts/contributions/kinds/review";
 import { kind as writeKind } from "../web/scripts/contributions/kinds/write";
 import { kind as watchKind } from "../web/scripts/contributions/kinds/write-watch";
@@ -204,6 +205,36 @@ describe("the write kind, found by its call", () => {
       "web/src/features/a/kinds.ts:1: calls defineWriteKind outside an exported top-level const",
       "web/src/features/a/kinds.ts:3: calls defineWriteKind outside an exported top-level const",
     ]);
+  });
+});
+
+describe("the draft kind", () => {
+  const store = (name: string, names: readonly string[]) =>
+    `export const ${name}Store = defineDraftStore({ id: "${name}", names: ${JSON.stringify(names)}, signedOut });\n`;
+
+  test("lists every store and every name its drafts are kept under", async () => {
+    const root = tree({
+      "web/src/features/a/drafts.ts": store("letter", ["sent", "away"]),
+      "web/src/features/b/lines.ts": store("lines", []),
+    });
+    const { modules } = await renderIndex({ kinds: [draftKind], packageDir: root });
+    expect(modules.get("web/src/contributions/ids.generated.ts")).toBe(
+      `${HEADER}\nexport const DRAFT_STORE_NAMES = ["sent","away"] as const;\n\nexport type DraftStoreName = (typeof DRAFT_STORE_NAMES)[number];\n`
+    );
+    expect(modules.get("web/src/drafts.generated.ts")).toBe(
+      `${HEADER}\nimport type { DraftStoreContribution } from "./contributions/draft";\nimport { letterStore } from "./features/a/drafts";\nimport { linesStore } from "./features/b/lines";\n\nexport const DRAFT_STORES: readonly DraftStoreContribution[] = [\n  letterStore,\n  linesStore,\n];\n`
+    );
+  });
+
+  test("fails naming both files when two stores keep drafts under one name", async () => {
+    const root = tree({
+      "web/src/features/a/drafts.ts": store("letter", ["sent", "away"]),
+      "web/src/features/b/lines.ts": store("lines", ["away"]),
+    });
+    const errors = await errorsOf(renderIndex({ kinds: [draftKind], packageDir: root }));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("web/src/features/a/drafts.ts");
+    expect(errors[0]).toContain("web/src/features/b/lines.ts");
   });
 });
 

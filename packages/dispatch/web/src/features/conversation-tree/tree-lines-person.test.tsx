@@ -8,7 +8,7 @@ import { type ReactNode, StrictMode } from "react";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import { AnswerNotKeptError, ApiError, api } from "../../api/client";
-import { draftStoresSignedOut } from "../conversation/unsent-drafts";
+import { DRAFT_STORES } from "../../drafts.generated";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
@@ -44,6 +44,10 @@ afterEach(() => {
   for (const shown of opened) shown.shut = true;
   opened.clear();
 });
+
+function signedOut(client: QueryClient, login: string): void {
+  for (const store of DRAFT_STORES) store.signedOut(client, login);
+}
 
 interface Sent {
   readonly words: string;
@@ -353,7 +357,7 @@ test("a person's lines leave at their sign-out, another person's stay, and an an
     writeOne(alice.view, "Alice's line.");
     await waitFor(() => expect(sent).toHaveLength(2));
     alice.view.unmount();
-    draftStoresSignedOut(alice.client, "alice");
+    signedOut(alice.client, "alice");
     late.resolve({ id: "c1" });
     await rest(20);
 
@@ -1193,7 +1197,7 @@ test("an explicit sign-out while a send is out leaves nothing of that person in 
     rewrite(alice.view, key, "The post, in other words.");
     await waitFor(() => expect(sent).toHaveLength(2));
     rewrite(alice.view, key, "The post, in newer words.");
-    act(() => draftStoresSignedOut(alice.client, "alice"));
+    act(() => signedOut(alice.client, "alice"));
     expect(keptOf("alice")).toEqual([]);
     await act(async () => late.resolve({ id: "c1" }));
     await rest(50);
@@ -1219,7 +1223,7 @@ test("an explicit sign-out in one tab ends the person's lines in another tab of 
     state.answer = () => new Promise<unknown>(() => undefined);
     const here = open("alice");
     await waitFor(() => expect(sent).toHaveLength(4));
-    act(() => draftStoresSignedOut(here.client, "alice"));
+    act(() => signedOut(here.client, "alice"));
     here.view.unmount();
     await act(async () => late.resolve({ id: "c1" }));
     await rest(2_500);
