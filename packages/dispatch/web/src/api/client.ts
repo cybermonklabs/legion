@@ -2146,6 +2146,11 @@ export class DispatchApiClient {
     };
   }
 
+  async getIssueAsk(id: string): Promise<AskThreadRow & IssueAskThreadRow> {
+    const ask = await this.read("/api/v2/asks/{id}", { id }, { include: ["thread"] });
+    return { ...askRow(ask as PresentAsk), thread: threadOf(ask) };
+  }
+
   answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {
     return this.send(answerAskRequest(id, input), bounds, DISPATCH_TIMING_POST_ROUTES.askAnswer);
   }

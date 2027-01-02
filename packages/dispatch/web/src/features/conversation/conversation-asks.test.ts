@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { IssueAskThreadRow } from "@legion/contracts";
+import type { DispatchEvent, IssueAskThreadRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { askThreadPage } from "../../__tests__/ask-answers";
 import { newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
+import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { comment } from "../margin/margin-fixture";
 
 const at = (minute: number) => `2026-09-20T00:0${minute}:00Z`;
@@ -66,31 +69,43 @@ const replied = (row: IssueAskThreadRow, minute: number): IssueAskThreadRow => (
 });
 
 const PAGE = 2;
+const PAGE_RETRIES_MS = 10_000;
 
 let questions: readonly IssueAskThreadRow[];
 let answering: (before: string | undefined) => Promise<void>;
 let client: QueryClient;
 let stub: ReturnType<typeof stubLists>;
+let readAlone: Mock<typeof api.getIssueAsk>;
+let otherReads: readonly { mockRestore: () => void }[];
+
+const listed = () => api.listAskThreads as Mock<typeof api.listAskThreads>;
 
 beforeEach(() => {
   client = newQueryClient();
   stub = stubLists();
+  readAlone = spyOn(api, "getIssueAsk").mockImplementation(async (id) => {
+    const row = questions.find((question) => question.id === id);
+    if (row === undefined) throw new ApiError(404, { code: "ASK_NOT_FOUND", error: "No such ask" });
+    return row;
+  });
+  otherReads = [
+    spyOn(api, "getAsk").mockImplementation(() => new Promise(() => {})),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+  ];
   answering = () => Promise.resolve();
-  (api.listAskThreads as Mock<typeof api.listAskThreads>).mockImplementation(
-    async (_key, { before } = {}) => {
-      await answering(before);
-      const { threads } = askThreadPage(questions);
-      const position = (row: (typeof threads)[number]) => `${row.last_activity_at},${row.id}`;
-      const left = threads.filter((row) => before === undefined || position(row) < before);
-      const page = left.slice(0, PAGE);
-      const last = page.at(-1);
-      return {
-        before: last !== undefined && left.length > PAGE ? position(last) : null,
-        remaining: left.length - page.length,
-        threads: page,
-      };
-    }
-  );
+  listed().mockImplementation(async (_key, { before } = {}) => {
+    await answering(before);
+    const { threads } = askThreadPage(questions);
+    const position = (row: (typeof threads)[number]) => `${row.last_activity_at},${row.id}`;
+    const left = threads.filter((row) => before === undefined || position(row) < before);
+    const page = left.slice(0, PAGE);
+    const last = page.at(-1);
+    return {
+      before: last !== undefined && left.length > PAGE ? position(last) : null,
+      remaining: left.length - page.length,
+      threads: page,
+    };
+  });
 });
 
 afterEach(async () => {
@@ -98,6 +113,8 @@ afterEach(async () => {
     cleanup();
     client.clear();
   });
+  readAlone.mockRestore();
+  for (const read of otherReads) read.mockRestore();
   stub.restore();
 });
 
@@ -176,11 +193,7 @@ test("a question that moves while its pages are read stays on the page, once", a
 
   const releaseAgain = holdPage("q5");
   act(() => void client.invalidateQueries({ queryKey: ["asks", "CORE-1"] }));
-  await waitFor(() =>
-    expect((api.listAskThreads as Mock<typeof api.listAskThreads>).mock.lastCall?.[1]?.before).toBe(
-      `${at(5)},q5`
-    )
-  );
+  await waitFor(() => expect(listed().mock.lastCall?.[1]?.before).toBe(`${at(5)},q5`));
   expect([...drawn()].sort()).toEqual(everyAsk);
   questions = [replied(asked(4), 9), asked(7), asked(5), asked(2), asked(1)];
   await act(async () => releaseAgain());
@@ -210,4 +223,139 @@ test("a page of questions that fails is told, and the tab keeps what it has with
   await user.click(within(filters).getByRole("button", { name: "Closed" }));
   await waitFor(() => expect(drawn()).toEqual([]));
   expect(screen.queryByText("No conversations yet.")).toBeNull();
+});
+
+function named(type: string, id: string): DispatchEvent {
+  return {
+    actor: { id: "s1", kind: "session" },
+    artifact_id: null,
+    created_at: at(9),
+    id: 1,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: type.startsWith("ask.") ? { id } : { ask_id: id, id: `${id}-reply` },
+    project: "CORE",
+    seq: 1,
+    type,
+  } as unknown as DispatchEvent;
+}
+
+const hear = (...events: readonly DispatchEvent[]) =>
+  act(async () =>
+    refreshQueries(
+      client,
+      [],
+      events.flatMap((event) => eventRefreshTargets(event, "alice"))
+    )
+  );
+
+async function everyPageRead(): Promise<void> {
+  open();
+  await tick(MIN_REFETCH_INTERVAL_MS, MIN_REFETCH_INTERVAL_MS / 10);
+}
+
+const order = () => askThreadPage(questions).threads.map(({ id }) => `ask:${id}`);
+
+const answered = (row: IssueAskThreadRow, minute: number): IssueAskThreadRow => ({
+  ...row,
+  answer: { at: at(minute), selected: [], text: "Yes", user: "alice" },
+  state: "answered",
+});
+
+const changed = (id: string, change: (row: IssueAskThreadRow) => IssueAskThreadRow) =>
+  questions.map((row) => (row.id === id ? change(row) : row));
+
+test.each([
+  ["a reply", "comment.created", () => changed("q3", (row) => replied(row, 9))],
+  ["an answer", "ask.answered", () => changed("q3", (row) => answered(row, 6))],
+  [
+    "new words",
+    "ask.edited",
+    () => changed("q3", (row) => ({ ...row, question: "Question 3, in new words?" })),
+  ],
+  ["a new question", "ask.opened", () => [...questions, { ...asked(6), id: "q3b" }]],
+])(
+  "%s is read as one question, and stands where Dispatch lists it",
+  async (_change, type, next) => {
+    await onFakeClock(async () => {
+      questions = [8, 7, 4, 3, 2].map((minute) => asked(minute));
+      await everyPageRead();
+      expect(drawn()).toEqual(order());
+      const pages = listed().mock.calls.length;
+      const id = type === "ask.opened" ? "q3b" : "q3";
+
+      questions = next();
+      await hear(named(type, id), named("comment.edited", id), named("comment.created", id));
+      await jump(MIN_REFETCH_INTERVAL_MS);
+
+      expect(drawn()).toEqual(order());
+      if (type === "ask.edited") expect(turn("q3")).toHaveTextContent("in new words");
+      expect(readAlone.mock.calls).toEqual([[id]]);
+      expect(listed()).toHaveBeenCalledTimes(pages);
+    });
+  }
+);
+
+test("a question that the reader may no longer see leaves the page", async () => {
+  await onFakeClock(async () => {
+    questions = [8, 7, 4].map((minute) => asked(minute));
+    await everyPageRead();
+    questions = questions.filter(({ id }) => id !== "q7");
+    await hear(named("ask.edited", "q7"));
+    expect(drawn()).toEqual(["ask:q8", "ask:q4"]);
+  });
+});
+
+test("a question from a page still to come is drawn once when it moves up, and is no longer counted there", async () => {
+  await onFakeClock(async () => {
+    questions = [8, 7, 4, 3].map((minute) => asked(minute));
+    answering = async (before) => {
+      if (before !== undefined) throw new ApiError(400, { error: "The page was refused" });
+    };
+    await everyPageRead();
+    await tick(PAGE_RETRIES_MS);
+    expect(screen.getByText("Could not load 2 older questions.")).toBeVisible();
+
+    questions = changed("q3", (row) => replied(row, 9));
+    await hear(named("comment.created", "q3"));
+    await tick(PAGE_RETRIES_MS);
+    expect(screen.getByText("Could not load 1 older question.")).toBeVisible();
+    expect(drawn()).toEqual(["ask:q3", "ask:q8", "ask:q7"]);
+
+    answering = () => Promise.resolve();
+    await hear(named("ask.edited", "q8"));
+    await jump(MIN_REFETCH_INTERVAL_MS);
+    expect(drawn()).toEqual(order());
+  });
+});
+
+test("a gap in the events has every page read again, whatever questions were named", async () => {
+  await onFakeClock(async () => {
+    questions = [8, 7, 4].map((minute) => asked(minute));
+    await everyPageRead();
+    const pages = listed().mock.calls.length;
+
+    questions = changed("q4", (row) => answered(row, 9));
+    await hear(named("ask.edited", "q8"));
+    await act(async () => refreshQueries(client));
+    await jump(MIN_REFETCH_INTERVAL_MS);
+
+    expect(drawn()).toEqual(order());
+    expect(listed()).toHaveBeenCalledTimes(pages + 2);
+  });
+});
+
+test("a question that could not be read has every page read by the next refresh", async () => {
+  await onFakeClock(async () => {
+    questions = [8, 7, 4].map((minute) => asked(minute));
+    await everyPageRead();
+    questions = changed("q4", (row) => replied(row, 9));
+    readAlone.mockRejectedValueOnce(new ApiError(500, { error: "down" }));
+    await hear(named("comment.created", "q4"));
+    expect(drawn()).toEqual(["ask:q8", "ask:q7", "ask:q4"]);
+
+    await hear(named("ask.edited", "q8"));
+    await jump(MIN_REFETCH_INTERVAL_MS);
+    expect(drawn()).toEqual(order());
+  });
 });

@@ -93,17 +93,20 @@ export function rootOf(
   return root;
 }
 
-function askConversation(ask: IssueAskThreadRow): Conversation {
+export function askActivityAt(ask: IssueAskThreadRow): string {
   let at = ask.created_at;
   for (const reply of ask.thread.replies ?? []) {
     at = newest(at, reply.created_at);
   }
   at = newest(at, ask.last_reply?.created_at);
   at = newest(at, ask.answer?.at);
-  at = newest(at, ask.resolution?.at);
+  return newest(at, ask.resolution?.at);
+}
+
+function askConversation(ask: IssueAskThreadRow): Conversation {
   return {
     ask,
-    at,
+    at: askActivityAt(ask),
     closed: ask.state !== "open",
     id: conversationItemId("ask", ask.id),
     kind: "ask",

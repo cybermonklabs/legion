@@ -1884,7 +1884,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
     }
-    targets.push({ queryKey: ["asks", key] });
+    targets.push({ queryKey: ["asks", key], row: event.payload.id });
     targets.push({ queryKey: ["decisions", key] });
     targets.push(conversationTree(key));
     if (movesOpenAsks(event)) {
@@ -1912,7 +1912,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["comments", key] }, conversationTree(key));
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) {
-      targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);
+      targets.push({ queryKey: ["asks", key], row: askId }, inboxRowOfAsk(askId), ASK_COUNTS);
     }
     const document = eventDocument(event);
     if (document !== undefined) {
@@ -2069,7 +2069,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     targets.push({ queryKey: ["ask", id] }, { queryKey: ["ask-thread", id] }, inboxRowOfAsk(id));
     if (target.issue_key !== undefined && target.issue_key !== null) {
       targets.push(
-        { queryKey: ["asks", target.issue_key] },
+        { queryKey: ["asks", target.issue_key], row: id },
         ...referencePanel(buildDispatchReference({ id, key: target.issue_key, kind: "ask" }))
       );
       continue;

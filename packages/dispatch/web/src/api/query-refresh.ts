@@ -108,7 +108,10 @@ export interface RefreshTarget {
   readonly matchesKey?: (key: QueryKey) => boolean;
   readonly when?: RefreshCheck;
   readonly discardData?: true;
+  readonly row?: string;
 }
+
+type OwedRows = ReadonlySet<string> | "every";
 
 /** A test of one query's answer (`RefreshTarget.when`): its data, the query, and the client the
  *  refresh runs on, which `refreshQueries` always hands it; a test called apart from a refresh may
@@ -144,6 +147,8 @@ interface SchedulerState {
   readonly owners: Map<string, Set<() => void>>;
   readonly begun: Map<string, number>;
   readonly answered: Map<string, number>;
+  readonly owedRows: Map<string, OwedRows>;
+  readonly rowsRead: Map<string, ReadonlySet<string>>;
   reads: number;
   discardedAt: number | undefined;
   telling: boolean;
@@ -233,8 +238,10 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     inboxTimer: undefined,
     named: new Set(),
     owed: new Map(),
+    owedRows: new Map(),
     owners: new Map(),
     reads: 0,
+    rowsRead: new Map(),
     started: new Map(),
     settled: new Map(),
     telling: false,
@@ -278,6 +285,8 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.settled.delete(hash);
       state.begun.delete(hash);
       state.answered.delete(hash);
+      state.owedRows.delete(hash);
+      state.rowsRead.delete(hash);
       forgive(state, hash);
       state.deferred.delete(hash);
       tellReadWatchers(state, queryClient);
@@ -290,7 +299,11 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     if (action.type === "fetch") {
       // A next or previous page's read starts no fetch of the pages the query holds. Where it
       // cancels one, as TanStack's default does, those pages are owed again.
+      state.rowsRead.delete(hash);
       if (action.meta?.fetchMore === undefined) {
+        const rows = rowsAlone(state, query);
+        if (rows !== undefined) state.rowsRead.set(hash, rows);
+        state.owedRows.delete(hash);
         state.started.set(hash, Date.now());
         state.walks.add(hash);
         state.reads += 1;
@@ -302,7 +315,10 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       return;
     }
     if (action.type === "setState") tellReadWatchers(state, queryClient);
-    if (query.state.fetchStatus === "idle") state.walks.delete(hash);
+    if (query.state.fetchStatus === "idle") {
+      const walked = state.walks.delete(hash);
+      if (walked && action.type !== "success") oweRows(state, query, "every");
+    }
     if (
       query.meta?.refreshAfterSettle === true &&
       (action.type === "error" || (action.type === "success" && action.manual !== true))
@@ -431,8 +447,14 @@ export function ownQuery(
  *  owes a fetch begun after `requestedAt`. A fetch out settles by clearing the stale mark, so the
  *  debt is what keeps the query stale when nothing renders it once that fetch lands (`drive`). A
  *  static query and a search held after its timeout (`heldAfterSearchTimeout`) owe nothing. */
-function owe(state: SchedulerState, query: Query, requestedAt: number): void {
+function owe(
+  state: SchedulerState,
+  query: Query,
+  requestedAt: number,
+  rows: OwedRows = "every"
+): void {
   query.invalidate();
+  oweRows(state, query, rows);
   if (
     query.isStatic() ||
     heldAfterSearchTimeout(query) ||
@@ -442,6 +464,42 @@ function owe(state: SchedulerState, query: Query, requestedAt: number): void {
   }
   const hash = query.queryHash;
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
+}
+
+function togetherOwed(first: OwedRows | undefined, second: OwedRows): OwedRows {
+  if (first === "every" || second === "every") return "every";
+  return new Set([...(first ?? []), ...second]);
+}
+
+function oweRows(state: SchedulerState, query: Query, rows: OwedRows): void {
+  if (query.meta?.readsRows !== true) return;
+  const hash = query.queryHash;
+  state.owedRows.set(hash, togetherOwed(state.owedRows.get(hash), rows));
+}
+
+function pagesHeld(query: Query): number {
+  const held: Partial<InfiniteData<unknown>> | undefined = query.state.data ?? undefined;
+  return Array.isArray(held?.pages) && Array.isArray(held.pageParams) ? held.pages.length : 0;
+}
+
+function rowsAlone(state: SchedulerState, query: Query): ReadonlySet<string> | undefined {
+  const rows = state.owedRows.get(query.queryHash);
+  return rows === undefined || rows === "every" || rows.size > pagesHeld(query) ? undefined : rows;
+}
+
+export function nameRow(queryClient: QueryClient, queryKey: QueryKey, row: string): void {
+  const state = schedulerFor(queryClient);
+  for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
+    oweRows(state, query, new Set([row]));
+  }
+}
+
+export function rowsToRead(
+  queryClient: QueryClient,
+  queryKey: QueryKey
+): readonly string[] | undefined {
+  const rows = schedulers.get(queryClient)?.rowsRead.get(hashKey(queryKey));
+  return rows === undefined ? undefined : [...rows];
 }
 
 /** Whether this debt still needs a fetch and no request or timer is driving it. */
@@ -537,9 +595,11 @@ async function startWithin(
   state.claiming = true;
   try {
     while (readyRequests(state, queryClient).length > 0) {
-      let granted = await budget.claim(() => readyRequests(state, queryClient).map(startsOf));
+      let granted = await budget.claim(() =>
+        readyRequests(state, queryClient).map((queries) => startsOf(state, queries))
+      );
       for (const queries of readyRequests(state, queryClient)) {
-        const left = startsOf(queries);
+        const left = startsOf(state, queries);
         if (left > granted) break;
         granted -= left;
         const context = claimedRead(left);
@@ -553,12 +613,10 @@ async function startWithin(
 
 const WORDS: ReadonlySet<string> = new Set(["asks", "comments", "conversation-tree"]);
 
-function startsOf(queries: readonly Query[]): number {
+function startsOf(state: SchedulerState, queries: readonly Query[]): number {
   const [query, ...others] = queries;
   if (query === undefined || others.length > 0) return 1;
-  const held: Partial<InfiniteData<unknown>> | undefined = query.state.data ?? undefined;
-  const pages =
-    Array.isArray(held?.pages) && Array.isArray(held.pageParams) ? held.pages.length : 1;
+  const pages = rowsAlone(state, query)?.size ?? pagesHeld(query);
   const beside = typeof query.meta?.readsBeside === "number" ? query.meta.readsBeside : 0;
   return Math.min(Math.max(1, pages) + beside, BACKGROUND_BURST);
 }
@@ -706,7 +764,8 @@ export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, del
 function queriesReached(
   queryClient: QueryClient,
   targets: readonly RefreshTarget[] | undefined,
-  discard: Set<Query>
+  discard: Set<Query>,
+  rows: Map<Query, OwedRows>
 ): Map<Query, true | RefreshCheck[]> {
   const cache = queryClient.getQueryCache();
   // One entry per query, however many targets reach it: `true` when one reaches it whatever its
@@ -724,6 +783,7 @@ function queriesReached(
         continue;
       }
       reached.set(query, true);
+      rows.set(query, "every");
     }
   } else {
     for (const target of targets) {
@@ -738,6 +798,8 @@ function queriesReached(
           continue;
         }
         if (target.discardData === true) discard.add(query);
+        const named: OwedRows = target.row === undefined ? "every" : new Set([target.row]);
+        rows.set(query, togetherOwed(rows.get(query), named));
         if (current === true) {
           continue;
         }
@@ -760,9 +822,10 @@ export function refreshQueries(
     tellReadWatchers(state, queryClient);
   }
   const discard = new Set<Query>();
+  const rows = new Map<Query, OwedRows>();
   const judged = (from: readonly RefreshTarget[] | undefined, byEvent: boolean): Query[] => {
     const due: Query[] = [];
-    for (const [query, condition] of queriesReached(queryClient, from, discard)) {
+    for (const [query, condition] of queriesReached(queryClient, from, discard, rows)) {
       if (isLiveQuery(query)) {
         continue;
       }
@@ -819,7 +882,7 @@ export function refreshQueries(
     );
   }
   for (const query of accepted) {
-    owe(state, query, discard.has(query) ? dropped : requestedAt);
+    owe(state, query, discard.has(query) ? dropped : requestedAt, rows.get(query));
     drive(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {
       listener();

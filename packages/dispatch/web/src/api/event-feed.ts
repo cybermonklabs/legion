@@ -101,7 +101,7 @@ function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[
     if (target.when !== undefined || target.matchesKey !== undefined) {
       return true;
     }
-    const key = `${target.exact === true} ${JSON.stringify(target.queryKey)}`;
+    const key = `${target.exact === true} ${target.row ?? ""} ${JSON.stringify(target.queryKey)}`;
     if (seen.has(key)) {
       return false;
     }
