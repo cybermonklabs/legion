@@ -66,6 +66,9 @@
     },
     "staging": {
       "type": "string"
+    },
+    "stop_refused_call": {
+      "type": "boolean"
     }
   },
   "required": [

@@ -38,6 +38,8 @@ body: |-
   still stands. `GET /api/v2/settings?include=merge_bot` shows each served repository's stop, and
   `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists the stops, with how many
   send records each removed and the time of the last removal, newest first.
+  `GET /api/v2/merge-bot/journal` marks an entry `stop_refused_call: true` where a stop kept back
+  its merge call, so that no call went out; `merge-bot-check` reads the member as optional.
 time: 2027-01-01T17:07:36Z
 custom:
     Issue: INFRA-7964
