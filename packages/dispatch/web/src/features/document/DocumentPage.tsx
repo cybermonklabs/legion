@@ -1,11 +1,10 @@
+import type { Artifact } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { ApiError, api, isArtifactDeleted, subscribersIn } from "../../api/client";
 import { useFilePageReads } from "../../api/file-bytes";
 import { usePageRead } from "../../api/page-error";
-import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { SectionError } from "../../components/SectionError";
 import { usePageAddress } from "../../lib/page-address";

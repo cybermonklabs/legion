@@ -1,12 +1,12 @@
+import type { DispatchTokenScope } from "@legion/contracts";
+import type { AgentToken, CreatedAgentToken } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-
 import { ApiError, api } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { meQuery, projectsQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
-import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import { replaceQueryData, signedInLogin } from "../../api/query-client";
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
@@ -15,6 +15,7 @@ import { RefreshFailed } from "../../components/RefreshFailed";
 import { ScrollingText } from "../../components/ScrollingText";
 import { readOut } from "../../hooks/read-button";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { ACT_AS_YOU, SET_P0 } from "../../lib/dispatch-scope-choices";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   focusWithinRing,
@@ -35,7 +36,6 @@ import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { signedInLogin } from "../writes/write-store";
 import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
 import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
 import {
@@ -45,7 +45,6 @@ import {
   WRITING_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { ACT_AS_YOU, SET_P0 } from "./dispatch-scope-choices";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
 

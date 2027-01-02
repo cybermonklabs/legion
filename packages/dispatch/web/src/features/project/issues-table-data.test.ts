@@ -1,15 +1,14 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { IssueSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
 import { issueListingQuery, listingFirstPageQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueSummary } from "../../api/types";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
 import { answeredWhole, readsInPages, useListingRead } from "./issues-table-data";
 

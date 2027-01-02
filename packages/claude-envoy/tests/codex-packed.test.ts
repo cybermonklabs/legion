@@ -12,11 +12,15 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { settled } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
 import { codexServerReceived } from "../src/codex/codex-standby"
+import { THREAD } from "./codex-native-session"
+import { codexConversations } from "./codex-record-fixture"
 import { readerDone } from "./device-login-hooks"
+import { FakeNatsServer } from "./fake-nats-server"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
+const openConversation = codexConversations()
 
 type Run = { readonly exitCode: number; readonly stdout: string; readonly stderr: string }
 
@@ -118,6 +122,28 @@ async function dispatchProblems(tar: string, name: string): Promise<string[]> {
 test("the packed bin/dispatch runs the bundled CLI, as the installed plugin's and as npm's link to the package bin", async () => {
   expect(await dispatchProblems(tarball, "installed")).toEqual([])
 }, 60_000)
+
+test.each([
+  { path: "native", other: "relay", says: "native" },
+  { path: "relay", other: "native", says: "legacy" },
+] as const)("the packed channel server dials only the $path server where its token says so", async (row) => {
+  const installed = join(scratch, `channel-${row.path}`)
+  await mkdir(installed)
+  await ran(["tar", "-xzpf", tarball, "-C", installed, "--strip-components=1"], scratch)
+  const native = new FakeNatsServer({ nonce: crypto.randomUUID() })
+  try {
+    const run = openConversation(THREAD, { signsIn: true, brokerSays: row.says })
+    await run.start(run.rollout({ made: 1 }), {
+      entry: join(installed, "dist", "envoy-channel.js"),
+      env: { ENVOY_NATIVE_NATS_URL: native.url },
+    })
+    const dials = { native: () => native.connects, relay: run.hubTokens }
+    await run.until("the dial", () => dials[row.path]().length > 0)
+    expect(dials[row.other]()).toEqual([])
+  } finally {
+    native.stopNow()
+  }
+})
 
 function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   return {

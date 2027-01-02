@@ -1,8 +1,7 @@
+import type { Artifact } from "@legion/contracts";
 import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import type { PageRead } from "../../api/page-error";
-import type { Artifact } from "../../api/types";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { FilePageReads } from "../artifacts/FileView";
 import { type Comparison, VersionComparison } from "../artifacts/VersionComparison";

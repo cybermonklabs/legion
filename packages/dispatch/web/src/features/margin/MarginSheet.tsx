@@ -1,8 +1,7 @@
+import type { Artifact, Ask, DispatchEvent } from "@legion/contracts";
 import { Button, Tab, TabList, Tabs } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
-
 import type { PageRead } from "../../api/page-error";
-import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import type { ButtonRead } from "../../hooks/read-button";

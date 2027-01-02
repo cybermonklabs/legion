@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { expectReplaced } from "../../__tests__/kept-page";
+import { answerRequests } from "../../__tests__/network";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, DispatchEvent } from "../../api/types";
@@ -14,7 +15,7 @@ import { firstFocusableIn } from "../../components/focus-place";
 import { ActivityTab } from "../activity/ActivityTab";
 import ConversationTreeTab from "../conversation-tree/ConversationTreeTab";
 import TreeViewTab from "../conversation-tree/TreeViewTab";
-import { samplePage } from "../conversation-tree/tree-fixtures";
+import { READ_MARK_ANSWERS, samplePage } from "../conversation-tree/tree-fixtures";
 import { TREE_WORDS } from "../conversation-tree/tree-words";
 import { CollaboratorsTab } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -128,7 +129,10 @@ const PANELS = {
     draw: () => <ConversationTreeTab isClosed={false} issueKey="CORE-1" />,
     message: TREE_WORDS.failed,
     part: "[role=tree]",
-    reads: () => spyOn(api, "get").mockResolvedValue(samplePage() as never),
+    reads: () => {
+      answerRequests(...READ_MARK_ANSWERS);
+      return spyOn(api, "get").mockResolvedValue(samplePage() as never);
+    },
   },
   Plan: {
     draw: () => <PlanTab artifact={role("plan")} issueKey="CORE-1" />,

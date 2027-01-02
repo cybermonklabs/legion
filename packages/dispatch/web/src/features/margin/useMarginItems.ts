@@ -1,15 +1,3 @@
-import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-import { replaceEqualDeep, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { readAfterOwnEdit } from "../../api/corrected-post";
-import { useFilePageReads } from "../../api/file-bytes";
-import { usePageRead, usePageReads, useReadState } from "../../api/page-error";
-import { useReadsOfPins } from "../../api/pin-reads";
-import { issueCommentsKey, issueQuery, userStateQuery } from "../../api/queries";
-import { sameRead } from "../../api/read-purpose";
 import type {
   Actor,
   Anchor,
@@ -20,7 +8,18 @@ import type {
   DecisionEntry,
   DispatchEvent,
   DisplayTree,
-} from "../../api/types";
+} from "@legion/contracts";
+import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import { replaceEqualDeep, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { api } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
+import { useFilePageReads } from "../../api/file-bytes";
+import { usePageRead, usePageReads, useReadState } from "../../api/page-error";
+import { useReadsOfPins } from "../../api/pin-reads";
+import { issueCommentsKey, issueQuery, userStateQuery } from "../../api/queries";
+import { sameRead } from "../../api/read-purpose";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { shownEvents } from "../activity/activity-model";

@@ -1,7 +1,18 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { DispatchWritingBox } from "@legion/contracts";
+import type {
+  Agent,
+  AgentStateRow,
+  AskRead,
+  Comment,
+  DispatchWritingBox,
+  InboxRow,
+  IssueCollaborators,
+  IssueReferenceSummary,
+  Message,
+} from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import type { CommentBodyBlockV2, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import { SegmentedControl } from "@legion/design/ui";
 import {
   type MutationKey,
   onlineManager,
@@ -11,7 +22,8 @@ import {
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, a press held down while the clock moves, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createRef, Fragment, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
@@ -53,16 +65,6 @@ import {
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
-import type {
-  Agent,
-  AgentStateRow,
-  AskRead,
-  Comment,
-  InboxRow,
-  IssueCollaborators,
-  IssueReferenceSummary,
-  Message,
-} from "../../api/types";
 import * as focusPlace from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import * as panelParts from "../../components/panel-parts-loader";
@@ -105,8 +107,7 @@ import type {
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
-import type { OutlineLook } from "./MentionComposer";
-import { DiscardDraftPrompt, MentionComposer } from "./MentionComposer";
+import { DiscardDraftPrompt, MentionComposer, type OutlineLook } from "./MentionComposer";
 import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
@@ -188,6 +189,7 @@ interface ComposerOptions {
   onSent?: ComponentProps<typeof MentionComposer>["onSent"];
   outline?: OutlineLook;
   owner?: ComposerOwner;
+  palette?: ComponentProps<typeof MentionComposer>["palette"];
   queryClient?: QueryClient;
   replyTo?: (Omit<ReplyTarget, "parentKind"> & { parentKind?: ReplyTarget["parentKind"] }) | null;
   replyParent?: ReplyParent;
@@ -229,6 +231,7 @@ function renderComposer(options: ComposerOptions = {}) {
         onSent={props.onSent ?? (() => {})}
         outline={props.outline}
         owner={props.owner ?? { issueKey: "CORE-1", kind: "issue" }}
+        palette={props.palette}
         replyParent={props.replyParent}
         replyTo={
           props.replyTo === null
@@ -2589,6 +2592,22 @@ test("Retry of an edit's failed read keeps the focus, held, while it reads, and 
     getCommentBody.mockRestore();
   }
 });
+for (const palette of ["main", "page"] as const) {
+  test(`an edit whose body read Dispatch refuses says so and offers no Retry, in the ${palette} palette`, async () => {
+    const getCommentBody = spyOn(api, "getCommentBody").mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "You cannot read this comment." })
+    );
+    const { view } = renderComposer({ edit: { body: "Original", id: "comment-1" }, palette });
+    try {
+      const line = await screen.findByText(`${EDIT_READ_FAILED} You cannot read this comment.`);
+      expect(line.closest('[role="alert"]')).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    } finally {
+      view.unmount();
+      getCommentBody.mockRestore();
+    }
+  });
+}
 
 test("a refused save over a newer body whose read of the comment fails offers Retry, and Use my edit only once the read answers", async () => {
   const user = userEvent.setup();
@@ -4244,6 +4263,40 @@ test("the kind switch hands the pick to the host and shows why the host refused 
   }
 });
 
+test("the kind switch is the package's SegmentedControl", () => {
+  const probe = render(
+    <SegmentedControl
+      label="Probe"
+      onChange={() => {}}
+      parts={[
+        { label: "Comment", value: "comment" },
+        { label: "Suggest", value: "suggestion" },
+        { label: "Ask", value: "ask" },
+      ]}
+      size="page"
+      value="comment"
+    />
+  );
+  const look = [probe.getByRole("group"), ...probe.getAllByRole("button")].map(
+    (part) => part.className
+  );
+  probe.unmount();
+  const { view } = renderComposer({
+    anchor: { artifact: "artifact-1", mark_id: "m-1", quote: "brown" },
+    onKindChange: () => undefined,
+  });
+
+  try {
+    const kinds = screen.getByRole("group", { name: "Kind" });
+    expect(
+      [kinds, ...within(kinds).getAllByRole("button")].map((part) => part.className),
+      "the switch and its three parts draw as the package's SegmentedControl"
+    ).toEqual(look);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a refusal belongs to the mark it answered: a newer anchor leaves it behind", async () => {
   const user = userEvent.setup();
   function Host(): ReactNode {
@@ -5185,7 +5238,6 @@ const hostLook: OutlineLook = {
   cancelReply: "Write on the issue",
   discardDraft: "Drop the draft",
   end: () => {},
-  endMark: "×",
   kinds: [],
   placeholder: "Write a comment",
   retry: "Try again",
@@ -5478,6 +5530,8 @@ test("the issue page's Send describes its actual refusal before a press, after i
     expect(describedLines(send())).toEqual([empty]);
     expect(send()).toHaveAccessibleDescription(empty);
     expect(shownText(view.container)).not.toContain(empty);
+
+    expect(send()).toHaveAttribute("data-palette", "page");
 
     await user.click(send());
     await waitFor(() => expect(shownText(view.container)).toContain(empty));

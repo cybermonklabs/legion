@@ -1,6 +1,6 @@
+import type { DispatchEvent } from "@legion/contracts";
 import type { ReactNode } from "react";
 import type { PageRead } from "../../api/page-error";
-import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { useErrorControl } from "../../components/PageError";

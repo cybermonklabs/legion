@@ -1,22 +1,21 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-
-import { inABrowser } from "../../__tests__/app-query-client";
-import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
-import { expectWords, pressHeld } from "../../__tests__/held-press";
-import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
-import { checkHistoryQuery } from "../../api/queries";
 import type {
   Artifact,
   CheckBasis,
   CheckBlock,
   CheckResult,
   ResultCommitStands,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { inABrowser } from "../../__tests__/app-query-client";
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { expectWords, pressHeld } from "../../__tests__/held-press";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
+import { checkHistoryQuery } from "../../api/queries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 

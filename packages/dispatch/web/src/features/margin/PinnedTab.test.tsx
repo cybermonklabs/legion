@@ -1,10 +1,16 @@
 import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type {
+  Comment,
+  CommentWithTrees,
+  DispatchEvent,
+  IssueAskRow,
+  MessageWithTrees,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { currentRead, noAnswer, refusal } from "../../__tests__/kept-page";
@@ -16,13 +22,6 @@ import type { PageRead, ReadState } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type {
-  Comment,
-  CommentWithTrees,
-  DispatchEvent,
-  IssueAskRow,
-  MessageWithTrees,
-} from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { messageQuery } from "../refs/reference-target";

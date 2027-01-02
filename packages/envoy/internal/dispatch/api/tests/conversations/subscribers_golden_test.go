@@ -252,7 +252,7 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 		}
 		if response.Code == http.StatusAccepted {
 			apitest.RequestNamedBy(t, subscribers.name, response)
-		} else if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); refusal.Code == "" || refusal.Error == "" {
+		} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code == "" || refusal.Error == "" {
 			t.Errorf("%s (%s) is refused with %+v, want a code and its words", subscribers.name, subscribers.target, refusal)
 		}
 	}

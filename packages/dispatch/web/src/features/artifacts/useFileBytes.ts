@@ -1,9 +1,8 @@
+import type { Artifact, Version } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-
 import { ApiError } from "../../api/client";
 import { bytesReadOf, fileBytesQuery } from "../../api/file-bytes";
 import { usePageRead } from "../../api/page-error";
-import type { Artifact, Version } from "../../api/types";
 import { readFailed } from "./file-words";
 
 export function useFileBytes(

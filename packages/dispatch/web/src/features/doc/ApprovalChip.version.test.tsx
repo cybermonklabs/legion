@@ -1,7 +1,9 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactReview } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -9,7 +11,6 @@ import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloade
 import { answerRoute, answerVersionReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { ApiError, type WriteBounds } from "../../api/client";
-import type { Artifact, ArtifactReview } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

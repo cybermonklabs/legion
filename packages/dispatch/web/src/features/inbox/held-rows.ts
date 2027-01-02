@@ -1,37 +1,7 @@
-import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { issueFieldWrite } from "../issue/issue-field-writes";
+import { ofKind } from "../writes/write-kind";
 import { isLive, type Write } from "../writes/write-rows";
-import { ofKind } from "../writes/write-store";
 import type { InboxGroup } from "./grouping";
-import { type InboxListRow, rowId } from "./list-row";
-
-/** The rows of one band, with each held row - one the server no longer lists here, or lists in
- *  another band, while the reader is still on it or a write of theirs on it is still out - kept
- *  after the nearest row above it that is still drawn here, so it does not move while they
- *  finish. `held` is in the order the reader last saw the rows, so of two held rows the lower is
- *  kept after the upper. */
-export function withHeld(
-  rows: readonly InboxListRow[],
-  held: readonly InboxListRow[],
-  previous: readonly PlacedRow<InboxListRow>[]
-): readonly InboxListRow[] {
-  let banded = rows;
-  for (const row of held) {
-    const heldId = rowId(row);
-    const ids = banded.map((each) => rowId(each));
-    let at = -1;
-    for (
-      let index = previous.findIndex((placed) => rowId(placed.row) === heldId) - 1;
-      index >= 0 && at === -1;
-      index -= 1
-    ) {
-      const above = previous[index];
-      at = above === undefined ? -1 : ids.indexOf(rowId(above.row));
-    }
-    banded = [...banded.slice(0, at + 1), row, ...banded.slice(at + 1)];
-  }
-  return banded;
-}
 
 /** `bands` with an empty band for each key of `kept` that none of them has, headed as the reader
  *  last saw it (`previous`, the bands as last drawn) and drawn after the nearest band before it

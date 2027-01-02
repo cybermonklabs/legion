@@ -1,7 +1,11 @@
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
-import { hashKey, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  type MutationKey,
+  type UseQueryResult,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import { type ArtifactOwner, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
@@ -10,11 +14,6 @@ import { holdReadThrough } from "../../api/read-bound";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import {
-  askSendReadKey,
-  useInboxAskForm,
-  useInboxSendHold,
-} from "../../components/list-pane/own-send-landing";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -37,8 +36,8 @@ import {
 import { useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import {
   HeldFoot,
+  HeldFootBox,
   ReplySent,
-  useInHeldFoot,
   usePaneHoldsFoot,
   useReplySent,
 } from "../ask-body/held-foot";
@@ -57,6 +56,8 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
+import { FootConversation } from "../threads/FootConversation";
+import { useInHeldFoot } from "../threads/held-foot-context";
 import {
   type QuoteRef,
   useFieldTextarea,
@@ -86,6 +87,7 @@ import {
   type OutstandingAnswerWriteOptions,
   useInboxAnswerWrite,
 } from "./outstanding-answers";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-forms";
 import { useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,
@@ -139,6 +141,7 @@ const AskReply = memo(function AskReply({
         aria-current={current ? "true" : undefined}
         className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2 text-sm"
         data-reply=""
+        data-reply-unread={unread ? "" : undefined}
         ref={markRef}
       >
         <p
@@ -410,11 +413,8 @@ export function AskReplyComposer({
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const readWait = useReadWait();
   const refusal = emptyDraftRefusal(draft.text) ?? readWait;
-  const replySent = useReplySent(
-    draft.text,
-    submit.isSuccess ? submit.submittedAt : 0,
-    useInHeldFoot()
-  );
+  const inFoot = useInHeldFoot();
+  const replySent = useReplySent(draft.text, submit.isSuccess ? submit.submittedAt : 0, inFoot);
 
   const sendReply = () => {
     if (refusal !== null || replyHeld() || uploading) return;
@@ -458,7 +458,7 @@ export function AskReplyComposer({
               busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
               className={reaches === undefined ? "self-start" : "ml-auto"}
               held={held}
-              look="secondary-compact"
+              look={inFoot ? "card-action" : "secondary-compact"}
               onRefusedPress={refusedPress.reply}
               refusal={refusal}
               refusalShownBy={reasonId.reply}
@@ -479,6 +479,7 @@ export function AskReplyComposer({
                 labelClassName={
                   tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
                 }
+                labelHidden={inFoot}
                 onDrop={(event) => {
                   if (replyHeld()) event.preventDefault();
                   else field.onDrop?.(event);
@@ -487,6 +488,8 @@ export function AskReplyComposer({
                   if (replyHeld()) event.preventDefault();
                   else field.onPaste?.(event);
                 }}
+                placeholder={inFoot ? "Reply" : undefined}
+                start={inFoot ? "line" : field.start}
                 sharedDraft={{ askId: ask.id, store: "reply" }}
                 writing={dispatchWritingBox("ask-thread-reply", "comment")}
               />
@@ -577,6 +580,7 @@ export function AskThread({
 }: AskThreadProps): ReactNode {
   const [, setOrder] = useThreadOrder();
   const held = usePaneHoldsFoot() && framed;
+  const inFoot = useInHeldFoot();
   const read = usePageRead(askThreadQuery(ask.id).queryKey, thread);
   const replaced = saysItsRead && read.replaced;
   const replies = replaced ? [] : (thread.data?.replies ?? []);
@@ -614,7 +618,8 @@ export function AskThread({
       framed={framed}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
-      replies={(id) => (
+    >
+      {(id) => (
         <ul className={framed ? "space-y-4" : "space-y-2"} id={id}>
           {folded.map((comment) => (
             <AskReply
@@ -630,7 +635,7 @@ export function AskThread({
           ))}
         </ul>
       )}
-    />
+    </EarlierReplies>
   );
   const unsentReply = useUnsentReply(ask);
   const composer = !showComposer ? null : takesReply(ask) ? (
@@ -643,8 +648,58 @@ export function AskThread({
   ) : unsentReply === "" ? null : (
     <UnsentReply text={unsentReply} />
   );
-  const bare = replies.length === 0 && (held || composer === null);
-  const inFlow = held ? null : composer;
+
+  const readLine = (className?: string) =>
+    replaced ? (
+      <div className={className}>
+        <PageError error={read.error} message="Could not load the replies." reads={[read]} />
+      </div>
+    ) : saysItsRead ? (
+      <RefreshFailed className={className} reads={[read]} what="the replies" />
+    ) : null;
+
+  if (held) {
+    const conversation = (
+      <section
+        aria-label="Replies"
+        data-ask-thread=""
+        data-testid={`thread-${ask.id}`}
+        ref={quote?.ref}
+      >
+        {readLine("px-4 pt-3 max-md:px-3")}
+        {newestReply === undefined ? null : (
+          <FootConversation
+            count={replies.length}
+            key={ask.id}
+            newest={{
+              author: newestReply.author,
+              body: newestReply.body,
+              created_at: newestReply.created_at,
+              deleted: postDeletion(newestReply),
+              id: newestReply.id,
+              tree: newestReply.body_tree,
+            }}
+            order={order}
+            threadId={ask.id}
+            unread={unread?.has(newestReply.id) === true}
+          >
+            {composerFirst ? replyList : fold}
+            {composerFirst ? fold : replyList}
+          </FootConversation>
+        )}
+        {inFoot ? composer : null}
+      </section>
+    );
+    return inFoot ? (
+      conversation
+    ) : (
+      <HeldFoot held>
+        {conversation}
+        <HeldFootBox>{composer}</HeldFootBox>
+      </HeldFoot>
+    );
+  }
+  const bare = replies.length === 0 && composer === null;
   const ruled = !((embedded && !framed) || bare);
 
   return (
@@ -659,15 +714,10 @@ export function AskThread({
       {framed ? (
         <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
       ) : null}
-      {replaced ? (
-        <PageError error={read.error} message="Could not load the replies." reads={[read]} />
-      ) : saysItsRead ? (
-        <RefreshFailed reads={[read]} what="the replies" />
-      ) : null}
-      {composerFirst ? inFlow : fold}
+      {readLine()}
+      {composerFirst ? composer : fold}
       {replyList}
-      {composerFirst ? fold : inFlow}
-      {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
+      {composerFirst ? fold : composer}
     </section>
   );
 }

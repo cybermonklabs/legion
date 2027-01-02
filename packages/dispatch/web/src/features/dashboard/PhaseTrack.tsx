@@ -1,7 +1,6 @@
+import type { LegionIssueResponse } from "@legion/contracts";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import type { LegionIssueResponse } from "../../api/types";
 import { PageError } from "../../components/PageError";
 import type { PageRead } from "../../lib/page-read";
 import { pageHairBorder, pageInkBorder, pageRowHoverBg, pageStateText } from "../../theme/classes";

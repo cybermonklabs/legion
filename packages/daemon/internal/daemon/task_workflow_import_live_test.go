@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -107,17 +108,24 @@ const coveredMigrationsDispatchEnv = "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH"
 
 // runCoveredRelease runs the last Dispatch release that holds the migrations the newest baseline covers on d's database,
 // until that release has copied the delivery state of the older events. The candidate refuses a database that lacks
-// either. It leaves d stopped, with its own executable.
+// either, and one where the release has begun a key fill and not ended it, so the fill is paused before the release's
+// server starts. It leaves d stopped, with its own executable.
 func runCoveredRelease(t *testing.T, d *scratchDispatch) {
 	t.Helper()
 	candidate := d.binary
 	d.binary = os.Getenv(coveredMigrationsDispatchEnv)
-	d.start()
+	if output, err := d.subcommand("migrate").CombinedOutput(); err != nil {
+		t.Fatalf("migrate with the last release that holds the covered migrations: %v\n%s", err, output)
+	}
 	conn, err := pgx.Connect(t.Context(), d.database)
 	if err != nil {
 		t.Fatalf("connect to the database of the last release that holds the covered migrations: %v", err)
 	}
 	defer conn.Close(context.Background())
+	if paused, err := conn.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil || paused.RowsAffected() != 1 {
+		t.Fatalf("pause the key fill of the last release that holds the covered migrations: %d rows, %v", paused.RowsAffected(), err)
+	}
+	d.start()
 	testwait.Until(t, "the last release that holds the covered migrations to copy the delivery state", func() (struct{}, bool) {
 		var seeded bool
 		if err := conn.QueryRow(t.Context(), `select seeded from event_delivery_rollout`).Scan(&seeded); err != nil {
@@ -135,6 +143,8 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	t.Helper()
 	writerInput := *input
 	writerInput.Old = &writerInput.Server
+	// This process starts one writer, so the writer boots on a database of its own: a template would boot it twice.
+	t.Setenv(lateCompletionDispatchBinary, testbuild.EnvoyBinary(t, "./cmd/dispatch"))
 	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "task-import", "")
 	readRateLaneLive(t, r.js)
 	worker := r.token(claim.RoleImplementer)

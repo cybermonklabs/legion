@@ -54,7 +54,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_session_move_went_back` | `time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > ${none}) < ${seconds}` | `0s` | `none`: 0; `seconds`: 3600 | A move to the new path did not hold, so a person looks at why. A move to the old path that an operator ordered does not count. The hour counts from the time in the record, so the alert clears by itself and does not fire again when a listener starts. The gauge is 0 while no record names a move that went back |
 | `envoy_session_move_scan_stopped` | `time() - min((envoy_session_moves_last_complete_scan_timestamp_seconds > ${none} or envoy_session_moves_listener_start_timestamp_seconds) unless (envoy_session_moves_bucket_missing > ${present} unless on() max(max_over_time(envoy_session_moves_last_complete_scan_timestamp_seconds[7d])) > ${none})) > ${seconds}` | `0s` | `none`: 0; `present`: 0; `seconds`: 600 | A listener looks every 20 seconds, so 10 minutes are 30 looks without a complete one, and until the next one a listener that starts anew can serve a session that has moved. A listener without a complete look counts from its start. On a hub without a bucket for the records it is silent, unless some listener has shown a complete look within seven days |
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
-| `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too |
+| `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role\|native_session"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too; a probe without a third session serves no `native_session` series, so that path neither fires nor counts as absent; with one, that path's gauge starts at the time at which the probe started, so the first deploy of the session does not fire |
 | `envoy_probe_native_heartbeat_unanswered` | `time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > ${standing}) > ${seconds}` | `0s` | `standing`: 0; `seconds`: 80 | The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none; 80 s and one evaluation of 30 s end 110 s after that heartbeat, inside 2 minutes, and leave the read service about 70 s to answer one of the session's next tries, which are at most 40 s apart; the 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker |
 | `envoy_role_group_listeners_differ` | `max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > ${differ}` | `1m` | `differ`: 0 | Each listener reads the record about every two seconds, so within a scrape or two all of them show one number; one that stays behind follows an old value |
 | `envoy_role_group_stopped` | `max by (group) (envoy_listener_role_group_stopped) > ${stopped}` | `1m` | `stopped`: 0 | The gauge is 1 while no record of the group counts for the listener; one scrape can meet a listener before its first read, and the minute passes over it |
@@ -78,15 +78,16 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_fanout_away` | `sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) < ${replicas} and sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `2m` | `replicas`: 1; `wanted`: 0 | One ready replica takes all the slices, so below one nothing is copied. A replica counts once it has been ready for 30 seconds. The 2 minutes leave a single replica the time to move to another node. A Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_replicas_short` | `sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) - sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) > ${missing}` | `10m` | `missing`: 0 | A rollout takes no ready replica away before the next one is ready, so none is missing in good times. The 10 minutes leave a replica the time to get a new node. The others carry its slices meanwhile |
 | `envoy_fanout_hub_refused` | `max by (login) (envoy_fanout_hub_refused) > ${refused}` | `1m` | `refused`: 0 | The gauge says how the last try to connect ended, and while it is 1 a try comes every second, so what lasts for a minute is the build of a server and no reconnect |
+| `envoy_fanout_hub_unlisted` | `max by (servers) (envoy_fanout_hub_unlisted) > ${unlisted}` | `1m` | `unlisted`: 0 | The gauge changes only when fan-out opens its next connections, at most every 10 minutes, so it says what build the servers run and no passing fault |
 | `envoy_fanout_slice_untaken` | `max by (partition) (envoy_fanout_slice_untaken) > ${refused}` | `1m` | `refused`: 0 | A process raises the gauge only after 15 seconds of refused tries, and lowers it once the slice has an owner, so what then lasts for a minute does not end by itself |
-| `envoy_fanout_ownership_lost` | `sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])) > ${claims}` | `0s` | `claims`: 3 | A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none |
-| `envoy_fanout_stopped` | `max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"}) > ${stands}` | `1m` | `stands`: 0 | A lost message and wrong settings of the log end by a person alone, and a look at the stores gets its answer within seconds, also where a leader moves; the gauge shows the cause whether or not new mail comes; a refused build of a server has a rule of its own |
+| `envoy_fanout_ownership_lost` | `sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m]))) > ${claims}` | `0s` | `claims`: 3 | A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none; the rounding takes away what `increase` adds to the true number where its counter starts above 0 |
+| `envoy_fanout_stopped` | `max by (partition, cause) (last_over_time(envoy_fanout_partition_stopped{cause!="hub_refused"}[1m])) > ${stands}` | `1m` | `stands`: 0 | A lost message and wrong settings of the log end by a person alone, and a look at the stores gets its answer within seconds, also where a leader moves; the gauge shows the cause whether or not new mail comes; a refused build of a server has a rule of its own; a slice that changes hands leaves no value for some seconds, so the last value counts for a minute |
 | `envoy_fanout_late` | `max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])) > ${seconds}` | `2m` | `seconds`: 2 | A copy is due within 2 seconds of its message; a message that the slice has not read counts too, so a slice that stands still raises the value; the 2 minutes leave out a takeover, which is done within 15 seconds; the range of a minute outlasts a failed scrape, and ends the value of a process that no longer owns the slice |
 | `envoy_fanout_unreported` | `(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `1m` | `slices`: 8; `wanted`: 0 | Each slice reports every 15 seconds, unless no process owns it or its owner cannot tell what it owes; the range and the minute of the rule make 2 minutes; the absent clause fires where no slice reports, also where none ever has; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_lag` | `max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > ${seconds}` | `0s` | `seconds`: 172800 | Mail ends after 72 hours, so a day is left to put right what holds it; the value counts the sessions whose copies wait, which the value of late copies leaves out |
 | `envoy_fanout_lag_unreported` | `(count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d]))) < ${slices} or absent_over_time(envoy_fanout_partition_lag_seconds[1d])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `0s` | `slices`: 8; `wanted`: 0 | Mail that was not yet 48 hours old at a slice's last report ends 24 hours later, so after a day without a report some of it can be lost unseen; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_fault` | `sum by (partition, fault)` of `young_or_increase(envoy_fanout_partition_faults_total[10m]) > ${faults}` | `0s` | `faults`: 0 | None of these faults happens in good order, and some happen once and are over, as a lost place at a takeover, so a single one shows for 10 minutes |
-| `envoy_fanout_quiet_copies_held_down` | `max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit) > ${copies}` | `10m` | `copies`: 0 | The limit is the setting, or one where the build of the mailboxes' server does not keep each subject's newest number in memory, so a setting of one is never held down; a process takes the limit anew with each connection, which lasts 10 minutes at most |
+| `envoy_fanout_quiet_copies_held_down` | `max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit) > ${copies}` | `10m` | `copies`: 0 | The limit is the setting, or one where the build of the mailboxes' server does not keep each subject's newest number in memory, so a setting of one is never held down; a process takes the limit anew with each connection, which lasts 10 minutes at most |
 
 In the table, `young_or_increase(c[5m])` stands for `sum(last_over_time(c[5m]) unless c offset 5m or increase(c[5m]))`.
 A series that did not exist 5 minutes ago counts from 0 there, since `increase()` sees nothing of what its first sample holds: a replica can count a case, or refuse a whole wave of sign-ins, before its first scrape.
@@ -99,14 +100,17 @@ The cluster deployment's alert policies link to these headings.
 
 ### envoy_probe_delivery_overdue
 
-The alert's `path` says what had no receipt: `direct`, a message to the probe's session, or `role`, a message to its role.
+The alert's `path` says what had no receipt: `direct`, a message to the probe's session, `role`, a message to its role, or `native_session`, a message to the session of `ENVOY_PROBE_NATIVE_SESSION_ID`.
 The probe counts only a message the listener accepted, so a listener that is down or refuses the probe's sends fires `envoy_probe_stopped`.
 A listener that goes down with an accepted message undelivered can fire both rules.
-It can fire while other sessions get their messages: the probe takes its messages over one hub connection of its own, so a fault of that connection fires it on both paths.
+It can fire while other sessions get their messages: the probe takes its messages over one hub connection of its own, so a fault of that connection fires it on `direct` and `role`.
 `role` alone fires where the listener lost the probe's role claim: a role message then finds no holder until a heartbeat of the probe reads that the claim is lost and claims the role again.
 A heartbeat comes every 90 seconds, and one whose read the listener does not answer leaves the claim to the next.
+`native_session` has a connection of its own, on the mail path that the broker names for that session.
+It can also fire while that session moves from one mail path to the other: a move that takes longer than 60 seconds holds the mail of the session for as long.
 A receipt that came late counts as one that never came, and the alert closes 2 minutes after the last such message.
 Look first at the probe's standard output: an `overdue` line names the message, and a later `receipt` line of the same `id` shows a delay and not a loss.
+For `native_session`, the last line with `"event":"native"` says whether that session is on the native path, and the one with `"event":"topics"` which topics it follows there.
 Then look at the probe's log on standard error for `the listener lost the role claim`, for a registration that was refused or not answered, and for its hub connection.
 If the probe's log shows none of these, look at the listener's log at the message's `sent_at`.
 
@@ -114,6 +118,9 @@ If the probe's log shows none of these, look at the listener's log at the messag
 
 The alert's `path` is the one whose last accepted send is more than 2 minutes old; an alert with no `path` means that no scrape of the last 10 minutes holds the series.
 The rule also fires while the probe is deployed for the first time, and closes once the listener has accepted a send on each path.
+It does not fire for the first deploy of the third session, whose gauge starts at the time at which the probe started.
+Taking the third session away fires the rule for about 8 minutes, since the rule looks back 10 minutes and the series of `native_session` has ended.
+Going back to an image whose probe sends that session no messages does the same.
 Only an accepted send moves the series, so a listener that is down or refuses the probe's sends fires it although the probe runs.
 A probe that cannot start fires it: the process exits 1 where a session's first trade at the broker fails, or where it cannot connect to the hub.
 A scrape that fails for 2 minutes fires it although the probe sends.
@@ -161,7 +168,7 @@ The rule's silence is no proof that the read service answers:
 - For a probe that has ended or that no scrape reaches, the gauge has no fresh sample; `envoy_probe_stopped` reports that.
 
 A heartbeat that stands says nothing of mail.
-`envoy_probe_delivery_overdue` watches the probe's messages, which do not take the native path.
+`envoy_probe_delivery_overdue` with the `path` `native_session` watches the messages to this session.
 
 ## The read service's rules
 
@@ -223,7 +230,7 @@ Look at `/readyz` of each replica, and in its log for `catch-up does not write i
 ### envoy_catchup_lists_uncompared
 
 After a new log, or a new store of the records, one replica compares the list of each session with the log.
-A session whose list it could not compare hears `unavailable` for each call that rests on this comparison, or on the value that cannot be read, and it asks again.
+A session whose list it could not compare, or whose name it could not give back to the session that replaced it, hears `unavailable` for each call that rests on this comparison, or on the value that cannot be read, and it asks again.
 The series counts these sessions.
 Look in the log of the replica that has `envoy_catchup_duty_held{duty="lists"}` at 1 for `catch-up could not compare the lists of some sessions and tries again`, which names their number and the first error.
 Up to 100 of them stand by name in the field `open` of the key `duty.lists` in `envoy_session_records`: those without a copy of their list as soon as `uncopied_for` there names the present stores, and all of them once `done_for` does.
@@ -513,13 +520,31 @@ A pod that waits for a node needs one on which no other replica runs.
 ### envoy_fanout_hub_refused
 
 The alert's `login` says which of the two logins met the server: `fanout` copies the mail, and `fanout-answer` answers Dispatch.
-`natsversion` names the builds of the NATS server that fan-out takes, and a build outside that list can lose or repeat mail.
+The rule in `natsversion` refuses this build for fan-out, since it can lose or repeat mail there.
 The slices copy on until 5 seconds before their present connections end, at most 10 minutes after the login.
 Then each slice stores its place and stands still, so nothing is lost, and mail waits.
 
 The log line `fan-out opened no connection and tries again` has the refused build in `error`, and the body of `/readyz` names it too.
 Roll that server forward to a build that `natsversion` takes, or back to the one that it had.
 Do not roll fan-out back to an older build for this: that one may not know of the fault for which the server is refused.
+
+### envoy_fanout_hub_unlisted
+
+Mail goes on, so nothing has to be stopped or rolled back.
+The alert's `servers` says which servers run the build: those of the `log` or those of the `mailboxes`.
+The log line that ends with `and fan-out goes on` has its version and commit.
+
+Two things can be worse until the build is listed.
+A build without the repair reads a whole block for each old message.
+And fan-out writes only one copy for quiet sessions at a time, whatever `quietCopies` allows, until the build of the mailboxes' servers is listed with `newest-number-in-memory`.
+
+`hubRule` in `packages/envoy/natsversion/hubbuild.go` holds the list.
+Where the build has the repair, add its version and commit to `Patched` and its members to `Marks`, and release fan-out with that.
+`Hold`, `General` and `Minimum` stay as they are: each of them makes fan-out refuse every build that isn't listed.
+Where the build doesn't have the repair, roll the servers forward to one that has it.
+
+On two setups the alert is expected until a public release of NATS has the repairs: on one machine (`deploy/compose/single-node.compose.yml`), and on AWS with the public `nats:2.15.4` as `natsImage`.
+Nothing has to be done there.
 
 ### envoy_fanout_slice_untaken
 
@@ -643,6 +668,7 @@ A group shows where its input stands with a `promql_expr_test` of the expression
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
 That last group also serves `other` at 0 beside the two healthy paths, and requires no stopped-probe alert.
+For the messages to the probe's third session it gives a listener that accepts none of them from the start, which fires the stopped-probe rule for `native_session` alone; messages that it accepts and that never arrive, which fire the overdue rule for that path alone; and healthy ones, which fire nothing; the groups above serve no such path, as a probe without a third session does.
 For the probe's session on the native path it gives heartbeats that get no answer from one on, at the phase that fires last, 110 s after the first of them, and a sign-in that never comes; and, each with no alert, heartbeats that are all answered with a scrape between a send and its answer, an answer that comes again after 68 s, a probe that serves no sample of the gauge, and samples that end without a staleness marker while a heartbeat has no answer.
 For the renewal of the lists it gives, from a `start_timestamp` on, since a time of 0 is an hour old only an hour after the epoch: passes that stop, 60 minutes old with no alert and firing ten and a half minutes later, beside a fresh run of the other duty; both replicas that end, which only the Deployment's series fires for once the range is empty; and a first pass that does not end, as on a hub without `envoy_session_records`.
 With no alert it gives scrapes that fail for 15 minutes after another replica has taken the duty, a start of all replicas whose first pass ends just before the 10 minutes are over, and stacks without the Deployment or with one that asks for no replica.

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { statSync } from "node:fs";
-import type { Page } from "@playwright/test";
+import type { CDPSession, Page, Request } from "@playwright/test";
 
 import { failures } from "./shot";
 import { eachSize, useShotFixture } from "./shot-fixture";
@@ -116,9 +116,15 @@ test("a live socket that opens only after the page was given up on fails at each
 }, 60_000);
 
 test("a page without the live socket fails at each size", async () => {
-  expect(failures(await fixture.shot("/no-socket.html"))).toEqual(
-    eachSize("the live socket /ws/live did not open")
-  );
+  const settleMs = LIMITS.settleMs;
+  LIMITS.settleMs = 2_000;
+  try {
+    expect(failures(await fixture.shot("/no-socket.html"))).toEqual(
+      eachSize("the live socket /ws/live did not open")
+    );
+  } finally {
+    LIMITS.settleMs = settleMs;
+  }
 }, 60_000);
 
 test("a live socket that opens and then closes fails at each size", async () => {
@@ -345,6 +351,98 @@ test("third-round an embedded frame's live socket does not count", async () => {
     });
   });
   expect(failures(taken)).toContain("desktop: the live socket /ws/live did not open");
+}, 10_000);
+
+test("a request without an end of a document the page left does not keep the page busy", async () => {
+  const settleMs = LIMITS.settleMs;
+  LIMITS.settleMs = 5_000;
+  const left: string[] = [];
+  try {
+    const taken = await observedPage("/bounce.html", ["Projects ready"], async (page) => {
+      const on = page.on.bind(page) as (event: string, listener: (value: Request) => void) => Page;
+      Reflect.set(page, "on", (event: string, listener: (value: Request) => void) =>
+        on(event, (value) => {
+          const ends = event === "requestfinished" || event === "requestfailed";
+          const away =
+            event.startsWith("request") && new URL(value.url()).origin !== fixture.target.pageUrl;
+          if (away && ends) return;
+          if (away) left.push(value.url());
+          listener(value);
+        })
+      );
+    });
+    expect(failures(taken)).toEqual([]);
+    expect(left).toHaveLength(1);
+  } finally {
+    LIMITS.settleMs = settleMs;
+  }
+}, 10_000);
+
+test("an open request of the document the page came back to keeps the page busy, also when its commit is heard late", async () => {
+  const stuckMs = LIMITS.stuckMs;
+  LIMITS.stuckMs = 700;
+  const order: string[] = [];
+  const childSeen = Promise.withResolvers<void>();
+  const returnUrl = `${fixture.target.pageUrl}/ok.html`;
+  let restore = () => {};
+  try {
+    const taken = await observedPage("/bounce.html", ["Projects ready"], async (page) => {
+      page.on("request", (request) => {
+        if (
+          request.isNavigationRequest() &&
+          request.url() === returnUrl &&
+          request.frame() !== page.mainFrame()
+        ) {
+          order.push("child");
+          childSeen.resolve();
+        }
+      });
+      const context = page.context();
+      const { newCDPSession } = context;
+      const open = newCDPSession.bind(context);
+      restore = () => {
+        context.newCDPSession = newCDPSession;
+      };
+      context.newCDPSession = async (target) => {
+        const session = await open(target);
+        const on = session.on.bind(session) as (
+          event: string,
+          listener: (value: unknown) => void
+        ) => CDPSession;
+        Reflect.set(session, "on", (event: string, listener: (value: unknown) => void) =>
+          on(event, (value) => {
+            if (event !== "Page.frameNavigated") return listener(value);
+            const { frame } = value as { frame: { parentId?: string; url: string } };
+            if (frame.parentId !== undefined || frame.url !== returnUrl) return listener(value);
+            void childSeen.promise.then(() => {
+              order.push("commit");
+              listener(value);
+            });
+          })
+        );
+        return session;
+      };
+      await page.route("**/api/v1/projects", async (route) => {
+        if (route.request().frame() !== page.mainFrame()) return route.fulfill({ json: {} });
+        order.push("projects");
+        await page.evaluate(() => {
+          const frame = document.createElement("iframe");
+          frame.src = location.href;
+          document.body.append(frame);
+        });
+        await childSeen.promise;
+        await Bun.sleep(1_500);
+        order.push("release");
+        await route.continue();
+      });
+    });
+    expect(order.slice(0, 3)).toEqual(["projects", "child", "commit"]);
+    expect(failures(taken)).toEqual([]);
+    expect(order[3]).toBe("release");
+  } finally {
+    restore();
+    LIMITS.stuckMs = stuckMs;
+  }
 }, 10_000);
 
 test("third-round an unresponsive renderer stops at the settle deadline", async () => {

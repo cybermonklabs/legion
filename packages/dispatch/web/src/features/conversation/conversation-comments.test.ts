@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type { Comment, CommentThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,7 +9,6 @@ import { correction, DELETION, EDITED_AT } from "../../__tests__/correction-feed
 import { newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
-import type { Comment } from "../../api/types";
 import { comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {

@@ -1,7 +1,9 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactApproval, ArtifactReview } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
@@ -37,7 +39,6 @@ import {
 import { usePageRead } from "../../api/page-error";
 import { issueQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";

@@ -1,9 +1,8 @@
+import type { DecisionEntry } from "@legion/contracts";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-
 import { useReadState, useStateNow } from "../../api/page-error";
 import { referenceTargetsQuery } from "../../api/queries";
-import type { DecisionEntry } from "../../api/types";
 import type { QueryErrorProps } from "../../components/QueryError";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import type { StatementWords } from "./adapters";

@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type { PriorityAct } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
 import { priorityHistoryQuery } from "../../api/queries";
-import type { PriorityAct } from "../../api/types";
 import * as activityModel from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PriorityMargin } from "./PriorityMargin";

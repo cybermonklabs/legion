@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactUploadResponse, DispatchEvent } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit, and for the change a file dialog opened by a key makes, which user-event has no form for
+// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -17,7 +19,6 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { Artifact, ArtifactUploadResponse, ArtifactV2, DispatchEvent } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";

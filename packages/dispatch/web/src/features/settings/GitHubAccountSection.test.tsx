@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { GitHubAccountStatus } from "@legion/contracts";
+import type { AuthenticatedUser, GitHubAccountStatus } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,7 +11,6 @@ import { expectKept, expectReplaced, noAnswer } from "../../__tests__/kept-page"
 import { lateEndings } from "../../__tests__/late-endings";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { AuthenticatedUser } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { GitHubAccountSection } from "./GitHubAccountSection";

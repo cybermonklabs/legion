@@ -1,10 +1,9 @@
+import type { Version } from "@legion/contracts";
 import { ListboxAction } from "@legion/design/ui";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-
 import { api } from "../../api/client";
 import { useReadState } from "../../api/page-error";
-import type { Version } from "../../api/types";
 import { retryPages, useReadButton } from "../../hooks/read-button";
 
 export function useVersionPages(

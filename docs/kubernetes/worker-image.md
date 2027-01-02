@@ -42,8 +42,9 @@ It carries:
   On a push it uses the version from the release plan.
   On a manual run it uses the version from `release-resolve-version.sh --resolved`.
   Without a version override the package keeps its source version.
-  The image check runs `dispatch --help` from both `/opt/legion/pi-envoy/bin` and `/opt/legion/pi-dispatch/bin`.
-  No pod names it as an extension;
+  No pod names it as an extension.
+  `/opt/legion/bin/dispatch`, on every agent's `PATH`, runs its command, so an agent has `dispatch` with no plugin loaded.
+  The image check runs `dispatch --help` from `PATH` and from `/opt/legion/pi-envoy/bin`;
 
 - the pin of Claude Code (`@anthropic-ai/claude-code`) and nothing else of it:
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.
@@ -150,6 +151,9 @@ It carries:
 - the shared check's bytecode pair, which keeps each call from compiling the module:
   the pod's launcher runs the served check, its `--help` and, where that help names `--build-bytecode`, its `--build-bytecode`, only from its own copy of the served bytes, unpacked under its build directory (`ServedInstall.BuildDir`, `verifyServed` and `buildServedBytecode` in `internal/leakguard/install.go`).
   The launcher unpacks that copy under the role homes volume, which role-init covers with the rest of the roles directory in every role's namespace, binding back only each role's own directories.
+  A launcher with a roles directory outside a microVM, an issue pod's or the controller pod's, starts each of those runs again from a fresh child when its start fails with `EPERM`, as gVisor returns while a role's nested PID namespace holds a process group of the child's number, up to three attempts for each run under the install's one deadline, and logs a line for each retry (`ServedInstall.FreshOnGroupRefusal`, `procgroup.StartFresh`).
+  A refused `execve` returns the same `EPERM`, and each attempt repeats the same program and settings, so a refusal that persists fails every attempt and the install fails with the wrapped `EPERM` after at most three attempts.
+  The single-role launcher and a microVM pod's launcher start each run once.
   The launcher runs nothing from the staging copy under the scratch, which every role can write, and only writes there, so no code a role wrote runs in the launcher's namespace during the install.
   It writes the pair its own copy built into the staging copy before the rename, over whatever is there (`placeBytecode`), so the install lands with the bytecode of the check's program and its hash file (`__pycache__/public_leak_check.<cache tag>.pyc` and `.sha256`).
   A pair a role writes into the staging copy before then is replaced; a launcher a role puts there, or a pair it writes there after, lands in the install, and every role refuses that install, since its digests are not the ones the role is told.

@@ -1,7 +1,6 @@
+import type { Actor, MessageDeliveryMode } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useId, useState } from "react";
-
-import type { Actor, MessageDeliveryMode } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { RETRYING } from "../../components/QueryError";

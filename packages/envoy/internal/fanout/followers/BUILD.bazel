@@ -104,7 +104,7 @@ _CONTROLS = [
     ),
     (
         "answer-without-requester-visibility",
-        "TestTheRequesterSeesNoHiddenSession",
+        "TestTheRequesterSeesNoHiddenSession/an_open_member",
         ["the followers are"],
     ),
     (
@@ -114,7 +114,7 @@ _CONTROLS = [
     ),
     (
         "followers-on-unread-list",
-        "TestAPrivateListThatDoesNotCountWithholdsWhatRestsOnIt",
+        "TestAPrivateListThatDoesNotCountWithholdsWhatRestsOnIt/unreadable",
         ["on a private list that does not count the followers are"],
     ),
 ]

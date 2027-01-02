@@ -1,6 +1,12 @@
+import type {
+  Artifact,
+  ArtifactWithTrees,
+  IssueReferencesAnswer,
+  ReferenceLink,
+} from "@legion/contracts";
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { Sign } from "@legion/design/forms";
-import { Button } from "@legion/design/ui";
+import { Button, DisclosureButton } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -14,12 +20,6 @@ import {
   type ReferenceDirection,
   type ReferenceDisclosureItem,
 } from "../../api/reference-reads";
-import type {
-  Artifact,
-  ArtifactWithTrees,
-  IssueReferencesAnswer,
-  ReferenceLink,
-} from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
@@ -122,27 +122,21 @@ function ReferencesDisclosure({
   children,
   count,
   label,
-  onOpenChange,
 }: {
   children: ReactNode;
   count: number;
   label: "References" | "Referenced by";
-  onOpenChange?: (open: boolean) => void;
 }): ReactNode {
+  const [open, setOpen] = useState(false);
   return (
-    <details
-      className={`rounded-lg border p-3 ${borderDefault}`}
-      onToggle={
-        onOpenChange === undefined ? undefined : (event) => onOpenChange(event.currentTarget.open)
-      }
-    >
-      <summary
-        className={`min-h-11 cursor-pointer text-sm font-semibold ${textSecondaryOnSurface}`}
-      >
-        {label} ({count})
-      </summary>
-      {children}
-    </details>
+    <div className={`rounded-lg border p-3 ${borderDefault}`}>
+      <div className={`grid grid-cols-1 text-sm font-semibold ${textSecondaryOnSurface}`}>
+        <DisclosureButton onClick={() => setOpen(!open)} open={open} size="page">
+          {`${label} (${count})`}
+        </DisclosureButton>
+      </div>
+      {open ? children : null}
+    </div>
   );
 }
 
@@ -290,18 +284,14 @@ const References = memo(function References({
     return (
       <div className="space-y-3" key={issueKey}>
         {references.references_count > 0 ? (
-          <PagedReferenceDisclosure
-            count={references.references_count}
-            direction="out"
-            issueKey={issueKey}
-          />
+          <ReferencesDisclosure count={references.references_count} label="References">
+            <PagedReferences direction="out" issueKey={issueKey} />
+          </ReferencesDisclosure>
         ) : null}
         {references.referenced_by_count > 0 ? (
-          <PagedReferenceDisclosure
-            count={references.referenced_by_count}
-            direction="in"
-            issueKey={issueKey}
-          />
+          <ReferencesDisclosure count={references.referenced_by_count} label="Referenced by">
+            <PagedReferences direction="in" issueKey={issueKey} />
+          </ReferencesDisclosure>
         ) : null}
       </div>
     );
@@ -352,19 +342,16 @@ const References = memo(function References({
   );
 });
 
-function PagedReferenceDisclosure({
-  count,
+function PagedReferences({
   direction,
   issueKey,
 }: {
-  readonly count: number;
   readonly direction: ReferenceDirection;
   readonly issueKey: string;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
   const client = useQueryClient();
   const pagesQuery = issueReferencesPageQuery(issueKey, direction);
-  const page = useInfiniteQuery({ ...pagesQuery, enabled: open });
+  const page = useInfiniteQuery(pagesQuery);
   const { error } = useReadState(pagesQuery.queryKey);
   const more = useReadButton({
     reads: [page],
@@ -380,40 +367,36 @@ function PagedReferenceDisclosure({
     return [...byKey.values()];
   }, [page.data]);
   return (
-    <ReferencesDisclosure count={count} label={label} onOpenChange={setOpen}>
-      {open ? (
-        <section aria-label={label} className="mt-3 space-y-2">
-          {rows.length > 0 ? (
-            <ul className="space-y-2">
-              {rows.map(({ row, also_references }) => (
-                <ReferenceLinkRow
-                  alsoReferences={also_references}
-                  key={graphNodeKey(row.node)}
-                  near={direction === "out" ? "via" : "to"}
-                  row={row}
-                />
-              ))}
-            </ul>
-          ) : page.isPending && error === undefined ? (
-            <p className={textMutedOnSurface} role="status">
-              Loading references…
-            </p>
-          ) : null}
-          {error !== undefined ? (
-            <QueryError
-              error={error}
-              message={`References unavailable: ${apiErrorMessage(error, "the read failed")}`}
-              onRetry={retryPages(page, client, pagesQuery.queryKey)}
-              reads={[page]}
+    <section aria-label={label} className="mt-3 space-y-2">
+      {rows.length > 0 ? (
+        <ul className="space-y-2">
+          {rows.map(({ row, also_references }) => (
+            <ReferenceLinkRow
+              alsoReferences={also_references}
+              key={graphNodeKey(row.node)}
+              near={direction === "out" ? "via" : "to"}
+              row={row}
             />
-          ) : page.hasNextPage ? (
-            <Button {...more.props} pending={more.out} type="button" variant="ghost">
-              {more.label}
-            </Button>
-          ) : null}
-        </section>
+          ))}
+        </ul>
+      ) : page.isPending && error === undefined ? (
+        <p className={textMutedOnSurface} role="status">
+          Loading references…
+        </p>
       ) : null}
-    </ReferencesDisclosure>
+      {error !== undefined ? (
+        <QueryError
+          error={error}
+          message={`References unavailable: ${apiErrorMessage(error, "the read failed")}`}
+          onRetry={retryPages(page, client, pagesQuery.queryKey)}
+          reads={[page]}
+        />
+      ) : page.hasNextPage ? (
+        <Button {...more.props} pending={more.out} type="button" variant="ghost">
+          {more.label}
+        </Button>
+      ) : null}
+    </section>
   );
 }
 

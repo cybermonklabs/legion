@@ -1,8 +1,8 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { ArchitectureSource, Project } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { expectWords, focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
@@ -16,7 +16,6 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { ArchitectureSource, Project } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

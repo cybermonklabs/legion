@@ -1,13 +1,7 @@
-import { Button } from "@legion/design/ui";
+import { Button, Icon } from "@legion/design/ui";
 import { createContext, type ReactNode, type Ref, useContext, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import {
-  ChevronDownIcon,
-  ClockIcon,
-  dsGhostControlOn,
-  dsGhostTrigger,
-  dsGhostTriggerFace,
-} from "../../components/design-controls";
+import { ClockIcon, dsGhostControlOn } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp, timeTitle } from "../../components/list/age";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -15,7 +9,7 @@ import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { badgeLow, pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
-import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
+import { badgeSelectBadge, badgeSelectWrapper } from "../issue/badge-select";
 import { KeptNoteNotice, KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { RowsLeftContext } from "./rows-left";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
@@ -24,6 +18,9 @@ import { useAskSnooze } from "./useAskSnooze";
 const NO_BULK_SNOOZING: ReadonlySet<string> = new Set();
 
 export const BulkSnoozingContext = createContext<ReadonlySet<string>>(NO_BULK_SNOOZING);
+
+const NARROWS_IN_HEAD =
+  "ask-tight:[&>button]:min-w-7 ask-tight:[&>button]:justify-center ask-tight:[&>button]:px-1";
 
 const PRESET_IDS: readonly string[] = SNOOZE_PRESETS.map((preset) => preset.id);
 
@@ -71,7 +68,7 @@ export function SnoozePick({
     <span
       className={
         look === "design"
-          ? "inline-flex min-w-0"
+          ? `inline-flex min-w-0 ${NARROWS_IN_HEAD}`
           : `${badgeSelectWrapper} xl:any-pointer-coarse:min-h-11`
       }
       ref={ref}
@@ -79,7 +76,6 @@ export function SnoozePick({
     >
       <MultiSelect
         ariaDisabled={held}
-        chevron={false}
         emptyMessage="No snooze time matches that."
         label={label}
         marks={marks}
@@ -95,12 +91,7 @@ export function SnoozePick({
         optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
         options={PRESET_IDS}
         searchLabel="Search snooze times"
-        triggerClassName={
-          look === "design"
-            ? `${dsGhostTrigger} ask-tight:min-w-7 ask-tight:justify-center ask-tight:px-1`
-            : badgeSelectTrigger
-        }
-        triggerTextClassName={look === "design" ? dsGhostTriggerFace : undefined}
+        triggerLook={look === "design" ? "head" : "bare"}
       >
         {look === "design" ? (
           <span className="inline-flex items-center gap-1">
@@ -111,7 +102,9 @@ export function SnoozePick({
             >
               {badge}
             </span>
-            <ChevronDownIcon className="max-md:hidden ask-tight:hidden" />
+            <span className="max-md:hidden ask-tight:hidden">
+              <Icon name="chevron-down" />
+            </span>
           </span>
         ) : (
           <span

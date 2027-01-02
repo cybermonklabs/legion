@@ -103,6 +103,15 @@ type LauncherToolServer struct {
 // says that this turn is a compaction of the conversation, in which the agent does no work. A launcher from
 // before this field leaves it out.
 //
+// Unasked says that the agent program has not asked the model in this turn yet, so the agent has heard nothing of it. The
+// launcher says the state again, without it, at the first request. A command that Claude Code answers itself, such as
+// /context, never gets there. A launcher from before this field leaves it out, and so does one whose program cannot say when
+// it asks: each turn then counts as one that asks from its start.
+//
+// LastUnasked is the last turn that the launcher told a daemon as Unasked or Compacting, in any state before this one. A
+// daemon that restarted learns from it which turn without work the daemon before it had heard of last. A launcher from
+// before this field leaves it out.
+//
 // EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed, which
 // waits for Dispatch's final answer to a report that the turn saved or for the daemon itself. The
 // launcher keeps such a report on the pod's disk, so the pod must stay until the end is sent. A
@@ -114,6 +123,8 @@ type LauncherAgent struct {
 	Turn         string `json:"turn,omitempty"`
 	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 	Compacting   bool   `json:"compacting,omitempty"`
+	Unasked      bool   `json:"unasked,omitempty"`
+	LastUnasked  string `json:"lastUnasked,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }
@@ -169,8 +180,9 @@ type LauncherTurnEnded struct {
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
 // error: the launcher does not try again by itself. Compaction says that the turn was a compaction of the
-// conversation, in which the agent did no work. Overdue is the call for which the launcher cancelled the turn.
-// It starts a new turn that names the call.
+// conversation, in which the agent did no work. Unasked says that the turn was no work of the agent because the program asked
+// the model nothing in it. The end of a turn that a person stopped never says so. A launcher from before this field leaves it
+// out. Overdue is the call for which the launcher cancelled the turn. It starts a new turn that names the call.
 type LauncherTurnEnd struct {
 	Turn     string                 `json:"turn"`
 	Number   uint64                 `json:"number"`
@@ -186,6 +198,7 @@ type LauncherTurnEnd struct {
 	LastTry  bool                   `json:"lastTry,omitempty"`
 
 	Compaction bool                 `json:"compaction,omitempty"`
+	Unasked    bool                 `json:"unasked,omitempty"`
 	Overdue    *LauncherOverdueCall `json:"overdue,omitempty"`
 }
 

@@ -10,7 +10,26 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type {
+  Actor,
+  Agent,
+  Artifact,
+  Ask,
+  Comment,
+  CommentDelivery,
+  CommentThreadPage,
+  DispatchEvent,
+  DisplayTree,
+  Handoff,
+  IssueAskRow,
+  IssueAskThreadRow,
+  IssueReferenceSummary,
+  Message,
+  MessageDelivery,
+  MessageRead,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -71,25 +90,6 @@ import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, handoffQuery, userStateQuery } from "../../api/queries";
 import { forgetUndrawnReads, refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
-import type {
-  Actor,
-  Agent,
-  Artifact,
-  Ask,
-  Comment,
-  CommentDelivery,
-  DispatchEvent,
-  DisplayTree,
-  Handoff,
-  IssueAskRow,
-  IssueAskThreadRow,
-  IssueReferenceSummary,
-  Message,
-  MessageDelivery,
-  MessageRead,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { useDocumentQuoteReply } from "../doc/document-quote";
@@ -584,6 +584,7 @@ test.each([
   const user = userEvent.setup();
   const stub = stubLists({ messages: [thread(message("message-1", { body: "Agent message" }))] });
   const client = quoteViewerClient();
+  client.setQueryData(userStateQuery().queryKey, { "CORE-1": issueState() });
   const oldDraft = "Draft intended for the agent";
   const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
   const quotedDraft = pending ? quote + quote : quote;
@@ -1601,6 +1602,7 @@ test("showing a hidden Conversation again takes out the handoff that its new lis
     const ask = id === near.id ? near : far;
     return { ask, ...ask.thread };
   });
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": issueState() });
   const client = newQueryClient();
   setPageHidden(true);
   const view = render(tab({ "CORE-1": issueState() }, true, client));
@@ -1638,6 +1640,7 @@ test("showing a hidden Conversation again takes out the handoff that its new lis
     view.unmount();
     client.clear();
     setPageHidden(false);
+    getMyState.mockRestore();
     getAsk.mockRestore();
     stub.restore();
     viewport.restore();
@@ -2617,6 +2620,7 @@ test("a sent message whose list gets no answer after it leaves the line that the
 
 test("questions, messages and handoffs that get no answer again each say so in a line over the turns that stay", async () => {
   const stub = stubLists({ messages: [thread(message("message-a", { body: "Message A" }))] });
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": issueState() });
   const lists = [api.listHandoffs, api.listIssueAskThreads, api.listIssueMessages] as const;
   const client = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, client));
@@ -2634,6 +2638,7 @@ test("questions, messages and handoffs that get no answer again each say so in a
   } finally {
     view.unmount();
     client.clear();
+    getMyState.mockRestore();
     stub.restore();
   }
 });

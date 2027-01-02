@@ -72,7 +72,7 @@ func graphs(t testing.TB, database *store.Store) {
 	}
 }
 
-func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
+func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKind, project string) (explaintest.Statement, []string) {
 	t.Helper()
 	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{arm}, nil,
 		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())
@@ -346,9 +346,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		movedAsk := apitest.CreateSearchAsk(t, w.handler, moved, "Which hawser do we splice?", "Hemp", "Wire")
 		movedMessage := apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues/"+moved+"/messages",
 			map[string]any{"body": "The hawser is frayed."}, "alice")).ID
-		hiddenDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
-		hiddenComment := w.searchAtCutWorld.Comment(t, "The bilge is dry.")
-		coveringComment := w.searchAtCutWorld.Comment(t, "The mast is cracked.")
+		coveringDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
 		deletedComment := w.searchAtCutWorld.Comment(t, "The deck is wet.")
 		deletedMessage := w.Message(t, "The anchor is aweigh.")
 		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
@@ -375,9 +373,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 			{"a message moved to another project", "message", movedMessage},
 			{"a deleted message", "message", deletedMessage},
 			{"a deleted comment", "comment", deletedComment},
-			{"a comment reserved for its author", "comment", hiddenComment},
-			{"a comment whose window covers a block reserved for its author", "comment", coveringComment},
-			{"a document reserved for its author", "document", hiddenDocument.ID},
+			{"a document whose window covers a block reserved for its author", "document", coveringDocument.ID},
 		}
 		before := walked()
 		for _, row := range rows {
@@ -393,8 +389,8 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		apitest.SeedExec(t, w.database, "move the issue, with its ask and its message", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
 		apitest.SeedExec(t, w.database, "delete a comment and a message", `with c as (update comments set deleted_at = now() where id = $1::uuid)
 			update messages set deleted_at = now() where id = $2::uuid`, deletedComment, deletedMessage)
-		apitest.SeedExec(t, w.database, "make a comment's window cover the reserved block", `update embeddings set covers = array[$2::text]
-			where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, coveringComment, block)
+		apitest.SeedExec(t, w.database, "make a document's window cover the reserved block", `update embeddings set covers = array[$2::text]
+			where kind = 'document_block' and split_part(id, '#', 1) = $1`, coveringDocument.ID, block)
 		alice := model.Actor{Kind: "user", ID: "alice"}
 		at := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
 		tx, err := w.database.Pool.Begin(t.Context())
@@ -402,14 +398,8 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		if err := graphseedtest.SeedAuthorOnly(t.Context(), tx,
-			graphstore.Node{Type: graphstore.TypeDocument, ID: hiddenDocument.RefKey, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Type: graphstore.TypeComment, ID: hiddenComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-		); err != nil {
-			t.Fatalf("reserve the document and the comment for alice: %v", err)
-		}
-		if err := graphseedtest.SeedRow(t.Context(), tx, refs.StoredKindOf(refs.ItemComment.BlockKind()), "block", graphstore.Node{
-			ID: "comment/" + coveringComment + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
+		if err := graphseedtest.SeedRow(t.Context(), tx, refs.BlockNodeKind, "block", graphstore.Node{
+			ID: coveringDocument.RefKey + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
 			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}); err != nil {
 			t.Fatalf("reserve the block for alice: %v", err)

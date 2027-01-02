@@ -8,17 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An outbox of a build that does not know the mark can hold the publisher hold beside this server,
-// so a server writes none unless its operator says that no such build is left.
-func TestAServerRecordsRecipientsAtTheCommitOnlyWhenToldTo(t *testing.T) {
+func TestAServerRecordsRecipientsAtTheCommitUnlessToldNotTo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name              string
 		env               map[string]string
 		marks, recipients int
 	}{
-		{"unset", nil, 0, 0},
-		{"on", map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "on"}, 1, 1},
+		{"unset", nil, 1, 1},
+		{"off", map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, 0, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

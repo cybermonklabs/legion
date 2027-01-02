@@ -10,3 +10,5 @@ import (
 type CheckInClockHook struct{}
 
 func (CheckInClockHook) checkInClock(server clock.Clock) checkins.Clock { return server }
+
+func CheckInClockOf(clock.Clock) CheckInClockHook { return CheckInClockHook{} }

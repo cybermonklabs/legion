@@ -130,7 +130,7 @@ func (s *Server) IssueCheckIns(ctx context.Context, q core.Queryer, keys []strin
 func (s *Server) IssueCheckInParts(ctx context.Context, key string, checkIn, reminders bool) (json.RawMessage, *[]CheckInReminderView, error) {
 	var member json.RawMessage
 	var history *[]CheckInReminderView
-	err := pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var err error
 		if checkIn {
 			if member, err = s.IssueCheckInMember(ctx, tx, key); err != nil {

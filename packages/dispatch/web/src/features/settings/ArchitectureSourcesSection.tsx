@@ -1,8 +1,8 @@
+import type { ArchitectureSource } from "@legion/contracts";
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { Button, Field, Input } from "@legion/design/ui";
 import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
-
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
 import { usePageRead, usePageReads } from "../../api/page-error";
 import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
@@ -12,6 +12,7 @@ import { pressOfWrite } from "../../components/focus-place";
 import { armHeldClick, heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
+import { NoProjectPicked, ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import {
@@ -34,7 +35,6 @@ import {
 } from "../../theme/shell-classes";
 import { writeFailure } from "../writes/keyed-write";
 import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 
 interface SourceKey {
   readonly project: string;

@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { Ask, Comment, DecisionEntry } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { marginClient } from "../../__tests__/draft-matrix-fixture";
@@ -14,7 +14,6 @@ import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { savePriority } from "../../__tests__/save-priority";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
-import type { Ask, Comment, DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";

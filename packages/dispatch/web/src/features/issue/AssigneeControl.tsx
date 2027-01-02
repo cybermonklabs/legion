@@ -8,10 +8,8 @@ import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/c
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
-  badgeSelectHeaderTrigger,
   badgeSelectHeaderWrapper,
   badgeSelectPageBadge,
-  badgeSelectPageTrigger,
   badgeSelectPageWrapper,
   badgeSelectWrapper,
 } from "./badge-select";
@@ -54,12 +52,17 @@ export function AssigneeControl({
   return (
     <>
       <span
-        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || held ? "opacity-50" : ""}`}
+        className={
+          variant === "header"
+            ? badgeSelectHeaderWrapper
+            : page === null
+              ? badgeSelectWrapper
+              : badgeSelectPageWrapper
+        }
         {...badgeReachHandlers(() => setWanted(true))}
       >
         <PeoplePicker
           ariaDisabled={held}
-          chevron={false}
           disabled={disabled}
           label={assigneeControlName(issueKey)}
           mode="single"
@@ -71,9 +74,7 @@ export function AssigneeControl({
           open={open}
           optionLabel={(login) => (login === UNASSIGNED ? "Unassigned" : login)}
           rows={(logins) => [UNASSIGNED, ...peopleWith(assignee, logins)]}
-          triggerClassName={
-            variant === "header" ? badgeSelectHeaderTrigger : badgeSelectPageTrigger
-          }
+          triggerLook="bare"
           value={value}
           wanted={wanted}
         >

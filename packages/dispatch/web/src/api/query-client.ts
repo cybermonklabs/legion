@@ -1,4 +1,4 @@
-import type { DispatchEvent } from "@legion/contracts";
+import type { AuthenticatedUser, DispatchEvent } from "@legion/contracts";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -24,7 +24,6 @@ import {
   type Updater,
 } from "@tanstack/react-query";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { keepAskRefusals } from "./ask-refusals";
 import {
   ApiError,
   isEventHeadUnavailable,
@@ -34,6 +33,7 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
+import { keepItemRefusals } from "./item-refusals";
 import { inboxReadsBeside, isInboxNumber, otherReadsOf } from "./other-reads";
 import { owedIndexWait } from "./owed-index";
 import {
@@ -225,7 +225,7 @@ export class DispatchQueryClient extends QueryClient {
 
   constructor(config?: QueryClientConfig) {
     super(config);
-    keepAskRefusals(this);
+    keepItemRefusals(this);
     const cache = this.getQueryCache();
     const onFocus = cache.onFocus.bind(cache);
     const onOnline = cache.onOnline.bind(cache);
@@ -636,6 +636,10 @@ export function askAfterSignInNews(client: QueryClient): Promise<void> {
   return askSignInAgain(client);
 }
 
+export function signedInLogin(client: QueryClient): string | undefined {
+  return client.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+}
+
 export async function askSignInAgain(client: QueryClient): Promise<void> {
   const asked = client.getQueryCache().find({ exact: true, queryKey: ["whoami"] });
   keepingUnanswered(asked, () => void client.cancelQueries({ queryKey: ["whoami"] }));
@@ -657,6 +661,7 @@ export function onRemoveReaderReads(remove: (client: QueryClient) => void): void
 
 export function removeReaderReads(client: QueryClient): void {
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+  keepItemRefusals(client).forget();
   for (const remove of readerReadRemovers) remove(client);
 }
 

@@ -33,10 +33,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			directConversationEventsText + controllerFeedEventsText,
 		Handler:  (&Server{Server: s}).listEventLogV2,
 		Resource: "events", Kind: routing.KindLog, Position: eventIDPosition,
-		Query:       eventLogV2Query{},
-		List:        routing.ListBounds{Default: core.MaxEventReplay, Max: core.MaxEventReplay},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.LogPage[model.Event]{}},
-		Refusals:    core.ListRefusals(core.PositionRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Query:    eventLogV2Query{},
+		List:     routing.ListBounds{Default: core.MaxEventReplay, Max: core.MaxEventReplay},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.LogPage[model.Event]{}},
+		Refusals: core.ListRefusals(core.PositionRefusal),
 	}
 })

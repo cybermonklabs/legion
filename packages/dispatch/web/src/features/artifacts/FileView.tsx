@@ -1,8 +1,7 @@
+import type { Artifact, Version } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useState } from "react";
-
 import type { PageRead } from "../../api/page-error";
-import type { Artifact, Version } from "../../api/types";
 import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { fileKind, nameExtension, storedType } from "../../lib/file-kind";

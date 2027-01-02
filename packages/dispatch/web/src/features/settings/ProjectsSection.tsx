@@ -1,23 +1,19 @@
+import type { CreateProjectInput, Project } from "@legion/contracts";
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import { Button, Field, Input } from "@legion/design/ui";
-import type { Mutation, QueryKey } from "@tanstack/react-query";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type Mutation, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
-
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
 import { projectDefaultAssigneesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  CreateProjectInput,
-  Project,
-  ProjectDefaultAssignee,
-  ProjectV2,
-} from "../../api/types";
+import type { ProjectDefaultAssignee } from "../../api/read-shapes";
 import { armHeldClick, heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { listFieldLabel } from "../../components/list-field-look";
 import { PageError } from "../../components/PageError";
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
@@ -33,6 +29,7 @@ import {
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import {
   borderDefault,
   dangerText,
@@ -42,7 +39,6 @@ import {
 import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
-import { NOT_OWNER_NAME, settingsFieldLabel } from "./classes";
 
 export function ProjectsSection(): ReactNode {
   const queryClient = useQueryClient();
@@ -205,7 +201,7 @@ export function ProjectsSection(): ReactNode {
                 value={projectName}
               />
             </Field>
-            <div className={settingsFieldLabel}>
+            <div className={listFieldLabel}>
               {}
               <span aria-hidden="true">Default assignee</span>
               {}

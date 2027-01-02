@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -29,9 +30,17 @@ var (
 	issuePartNotAloneRefusal = apicode.Refusal{Condition: apicode.IssuePartNotAlone, Code: apicode.InvalidBody}
 )
 
-func checkInPartRefusals() []apicode.Refusal {
+func issuePartRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		issuePartNotAloneRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal, checkInNotOwnerRefusal,
+		core.JSONBodyInvalidRefusal,
+		{Condition: apicode.MilestoneMissing, Code: apicode.MilestoneNotFound},
+		{Condition: apicode.MilestoneInputInvalid, Code: apicode.MilestoneInput},
+		{Condition: apicode.MilestoneTaskAlreadyHeld, Code: apicode.MilestoneTaskConflict},
+		{Condition: apicode.MilestoneIssueAlreadyHeld, Code: apicode.MilestoneIssueConflict},
+		core.AskMissingRefusal,
+		legionkit.RunReportForbiddenRefusal,
+		legionkit.RunReportConflictRefusal,
 	}
 }
 
@@ -81,16 +90,30 @@ const checkInPatchText = " check_in writes a part of the issue and goes alone in
 	"is deleted, where no answer can be posted. A delete of the first comment of the check-in's thread removes the " +
 	"check-in. An Idempotency-Key's kept answer is given again only to a caller who may still read the issue."
 
-func (s *Server) keyedCheckIn() core.KeyedRoute {
+type issuePart struct {
+	member       string
+	caller       func(model.Actor) error
+	write        func(*Server, http.ResponseWriter, *http.Request, json.RawMessage)
+	judgeSuccess func(*Server, context.Context, []byte) ([]byte, error)
+}
+
+var issueParts = []issuePart{
+	{member: "milestones", write: (*Server).patchMilestones, judgeSuccess: (*Server).keptMilestonesSeen},
+	{member: "check_in", caller: checkInCaller, write: (*Server).patchCheckIn, judgeSuccess: (*Server).keptCheckInSeen},
+}
+
+func (s *Server) keyedIssuePart(part issuePart) core.KeyedRoute {
 	return core.KeyedRoute{ReadsRow: func(w http.ResponseWriter, r *http.Request) bool {
 		refused := &core.ReplayedRefusal{ResponseWriter: w}
 		caller, _, ok := s.AdmittedCaller(refused, r)
 		if !ok {
 			return false
 		}
-		if err := checkInCaller(caller); err != nil {
-			s.WriteHandlerError(refused, r, err)
-			return false
+		if part.caller != nil {
+			if err := part.caller(caller); err != nil {
+				s.WriteHandlerError(refused, r, err)
+				return false
+			}
 		}
 		ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
 		if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
@@ -99,26 +122,13 @@ func (s *Server) keyedCheckIn() core.KeyedRoute {
 		}
 		return s.RequireCallerReads(refused, r.WithContext(ctx), missingCheckInIssue(), core.ProjectPathIssueForAPI)
 	}}.JudgingKeptSuccess(func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-		judged, err := s.keptCheckInSeen(r.Context(), stored)
+		judged, err := part.judgeSuccess(s, r.Context(), stored)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
 		return judged, true
 	})
-}
-
-func checkInPartOf(r *http.Request) (json.RawMessage, bool) {
-	decoded, ok := core.DecodedV2(r)
-	if !ok {
-		return nil, false
-	}
-	for _, member := range slices.Sorted(maps.Keys(decoded.Members)) {
-		if strings.EqualFold(member, "check_in") {
-			return decoded.Members[member], true
-		}
-	}
-	return nil, false
 }
 
 func (s *Server) keptCheckInSeen(ctx context.Context, stored []byte) ([]byte, error) {
@@ -163,6 +173,34 @@ func (s *Server) keptCheckInSeen(ctx context.Context, stored []byte) ([]byte, er
 
 func checkInCaller(caller model.Actor) error {
 	return core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson})
+}
+
+func issuePartIn(members map[string]json.RawMessage) (issuePart, json.RawMessage, bool) {
+	names := slices.Sorted(maps.Keys(members))
+	for _, part := range issueParts {
+		for _, member := range names {
+			if strings.EqualFold(member, part.member) {
+				return part, members[member], true
+			}
+		}
+	}
+	return issuePart{}, nil, false
+}
+
+func issuePartOf(r *http.Request) (issuePart, json.RawMessage, bool) {
+	decoded, ok := core.DecodedV2(r)
+	if !ok {
+		return issuePart{}, nil, false
+	}
+	return issuePartIn(decoded.Members)
+}
+
+// RefuseIssuePartSiblings checks a part that has no additional caller rule before decoding its siblings.
+func RefuseIssuePartSiblings(members map[string]json.RawMessage) error {
+	if part, _, ok := issuePartIn(members); ok && part.caller == nil {
+		return issuePartAlone(members, part.member)
+	}
+	return nil
 }
 
 func issuePartAlone(members map[string]json.RawMessage, part string) error {
@@ -227,7 +265,7 @@ func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter,
 		return nil
 	}
 	sessionID := *input.SessionID
-	visibility, err := s.AgentRosterVisibility(ctx, w, []string{sessionID}, nil)
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, []string{sessionID}, nil)
 	if err != nil {
 		return err
 	}

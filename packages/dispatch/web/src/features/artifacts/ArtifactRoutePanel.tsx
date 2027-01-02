@@ -1,11 +1,10 @@
+import type { Artifact } from "@legion/contracts";
 import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import { ApiError, isArtifactDeleted } from "../../api/client";
 import { useFilePageReads } from "../../api/file-bytes";
 import type { PageRead } from "../../api/page-error";
-import type { Artifact } from "../../api/types";
 import { KeptPanel } from "../../components/KeptPanel";
 import { PageError, useErrorControl } from "../../components/PageError";
 import { textMutedOnCanvas } from "../../theme/classes";

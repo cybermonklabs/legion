@@ -1,6 +1,5 @@
+import type { Artifact, Version } from "@legion/contracts";
 import { type ReactNode, useEffect, useState } from "react";
-
-import type { Artifact, Version } from "../../api/types";
 import { PageError } from "../../components/PageError";
 import { nameExtension, storedType } from "../../lib/file-kind";
 import { FileLine } from "./FileLine";

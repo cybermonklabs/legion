@@ -1,3 +1,11 @@
+import type {
+  Artifact,
+  ArtifactText,
+  Ask,
+  AskWithTrees,
+  RequirementCoverage,
+  Version,
+} from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { Button, IconButton, PaletteScope, TextButton } from "@legion/design/ui";
@@ -51,15 +59,7 @@ import {
 } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
-import type {
-  Artifact,
-  ArtifactText,
-  Ask,
-  AskWithTrees,
-  RequirementCoverage,
-  ShownArtifact,
-  Version,
-} from "../../api/types";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { PageError, useErrorControl } from "../../components/PageError";
@@ -136,6 +136,7 @@ import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-para
 import { documentQuoteKey, useDocumentQuoteReply } from "./document-quote";
 import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
+import { useFollowedHash } from "./followed-hash";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
@@ -266,7 +267,7 @@ export interface ProofDocumentProps {
   highlight: Highlight | undefined;
   highlightTerm?: string;
   hostedBlockId?: string;
-  insertMenus?: boolean;
+  insertions?: "files" | "menus";
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
@@ -362,7 +363,7 @@ export function ProofDocument({
   highlight,
   highlightTerm = "",
   hostedBlockId,
-  insertMenus = false,
+  insertions,
   isClosed,
   owner,
   onAskAnswered,
@@ -447,7 +448,8 @@ export function ProofDocument({
     [artifact.id, artifact.issue_key]
   );
   const openLink = useLinkOpener();
-  const { hash: routedHash } = useLocation();
+  const { search } = useLocation();
+  const followed = useFollowedHash();
   const documentRef = buildDispatchReference(documentRoute(artifact));
   const quoteReply = useDocumentQuoteReply(
     artifact,
@@ -557,6 +559,8 @@ export function ProofDocument({
     newerContent ||
     removedAdmission !== undefined;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
+  const awaitsEditor =
+    version === undefined && shownLoadError === undefined && !admissionHidesEditor && !syncGivenUp;
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
     meta: undefined,
@@ -775,24 +779,11 @@ export function ProofDocument({
     [focusInEditor]
   );
   useEffect(() => {
-    if (!page || version !== undefined) {
-      followedHashRef.current = undefined;
-      return;
-    }
-    const follow = () => {
-      const handle = editorRef.current;
-      if (handle !== undefined) {
-        followBlockHash(handle);
-      }
-    };
-    if (routedHash !== "") {
-      follow();
-    } else {
-      followedHashRef.current = undefined;
-    }
-    window.addEventListener("hashchange", follow);
-    return () => window.removeEventListener("hashchange", follow);
-  }, [followBlockHash, page, routedHash, version]);
+    followedHashRef.current = undefined;
+    const handle = editorRef.current;
+    if (!page || version !== undefined || followed.hash === "" || handle === undefined) return;
+    followBlockHash(handle);
+  }, [followBlockHash, followed, page, version]);
   const editingSelection = () => {
     const view = editorRef.current?.view;
     return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
@@ -906,9 +897,6 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
-  // The document each row this page saves names, as it stands when the row is saved: the writer
-  // the connection gets reads it at each save, so the rows a connection saves after a rename, which
-  // keeps the artifact's id and reconnects nothing, name the new name.
   const writerDocument = useEffectEvent(() => ({
     issue: owner.kind === "issue" ? owner.key : null,
     name: artifact.name,
@@ -1589,26 +1577,17 @@ export function ProofDocument({
             tree={openDecision.question_tree}
           >
             {(question, label) => (
-              <a
+              <Link
                 className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
-                href={blockFragment(openDecision.block_id ?? "")}
-                onClick={(event) => {
-                  event.preventDefault();
-                  const blockID = openDecision.block_id;
-                  if (blockID === undefined || blockID === null) {
-                    return;
-                  }
-                  window.location.hash = blockFragment(blockID);
-                  focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
-                }}
                 title={tooltips ? (label ?? openDecision.question) : undefined}
+                to={{ hash: blockFragment(openDecision.block_id ?? ""), search }}
               >
                 {tooltips ? (
                   <TruncatedText>{question ?? openDecision.question}</TruncatedText>
                 ) : (
                   (question ?? openDecision.question)
                 )}
-              </a>
+              </Link>
             )}
           </PlainText>
           {openBlockAsks.length > 1 ? (
@@ -1636,14 +1615,17 @@ export function ProofDocument({
           This document could not load: {shownLoadError}
         </p>
       )}
-      {insertMenus && page ? (
+      {insertions !== undefined && page ? (
         <DocumentInsertions
           editor={editorHandle}
+          menus={insertions === "menus"}
           enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit" && version === undefined}
           owner={uploadOwner}
+          session={sessionRef}
         />
       ) : null}
       <article
+        aria-busy={(!page && awaitsEditor && editorHandle === undefined) || undefined}
         aria-label="Document"
         // biome-ignore lint/plugin/literal-style: not a gap: the room of a block count, a button 44 px wide with 4 px before it
         className={`dispatch-doc relative${!page || hasBlockReferences ? " pr-12" : ""}`}
@@ -1664,14 +1646,7 @@ export function ProofDocument({
           />
         ) : null}
         {}
-        <ReadTogether
-          waiting={
-            version === undefined &&
-            shownLoadError === undefined &&
-            !admissionHidesEditor &&
-            !syncGivenUp
-          }
-        >
+        <ReadTogether waiting={awaitsEditor}>
           <DocumentReferences editor={editorHandle} source={textSource} />
           {version === undefined && !admissionHidesEditor ? (
             <DocumentParagraphs

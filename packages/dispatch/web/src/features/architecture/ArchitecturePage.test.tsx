@@ -1,4 +1,12 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { ArchitectureSource } from "@legion/contracts";
+import type {
+  ArchitectureComponentRead,
+  ArchitectureTree,
+  ArchitectureTreeIssue,
+  ArchitectureTreeSource,
+} from "@legion/contracts/dispatch-api-v2";
+import { Chip } from "@legion/design/ui";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -8,11 +16,11 @@ import {
   waitForElementToBeRemoved,
   within,
 } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { pressArms } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
@@ -29,13 +37,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  ArchitectureComponentRead,
-  ArchitectureSource,
-  ArchitectureTree,
-  ArchitectureTreeIssue,
-  ArchitectureTreeSource,
-} from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { ProjectPage } from "../project/ProjectPage";
@@ -239,9 +240,15 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
     expect(source).toHaveTextContent("legion/legion/main");
     expect(source).toHaveTextContent("at 3be61df5");
     expect(source).toHaveTextContent("checked 2 minutes ago");
-    expect(screen.getByTestId("architecture-scope").textContent).toBe(
-      "3/8 issues done·1 component with no tracked work·1 unassigned·2 not architectural"
-    );
+    expect(
+      [...screen.getByTestId("architecture-scope").children].map((part) => part.textContent)
+    ).toEqual([
+      "3/8 issues done",
+      "·",
+      "1 component with no tracked work",
+      "1 unassigned",
+      "2 not architectural",
+    ]);
     const rows = within(screen.getByRole("list", { name: "Components" })).getAllByRole("article");
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "Legion, 1/3 issues done",
@@ -256,6 +263,32 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
     expect(docs.querySelector("[data-tone]")?.getAttribute("data-tone")).toBe("done");
     expect(docs.querySelector('[data-testid="progress-fill"]')).toBeNull();
     expect(legion.classList.contains("border-dashed")).toBe(false);
+  } finally {
+    pane.restore();
+  }
+});
+
+test("the scope line's counts are the package's chips, with no dot between them, and a press marks one chosen", async () => {
+  const user = userEvent.setup();
+  const probe = render(<Chip label="Probe" selected={false} size="page" smallOnPhone />);
+  const resting = probe.getByRole("button").className;
+  probe.unmount();
+  const pane = renderPane(fixture());
+  try {
+    const scope = await screen.findByTestId("architecture-scope");
+    const counts = within(scope).getAllByRole("button");
+    expect(counts.map((count) => [count.textContent, count.className])).toEqual([
+      ["1 component with no tracked work", resting],
+      ["1 unassigned", resting],
+      ["2 not architectural", resting],
+    ]);
+    expect([...scope.children].filter((part) => part.textContent === "·")).toHaveLength(1);
+    await user.click(within(scope).getByRole("button", { name: "1 unassigned" }));
+    expect(counts.map((count) => count.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "true",
+      "false",
+    ]);
   } finally {
     pane.restore();
   }

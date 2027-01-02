@@ -1,11 +1,12 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { ArtifactVersionText, AuthenticatedUser, DisplayTree } from "@legion/contracts";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -15,12 +16,6 @@ import { answerRequests } from "../../__tests__/network";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  ArtifactVersionText,
-  AuthenticatedUser,
-  Definition,
-  DisplayTree,
-} from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FORMS, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
