@@ -19,12 +19,13 @@ On the disk-backed gVisor `build-scratch` 9p mount, a checkout of a 64 MiB SQLit
 
 `cgcow_info(checkout_path)` reports `plain` or `cow` mode. For cow files it includes the logical size, container bytes reported by `st_blocks * 512`, count of changed blocks and the real WAL size. CodeGraph's stock file-size display sees the 4 KiB pointer, and its default WAL valve uses the 256 MiB soft limit for that size.
 
-A full stock rebuild can replace the pointer with a plain SQLite file. The next writable open reaps obsolete generations while preserving generations with live handles. The last handle to a retired generation removes it and its base link.
+A full stock rebuild can replace the pointer with a plain SQLite file. The next writable open reaps obsolete generations while preserving generations with live handles. Old handles can still read their generation. Writes to a retired generation's WAL return SQLite's read-only error. The last handle to a retired generation removes it and its base link.
 
 ## Refusals and limits
 
 - A SQLite without cgcow refuses the pointer with `file is not a database`. Use the worker's `codegraph` launcher to open it.
-- Opening `codegraph.db.cgcow-<id>` with SQLite that has not loaded cgcow can destroy the container. In particular, a plain `PRAGMA wal_checkpoint(TRUNCATE)` can apply its WAL over the physical container header. Use the worker launcher or run Node with `NODE_OPTIONS=--require=/opt/codegraph/libexec/cgcow/preload.cjs`. The pi-codegraph WAL flush loads cgcow before opening a container and skips the container if the extension is unavailable.
+- Opening `codegraph.db.cgcow-<id>` with SQLite that has not loaded cgcow can destroy the container. In particular, a plain `PRAGMA wal_checkpoint(TRUNCATE)` can apply its WAL over the physical container header. Use the worker launcher or run Node with `NODE_OPTIONS=--require=/opt/codegraph/libexec/cgcow/preload.cjs`. pi-codegraph `0ae8ee0` and later flush a container's WAL only with cgcow loaded. The worker image moves to it with the change that enables the layer.
 - cgcow refuses invalid pointers, missing or unsupported containers, and missing or changed bases. Base checks cover file size, inode, modification time and SHA-256 hashes of the first and last 4,096 bytes. The checks accept a device number change on remount. Reattach from the sealed base if the container has an unsupported header version.
+- An in-place edit outside the sampled bytes can escape detection if it preserves the base size and the exact recorded nanosecond modification time. Changing a store base's modification time with `touch` or copying a hard-link-backed index directory with `cp -a` makes cgcow refuse to open the checkout with `base identity or modification time changed`.
 
 Build from this directory with `sh build.sh OUTPUT_DIRECTORY`. From the repository root, run `bazel test //packages/daemon/docker/codegraph/cgcow:cgcow_test`.
