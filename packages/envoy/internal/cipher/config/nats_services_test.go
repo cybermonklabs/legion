@@ -578,6 +578,50 @@ func TestParseNATSServicesRefusesInvalidSessionWatchEntries(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsTheClickHouseAndBucketsKinds(t *testing.T) {
+	const role = "arn:aws:iam::111122223333:role/example-event-store"
+	const pod = "system:serviceaccount:example-ns:example-buckets"
+	settings := withRoles(t)
+	reader, buckets := "clickhouse/-/*="+role, "buckets/-/*="+pod
+	services, err := ParseNATSServices(reader+" "+buckets, settings)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSClickHouse, Account: identity.Account{Kind: aws.Kind, Address: role}, AllProjects: true, Text: reader},
+		{Kind: NATSBuckets, Account: inCluster(pod), AllProjects: true, Text: buckets},
+	}, services)
+	require.Equal(t, NATSServiceKind("clickhouse"), NATSClickHouse)
+	require.Equal(t, NATSServiceKind("buckets"), NATSBuckets)
+	require.Equal(t, "clickhouse/"+role, services[0].Name())
+	require.Equal(t, []string{natscred.ClickHouseUser}, services[0].Users())
+	require.Equal(t, "buckets/"+pod, services[1].Name())
+	require.Equal(t, []string{natscred.ServiceUser}, services[1].Users())
+	require.Subset(t, NATSServiceKinds(), []NATSServiceKind{NATSClickHouse, NATSBuckets})
+	for _, account := range []string{role, pod} {
+		_, err := ParseNATSServices("clickhouse/-/*="+account+" buckets/-/*="+account, settings)
+		require.NoError(t, err, "an account of any program's kind: %s", account)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestParseNATSServicesRefusesInvalidClickHouseAndBucketsEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-reader"
+	for _, tc := range []struct{ name, raw, why string }{
+		{"clickhouse with a machine ID", "clickhouse/host-a/*=" + account, "names a machine id, which a clickhouse's grant does not take"},
+		{"clickhouse at the exchange scope", "clickhouse/-/-=" + account, "holds the event store's reader to its exchange projects"},
+		{"clickhouse at a project scope", "clickhouse/-/EXAMPLE=" + account, "must be <kind>/<machine id or ->/<scope>=<account>"},
+		{"clickhouse twice", "clickhouse/-/*=" + account + " clickhouse/-/*=" + account, `both entries are asked for by the user "clickhouse"`},
+		{"buckets with a machine ID", "buckets/host-a/*=" + account, "names a machine id, which a buckets's grant does not take"},
+		{"buckets at the exchange scope", "buckets/-/-=" + account, "holds the buckets Job to its exchange projects"},
+		{"buckets at a project scope", "buckets/-/EXAMPLE=" + account, "must be <kind>/<machine id or ->/<scope>=<account>"},
+		{"buckets beside another service of its account", "buckets/-/*=" + account + " jsread/-/*=" + account, "one account connects as one service for each CONNECT user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+		})
+	}
+}
+
 func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-roles"
 	const storage, other = "role-storage/-/*=" + account, "jsread/-/*=" + account

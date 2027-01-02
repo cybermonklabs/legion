@@ -36,7 +36,7 @@ const noHub = "nats://127.0.0.1:1"
 var largestSubject = answerSubject{kind: "edge-listener", step: "first-hold"}
 
 var sizedKinds = []config.NATSServiceKind{
-	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake,
+	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake, config.NATSBuckets, config.NATSClickHouse,
 	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
 	config.NATSEdgeListener, config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
@@ -155,6 +155,11 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 		tags = []string{"envoy-layout-" + string(subject.step)}
 	}
 	req := r.request(t, occupant, tags)
+	if subject.platformToken {
+		token := serviceRequest(subject.kind + "-token")
+		token.User, token.Received, token.ServerTags = occupant.User, req.Received, req.ServerTags
+		req = token
+	}
 	req.UserNkey, req.ServerID = r.userKey, r.server
 	deps := r.deps
 	deps.NeedsLayout = subject.step == natslayout.StepNative
@@ -177,7 +182,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step})
 		for _, kind := range sizedKinds {
 			if kind != config.NATSOperator {
-				subjects = append(subjects, answerSubject{kind: string(kind), step: step})
+				subjects = append(subjects, answerSubject{kind: string(kind), step: step, platformToken: kind == config.NATSClickHouse})
 			}
 		}
 		for _, phase := range []natsgrant.OperatorPhase{"released", "prepare", "held"} {

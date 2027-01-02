@@ -40,10 +40,11 @@ var measuredLogin = oauthwire.Introspection{Service: measuredID, Records: oauthw
 }}
 
 type answerSubject struct {
-	kind, user string
-	path       sessionpath.Path
-	phase      natsgrant.OperatorPhase
-	step       natslayout.Step
+	kind, user    string
+	path          sessionpath.Path
+	phase         natsgrant.OperatorPhase
+	step          natslayout.Step
+	platformToken bool
 }
 
 func (s answerSubject) String() string {
@@ -53,6 +54,9 @@ func (s answerSubject) String() string {
 	}
 	if s.user != "" {
 		details = append(details, "user "+s.user)
+	}
+	if s.platformToken {
+		details = append(details, "platform token")
 	}
 	if s.phase != "" {
 		details = append(details, "hold phase "+string(s.phase))
@@ -197,7 +201,7 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		if entry.Kind != config.NATSOperator {
 			if grant, admitted := longestGrant(deps, entry); admitted {
 				for _, user := range entry.Users() {
-					subject := answerSubject{kind: string(entry.Kind)}
+					subject := answerSubject{kind: string(entry.Kind), platformToken: string(entry.Kind) == credentialClickHouse}
 					if user != entry.User() {
 						subject.user = user
 					}

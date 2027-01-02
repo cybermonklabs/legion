@@ -177,7 +177,7 @@ func TestEachLabelSaysWhetherItDecided(t *testing.T) {
 	decided := []string{
 		labelNoCredential, labelTokenNotLive, labelMembershipHeld, labelKeyMismatch, labelNotASession, labelProofInvalid, labelNoExpiry,
 		labelBadSessionID, labelServiceToken, labelTokenTooLong, labelServiceNotListed, labelHeldToProjects, labelSystemSubject,
-		labelOpenDirection, labelUnsealed, labelUserJWTInvalid, labelLayoutUnknown, labelOperatorNotHeld, labelConnectionCutHeld,
+		labelOpenDirection, labelUnsealed, labelUserJWTInvalid, labelLayoutUnknown, labelOperatorNotHeld, labelConnectionCutHeld, labelBucketsHeld,
 		labelPathGetNewToken, labelPathNotMoved, labelPathAnotherList, labelServiceEnded, labelPathNotHere, labelNoAccount,
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), "decide.go", nil, 0)

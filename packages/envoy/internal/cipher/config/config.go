@@ -1345,6 +1345,15 @@ type Config struct {
 	// (natsgrant.SessionWatch): it takes no machine id, requires * and a Kubernetes
 	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
 	// take a share of the wakes;
+	// clickhouse, the event store's reader signing in with its platform token as the password of the
+	// CONNECT user clickhouse (natscred.ClickHouseUser), with ClickHouse's grant (natsgrant.ClickHouse)
+	// in the ClickHouse account of the server's layout step: it takes no machine id and requires *. A
+	// password that is a NATS user JWT, whose header names a NATS key's algorithm, still goes to
+	// BROKER_NATS_CLICKHOUSE_ISSUER below, and any other password of that user to this entry;
+	// buckets, envoy-infra buckets, whose grant makes and restores the operator-managed buckets and
+	// subscribes only _INBOX_envoy_buckets.> (natsgrant.Buckets), keeps its stream create and restore
+	// under BROKER_NATS_STREAMS_OPERATOR_MADE and is refused while the writer hold is held or cannot be
+	// read: it takes no machine id, requires * and uses the CONNECT user service;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
 	// any person's sign-ins (/v1/person-signins) and that person's own machine logins
