@@ -10,17 +10,6 @@ import (
 )
 
 // CheckWaitPath is the listener’s read of one pull request check settlement.
-//
-// GET: Returns check settlement JSON for repo, pull request number pr and full head sha from
-// retained or live events. The listener checks the caller's authorization again and then reads the
-// current CI record before it returns a settlement. It waits for newer work to settle and returns
-// 503 with code check_wait_unavailable if it cannot set its write deadline, cannot check the
-// caller's authorization, cannot establish the current attempt, including when the head also has a
-// record under another spelling of the repository name, or cannot make, read or keep its check
-// subscription; a wait that the listener's stop ends returns 503 with code listener_stopping. Each
-// check keeps its newest run. A response that combines evidence has merged: true and puts the
-// selected base event's generation and snapshot under base_settlement. The wait ends by timeout or
-// an earlier deadline in RFC 3339.
 const CheckWaitPath = "/v1/github/checks/wait"
 
 // CheckWaitCredentialExpired is the error code returned when the wait's Envoy credential expires.

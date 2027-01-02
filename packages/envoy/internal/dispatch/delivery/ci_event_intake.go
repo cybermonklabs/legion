@@ -92,8 +92,6 @@ var dedicatedCILanes = [...]struct{ stream, durable, positionKey string }{
 }
 
 // CIIntake is one process's CI-lane intake.
-// Each copy in a fetched batch that the intake hands back whole, at the stop, a watch failure or an
-// epoch change, writes nak in its envoy.durable_ack line (handBack).
 type CIIntake struct {
 	tuning         *ciIntakeTuning
 	nats           *bus.Client

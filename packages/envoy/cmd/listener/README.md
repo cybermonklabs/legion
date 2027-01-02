@@ -234,7 +234,6 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
 
 - **Graceful stop** (SIGTERM on the active pod):
   the stopping pod first waits up to 125 ms (`handBackProbesWait`) for a paused session relay to confirm a message that its session has answered (`settleAnsweredProbes`).
-  Where the term ends before a relay has settled, as when the lease is lost, the relay settles nothing, and the next listener sends the host the message again.
   It then stops handing messages to the handler, gives the message in hand its grace, and hands back everything it has not handled:
   it NAKs those messages with a 2 s delay (`handBackDelay`), as one batch in stream order, stops the session relays and waits for what the first wait left of 250 ms (`handBackRelayWritesWait`) for in-flight answer writes and owed role receipts to finish, and then releases the lease marked `unsettled`.
   A message in hand whose grace runs out has its handling cancelled.

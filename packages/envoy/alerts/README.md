@@ -1,7 +1,7 @@
 # Alert rules
 
 `delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, on the role service's, and on fan-out's.
-The help text of each series describes it: the listener's in `cmd/listener` (`registration_refusals.go`, `session_relay.go`), the probe's in `cmd/envoy-probe/probe/series.go`; `cmd/catchup/README.md` describes the read service's, `cmd/role-service/README.md` the role service's, and `cmd/fanout/README.md` fan-out's.
+`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes the listener's and probe's series; `cmd/catchup/README.md` describes the read service's, `cmd/role-service/README.md` the role service's, and `cmd/fanout/README.md` fan-out's.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
 

@@ -70,6 +70,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["docs/architecture.md"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
+# keep
+exports_files(
     ["deploy/envoy-watchdog.sh"],
     visibility = ["//packages/envoy/infra/host:__pkg__"],
 )

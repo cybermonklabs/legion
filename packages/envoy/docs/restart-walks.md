@@ -1,6 +1,6 @@
 # The walks of the restart count
 
-Two tests play every short order of the calls and faults that reach the count of consumer restarts.
+Two tests play every short order of the calls and faults that reach the count of consumer restarts ("Consumers and restarts" in [the architecture](architecture.md)).
 They run in process, with no server, timer or wait.
 
 - **The listener's walk** (`cmd/listener/restart_walk_test.go` and the files beside it) plays the listener's calls on one session, its relays, the session's record, the machine's binding and one other process.

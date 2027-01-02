@@ -141,7 +141,7 @@ func (s agentReadRetry) run(t *testing.T) (*httptest.ResponseRecorder, listenerw
 // hand-off to S. At b6ccb6b6 the listener judges that hand-off by reading S's entry a second time,
 // and where that read alone times out or fails, it answers the stored copy as a stopped session's
 // and publishes a wake that the first send, a hand-off, never raised. A retry publishes nothing
-// again, so the answer is the
+// again (docs/architecture.md: "Neither answer publishes anything again"), so the answer is the
 // stored hand-off, which the request's own read showed: 200, recipient S, recipient_state gone and no
 // state, as a duplicate, with no wake, no second hand-off and no session copy.
 //

@@ -38,62 +38,6 @@ The six share one module, which pins their dependency versions, and one image; t
   The record is this process's own.
   Where two pods share a machine id and a message's exception and its acknowledgement both failed, the pod that takes over judges the message again, so its sender can get the kept exception beside a delivery or beside a second exception.
 
-- A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing, whether or not it had messages put back.
-  Each restart that deletes and creates the consumer writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end`, `consumer_gone` or `starts_later`.
-  A restart that begins again because another process wrote the session's resume record first writes that line again where it again replaces a consumer that it read.
-
-- A restart deletes the consumer and creates it again at its ack floor only where the stream lost messages that the consumer was past, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits, the filter changed or the probe's message is outside it, or where a pull request still waits after a pull of this listener's own relay ended and the server may still hold its request, in this receive term or in the one before (`sessionRelays.mayMeetOwnRequest`), or where a pull request waits and either the probe's message is outside the filter or a relay that found no consumer looks again (`sessionRelays.restart`, `run.unfollowed`, `run.missingUntil`), or where a pull request waits before the first restart that works of a relay that the gain of a receive term started, where the lease was taken from an expired record, as a lost node's request can (`relayRun.gained`).
-  While the session's path is not known, a restart takes the consumer as it stands and changes nothing at it.
-  A relay that finds that the stream lost messages meanwhile restarts once the path is known.
-  The relay then keeps each of these reasons to drop a waiting request for its next restart.
-  A saved start stays in the listener's memory until a create of this listener is answered, a restart or a registration keeps a consumer it finds, a deregistration records it, or a registration or a deregistration finds a later resume record of the session from another writer.
-  In these orders a message can still be lost or repeated with nobody told:
-
-- The stream is made again before a create from a saved start, which can then skip the new stream's first messages.
-
-- Another process makes the consumer from a later start, between a restart's two updates of `AckWait`, or after the consumer was found gone and before the restart fails.
-  The next restart keeps that consumer, so the unconfirmed messages before its start are not delivered.
-
-- A restart saves a start and fails, and the session goes on at another listener and comes back.
-  A relay restart that then finds no consumer creates it from the saved start and looks for no later resume record, and a registration does the same where the stream holds none.
-  That create repeats messages that the session confirmed there, and on a stream made again meanwhile it can skip some that it did not.
-
-- The consumer is gone and no record says where it stood, as where the record could not be written, or where a delete with no answer was made late.
-
-- A listener stops, or the session's registration ends, before the session has heard of a gap that it is owed.
-  The gap for a lost topic is known only to the process that found it, so the session is not told either where that process neither relays to it nor answers its next heartbeat.
-
-- A late delete takes the consumer of a session that has registered again at another listener, after that consumer had lost a topic and passed a message on it.
-  The repair after the delete finds no consumer and makes one after the floor of the deleted one, so nothing compares the lost topic with the session's row.
-
-- The registration answer that tells the gap of a lost topic is lost on its way to the session.
-  The listener takes a gap for told once it has written the answer.
-
-- Two listeners write the filter of one session at the same moment.
-  One has found a topic on the consumer, the other takes it off with an older list, a pull passes a message on it, and the first puts it back with the list that it had already made.
-  The first never saw the topic missing, and the other finds it back, so neither tells the session.
-  An earlier write of the same listener that got no answer does the same where it lands at that moment.
-
-- The session was told of another gap before, and its client takes the gap of the lost topic for that notice.
-  After a registration's answer that told a gap, `consumer-delivery.ts` shows no gap without a key on the next frame, however late that frame comes (`gapTold`).
-  The first frame after a relay restart can also carry a key that the client has shown and not confirmed yet, and a client shows nothing for such a key.
-  The client answers `received` both times, and that settles the gap of the lost topic, also on a frame with a key, so nothing tells it later.
-
-- A wildcard that is left on the consumer covers a topic as the session's row spells it, and not the other form of its subject.
-  `notifications.dispatch.*.INFRA-1.*.>` covers `notifications.dispatch.issue.INFRA-1.issue.updated`, and not `notifications.dispatch.issue.INFRA.INFRA-1.issue.updated`.
-  `LostTopics` compares the row's spelling alone, so it finds no topic lost.
-
-- The count is an estimate, because a listener knows only what it found.
-  It is wrong in these cases:
-
-- <!-- restart-count-windows:begin -->
-
-- <!-- restart-count-windows:end -->
-
-- A NATS server that runs in no cluster and starts again during a restart can make the listener take the consumer that it keeps for another one, since the server answers an update from the time of its own start.
-  That takes a second event: another process makes the consumer again between the restart's two updates of `AckWait`, or another process's restart has just set `AckWait` back, so that the server's old copy shows exactly the settings that this restart sent.
-  The start then names a wrong creation time, and until the relay's next start:
-
 - CI settlements separate a run-level census from name-level compatibility fields, because distinct workflows can use the same check name.
   One conservative current-run projection supplies reporting, readiness, waiting, and semantic publication identity.
   Known members of an incomplete newest Actions attempt are current and other recorded runs of its suite are unresolved; publication waits for completion and complete membership, including copied jobs, whose attempt only a read of the rerun's jobs gives.
@@ -2242,52 +2186,6 @@ The six share one module, which pins their dependency versions, and one image; t
   Each error of a request says whether the role service can have taken it (`RoleService.Request`), since a caller decides on a repeat by it.
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
-- At `DISPATCH_ROLE_DELIVERY=service`, comments, messages and event copies for a role go to Envoy's role service, and never to the outbox's own forwards and keeps.
-  Each process knows it by the setting (`RolesAtService` in the API's `Deps`), and the one that relays alone has the sender (`RoleSender`).
-  A message with a check tied to its resolved session is the exception.
-  It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
-  The role service chooses the holder, so what Dispatch reads before a send decides nothing there, and the attempt keeps none of it.
-  An attempt names a session from an answer alone: the holder that the role service names, or else the holder that Dispatch had read.
-  The second is so after a lost answer, since that session may have the post and may reply to it, and after a refusal that ends the attempt, such as `key_taken`.
-  So a stop, or a turn of the setting, never leaves a session named that nobody sent to: the listener's way asks a named session and no other.
-  Until the answer is recorded, the role's present holder replies as the role's holder (`roleReply`), and the statement that records its first reply or report names it on the attempt (`answeredBy`).
-  A call that records nothing names nobody, since a session that an attempt names may answer it for good.
-  After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.
-  The mention's intent keeps that cause in `last_error` however it ends, beside what its attempt says of the end (`lastingError`), unless the role service itself says how the post ended (`ended`).
-  The cause also stays in the row while a later try is on its way, since a batch can decide another copy of the comment meanwhile (`stampTry`).
-  A try at the role service puts that service's own cause (`rolesend.UnconfirmedCause`) in the place of one of the listener's, and a try that sent nothing puts the listener's back.
-  Where no earlier answer was lost, a try that is on its way has no cause in its row, and neither has one that Dispatch stopped before its record: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
-  A tried row without a cause means that a send may have begun and that nothing was recorded after it, and nothing else (`rolesend.EarlierCause`).
-
-- So a try that sends nothing, since nobody holds the role or its holder lacks the mode, writes its cause together with its time (`stampTry`).
-  After a lost answer another copy of that comment goes under the mention's key to a session that can have the mention, which then drops the copy, and under its own key to every other session (`decideRoleIntentCopy`, `decidePostIntentCopy`, `decideUndecidedCopy`, `mayHaveReached`).
-  A session can have it where the attempt names it, or where it held the role at the send.
-  `delivery_intents.holder_at_send` says who that was, by Dispatch's own read right before the send: a session, the empty text where the read found nobody, or null where it had no answer or an older build sent.
-  `delivery_intents.holder_epoch_at_send` is the epoch of that session's claim, or null where the read told none.
-  A try whose answer was lost keeps both values through the later ones (`stampTry`).
-  The two columns decide copies alone: they give nobody the right to reply, and no delivery line shows them.
-  Where `holder_at_send` is null, any session can have the mention.
-  A copy takes the mention's key only once nothing of that mention can still come (`mayStillCome`), since a session that got such a copy first would drop the mention when it comes, and have the text alone.
-  So while the next try is pending and goes out before the copy, the copy for each session that can have the mention waits.
-  Where that try goes out only after the copy, because a later attempt stands in its place, the copy goes under its own key, since a wait would hold both back.
-  Where the role service keeps the mention, for the role's next holder, the copy goes under its own key too, and a session that has the mention after all sees the comment twice.
-  That holds for a mention of the copy's own event alone, since an edit's copy has another text.
-  At `service` the copy for the session that holds the role waits while an attempt of the role is pending, whomever that attempt names, since the role service takes the next try to that session (`copyWaitsForIntentAttempt`).
-  While the role service keeps a mention, the session that held the role at the send gets no copy of its own while it still holds the role under the same epoch and takes the mention's mode, since the mention comes to it (`keptMentionComesTo`).
-  A session that took the role later gets its copy, and may see the comment twice: the holder before it can have read the kept mention, which nothing tells Dispatch.
-  So does a session that gave the role up and has it again, and one whose epoch Dispatch did not learn.
-  While a Retry is on its way, no copy goes to any session, since the session that it reaches can give the role up before the attempt names it (`retryUnderWay`).
-  The copy for the issue's role still goes, under its own key: that session may never be back, and kept mail has an order within one role alone.
-  Each try of one attempt has the same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's intent holds, and the event's own dedupe key for an event's copy.
-
-- A post's send limit passes before its request starts: Nothing is sent.
-  The post's window is decided again, counted under `send_window`, with the INFO line `dispatch outbox: event waits for its post's send window`, not as a wait for the role service.
-
-- An event's role-recipient row records when its first try began, the reason of the last one that ended nothing, and a try that is still open.
-  Once `last_try_reason` is `maybe_stored`, no later try clears it, so a comment after a lost answer says that Dispatch does not know whether the copy arrived.
-  Expiry records keep the first try after recipient retention ends, and every end except an `ended` answer reads any row's doubt, that of an open try included.
-  An `ended` answer keeps Envoy's own account of how the copy ended.
-
 - `envoybus.DispatchSessions` asks the listeners' endpoints for Dispatch and reads who is present, on a NATS connection of its own.
   A process with the `api` or the `worker` role opens this client and `envoybus.Publisher` at `DISPATCH_SESSION_DELIVERY=envoy`, which is off by default: `api` reads sessions for its pages and sends the first try of a side question, and `worker` sends every message.
   It shares the role client's connection handling, reply probe and request (`internal/bus.EndpointRequester`), so both fail each request while the server refuses the reply prefix.
@@ -2594,13 +2492,9 @@ The six share one module, which pins their dependency versions, and one image; t
   A row whose stored pair does not name its `last_seq` has no hour, and the read dates it from its issue's event of that number.
   A member with no event has no hour and no date, since the read looks for an event only where `last_seq` is above 0.
 
-- `boundary_raised` (a successful start that kept the consumer leaves H above its value before that start, or, on a relay's first start, above that start's `last_seq`; also where the same start writes a `consumer_recreated` of an earlier create, and never where its read of the stream names no identity): `last_seq` and the resulting `boundary`
-
 - `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events` and the event append's upsert alone; `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
   `issue_folds`, each issue's key and title folded as the Board's `q=` matches them, and `issues_never_appended`, the issues at `last_seq` 0, are written by `ENABLE ALWAYS` row triggers on `issues` alone, in the writing transaction, and each is filled by its migration in one transaction with its triggers; the append, which writes `last_seq` from one value above 0 to another, runs neither trigger's function.
   `issue_list_times`, each issue's `updated_at` and `closed_at`, is written by two row triggers on `issues` in the writing transaction, and its migration fills it in one transaction with them; they are not `ENABLE ALWAYS`, so a write that fires no trigger must write its rows here too.
-
-- `consumer_recreated` (once for each restart that `envoy_session_consumer_restarts_total` counted: written at the relay's next start or its end, or where no relay of the session runs, at the point where the listener forgets the session, as after its delete of the consumer; lost if the process ends first): `relay_id` and `run_id`, the relay and run whose restart began the replacement, else those whose create made the consumer, and otherwise those of the start that writes it, or of the last run where none does, both empty where no relay ran since the session's record began; `last_seq`, the stream's last sequence as the create read it, or else as the start that writes it read it, or an earlier reading where nothing read the stream since; where the stream is replaced between the create's read and the create, it is the reading of the start that keeps the new consumer, and the old stream's last sequence only where no start keeps it; and `boundary`, the relay's then, which only a restart of the relay raises, and only where its reading was higher
 
 - `person_answers` holds one narrow row for each answer and each reply of a person, and `GET /api/v1/me/answers` and `GET /api/v2/me/answers` count and page a person's list from it alone; they read `events`, `comments` and `asks` for the items of the page only.
   With a `root` filter, or the `label=` filter of v2, the read collects all the person's rows in that tree, or on an issue that carries every picked label, first and takes the count and the page from those.
@@ -3383,39 +3277,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
   Once the body is gone, the reference stands for the message without its body, unless the session's record says that its follows also take the receipt, which then stands for both.
-  A follow of the receipt counts there only where it was made before the receipt was stored.
-  Only the session's record says since when it follows the receipt, so while the listener holds no record of the session, as where its known-session store is not open, the receipt does not stand: the session can then get both, and never neither.
-  The webhook stores the receipt first, so no reference stands in the stream without it (`githubOptions.tellCIFollowers`).
-  Other messages can come between the two, and a delivery that GitHub sends again can store its reference hours after its receipt, so the reference names the receipt's place in the notification stream (`receipt_sequence`).
-  The server answers a receipt that it holds already with the place of the first one.
-  A reference that names no place is of an older webhook, which can have stored the receipt after it, and the place right before the reference then stands for the receipt's (`ciReceiptOf`).
   A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
 
 - To answer a check settlement request, the listener reads retained or live settlements through a temporary JetStream pull consumer on `ENVOY_NOTIFICATIONS` and matches the exact repository, pull request and full head SHA.
   The listener uses `AckNone` for this consumer, sends no acknowledgments and saves no resume position.
   It attempts to delete the named consumer under a separate, one-second cleanup deadline even if cancellation interrupts creation.
   A consumer that appears after the delete, or that the listener cannot reach to delete, expires after a minute of inactivity.
-
-- `done`: The relay's first completion of a message by the session, where a listener's own answer is no completion.
-  Once a listener that stops has ended its relays' runs, it takes no more replies (`sessionRelays.repliesClosed`): a later `done` counts nothing there and acknowledges nothing, and the next listener hands the message out again and counts that copy's `done`
-
-- `redelivered`: A copy of a stored identity the relay sent before, in this run or pass or an earlier one; a copy whose `Envoy-Delivered` is above 1; or a sequence at or below the largest delivered position the relay's starts read from the consumer on that same stream (`PriorDelivered`), or from one that another process's replaced during the restart (`LostDelivered`).
-  After a restart that found its stream replaced, a first send at or below the old consumer's delivered position counts as `redelivered` too.
-  Thus a copy sent again after a pause or restart counts even when its delivery count reads 1; the copy after a session's nak counts in `nak` instead, and the copy after a frame that a relay socket gave back counts here.
-  Two orders count one copy twice: the session's nak comes late, through a forgotten reply token, and a pause probe then sends the frame again.
-  That copy counts as `redelivered` too (`sendProbe`).
-  The other: a consumer made again sends a message that the relay has settled before, and the session answers that copy with a `nak`.
-  The copy after it counts as `redelivered` too (`nakLocked`).
-
-- A reconnect's new pass writes no `relay_start` and no `run_replaced`: it writes the `consumer_recreated` of a restart it finds or the `boundary_raised` of a raise, and the retirement of a pause's probe before it writes the `forget` of the probe's token where the session has not answered the probe `done` or `nak`.
-  A relay writes `relay_start` only once a run of it has started the session's consumer, but each replacement of its run and its end whether or not one has.
-  So a `run_replaced` can come before its relay's `relay_start`, and a relay that ends before any successful start writes its `relay_end` with no `relay_start` and with 0 open receipts.
-
-- A bind's branch is `holder` where the bind's read of the durable, or of the lease at a bind that is not the process's first, found another process holding the binding, otherwise `same` where this process held the binding before, and otherwise `none`, a first bind that found no holder.
-  Where only the lease record named the other holder, at a bind that is not the process's first, they are that lease record's: its deliver subject, and that the durable was not push-bound, with no creation time.
-  `read_at` is then the time the server stamped on this process's own lease record, which replaced it.
-
-- The answer stays the word `done`, which a relay of an earlier release acknowledges as before; a relay socket older still sets neither header, so during a roll a frame such a socket withholds still sends its receipt, until the roll ends.
 
 - The topology declares `envoy_fanout`, with the reader of each slice's rows and behind marks, and `envoy_fanout_liveness`.
   No program in this build uses them.
@@ -3453,10 +3320,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
   Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
 
-- The stream's duplicate window holds across subjects, and the read at the sequence a duplicate names (`bus.Client.KeptCopyAt`, which names no subject) takes the message on whichever of the role's lanes holds it.
-  It refuses a message on any other subject as no copy of the role, and answers `nats.ErrMsgNotFound` only where the stream holds nothing at that sequence.
-  A duplicate that names no sequence is an error for every writer of a kept copy (`bus.ErrDuplicateWithoutSequence`), since it does not show that the stream holds the copy.
-
 - An answer about another stream is no answer, and neither is a message of another subject or number than the one asked for (`bus.ErrOtherAnswer`).
   The bus compares both for each read of a stream's info, each open of a bucket and each read of a stored message that goes through it, and `presence`, `publish` and the role service's stores compare them in the reads that they send themselves.
   `FirstStoredMessageSince` passes by a message from before its time and reads on behind it: that can be a right answer too, where a new leader's clock is behind.
@@ -3468,58 +3331,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It keeps at most 1,024 messages of a session that it acknowledged without a counted completion, and past that forgets the one with the lowest stream sequence and counts it in `envoy_session_delivery_history_evicted_total`.
   A late completion of a forgotten message counts nothing and sends no role receipt: the price of a window that no session can grow, where an admission limit would stall the session's mail.
   A forgotten message's done sequence stays under the ack floor's rule, so a later copy counts no second receipt; the limit bounds neither those sequences nor the record's bytes.
-
-- `envoy_session_delivery_history_evicted_total` (listener, counter, none, messages a relay acknowledged without a completion and then forgot at its record's limit): sum
-
-- `envoy_session_delivery_awaiting_receipt` (listener, gauge, none, distinct stored messages a run owes with no receipt yet): sum
-
-- `envoy_session_delivery_presence_backlog` (listener, gauge, none, owed messages whose presence in the stream the observer has not settled): sum
-
-- `envoy_sessions_without_consumer` (listener, gauge, none, sessions whose relay on this listener found no consumer and that have had none since): sum
-
-- `envoy_session_consumer_missing_total` (listener, counter, none, each time a session's consumer went missing, as its relay on this listener finds it, once however often the relay looks again): sum
-
-- `envoy_session_moves_oldest_unfinished_timestamp_seconds` (listener, gauge, none, since when the oldest record of a session's move that is open, says unknown, cannot be read or owes the end of the session's list on the new path has been so, 0 where none is): minimum of those above 0
-
-- `envoy_session_moves_last_way_back_timestamp_seconds` (listener, gauge, none, when a session's move to the new path last went back to the old one, 0 where none did; a move to the old path that an operator ordered does not count): maximum
-
-- `envoy_session_moves_last_complete_scan_timestamp_seconds` (listener, gauge, none, when the listener last read the records of sessions' moves completely, 0 before the first time): minimum of those above 0
-
-- `envoy_session_moves_listener_start_timestamp_seconds` (listener, gauge, none, when the listener began to read those records): none: it stands in for the last complete read where that is 0
-
-- `envoy_session_moves_bucket_missing` (listener, gauge, none, 1 while the hub answers that it has no bucket for those records): maximum
-
-- A message settled without a completion keeps its one entry in the record as well, settled, until the floor passes it: what the relay counted for it, the role receipt it owes or sent, and its sends, so a later copy's first answer counts only what was not counted ("Outcomes", `refused`, above).
-  It is settled so by its notice's `done`, a withheld `done`, or an `Ack()` the relay sends outside a frame's answer: for a role takeover's copy to the kept lane, in a pause probe or in the pass, for an absent CI copy (`acknowledged`), or for a copy the listener withholds itself (`refuse`).
-  Each records the done sequence, so the floor drops the message once no client entry of it is open, and a client's later `done` to an open entry still counts its completion.
-  A completed message keeps no entry once the relay has acknowledged it with `Ack()` and sent the role receipt it owes, whichever of the three came last (`dropFinishedLocked`), since nothing is left to count.
-  Until then it keeps its entry, completed, and its forgotten reply tokens, until the floor passes it, whatever client entry of it is open, since nothing counts after the completion: a completion through a forgotten token acknowledges nothing, and a live `done` whose role receipt's publish failed naks the message instead, so a copy sent after a later `nak` of it still counts in `nak`.
-  Where the presence observer drops a message the relay never acknowledged, the record still keeps whether a `nak` asked for its next copy (`relayRecord.unacked`), so a copy the relay's run had already pulled counts in `nak` too; an acknowledgement, a floor past it or the relay's next start ends that.
-  Every `nak` that counts in `nak` before the relay acknowledged its message leaves that mark, whichever way it came (`edgeRefuses`), and one after leaves none, since it brings no further copy.
-  Each consumer start of any of the relay's runs drops the ranges at or below the floor it read, and those of another stream: a run ends its earlier pull before it starts, so no copy of another stream comes after it.
-
-- So that the ranges and the settled entries stay bounded while heartbeats stay unchanged, the relay reads its own consumer once a stream's done ranges and settled entries and the record's dropped unacknowledged messages together pass 256 (`relayDoneRangesBound`, about 4 KiB), at most once every 90 seconds (`relayFloorReadInterval`, the heartbeat), off the lock and on no registration's path, and hands that read on as a registration's would.
-  The entries count beside the ranges because adjacent settled sequences join one range, so a session whose messages are all settled without a completion would otherwise keep an entry for each with no read.
-  The read goes by the consumer's name (`bus.SessionConsumers.InfoByName`) and leaves the session's record as it is.
-  With fresh names a read by the session (`bus.SessionConsumers.Info`) can give up a replacement that another listener left open there, and then a message that the consumer's old filter passed over is lost.
-  So this read leaves an open replacement open.
-  A restart's or a registration's create finishes it at its saved start, and what the session confirmed since that start can then come a second time, until the next change.
-  It takes more than 256 of these ranges, entries and messages, an open replacement of another listener and a confirmation in that time.
-  The read by a restart or a registration that cannot learn which path serves the session (`bus.SessionConsumers.Standing`) leaves it open too.
-  A registration that does not know the session's place finishes the replacement while the consumer that it replaces stands, since the saved start was read from that consumer, and gives it up once that consumer is gone.
-  A filter write or a read by the session, such as the walk for expired mail makes (`bus.SessionConsumers.Position`), can still give an open replacement up, with the same loss.
-  The relay takes that floor only for the consumer its latest start left standing, by its creation time and the stream that start named (`relayConsumer`), since frames of a consumer created again since can still be queued for the pass, and a floor filed under another stream would take the place of its own; it keeps the first it took until a frame crosses it.
-  No message the record has not settled leaves it for any floor, nor one settled with no completion while a client entry of it is open, since that entry's settling answer still counts; the relay's end drops the whole record.
-  Those entries would grow the record for as long as messages came, where a client leaves them open or one unanswered message holds the ack floor, so the record keeps at most 1024 messages that the relay acknowledged without a completion (`relayAcknowledgedKept`), at an edge too.
-
-- When one more comes, the one with the lowest stream sequence leaves, whatever client entry of it is open (`boundAcknowledgedLocked`), and `envoy_session_delivery_history_evicted_total` counts it.
-  Its reply tokens go with it, so a later `received`, `done` or `nak` through one of them counts nothing and sends no role receipt; a `nak` to a later copy of it counts as any other.
-  Its done sequence stays, so that later copy counts no second receipt, and its open receipt stays in the relay's count until the relay ends.
-  Delivery never waits for this limit: it drops, holds back and resends no message.
-  A message that waits for its acknowledgement, or whose counted completion owes a role receipt, never leaves for it.
-  A registration of a new delivery epoch whose receiver differs (a new client instance, `packages/envoy-client/src/consumer-delivery.ts`) closes the session's open client entries (`receiverSeenLocked`), since that client's entries are gone, so a client killed with an entry open does not keep its message past every floor; a new epoch of the same receiver, a reconnect, closes none.
-  The tokens of the entries it closes lose their first answers, live or forgotten, so an answer through one of them is a new entry's first answer: pi-envoy's new instance can answer `received` to a copy before its registration names its receiver, and its `done` to that copy afterwards still counts the completion.
-  The answers and the withheld messages that the record keeps beside the done ranges have a bound of their own ("What bounds the memory of answers", under "The expiry walk").
+  `docs/architecture.md`, "What the record holds", has the rules.
 
 - A role receipt a relay owes outlives its message's place in that memory: until the receipt is stored, refused or given up, any acknowledgement of the message reaches it, after the relay's end too, and the listener's shutdown waits for each acknowledgement and the receipt it starts.
   A read of the event stream that began before a relay started on a stream decides nothing about that stream's messages.
@@ -3641,89 +3453,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the server cannot read the message that the walk start rests on, the sweep's pass walks from the stream's start, which has no copy before it to hide, to the newest message it was told of (`keptRoleSweep.begin`).
   A pass that finds the stream holds a message there that the server cannot read walks every kept copy too, at WARN, as does each pass after it until one completes: a pass that ended there would leave every role unswept until that message left.
 
-- The copy carries the keep time and the send's own dedupe key (`publish.<idempotency_key>` for a publish, the send's key for a send) in the NATS headers `Envoy-Keep-For` and `Envoy-Keep-Key` (`bus.KeptKeepForHeader`, `bus.KeptKeepKeyHeader`, read into `bus.StoredMessage.Keep` by `bus.KeepOf`), which only the listener writes, and only after it proved Dispatch's principal, so every reader of the copy measures it by its own keep (`bus.KeptCopyWindow`).
-  It takes the next copy that the listener's walk found on the lane (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds that copy and the message the walk runs to, each with its stored time, and searches for it, or waits for a walk that does, where there is none (below).
-
-- The search sends one request for each kept message it crosses.
-  A walk of the listener's passes the kept messages of every role in order, so one walk finds the next copy of each lane.
-  `keptWalks` holds what the walks found: by lane, each copy that they read, and for each walk the stretch that it passed, the kept message that it runs to and the leader that it reads from.
-  A drain takes the first copy on its lane past its cursor from there, at any moment of a walk (`nextKeptCopyOn`).
-  Where none is listed, it looks for a later copy from where the walks that join its cursor got to, while the stream holds the message that they run to.
-  Some walks join the cursor only through a stretch that the drain searched for itself.
-  Such a walk counts only while the stream also holds the message that this search rests on: after the stream lost its newest messages, others can stand in that stretch.
-
-- A search that comes to a storage block which the server cannot open gets no answer, wherever it would have gone on.
-  So the walk asks from further and further ahead until the server answers (`bus.Client.UnreadKeptThrough`), keeps the stretch in `keptWalks` for as long as the same leader leads, and reads on behind it.
-  Where no kept message that can be read lies behind the stretch, it ends at the stream's last message of any subject, and that message takes the place of the newest kept one as the walk's end (`keptWalkEnd`).
-  It stays the end while no more messages are kept than before and a search from behind it finds none.
-  Then the loop reads every kept message that it does not remember from an earlier pass, and has the stream count those of each lane (`countUnreadKept`).
-  A lane that lacks none has nothing in the stretch, nor has one whose newest message can be read and lies before the first stretch, and its drain goes past it.
-  A lane that lacks some gets a gap in its cursor there, at most `keptGapsMax` for a lane, those that hold nothing more left out; past that its drain stops at the block.
-  The drains wait for the count, and what only looks at a lane does not (`keptLook`): a send of Dispatch's, a daemon's hand-over and the scan for wakes take what a walk has listed in the gaps and then read on behind the stretch.
-  A daemon's hand-over that found no copy, and passed a gap or a stretch that may hold one, is answered like one whose lane cannot be read.
-
-- After the listener's start and after each change of the stream's leader no walk stands, and each claimed or returning role that has more than one copy left on its lane has the same stretch before it.
-  So a drain searches only a short stretch for itself.
-  Where its lane's newest copy lies `keptSearchReach` messages or more past where its search would begin, it sends no search.
-  Else it ends its search after `keptSearchMessages` kept messages and keeps its place.
-  It then asks the loop of the walks for a walk from its cursor, or waits for the walk that is already in its stretch.
-  The lane is set aside until a walk finds a copy of its role or ends.
-  The role's other lanes are walked meanwhile, and the wait counts in none of the drain's own sixty seconds.
-  It ends with the handover's window, at ERROR, and the sweep hands over what is left.
-
-- The write of a gap carries an identity (`end_id`).
-  A listener whose write got no answer looks for it before its next pass over the lane, in the first record after the one that the write expected (`keptGapNote`), and writes the ERROR line and the count only where the gap is its own.
-  It reads the lane first and then looks for that record, `keptSearchMessages` messages at most in one pass, and goes on from there in the next.
-  Nothing that this search meets holds the lane back.
-  Until it can read the record, the sweep takes the lane as one with work left.
-
-- A send that Dispatch hands over waits behind the kept messages of its role, so it looks for the lane's next one too.
-  Where that one lies far, the send asks for the walk itself, whether or not another listener's claim on the lane stands (`roleSend.readOlderKept`).
-  That claim can be one of a listener that stopped while it handed over the same message.
-  It stands for `bus.KeptRoleClaimWindow`, and the send has four seconds.
-  With the walk's answer the send sees that the next kept message is its own, and goes on.
-  Only the hand-over of an older message waits for the claim: the send starts a drain once none stands (`roleSend.behindKept`), and that drain gets the same walk.
-
-- One loop of the process makes every walk (`startKeptRoleWalks`), so a listener never has two searches of its walks out at once.
-  It starts before the listener serves claims and runs as long as the process, since a listener serves claims also while it stands by for the lease.
-  The sweep joins it for each term of the lease (`startKeptRoleSweep`).
-  What follows a pass belongs to the sweep: it alone hands copies over for roles that no claim asked about, raises their wakes and moves the next pass's start.
-  While no sweep has joined, the loop makes a walk only for a drain that asks, for such a send of Dispatch's, or for a daemon's hand-over that looks for a kept match far past the cursor (`roleSend.keptByAnEarlierTry`), and only reads.
-
-- A walk for the drains (`walkForClaims`) begins at the lowest cursor that a waiting drain asked from and runs to the newest kept message.
-  It leaves out each stretch that a walk under the same leader has passed already.
-  A drain that asks from further on waits for the same walk.
-  For one that asks from further back, the loop reads the missing stretch before it goes on.
-  It does so between two searches of the walk under way, the sweep's own walk too, so a drain never waits until the sweep has read its backlog.
-  The sweep's walk then goes on from its own place and reads each message of its stretch itself, since its next start rests on every copy there.
-  A walk that fails keeps what it has passed.
-  One of the sweep's, failed or not, takes the place of each former walk that got no further, so walks that fail again and again do not pile up.
-  The message that a walk runs to can leave at the end of its keep.
-  So each later walk for the drains reads back the ends of the former ones: a walk whose end stands rests on the new end from then on, and the stretch of any other one is read again.
-
-- The sweep works beside the loop, one pass at a time, and the loop never waits for it.
-  A pass waits where `roleKeepSweepHandovers` of its handovers are under way, and one of them can take minutes, while a drain can ask for a walk whose messages are kept for one minute.
-  A walk for the drains leaves the pass and the sweep's start alone.
-  A pass that comes due while one is under way begins after it.
-  The end of a sweep ends its pass, and waits for each handover that its passes started.
-  It neither ends nor waits for a walk under way, which goes on for the drains.
-
-- A drain searches for itself, for `keptSearchMessages` kept messages at a time, in these cases:
-
-- A handover of the sweep's own waits for no walk, since it would hold its place from the roles behind it.
-  It leaves a lane with a long stretch to the next pass.
-  The later read of a lane that it could not read (`retryUnreadLanes`) holds no such place and waits for a walk as any drain does.
-  The role's wake does not wait for the next pass, which comes five minutes later (`roleWakeInterval`).
-  Where the stream's leader changed after the sweep's walk, that walk counts for no drain.
-  A copy that it listed still wakes its role if the stream holds it at the same place and it still waits for the role's holder (`walkedCopyWakesItsRole`): the new leader can hold a message that the walk passed over, but none that makes this wake wrong.
-
-- A walk asks who leads the stream at a find, at most once a second.
-  Where another server leads, or the same one again, what it found counts for no drain (below), so it ends there.
-  The drains stay set aside, and one new walk serves all of them.
-  It starts at once where the walk before it had made a find.
-  Where that one had made none, it starts a second later, and so does each walk that is woken right after one, so a hub restart with several changes of the leader starts no walk for each of them.
-  A leader that is slow to answer is asked again and does not count as another one: a question to the stream can wait behind a search.
-
 - A part of the notification stream that its leader cannot read, such as one storage block, holds up no kept message behind it.
   The listener's walk notes the part, and the drain of a lane that may have a message there moves the lane's cursor past it, names it in the cursor as a gap (`bus.KeptGap`), with the claim of a message there whose hand-over or end was under way, and writes one ERROR line.
   The sweep takes its lanes from the stream's count as well as from its walk, so a role whose only messages lie in the part gets its gap and its line too.
@@ -3798,13 +3527,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The merge-state form has `_` where a GitHub subject has its owner and repository, and names them after the session, so that no follow of a repository covers a copy.
   A follow that covers another session's form keeps every other event it covers, and the relay withholds the copy, judged by the stored subject.
   The relay withholds every session's list (`notifications.envoy.list.`) by its subject too, the session's own included, so no old filter brings a list to a session.
-  It withholds each session's list (`native.SessionListPrefix`) and each record of a refused message (`native.DeadLetterPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes one in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
   The relay writes two headers of its own on each frame, never a stored message's: `Envoy-Subject`, the session's agent subject for a copy on its own form, since every deployed client takes a frame as its own only there, and `Envoy-Scope-Subject`, the subject the copy's projects are read from where that is not the shown subject: the form, or a trusted origin that is a form, an agent subject, or a role subject or kept role lane that names a project.
   An edge socket ends a frame whose scope subject it cannot read, and the message is lost, so a release that writes a new kind of scope subject follows one that reads it.
   Dispatch's form preserves a direct Send's first-handling proof for its named session, with the same enrollment checks and separate authenticated origin record as the legacy subject; the other forms do not qualify as a direct Send.
   The private rule, the edge rule, the edge socket and the expiry record judge one scope of a copy that one function derives (`checkedCopyScope`, `cmd/listener/copy_scope.go`): its session from the subject it is stored and shown under, its projects and repository from that subject, the subject it was first read on and the text.
-
-- `internal/visible` decides what a reader may see of a copy, as one pure function that reads no store and no clock.
+  `internal/visible` decides what a reader may see of a copy, as one pure function that reads no store and no clock.
   The caller hands in the reader's rights, the copy with its trusted origin, what it knows of the private projects (the whole list, a part of it, that none was ever written, or nothing yet), and whether it knows the projects that neither the subjects nor the text show (`Copy.ProjectsKnown`).
   `visible.CopyOf` makes a copy only of a frame that `copyrules.ReadStoredFrame` has checked, and one that the check refused is withheld from every session (`forged_topic`).
   Where something that the caller does not know could change the answer, the answer is `NotNow`, without a text, and the caller asks again.
@@ -3814,7 +3541,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy whose subject or origin is a private name goes only to a session whose rights name the project of that name, whatever the list of private projects says, and one whose text is not the event of its name goes to nobody.
   A listener without a list judges such a copy too.
   An edge socket takes the scope subject only in the one form the relay writes, judges the copy's scope from it with that function, and strips every case of the header before its host.
-  A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader or a session that it replaced, or, for a copy on the three-token agent subject of one of these, the session that the copy's trusted origin names (`visible.Copy.DirectTo`, `internal/visible/direct.go`).
 
 - A copy that fan-out stores is judged two times by `internal/visible`: `route` cuts its text when it is stored, and the read service judges the stored text again when it gives it out, since the reader's rights can have changed.
   The stored text no longer says which project recorded a check's result or holds a changed ask, because it goes to the session as it is.
@@ -3849,20 +3575,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A hand-off to a stopped agent's daemon measures its stamped envelope too.
   The server's max-payload checks remain alongside these checks, including the real message-id header for keyed sends and each later send's own check (`checkSend`, `ownTopicTooLarge`, `bus.Client.RelayFrameTooLarge`).
   A kept forward is measured at HTTP admission in the form its drain builds (`roleForward.forwarded`), once with the prefixed key and once for each holder its `mention_dedupe_keys` names, with the widest epoch and time it can be given, since its eventual holder and store time are not known yet; the contracts bound no mention key's length, so the item's own keys are the longest any holder could get.
-
-- Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event back.
-  The role sender measures each send before it leaves, with 8 KiB free for the origin header (`RoleSender.encode`), and answers `too_large` for one that does not fit, as the role service does for one that is too large for it.
-  No message of that send was stored.
-  The role service keeps its own `too_large` under the message's id for a role that it serves itself, and answers a repeat under that id with it.
-  So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
-  An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
-
-- At `listener` an `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that session answers or its record passes the gone horizon: a copy kept for it would spend one of those three keeps on a session that is still alive.
-  The outbox raises no exception.
-
-- For the outbox's keep, a copy that left the stream, or that has less than `bus.KeptCopyMargin` of its hour left, is no copy of its own either: the notice of that copy's end could come before the event's record, and the outbox passes over a notice of an event with no record.
-  The margin covers every send of a chain as long as a batch, each answered at the end of its wait, and then the record, and the outbox's package does not compile with a shorter one.
-  The listener's keep takes a copy until the end of its keep, and asks as well whether the lane's cursor is past it.
 
 - In `Envoy-Origin-Subject` a message of Dispatch's that the role service hands over names the subject Dispatch sent it to the role service on, `envoy.roles.v1.send.dispatch.<caller>`, which the listener builds from the caller that the role service verified: a rule that reads the source from the first subject then sees Dispatch's own.
   That subject names no project, and the message's role and topic still do.
@@ -3954,53 +3666,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the private-project rule can hide a session, an unopened Legion registry is an unread agent entry, not evidence that the session has none.
   The list bounds its agent-entry reads separately from its relay probes, so an unanswered candidate cannot consume the probe time of a candidate whose entry was judged.
 
-- The send route, `GET /v1/registry/<id>` asked with `include=unresponsive` or `include=stopped`, `GET /v1/sessions` asked with `include=unresponsive`, and the durable's decision on a copy stored for a session with no entry read one more thing for a session with no entry within the gone horizon: the probe of its relay subject, which one rule reads beside the entry (`judgeSession`, `cmd/listener/session_reading.go`).
-  A plugin that answers it runs, so each of them answers that session `unresponsive`, though the registry reads it `gone`, and neither hands its message to a Legion daemon nor wakes for it.
-  Only a probe that meets no responders or silence leaves it `stopped`, and silence is a probe the server accepted that nothing answered before the probe's own second ended (`bus.ErrNoReply`): a subscriber that holds the subject and is no session, as an operator's natstail on `notifications.>` is, answers nothing.
-  A probe that fails, one that was never published among them (a wait for the listener's reconnecting connection, or a window that ended before the publish), and a publish the listener's grant denies, leaves it neither: the routes answer `503` with `Retry-After: 1`, and the durable sends the copy back for another wait while it has a delivery left, a wait to take and a slot of the deferral cap, and otherwise decides it as for a stopped session, so a failed probe loses no hand-off and no wake.
-  A session whose entry stands is never `stopped`: the views judge it by its entry's age alone, and a send to it whose probe meets no responders names it `unresponsive`, though `connected_only` refuses it.
-  The reapers and role resolution read the registry's state alone.
-  Dispatch's issue claim reads `GET /v1/registry/<id>` asked with `include=unresponsive`, so its holder check reads that probe too: a holder with no entry whose plugin answers stays `unresponsive`, and one whose probe fails is a read to try again, never an absent holder.
-  A row either view builds from a session's known-session record says so (`from_record`).
-  Dispatch exempts a row with no capabilities from the mode check where it carries that field or its state is `stopped`, never for an empty `machine_id`, which a legacy entry can carry too.
-  Its agents lists and its states read answer the field under the same name, and its web app judges a mode by the same rule (`deliveryCapabilities` in `packages/dispatch/web/src/features/conversation/delivery.ts`).
-
-- The store holds an entry within the gone horizon, and the probe met no responders: `200`, an empty `state`, `recipient_state` `unresponsive` whatever the entry's age, and `last_seen` the entry's; the message is stored.
-  The entry stands for a session that may only be stalled, so the answer never says `stopped`, and it raises no wake; a `connected_only` send to it is the `409` row below
-
-- The store has no entry within the gone horizon (`nats.ErrKeyNotFound`, or an entry past it), the known-session store holds a record of the session, and a plugin of the session answers the probe of its relay subject, which the listener sends before it decides the hand-off below (`judgeSession`): `200`, `state` `connected`, `recipient_state` `unresponsive` and `last_seen` as in the known-session row below; the message is stored for the session, never handed to its Legion daemon, and raises no wake.
-  A broker token's send is still held to the project the session's Legion agent registry entry names, as a hand-off is: an agent of a private project the token does not name is answered as a session no listener has heard of.
-  A probe that meets silence or no responders leaves the rows below: a subscriber that holds the subject and is no session, as an operator's natstail on `notifications.>` is, answers nothing
-
-- The store has no entry within the gone horizon (`nats.ErrKeyNotFound`, or an entry past it), the known-session store holds a record of the session, and its probe met silence or no responders: `200`, `state` `stopped`, `recipient_state` `gone` and `last_seen` the entry's for an entry past the horizon, else the record's `last_seen`, which the session reaper sets to the session's last heartbeat before it deletes the entry where the record's scope covers that registration, and otherwise leaves at the record's own, both from the snapshot the private rule judged (`recordedLastSeen`), and shown only to a caller the record's own scope shows it to; the message is stored, and the session gets it from its own consumer if it runs again under the same id within 72 hours
-
-- The target is not connected now (`sessionVerdict.connected`): stopped (the `stopped` row above), its entry stands and its probe met no responders, or it runs with no entry and its record declares no delivery mode - none of its capabilities is `aside`, `btw` or `steer` (`listenerwire.DeclaresDeliveryMode`), so no capabilities at all and `["send","subscribe"]` alike - so a model or effort switch is never stored for it; and the request set `connected_only`: `409 {"error":"the session is stopped"}`, recorded `session_stopped`, with nothing stored, in the same words whichever way it is not connected, since Dispatch's contract names them for every `connected_only` refusal.
-  No other state is refused
-
-- A target whose entry the store holds within the gone horizon is resolved whatever its state, so a send to an `unresponsive` session is published to its inbox and waits there for it.
-  A target the private-project rule hides is answered as a session no listener has heard of would be, `404`, or the same `503` where a store does not answer: its known-session record decides no row above, its relay subject is not probed, and no copy that an earlier attempt stored under the request's key answers it (`soughtSession`).
-  Otherwise the `404` is only a target with no entry within the gone horizon and no known-session record.
-  It reports that target's `state` as `gone`, and its `last_seen` while the registry can still name it (the session TTL and its last-seen retention past the last registration, 4 hours at the defaults: the time its `seen.` record in `envoy_last_seen` gives, or this listener's own on a listener that has not opened that bucket), and only where the private-project rule shows the caller the registration that time is of.
-  The entry of that registration that the registry still holds decides, and a session it holds no entry of, one that lapsed before this listener started say, counts as one the rule may hide (`session.SessionRegistry.LastSeenEntry`); otherwise the answer leaves `last_seen` out.
-  It leaves `last_seen` out too where neither an entry nor a record places the target and the private rule may hide a session from the caller.
-  So a caller never reads a refusal as the end of a session that is merely quiet.
-  A listener with no known-session store, or whose grant does not open its bucket yet, holds no records, so a target with no entry within the gone horizon gets the `404` there.
-  While the copy of an opened bucket cannot be served (its first read not complete, or past its stale bound), nobody knows which sessions have a record, so such a target gets a `503`.
-  One whose entry stands is still judged by its probe, as above.
-
-- A message to a session with no record, or with a record past the gone horizon, waits for its record.
-  Where the row names it or no listener, it decides the message as below, so a message the session read before its stop still gets a wake from it and the role still resumes for it.
-  Then a listener other than an edge one probes the session's relay subject and reads it by the send route's rule (`judgeSession`): a plugin that answers runs, so the message is neither offered nor woken for, and is sent back for the same wait within the deferral cap below, the 64 messages this listener holds back at once (acknowledged and counted `skipped` with no wait to take, at its 20th delivery, or with no slot left, which also logs the cap's WARN), so a running session's next registration delivers it from its consumer and one that stops answering meanwhile is decided again; a probe that fails logs WARN `listener could not probe the session's relay subject` and is sent back the same way, neither offered nor woken for, while it has a wait to take and a slot of the cap, and is decided as for a stopped session otherwise, so a failed probe loses no hand-off and no wake.
-  A session the probe meets with silence or no responders is stopped.
-  For a stopped session the listener judges whether a Legion daemon may get the message (`visible.JudgeHandOff`): one that holds anything of a private project gets its wake report with no offer.
-
-- At most 64 deliveries wait at once, for the agent wait and for a session's consumer together — a quarter of the durable's 256 ack-pending slots, one of which a waiting message holds for its whole wait — and a delivery that finds that cap reached is decided at once: a live session's on one read of its consumer, and one of a session with no record as above.
-  A message for a session with no record is decided as above: where the probe finds the session running, the listener acknowledges it as a skip, and where the probe finds the session stopped or fails, the listener offers it to the session's Legion daemon and reports its wake if the daemon does not take it.
-  With the 9 s hold that is about seven held messages a second of steady traffic to live sessions before one is decided at once.
-  A message sent back after a report the stream did not store, or after a read of the record or of the session's consumer that did not answer, takes a free slot when there is one and is sent back whether or not it got one, so the 64 does not bound those retries.
-  The 64 does bound the holds of copies for sessions with no record whose plugin answers the probe or whose probe failed: those wait only within it.
-  The 64 is one budget for the whole listener: a single set, made once at start and shared by every delivery handler built from it, the durable's included, which the receive loop keeps across every resubscribe and lease take-over, so no handler opens a second budget beside the first.
-
 - While the deployed stream captures a key's lookup lane through all of its attempts, a send that names its `idempotency_key` takes one message id for its copy and every hand-off of it, and its retry asks the stream what that id stored before any probe or decision (`bus.Client.StoredUnderID`, `lookUpKeyedRepeat`), so the send attempts of that key choose no second destination.
   That lookup is a publish that the stream refuses and a core subscriber of its lane still receives, so a program with the hosts' shared NATS login (`natsgrant.Host`) can store a message under the id before the send does, and every retry is then answered `503`: every other login that receives the lookup is a listener's own (`natsgrant.ListenerHost`), so the gap goes when the shared login is retired.
   A retry finds an earlier build's retained hand-off on the same hand-off subject only within the same `bus.MsgIDKey` namespace.
@@ -4010,7 +3675,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While the lane is not captured, a keyed send makes no lookup and its hand-off takes the earlier build's subject-specific id in that namespace, so the key is deduplicated as an earlier build using that namespace deduplicates it.
   A retry stores a second hand-off on the same subject in three cases alone.
   An earlier build serves the retry of a key this build handed off, during the rollout that first brings this build or a rollback below it, though not in the other order.
-  A narrowing of the deployed stream takes the lane after this build handed the key off.
+  A narrowing of the deployed stream takes the lane after this build handed the key off (`docs/architecture.md`, "Session state").
   Or the message-id key (`ENVOY_MESSAGE_ID_KEY_FILE`) is mounted while a listener of that earlier build still runs, whose hand-off then carries an id that this build does not look up.
   A rollout between two builds that both carry this rule stores none, and the daemon's answer loop, the reader of a hand-off subject, records a question once for its project, identity and role token, where an Envoy message's identity is its envelope's dedupe key and a Dispatch message's is Dispatch's own, so a second hand-off stored for a key delivers once.
   Both keyed-ID lookups retry only `bus.ErrDuplicateInProcess` within the existing request deadline.
@@ -4022,86 +3687,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   When the answer hides a holder, a separate warning retains the full cause and the request record keeps safe text.
   Late-frame settlement errors keep their separate diagnostic text.
 
-- While the deployed stream captures the exception lane of the send's topic through every attempt of a key, a send that names its `idempotency_key` takes one message id for its copy and for a hand-off to a Legion daemon from the session route or the role route: the id that the copy takes on the target's three-token agent subject, whichever subject it is stored on (`placeSessionCopy`).
-  Every retry first asks the stream what that id stored (`bus.Client.StoredUnderID`), once the sender and the private rule are checked and before any role claim read, probe, mode check, keep or hand-off: a hand-off is answered as such, and a copy is answered with the state the probe then reads, or, for a session with no entry, the `503` of a probe that failed, with nothing decided again but a stopped session's wake, raised again under the key, which the stream stores once.
-  The message at that id's sequence is a copy where it lies on the send's topic, on the target's three-token agent subject or on Dispatch's form for the target under any project, and a hand-off where it lies on a hand-off subject (`readKeyedCopy`), so a retry that names another `project`, or none, finds the copy an earlier attempt stored.
-  An id whose stored message cannot be read is answered the stored-copy `503` after that same probe, and raises a stopped session's wake again as a readable copy does.
-  So the send attempts of that key choose no second destination: a retry is answered the copy or the hand-off an earlier attempt stored.
-  The durable can still hand off a copy stored for the session, as it hands off any copy for a session it finds stopped.
-  A copy a role's kept lane holds keeps its own id (`bus.KeptMsgID`).
-  The lookup is a publish of the id, with a `Nats-Rollup` value no server takes, on that exception lane, a subject apart from the agent subject: a refused stream publish still reaches the core subscribers of its subject, so a host that reads the session's messages over core NATS does not receive the lookup, though a core subscriber of the lane does; the server answers it as a duplicate, naming the stored message's sequence, or refuses it, storing nothing and recording no id.
-  An unanswered lookup without an earlier in-process verdict answers the existing not-sent `503`, with code `not_sent`, `Retry-After: 1` and no `maybe_stored` code, because no message publish occurred.
-
-- A denied lookup keeps its `403` only without an earlier in-process verdict.
-  Both this lookup and the subject-specific compatibility lookup retry only `bus.ErrDuplicateInProcess`, every 50 ms through `publishPastInProcess` under the existing request deadline.
-  These retries remain body-free lookups, with no message publish, publication charge or additional budget.
-  That verdict is positive evidence that an earlier same-ID proposal may still commit, unlike an unanswered lookup alone.
-  A send whose target the private-project rule hides or cannot place asks once, and takes an in-process verdict as no copy: no copy stored for such a target changes its answer (`README.md`, "Private projects on a shared listener").
-  Each keyed send starts with one lookup of its keyed ID.
-  Only a keyed hand-off attempt makes the additional compatibility lookup, once its hand-off subject is known.
-  That lookup asks for `legion.handoff.<bus.MsgIDKey(envelope)>:<hand-off subject>`, so it finds a retained hand-off an earlier build wrote on the same subject within the same namespace.
-  The compatibility lookup never tries a raw caller-owned ID.
-  Its pending ID belongs to an earlier build or an attempt before the lookup lane was deployed, not an ordinary same-build keyed publication.
-  The following compatibility cases assume both builds use that same key namespace.
-  Within the stream's 72 hours after the deploy, a key that an earlier build handed off can still take a second destination.
-  A retry that this build routes to a session copy, because the session's plugin now answers its probe, stores it beside the earlier hand-off.
-  The message then reaches both the daemon and the session.
-  A marked retry that selects another stopped agent of the role names another hand-off subject, finds no earlier hand-off and stores one for that agent.
-  While the deployed stream does not capture a send's lookup lane, the send makes neither lookup and logs one WARN per lane while its digest is retained.
-  Each listener process retains at most 4,096 fixed-size SHA-256 lane digests and no full lane strings.
-  No stream would answer the lookup.
-  Its hand-off uses the earlier build's subject-specific ID in the same key namespace.
-  A retry on that same subject stores no second hand-off, but the key can store both a session copy and a hand-off.
-
-- In both, the first hand-off uses the key's ID and the retry uses the earlier build's ID, which no lookup tells apart.
-  One is an earlier build serving a retry after this build handed the key off, during the first rollout or a rollback below it.
-  The opposite order, an earlier build's first attempt and this build's retry, finds that hand-off and stores none.
-  The other is a deployed-stream narrowing that removes the lookup lane after this build's hand-off, but leaves its hand-off subject.
-  The daemon's answer loop, which reads the hand-off subjects, records a question once for its project, identity and role token (`ReceiveQuestion` in `packages/daemon/internal/store` at the repository root).
-  An Envoy message's identity is its envelope's dedupe key (`Envelope.DedupeKey`).
-  A Dispatch message's identity is Dispatch's own ID (`readOrigin` in `packages/daemon/internal/answerloop`).
-  A second hand-off stored for a key therefore delivers once.
-  Every duplicate sequence, whether found by either lookup or returned by a later message publish, goes through the same checked read of the stored destination; none resumes keep, hand-off or refusal selection.
-  A stored hand-off is answered only where its agent shows to the reader, for every recipient, the addressed target included (`storedHandoffRecipient`): the one a keyed retry's lookup finds, the duplicate a keyed publish or a hand-off attempt's own lookup or publish meets, and the retained hand-off a role publish's duplicate reads back.
-  A fresh hand-off to the addressed target names it, since its agent was judged before the hand-off, and so does the fresh hand-off of a role-marked send to another recipient, since only Dispatch's own principal may mark a send with a role (`refuseRoleMark`), no rule hides a session or an agent from that principal, and an edge listener hands nothing off; a role send's hand-off and the failure answer of a role send's hand-off name their recipient on the agent's judgment (`shownHandoffRecipient`).
-  The listener judges the agent by the facts the hand-off carries, its `project` and its `role_token`, which the hand-off copied from the agent's registry entry, whose project never changes; it reads the registry no second time, so a read that fails or misses, as one from a replica a write behind does, decides nothing.
-
-- An edge listener judges that agent by its own agent rule (`edgeScope.showsAgentConfirmed`: the issue of the role token among the edge's projects, and the session's registration and stored record in that project), and a shared listener by the private-project rule (`privateHold.agentRefusal`).
-  A hand-off whose `role_token` is not one of `project`, that carries neither, as a hand-off of an older format may, or that is stored on another subject than `notifications.legion.<project>.agents.<target_session>`, shows its agent to no reader whom a rule can hide an agent from.
-  A recipient other than the addressed target must also show by the edge and private-project rules on its session.
-  Where the agent or that session is hidden, a recipient other than the addressed target is answered `recipient` `""`, and the hand-off to the addressed target itself is answered as a stored copy for that target is: a target with a registry entry with the state the probe then reads and no `recipient_state` `gone`; a target with no entry as any stored copy for it, `recipient_state` `gone` and `state` `stopped` where nothing answers its probe, `connected` or `unresponsive` where the plugin of a record the reader sees answers it, and the `503` of a probe that fails.
-  Neither answer publishes anything again: a send whose duplicate is a stored hand-off hands nothing off, stores no copy and raises no wake.
-  The stream's duplicate window is its retention (`streamDuplicateWindow`, 72 hours, which the listener reconciles onto the deployed stream), so a retry finds what its key stored for as long as the message can be read.
-
-- The store has no entry within the gone horizon (`nats.ErrKeyNotFound`, or an entry past it), no plugin of a session the known-session store holds a record of answered its probe nor did that probe fail (the rows above), the Legion agent registry names the session, and the session's project last stated `answering: true` (`handOffToLegion`, `cmd/listener/legion_handoff.go`): `200`, `recipient` the session, `recipient_state` `gone`, an empty `state` and no `last_seen` (`handoffSendResponse`); the message is stored for no session, and the listener raises no wake report.
-  The listener hands the message to the stopped Legion agent's daemon on `notifications.legion.<legion_project>.agents.<session>`, and that daemon decides whether the message wakes the agent.
-  This row applies only while the session's project answers.
-  While it applies, it takes precedence over four rows below, each of which a target with no entry within the gone horizon can get without the hand-off: the known-session row, the `404` row, the `403` row for the frame's `delivery.mode`, and the `503` row for an agent subject that the deployed stream does not capture (`bus.ErrSubjectNotDeployed`).
-  While the deployed stream does not capture the hand-off subject itself, as when a hub move's quiesce narrows `notifications.legion.>`, as a read of its subjects made for the hand-off's publish confirms, the hand-off sends nothing (`bus.Client.PublishRetained`), and the send gets the not-sent `503` row below, recorded `subject_not_deployed`, which costs the sender nothing; the same send, made again, is handed off once the stream captures the subject again, which its own read finds.
-  The listener decides the hand-off before it stores the message for the known-session record (`sendHandler`).
-  A `connected_only` send, a body that carries `"handoff": false` and a send whose `source` is `envoy` are never handed off.
-
-- The `outcome` for a handler response is one of `accepted`, `invalid_request`, `too_large`, `bus_unavailable`, `stream_full`, `stored_copy_unreadable`, `earlier_attempt_in_process`, `subject_not_deployed`, `listener_stopping` and `sender_rate_limited`, plus `no_live_session` for send, `session_stopped` for a `connected_only` send whose target is stopped and for a `connected_only` role publish or role-marked send that no live session takes, `capability_refused` for send and a role send, `publish_denied` for send and publish alike, since a publish on either transport can be denied, and `role_unclaimed`, `role_lapsed`, `role_claim_unreadable`, `forward_unsettled`, `forward_key_conflict`, `delivery_failed`, `role_message_ended`, `role_pass_busy` and `role_pass_unavailable` for publish.
-  `role_message_ended` is the `410` for the repeat of a message that the role service kept and that ended unread.
-  `role_pass_busy` and `role_pass_unavailable` are for a role send that the role service hands over, and mean what the answer's code of the same name means.
-
-- `envoy_listener_durable_outcomes_total` counts the outcome for each recipient of each delivery of the machine's durable and of each role send, labelled `delivery_status`.
-
-- `dedupe`: A repeat the delivery ledger every pod of the machine shares recognised as already delivered, or as already attempted by this process
-
-- `deferred`: A pair the delivery ledger holds another pod's attempt for, which may still be delivering it: the durable lane retries the message once that attempt can be taken over, and a core lane, which retries nothing, skips it
-
-- A send that names its `idempotency_key` is handed off, by this route or by the role route once its role's claim has moved, under the one message id its copy would be stored under on the agent subject, and its retry asks the stream what that id stored before any probe or decision, so, while every attempt reaches a build that makes this lookup, one message takes one destination: the retry is answered the copy the first send left, the stored copy or the hand-off, with `duplicate: true`, and nothing more is stored or handed off
-
-- A publish the server denies under this listener's own grant (`bus.ErrPublishDenied`) is the table's `403` on either route, with three exceptions: an earlier attempt of it may be stored or is still being stored (below); it is a keep whose message the stream already knew and whose copy has ended, which is the table's `503` for an unread copy; or it is any other keep of a role publish, which is the `404` above.
-  A keyed publish whose lookup of its stored copy failed stored nothing, so its denial is the `403`.
-  A later denied lookup does not settle an earlier proposal the stream reported in process: that lookup keeps the `503` with `maybe_stored` and outcome `earlier_attempt_in_process`.
-  A publish on either transport can be denied this way: a core publish reads the denial from the connection's last error across its flush (`confirmPublished`, `internal/bus/confirm.go`), and a JetStream publish, which the stream acknowledges with nothing when the server refuses it, reads the violation the server reported under its own subject (`deniedPublish`, `internal/bus/denials.go`).
-
-- The record adds no credential or envelope body fields.
-  For `stored_copy_unreadable`, the server log retains the complete stored-read cause, which can name stored subjects and keys.
-  When the answer hides a holder, a separate warning retains that cause and the request record's `error` field contains only safe text.
-
 - A session's interest row is deleted only once the session is gone, save a row this build cannot decode, which a removal of every topic deletes: a removal that empties a row stores it with no topics.
   Every registration stores the session's own agent subject, so a row with no topics is a session that follows nothing, which every reader that decides delivery takes as no row: it names no listener that owns the session's direct messages.
   So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
@@ -4110,7 +3695,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A listener trusts a kept registration for 15 minutes, less a part of 5 minutes that follows from the session's id, and the first heartbeat after that takes the full path, which reads the consumer and sets a wrong filter right (`registrationTrustedFor`, `cmd/listener/registration_memory.go`).
   The listener judges the change that its watcher reports and not the entry that stands when the report comes, so an entry that went and is back already counts as gone (`listenerDeps.initRegistrationMemory`).
   Where the listener writes the entry again before its watcher has reported another listener's delete, its copy can go from the old entry to the new one with no departure, and then only the end of the trust has the consumer read again.
-  The registration, restart or repair that puts the topic back tells the session a gap for them.
   The unchanged path itself needs the session's entry and its known-session record, so a hub that is silent on either refuses the heartbeat on both paths, and the listener reads neither in `listenerDeps.hubAnswers`.
   Where only the repair of a change that came during the registration fails, the heartbeat can still be answered `200`, and the listener does not keep that registration (`listenerDeps.keepRegistration`).
   So a filter that a late update makes wrong unseen stays wrong for at most 15 minutes and the wait for the next heartbeat (90 seconds) while the hub answers in that time.
@@ -4118,90 +3702,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A late update can also bring back a topic that the session has left, and then the session's client is sent the events on it until the filter is set right, and answers them `done` without showing them.
   The bound costs each live session one full registration in 10 to 15 minutes: about eleven requests to the hub beyond an unchanged heartbeat's, which are nine reads (two of the stream, three of the consumer and four of the stores) and a write each of its interest row and its known-session record, both past their refresh ages by then (`store.InterestRefreshAge`, `session.KnownSessionRefreshAge`).
 
-- A stream of more than one copy can answer with an old end for a while after its leader changed, so an end before a session's position is not yet a loss (`SessionConsumers.judgeEnd`).
-  Until it is known, a restart keeps the consumer and the relay goes on delivering from it, and a registration or a repair without a consumer creates none and is answered `503 consumer_error`, which the client sends again.
-  The listener remembers for the session's position when the first such answer came, and the relay asks again every five seconds (`sessionRelays.settleEnd`).
-  A running relay asks too once a registration of its session found the client's or the consumer's position past the stream's end, and goes on asking while the answer is in doubt: the registration tells its client of no loss then, and once new messages have filled the lost sequences, no later registration finds one.
-  Such a registration writes a new mark into the session's entry (`SessionEntry.EndDoubt`), so the relay looks also where another listener answered the registration.
-  A heartbeat that changes nothing reads no end and asks for no such look.
-  Looks that come while a read of the stream is under way share the next read, and while an answer is late, a further read starts at most every 250 ms.
-  The sessions that hold one answer about the stream share the read of a message in it.
-  The stream lost messages where it stored one more than five seconds after that answer at a sequence before the position; five seconds allow for the clocks of two NATS servers.
-  An end that has not moved for two minutes also counts as a loss, since a session that gets its mail twice is better off than one that gets none.
-  A message that the consumer hands over starts the two minutes again and proves nothing, since a stream that lost messages can have grown past the position: the message at the position of the first answer still decides.
-  Where the end covers the position again and no such message is there, nothing was lost.
-  A consumer that was made more than five seconds after the remembered answer starts where its maker judged that the stream stands, so it ends the memory: its position is judged anew.
-  The resume record of a consumer that was deleted keeps when the consumer was made (`SessionResumeRecord.Created`) for the same comparison, and a record without it ends no memory.
-  The memory is the process's own: a listener that stops first judges anew, and a stream that lost messages and grew past the position within those five seconds, or before the next listener asks, is not told from a sound one.
-  The next frame carries `Envoy-Gap: true` too where the relay's own restart clamped the consumer's start after the stream lost messages, since a registration that came before the loss was known said nothing of it.
-  That gap has the key of the stream's front, and the session's record keeps it until it is told.
-  Where the session confirmed that front or a later one before, the client would show nothing for that key, so the gap has the key of the new consumer instead (`session.StartKey`).
-  The next frame tells the gap that a lost topic leaves, where no answer told it first, and the session's receipt of that frame settles it (below).
-  A frame that has no room for its gap, and has room for its message without it, goes out without it: the gap waits for the next frame, and counts there alone (`takeGapOff`).
-  A mark that came since waits for the next frame where the probe has no room for it, and a gap that a copy before the probe carried stays on the probe.
-
-- In the fixed naming mode a restart deletes only the consumer that it read: it reads the consumer a second time right before its delete, and where another call made it again meanwhile, it deletes nothing and starts over from the new one.
-  Where that read fails, the restart fails too and deletes nothing.
-  Where it finds the consumer of the first read, the new one starts after the floor of that first read, so what the session confirmed between the two reads is delivered again.
-  The later floor can lie past a message that the session never got: a consumer passes over the messages of a topic that it does not follow, and its floor with them, and another listener can take a topic from it and give it back between the two reads.
-  The server deletes by name alone, so a session that stops and returns through another listener after that second read can still lose its new consumer to the delete.
-  So between its delete and its create the restart reads the session's record at the bucket's leader, and where a registration came after its last read of the consumer, it creates the consumer no later than the start that the record names (`sessionRelays.owedSince`).
-  A registration that writes its record after that read confirms its consumer after the restart's delete, and a consumer that starts later than the record's start is then made again at that start (`sessionDelivery.confirmRegistered`, `bus.SessionConsumers.EnsureNoLater`).
-  A registration can be answered before it knows its consumer: NATS still makes it, or the one that the registration's create met starts later than the session was told.
-  Such a registration marks its start in the session's record as a promise (`consumer_unconfirmed`, `session.SessionEntry.PromisedStart`).
-  The listener does not keep it for the unchanged path, which looks for no consumer, so the session's next heartbeat takes the full path (`listenerDeps.keepRegistration`).
-  Until a later registration finds its consumer, each registration of the session, at any listener, starts the consumer no later than that start (`sessionDelivery.promisedStart`).
-  A registration that replaces the record without having read the promise carries it over in the same write (`session.stampClaim`).
-  The mark names its registration and its start, so it no longer counts once a listener of an earlier build has registered the session, though that listener keeps the field.
-  The promise ends with the record, at the session's stop.
-  Both checks tell the consumers of a session apart by their creation time (`session.SessionEntry.ConsumerOrder`), as a late delete's repair does.
-  A session that returns with a resume point and finds a consumer that starts later, while the bucket holds no registration of it or one with such a mark, gets the consumer made again at its own start (`sessionDelivery.owedBefore`).
-  A registration can take more than one pass, and that check of a later pass reads the record that an earlier pass wrote.
-  So the registration remembers the consumer that its last pass left and the place of it, and a later pass that finds another consumer makes it again where it starts after both that place and the start that the session asks for (`passPlace`).
-  A session that returns with no resume point, while the bucket holds no registration of it, asks for the start after its resume record's floor, so that neither a create that is still to be made nor a consumer that was made after its stop skips what it has not confirmed (`sessionDelivery.returnStart`).
-
-- Where the session has come back from another path and the start in its record can belong to another stream (`sessionpath.Answer.NoPlace`), that start never counts: the consumer starts after the floor where the floor counts, and else only at a place in the session's resume record or in this listener's memory.
-  Where the record of its moves says at which place this path begins again (`sessionpath.Answer.Back`), the consumer starts after that place, whatever start the session's record or the program names, and only a consumer or a resume record with the number of this stay can put it later.
-  The session's record keeps the number of the stay that its start is of (`consumer_stay`), so a start from before the session left, a promised one too, counts for nothing once the session is back (`sessionDelivery.ofStay`).
-  A start before the stay that the program names, or a create from before the stay that is still under way, is answered as the first message of the stay (`sessionDelivery.toldStart`), and no consumer of the stay is made again for it (`bus.SessionConsumers.EnsureNoLater`).
-  A resume record, a restart's too, only lowers a start that a registration or a repair asks for.
-  The start that a failed restart left does the same, except one past the stream's end, which replaces the start asked for.
-  It counts for the session's registrations until the stream holds a later resume record of the session from another writer (`bus.SessionConsumers.latestPendingStart`).
-
 - A session is told of mail that expired unread by the lost message itself, not by the stream's first sequence, which passes a quiet session's place with nothing lost.
   The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
   It keeps one message for each set of facts the access rules read, with the sequences of the next ones behind it, and judges the session's access only when it tells, so a project made private between the two is neither told nor lost.
   Those sequences say whether anything else was at stake when that message is lost: where nothing was, no later doubt about the set brings a second notice of the same loss.
-  Where more of a set waited than the record names, or an older listener wrote the record, one more notice can come for a loss that was told.
   Those facts hold what the event asks of its reader (`session.ExpiryAsks`), because delivery waits where it cannot answer a question yet, and a record that kept only the projects would tell of a message that delivery still holds back.
   They say that the event names another session but not which one, since a set for each session would grow the record with every agent that writes, so the walk reads them again for a recipient that the message names.
   An earlier build writes no such part and drops it from each record that it rewrites: without it, the listener waits while it cannot read which projects are private, or while a project is private and nothing recorded the session's own, and otherwise tells as that build does.
   With the source rule on, the walk skips a message whose claimed source or topic it would refuse and records no loss for it.
   Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
-
-- No cycle asks about a session whose consumer is still being made, or whose relay waits for its first message (`sessionRelays.expiryStarting`).
-  Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
-  A create that brought no answer counts as one still being made.
-  Neither counts once the session's record names a consumer that another call made since: the walk then reads the session's place from that one.
-
-- A message that leaves the stream with no answer of the session is a loss, whatever the relay's record or the consumer's position says of it; only a message that a rule withheld from the session is none.
-  For a message under 36 hours old only the relay's memory knows that it waits, so where the relay starts again before that, a message that was deleted from the middle of the stream is not told.
+  A message that leaves the stream with no answer of the session is a loss, whatever the relay's record or the consumer's position says of it; only a message that a rule withheld from the session is none.
   A withholding speaks for one delivery, while the server takes an acknowledgement of any delivery for the whole message, so a message that was handed out before goes on the record as owed, with its new delivery, before a relay shows it again.
-  Mail that comes together shares one write, and mail that is handed out for the first time costs none, except where the walk has passed it with nothing on the record that would tell its loss, or where an earlier consumer can have handed it out.
-  While the record takes no write, that mail and the mail behind it wait.
   While the listener's store of those records is not open, the relay shows the message at once, since the store can stay so for long, and the record takes it once the store is open.
-  Until then only the relay's own memory says that such a message is owed: the session is not told of its loss where that relay ends first and a late word about an earlier delivery ends the consumer's wait.
-  Only the session's answer takes such a message off the record, or a withholding of that delivery or a later one; the consumer's position does not.
   A listener ends a mark on the record by what the bucket's leader holds, since its own copy can be behind the listener that wrote the mark.
-  A session's record is written by its answers, by its judgements and by the walk, in each listener that holds it.
-  A write that another one beats three times in a row waits 5 to 10 ms and tries again, with a wait that doubles up to 160 ms, until the 5 s for that one record are over (`sessionRelays.updateExpiry`).
-  The walk then records the other sessions of that message and stays before the message until its next cycle.
-  A stop tries three times and no more, since its time also has to do for the consumer's delete.
   A message that is still stored is sent, not told: where the server has removed a session's consumer and no resume record of the stream says what the session has read, the next consumer starts no later than the oldest stored message that the record names as owed.
   The bucket's leader says what that is, and where it does not answer, no consumer is made, since a consumer never sends what lies before its start.
-  A consumer that is made again at a start which was already answered to the session keeps that start.
-  A listener whose known-session store is not open makes the consumer without the record, as it answers a registration without it, and an owed message before the start is told when it expires.
-  A record that cannot be read whole names nothing to start at, and the registration replaces it and tells the session once that messages can be missing.
   The walk records nothing for a session once the record of its move permits the delete of the old consumer, since the new side delivers its mail and nothing on the old side says what it has read.
   Until then the move can still go back to the old side with the old consumer's place, so the walk counts the session's mail as before.
   When the session comes back, an open set from its new place on stands for the mail that the walk has passed meanwhile, so a loss of that mail is told too.
@@ -4218,152 +3733,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   In both, its relay still stands, and the message has not reached that relay again when the listener asks: a running session's next judgement owes the message once that relay waits for it again.
   In the first, the acknowledgement was lost after `Ack()` returned no error.
   In the second, the withholding's own write and its acknowledgement both failed, and the relay's own proof passes the message.
-  An answer that comes only once its relay has ended is kept as well, until the walk's next cycle finds no record that owes it (`sessionRelays.pruneLeftAnswers`).
-  Each cycle with that store open takes off the record what it still owes of the answers kept here, since a session that has left has no relay whose judgement would (`sessionRelays.oweLate`).
-  A listener that stops before such a cycle forgets them, and another one can then tell the session of a message that it had answered.
-
-- Neither the stream's acknowledgement of a forward nor the session consumer's ack floor is one: the first says the frame is on the holder's subject, and the relay acknowledges frames the session never receives - a frame it copies to the role's kept lane because the role's claim does not name the session (`takeOverCheckedFrame`; the session can have received one that it did not answer), one too large to relay, which it acknowledges at the session's `done` to the notice sent in its place (`noticeReply`), and one an edge's relay socket withholds from its session, which it answers done marked withheld (`Envoy-Relay-Answer: withheld`, with the header `Envoy-Relay-Withheld: true`, which the `done` of a relay socket of an earlier release carries alone; `relayAnswerOf`).
-  None of them makes a receipt owed.
-  A message sent both as its notice and as a whole copy sends the receipt only where its client entry's settling `done` goes to the whole copy: the session's client hands its host the first copy that reaches it and answers `done` to each copy of that entry in arrival order, so a `done` to the notice first means the host read the notice, and a copy the client took with the notice sends no receipt at its `done`.
-  A copy whose first answer reaches the relay while no entry of the message is open is one the client hands its host as a new delivery, since the notice carries nothing the client matches to the message, so its `done` sends the receipt; the edge's withheld answers close no entry, so the entry's settling `done` sends it after a withheld `done` too.
-  Each message the relay records owes one role receipt at its completion, with at most one publish in flight and retries under the same message id.
-  Each transition that can make it due, the completion, every acknowledgement the relay sends, a frame's answer and a pause probe's settlement, runs one check (`receiptClaimLocked`): a completed message whose receipt is owed claims it under the relay's lock, which marks it in flight, and a receipt in flight is never claimed again, so a copy answered `done` while the publish runs is acknowledged at once and sends no second receipt.
-
-- A whole copy's `done` that completes the message through a forgotten reply token acknowledges nothing, and the message's next acknowledgement claims the receipt: its next live frame's `done`, a withheld `done` included, a pause probe's settlement, or an acknowledgement outside a frame's answer, a role takeover's among them.
-  A floor's drop of a completed message, or its removal below the stream's first sequence or on another stream, also claims the receipt and publishes it with no acknowledgement.
-  A retryable failure of that publish is given up at once as `not_stored`, since no later frame can retry it.
-  Where the relay acknowledged the message before its completion, the completion claims the receipt itself with the same result rule.
-  The publish's result reads the message as it stands at the result (`receiptResultLocked`): a receipt claimed in a frame's answer of a message still unacknowledged acknowledges that frame once it is stored, refused or given up, and a failure that can pass leaves it owed to the message's next `done` and naks the frame; a message another path acknowledged while the publish ran answers no frame and gives such a failure up.
-  A message that a floor or a removal drops while its receipt is being sent stays findable by its stream and sequence until that publish's result (`relayRecord.receipting`).
-  Each acknowledgement finds its message before the `Ack()` (`messageHeld`, `ackFrame`), so one of any copy, a copy framed after the drop included, reaches the receipt's result, whether it came before the drop or after it, or after the relay's end.
-  Such a message is no part of the record otherwise: a copy framed meanwhile makes no new entry and counts no second completion, and no floor or limit reads it.
-  The relay's end keeps no message for a later copy: an acknowledgement or a publish still out holds its own, and a returned run lets its ended record go (`releaseEndedLocked`).
-  A floor or a removal also ends the retry of a message the relay never acknowledged (`lastCopySent`): the server sends no further copy of it, so a failure that can pass counts `not_stored` and acknowledges the claiming frame, as at the twentieth delivery.
-  The relay's end alone proves no such thing, since the next relay receives the message, so there a failure that can pass counts nothing and naks the frame.
-
-- A message of a stream the relay left, or that a read found replaced (`streamGoneLocked`), comes to no later relay, so the relay's end settles it as a removal would: it sends the receipt a completed one owes and ends its retry.
-  An acknowledgement that another path sent between its `Ack()` and its transition under the relay's lock is not yet in the record at the result, so a retryable failure there leaves the receipt owed and naks the frame; the acknowledgement's transition then claims and publishes it again, after the relay's end too.
-  The listener's shutdown waits for an acknowledgement from before its `Ack()` until its transition has run, and for the receipt that transition starts (`sessionRelays.lines`).
-  A missing publish acknowledgement leaves storage unconfirmed, not necessarily absent (`bus.ErrUnacknowledged`).
-  The retry uses the same receipt message id (`owed.ID`), so JetStream suppresses a second stored copy while that id remains in its duplicate window.
-  The retryable failure counts no terminal outcome; the later attempt counts only when it is acknowledged, refused for good or given up.
-  The record keeps a completed message's entry until the receipt is sent and the relay acknowledged the message, or until a floor passes it, which first claims a receipt still owed.
-  A copy framed after the receipt went out, whose message the record holds as a done sequence, sends none.
-
-- A missing receipt does not say that no session took the message.
-  None reaches the sender in these cases:
 
 - A relay that sends a frame again on the same delivery, as after a pause, names the sending in `Envoy-Relay-Sending`, from 2 on, and an edge socket's withheld answer names the sending that it withheld, so a late one about an earlier sending settles nothing, while the session's own `done` counts for every sending.
   While a release rolls, an older relay or socket names no sending, and a withheld answer then counts for the last one.
   Two sockets of one session can differ in access, so the host's word on a sending outranks a socket's withheld answer to it: after the host's `received` that answer settles nothing, and where it came first, `received` puts the message on the session's known-session record as owed until the host's `done`.
-  The host's `received` or `done` on a sending that a relay socket withheld counts once through the relay's record of receipts, beside the refusal that the socket's answer counts, whichever of the two came first.
-  That `received` opens the message's settled record again, since the message can come once more, and the first `done` to any of its copies counts once and settles it.
-
-- `envoy_session_delivery_outcomes_total` (listener, counter, `outcome`: `sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter`, `gap`, each outcome of the listener's deliveries to sessions, by the rule of its row; `received` is the delivered count): sum
-
-- The record follows the session client's entries by the client's own answers, one transition for each kind of answer: `receivedLocked`, `progressLocked`, `wholeDoneLocked`, `noticeDoneLocked` and `sessionNakLocked` for the session's, and `edgeAnsweredLocked` for an edge relay socket's, which `replyCountedLocked` routes to.
-  A socket's withheld answer goes around `edgeAnsweredLocked` where the host has answered the copy before, where the relay has tried to send the frame again since, and, for a `done`, where the session has taken a later copy of the message since (`expiryAnsweredLocked`): `onReply` then counts at most its refusal (`edgeRefusedLocked`).
-  Each message the record holds has one typed phase (`relayPhase`): unsent, sent, settled with no completion, acknowledged, completed, or finished (completed and acknowledged, kept only while its role receipt is in flight), beside its client entry, its receipt mark (none, open, closed) and its role receipt (none, owed, in flight, sent).
-  Every acknowledgement the relay sends, in a frame's answer, outside it, or for a copy the listener withholds itself (`refuse`), goes through one transition (`acknowledgedLocked`), which settles the message, so an acknowledged message is settled, and no first answer unsettles it.
-  An entry of a message is open from the first first-answer of any of its copies while none is open, until the client's own `done` or `nak` to a copy of that entry.
-  A copy whose `received` comes while an entry is open joins it and counts at most the receipt, for a whole copy where none was counted; a copy whose first answer comes while none is open starts a new delivery, which holds the message owed again if something settled it.
-  The client's first `done` or `nak` to an open entry, to whichever of its copies it goes, is the entry's settling answer, a `done` with no `received` before it included (the client answers a first-handling copy whose held `received` a later copy took over that way), and later answers of that entry count nothing.
-  The settling answer decides by the kind of copy it goes to: a whole copy's `done` counts the completion, closes the receipt and owes the role receipt, and a notice's counts the `too_large` refusal and closes no receipt.
-
-- The edge's withheld answers are not the client's: they open, join and close no entry, so an entry's settling answer counts whatever a withheld `done` settled meanwhile, and one message can count the edge's refusal and the host's completion.
-  Only the completion closes the open receipt, and at most one refusal counts for each message.
-
-- Each reply token's state is typed in the record (`relayTokenState`): its publish, in flight, then published or unsent, and proven where an answer came before the publish's result; a mark for its first answer; and a mark for a `nak` that counted as a nak through it once forgotten.
-  The forgotten-token bound, the owed readings, the reopening of a settled message and the nak rules read it.
-  The record keeps only a message's newest four forgotten reply tokens whose publish succeeded, its copies' and the notices' sent in their place (`relayForgottenTokensKept`), since each rewind or restart at the ack floor sends the session its unacknowledged messages again under new tokens: a reply to an older token counts nothing, as a reply to any token the relay does not hold counts nothing.
-  A frame whose whole copy went out only as its notice holds one token the session can answer, the notice's, so it takes one of the four.
-  A token whose publish is in flight is kept outside the four until its result, which brings it in as the newest or, for a failed publish, drops it.
-  A forget walks a run's frames in the order they were sent (`framesInSendOrder`), so the four it keeps are the newest on every run.
-  A copy or a notice whose publish failed reached no session, so the relay marks its token unsent at the failure, takes back a notice's token (`framePublishFailed`, `noticeUnsent`), and no forget keeps it among those four; the relay still holds the message the consumer delivered for it, so a hand-over gives that message back with the run's other frames.
-  A pause probe reuses a notice's reply only while the token remains live or forgotten; if an answer retired it meanwhile, the replacement notice gets a fresh token registered before its pending mark.
-  A run paused on its probe holds no pull, so a hand-over then ends it through its forget (`relayReturned`), which naks none of its frames: their messages reach the next owner once their ack wait passes.
-  An answer that comes before the publish's result proves the copy reached the session: it marks the token published, brings it among the four and counts the send once, in `sent` and in the message's sends, and a failed result after it drops nothing and counts nothing more.
-
-- A live `done` or `nak` that retires a frame holding both a whole copy's and its notice's reply token keeps the other token among the forgotten ones, so that copy's or notice's later answers still count.
-  An edge's withheld answer to a live frame that the host has not answered retires the frame and keeps its own token among the forgotten ones too: a pause probe sends several copies under one token, and the edge's answer to one of them moves no client state of the token, so the session's answers to an earlier copy under it still count.
-  Once the host has answered a sending, a socket's withheld `done` or `nak` to it counts at most its refusal: a live frame stays live, and the consumer hears nothing until the host's next answer or the end of its wait.
-  A `nak` that counts as a nak through a forgotten token counts once, however often the session sends it: a pause probe sends each copy under the frame's one token, and the session answers each copy it received; the edge's withheld `nak` to a whole copy, a refusal, leaves that mark unset.
-  The answer the socket bridge writes itself for a frame the edge withholds carries `Envoy-Relay-Answer: withheld`, and its `nak` for a frame that it gives back carries `Envoy-Relay-Withheld: true` alone.
-  For a whole copy the relay counts the withheld answer as a refusal, never as the session's receipt, completion or nak; for a notice, its `done` counts the notice's `too_large` refusal and its `nak` counts as a nak, so the copy sent after it counts in `nak`.
-  A `done` that carries `Envoy-Relay-Withheld: true` and no `Envoy-Relay-Answer`, the form of a socket bridge of an earlier release, is the same refusal, under `other` (`relayAnswerOf`), and owes no role receipt.
-  The relay reads either mark only on a reply in the edge's reply family (`bus.RelayReplyPrefix`), where a session's answers come through its relay socket, which forwards their bodies and no headers.
-  On an ordinary reply inbox the session publishes for itself, so an answer it marks there is its own: a marked `done` completes the message and sends the role receipt it owes.
-
-- Each later start of any of the relay's runs that recreated the consumer raises that stream's H to its own reading where that is higher, and a start that kept the consumer leaves H, also where something else than the relay's restart made that consumer: a message stored for a consumer that vanished, and never sent, is no hand-over.
-  A start that kept the consumer, found unconfirmed messages on it and had the server put them back raises H too, to the higher of its own reading and the delivered position it read, since another relay's pull can have been given a message between its two readings.
-  The recreating is the relay's own where one of its creates made the consumer.
-  The listener keeps those creates for the relay until a look, or the relay's next start, finds a consumer (`relayLooks`), also where the session moves away and back meanwhile.
-  At its next start, each that made a consumer raises the H of the stream it named to the reading taken just before it was sent, and one whose consumer that start finds on another stream, or that named none, raises that stream's H to the start's own reading.
-  Such a create is used once: a later consumer is not its work, though with fixed names it has the same name.
-  A reader of the log takes the highest of these that belong to one stream as that stream's H: no record names the stream, and the sequences of a stream made again start low.
-  H is what NATS answered: where the new relay makes the consumer again and NATS names an old end of the stream at that reading, the relay's first receipts for messages between that end and the last one that the earlier relay was given count as `received`, and not as a hand-over's.
-  Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing; a copy whose first answer comes while no client entry of the message is open is a new delivery, which counts a receipt only where the relay counted none for that message ("Outcomes", `refused`, above).
-  In one case a later receipt in the same relay counts again: the server lost the session's consumer, and a registration made it again from a start below messages that the relay had completed and a floor had passed, because it had no resume point or because the session's resume record lowered its start.
-
-- The relay has forgotten those messages by then, and its boundary stays where it was, because no create of the relay's own made that consumer.
-  So each of them comes again and counts a receipt and `done` a second time: the receipt is `received` above the boundary, and a hand-over receipt at or below it.
-  A message that the relay had refused, and forgotten in the same way, counts a second refusal where it is refused again.
-  In one case a first receipt counts nothing: the stream lost messages and stored others at their sequences, and the same relay had seen the message at such a sequence completed.
-  The new message is sent, and its receipt counts once the relay has forgotten that sequence.
-  `PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back or another process made the consumer again meanwhile, as an update answered.
-  `LostDelivered` is the highest delivered position of the consumers on the same stream that came before that one in the same restart, where the session's consumer was made again meanwhile: those that the restart read, where another process made it again, or the one on the gain's list, where another process or another call of this listener did; only the classification of copies reads it.
-  Only fixed names have it.
-  Both classify copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`, and after a restart that found its stream replaced, so does one at or below the old consumer's position.
-  No boundary from another stream classifies a new stream's messages, and no other prior-delivered position does.
-  A consumer is created by the stream's name, so it stands on the stream that is there, also where that one replaced the stream that the restart had read.
-  So once a restart has created a consumer and set its filter, the relay reads the stream once more, for at most a second (`bus.Client.OnItsStream`).
-  Where that read finds another stream than the start names, and the start lies within it, the start takes that stream's identity and sequences, and the delivered position of the consumer before counts no more, so the new stream's messages are not counted under the old one's identity, where a done sequence would fold them and hold back their role receipts.
-
-- Where the start lies past that stream's end, the consumer would pass over the stream's first messages, so the relay starts no pull and restarts once more (`bus.UnconfirmedCreateError`), from the first of them.
-  If the new stream grows up to that start within the second before that restart, messages that another listener's relay of the session has taken can come a second time, until the next change.
-  A start that names no stream, as that of a consumer that the restart adopted, and a stream with no identity lead to one more restart too, as does a filter that a restart could not give a consumer it adopted.
-  The relay opens no pull for a start that names no stream.
-  Until the next change, a message can then come a second time where three things meet: the create got no answer, another listener's relay of the session restarts for a reason of its own right after the adoption, and its session still works on the message when this relay restarts a second later.
-  A start that is refused for one of these three reasons (another stream's end, no stream, no identity) still ends what made its restart replace the consumer: an unconfirmed message outside the filter, a pull that ended, or a request that an earlier run left.
-  So the next restart keeps the consumer that this one made, except where it still starts past the stream's end or something else speaks against it, and a message that the session has confirmed meanwhile through another listener's relay does not come again.
-  The read is a check and no binding: it says nothing of a stream made again after it was answered, and a stream that is newer than the consumer leaves the start as it is.
-  So does a read that is refused or gets no answer: another listener's session can be working on a message that it took from the new consumer meanwhile, and one more restart would have that message sent again.
-  The consumer exists whether or not the restart can use it, so a create that gives the relay no start still counts its restart and invalidates the registration, and the relay's next start takes its boundary and its gap from that create (`relayLooks`).
-  The restart then checks the consumer's filter against the stored row, in what is left of its time, except where the server refused for certain to give an adopted consumer its filter.
-
-- That check writes nothing where the row has not changed since the restart read it, so a filter an adopted consumer was not given is written by the next start that keeps it, before its pull.
-  The check gets no time of its own: after a restart that failed, the next one makes a consumer that still has the old filter and holds unconfirmed messages again from its floor, and a correction would hide that a pull has passed a message on a topic that the old filter lacks.
-  A start that keeps that consumer has the replaced one's creation and sends, which judge the relay's move; a start on the stream the create named has its last sequence for the boundary, its `PriorDelivered`, its `LostDelivered` and its gap.
-  A start's gap stays with the relay until a published frame of that stream carries it (`relayRecord.gapStream`), since the server moves a consumer created below the stream's first message up to it, and a later start of that consumer finds no gap.
-  It also comes after a restart of the relay that forgot what the lost consumer had delivered:
-
-- The check after a pause compares the consumer with the creation time that the relay's run holds (`probeIncarnationMatches`).
-  With fixed names, where a restart keeps a consumer that another process made again during that restart, the run holds the new consumer's time and not that of the restart's first read.
-  So that check finds the consumer unchanged, the relay restarts only later, and what another listener's session works on at that later moment can come a second time, until the next change.
-  It takes a consumer made again within the restart, a session that stays silent over the receipt wait, and another listener's relay of the session that works on a message when the relay restarts.
-
-- Nothing else closes it: a notice's `done`, a withheld `done` and an `Ack()` settle the message and leave its receipt open, and so does whatever drops the message from the record, a floor, the stream's removal or the record's limit.
-  A first `received` that comes after the relay's `Ack()` opens a receipt as any other does.
-  A message settled with no completion, by a notice's `done`, a withheld `done` or an `Ack()` the relay sends outside a frame's answer, stays owed in both gauges while a client entry of it is open with no completion counted, and while a reply token the relay still holds, live or forgotten, carries a whole copy it published that has no first answer (a `nak` is none).
-  A message that left the record at its limit reads in neither gauge, and neither does one of a stream that a read found replaced, though it stays in the record (the presence observer's step 5, below).
-  A whole token stays unseen until the client's own first answer to it, or until its record drops, whatever the edge answered: a session can hold up to four relay sockets (`relaySocketMaxPerSession`), each answering each copy it withholds, so the edge's answers say nothing of the copies the client holds.
-  A first answer that opens a new entry, and a whole copy published after such a settlement, make the message owed again (`owedNow`).
-  An open client entry keeps a message owed even where no publish of it returned: an answer before a publish's result proves the copy reached the session.
-  `envoy_session_delivery_awaiting_receipt` counts the owed messages with no receipt counted, and a removal from the stream counts `stream_removed` only for an owed message the relay has not acknowledged.
-  A message that leaves the stream after the relay's `Ack()` counts no `stream_removed`, and its owed gauges still read until its record drops (`removedLocked`).
-  A removal of a message no copy of which counts as sent drops it from the record and counts nothing.
-
-- A `received`, `done` or `nak` has the count of the copy that was answered, and so has a `refused` that an answer brought.
-  A message that the relay withholds itself has the count of the delivery it withheld, and one whose notice is still unanswered at the relay's end has that of the oldest delivery whose notice got no answer.
-
-- The listener logs one INFO line for each new notice, `listener tells a session of missing messages`, whose `known_by` is `message` where the record names a lost message, and `front` where only the front says that something left.
-  The line also names the lowest number of a lost message (`stream_seq`, 0 for `front`), the stream's first number at the telling (`stream_first_seq`) and the number at which the session's consumer starts (`consumer_start`).
-  A `stream_seq` below `consumer_start` is a message that this consumer never sent, and one at or above `stream_first_seq` was deleted from the middle of the stream.
-
-- The room kept for the relay's headers (`bus.RelayFrameHeaderBytes`) holds no key, so a frame with no room for one goes out without its notice: without the key, and with `Envoy-Gap` only where it also carries the edge's repository mark and has room for that.
-  The front's gap goes with the notice, since its key tells it again; a client that does not confirm has no key, so its frame keeps that gap (`gapWithoutNotice`), or the next frame does where it has no room for it.
-  The listener's own checks leave a frame its room, and a webhook delivery past that room is refused `422`, as one past the max payload is (`failureOutcome`, `internal/webhook/webhook.go`).
-  The writes that keep the stream's bound alone, which `bus.RelayFrameHeaderBytes` names for a message stored on its own subject, can still store a message in that band, and so can an older build or a max payload the server has since lowered; each such message reaches its session whole where its own frame fits, and as the notice where it does not.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
@@ -4538,193 +3911,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge listener ends a socket when its next token check returns a different effective list.
   During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
 
-- `/v1/sessions` (GET): Lists the `live` sessions across all machines, and the `unresponsive` ones too when asked with `include=unresponsive` — joins `envoy_interests` (topics) with `envoy_sessions` (`dir`, `port`, self-subscribed delivery mode, `plugin`, `plugin_version`, `client_instance_id`), and reports as each session's `roles` those whose claims in `envoy_roles` name it, from the listener's watched view of that bucket, whatever role topics its record carries.
-  An entry-backed row returns the session entry's stored `port`: this build writes 0 and refuses a registration naming a positive port, but a prior listener's stored nonzero port can remain until registration refresh.
-  Each ordinary entry-backed row carries the session's `state` (`live` or `unresponsive`), its `last_seen`, computed from its registration's `UpdatedAt`, and `client_instance_id`, the client process that wrote that registration, left out where the entry carries none: `sessionInfoWith` builds the same ordinary live/unresponsive entry-backed shape for the list and `/v1/registry/{session_id}`.
-  With `include=unresponsive` it also lists each session that has no entry within the gone horizon and that the session copy still knows of — a row the copy holds past the gone horizon, or one that left it while the registry still keeps its last-seen time, the session TTL and its last-seen retention past its last registration (`session.SessionRegistry.GoneIDs`) — or that `ids` names, that the known-session store holds a record of, and that the send route's rule reads running (`judgeSession`: a plugin of it answers the probe of its relay subject), as `/v1/registry/{session_id}` answers it: `state` `unresponsive`, the record's `title`, `capabilities` and `topics`, `last_seen` as the registry read's, and its claims' roles, with empty `machine_id`, `host` and `dir`, which the record holds none of, so a list filtered by directory lists no such session.
-  Where the private-project rule can hide a session, the list reads its agent entry within a separate one-second bound before testing the record's title.
-  Its relay probes run after that judgment and title filter, at most 128 at once (`listProbeConcurrency`), all within one probe's second from the first (`connectionProbeTimeout`), inside the list's 2 s bound and the 3.5 s budget, so the list answers well inside Dispatch's roster window, 2 s from before its request (`routeRosterTimeout`).
-
-- A probe that second cuts or leaves unsent, which takes more than 128 silent sessions, as an operator's tail on `notifications.>` makes every stopped one, is no probe: that session is the row it would be with no probe, which lists no session with no entry, so the list still answers whole.
-  A probe that fails on its own, or that waits out a reconnect of the listener's connection until that second ends (`bus.ErrReconnecting`), answers the whole list `503` with `Retry-After: 1`, never a list short of a session that may run.
-  A listener that restarted remembers no heartbeat, so a session whose entry left the bucket before the restart is not listed until it registers again, which a running plugin does within one heartbeat.
-  An edge listener lists none.
-  The list is not itself the liveness answer, and a row's absence is not death.
-  A cache view, and a list cannot be made authoritative key by key, so a caller holding one session id asks `/v1/registry/{session_id}` instead.
-  Answers the refilling 503 while either copy cannot be served.
-  A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter.
-  With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills.
-  A caller from whom a project can be hidden gets the `503` for every such list, and one look at the copy decides it for the whole request, so no answer tells it of a session it may not see.
-  A caller from the edge gets no unregistered session at any time, so its list is served.
-  An entry-backed row's topics come from the listener's interest copy alone (`store.Registry.Cached`, `listedSessionInfo`), with no read of the bucket per row, which over a slow KV leader would hold the answer for seconds per row; a copy that can be served has completed a read of the whole bucket, so a session it holds no interest record for subscribed to nothing.
-  Such a session is listed with `topics` as `[]`, never `null`, as `packages/contracts/fixtures/envoy-session-no-interests.json` states, and so is one whose record's topics are null and one whose id the interest bucket refuses as a key (an earlier listener's id past its get bound that `envoy_sessions` still lists, or one outside nats.go's key alphabet) that the copy holds no record for.
-  The roles of every row are read in one pass (`store.Registry.RolesBySession` for the whole list, `store.Registry.RolesOf` for `ids`), and a claims view that is not complete is a read that did not answer: a 503 with `Retry-After: 1`, never a row with no roles.
-  The claims view answers only while it is complete (`store.Registry.RolesHeldBy`): the role claim watcher's first scan delivered every claim; after a recreated bucket's reset it goes on answering the old bucket's claims for up to 2 minutes, and past that only once the refill's scan has.
-
-- Otherwise it is `store.ErrRoleViewNotReady`, never a holder without its role.
-  A scan kvwatch's own idle wait ended is read again 5 s later (`kvwatch.RereadDelay`) until one completes.
-  The view can drift from the bucket while it follows it, so the role claim watcher reads the bucket whole again a minute after each read that completed: a role a row lacks, or still names after its claim moved, is right again once the next such read completes, and the list keeps answering from the view meanwhile, or answers the 503 once the view has not followed its bucket for 2 minutes.
-  `ids=<id>,<id>` lists only the named sessions, looked up by key in the session copy (`session.SessionRegistry.ListByIDs`) rather than by a walk of every row, with the same rows, selector, filters, refusals and edge scope as the whole list; it is still a cache view.
-  It takes at most 200 distinct ids (`listenerwire.MaxSessionQueryIDs`), blanks and repeats left out, and more are refused `400 {"error":"ids may name at most 200 sessions","expected":["ids"]}`; a request that sends the `ids` parameter more than once is refused `400` naming `ids`, so no id is dropped in silence; an id that names no listed session is left out, and naming none answers `[]`.
-  Dispatch's subscriber routes read it with `ids=` and `include=unresponsive`, never the whole list, for the sessions their interest reads named, in groups of at most 200, and refuse an answer that names a session they did not ask for.
-  `dir` and `title` keep a session whose directory or title holds the value, `machine` one whose `host` or `machine_id` is it, `subagents=false` leaves out a title ending `(@<name> subagent)`, `untitled=false` an empty title, and `exclude_ids` the sessions it names, with the bounds of `ids`.
-  `ids` applies before the private-project hold, and `dir` and `title` once it has judged the session's own projects, before its roles and topics; `machine`, `subagents`, `untitled` and `exclude_ids` apply after the edge scope and the whole hold, which judges each row's scope, roles and topics, so what they keep tells nothing of a session the caller may not see (`sessionSelected`).
-
-- On a listener that is neither an edge nor the one beside Dispatch, while it cannot read which projects are private, a request from any caller but Dispatch is answered `503` with `code` and `reason` both `private_projects_unknown`, `Retry-After: 1` and no rows once a row that `ids` keeps needs that list for its scope, or one that `dir` and `title` keep too needs it for its roles or topics, whatever `limit`, `machine`, `subagents`, `untitled` or `exclude_ids` it sends (`writePrivateHoldError`, `privateProjectsUnknownRefusal`).
-  The handler reads its raw query with `listenerwire.ParseSessionsRawQuery`, pair by pair as `url.ParseQuery` does.
-  It refuses with a 400 a query of more than 10,000 parameters.
-  That number is Go's default bound for a query (`net/url`): the GODEBUG setting `urlmaxqueryparams` changes the bound `url.ParseQuery` keeps, but not the listener's, and past its bound `url.ParseQuery` reads no pair at all.
-  Naming the key, it refuses with a 400 a repeated `limit`, `machine`, `subagents`, `untitled`, `ids` or `exclude_ids`, a `limit` outside 1 to 1000, an empty `machine` (`machine=`), a `subagents` or `untitled` other than `true` or `false`, and a `limit`, `machine`, `subagents`, `untitled` or `exclude_ids` whose escape does not decode or that an unescaped semicolon joins to another pair (`machine=a%3Bb` is read as `a;b`).
-  A pair of any other key that does not decode is dropped, and a key it does not know is ignored.
-  Without `limit` the answer is every matching row, from one read of the copy, so each session comes once.
-  A row of a session with no entry goes through the same selectors: its record names no machine, so a `machine` leaves it out.
-  `limit` (`listenerwire.MaxSessionPageLimit`) answers the first n matching rows in session-id order and `Envoy-Total`, how many rows the selectors and the caller's view kept, both counted once the rows of sessions with no entry are in.
-  An answer holds the whole set when it has no `limit`, or when its `Envoy-Total` equals its row count; no answer continues another.
-
-- `/v1/interests/subscribe` (POST): Persist a session's subscribed topics; `self_subscribed: true` marks a session that holds its own NATS connection, one the listener relays its consumer to.
-  A registration whose `port` is above 0 is refused `400 {"error":"port is not supported: …","expected":["port"]}` before anything is stored: the listener delivers to no port.
-  A stored record this build cannot decode (`store.ErrMalformedInterest`) is replaced, not merged, logged at WARN by the registry; the session's role claims are kept.
-  A write route.
-  A consumer call that meets a NATS reconnect, or whose request is lost with its NATS connection, answers `503` with `Retry-After: 1` and a body that opens `envoy: the message bus did not answer` and names `bus: NATS is reconnecting` or `bus: the request was lost with its NATS connection`, inside 3.5 s of the request's arrival (`sendRequestBudget`); the pass that meets it writes nothing, since its consumer call comes before its row.
-  Each read of the connection's state made once the budget has ended can add up to 100 ms (`ConnLockWait`), and a send or subscribe that meets a handshake begun just after its read waits for that attempt.
-  A client of this release retries it, holds it for two minutes from the first such answer, and then tells its session that the registration is not recorded for certain; a pi-envoy from 17.8.0, or a claude-envoy, of a release before this one tells it at once as a session with no durable consumer that receives nothing.
-  A `notifications.` topic no stream subject captures yet, and that is no role lane, is stored like any other topic, the session's consumer filters on it, and `warnings` names it (`<topic> is registered, but no stream subject captures it yet, so nothing is delivered to <session> on it until one does; …`), the answer still 200: a subject a later build adds captures it from then on, and the consumer, which already filters on it, delivers what the stream stores on it.
-  The listener names such a topic only on a read of the deployed stream's subjects made after a full registration (below) asked; a registration on the unchanged path makes no read, and names what its session's last full registration named while the subjects this listener holds judge the same topics.
-
-- A topic this build stores is no such topic, also while the deployed stream does not capture it, as during a hub move's quiesce: the session's consumer filter drops no topic of its stored row for what the deployed stream captures, so a message stored on such a topic once the stream captures it again is delivered.
-  A caller that publishes on such a topic is refused by name at `/v1/messages/publish` and told to publish to a `notifications.team.<name>` topic.
-  A topic that reaches a private stream subject (`bus.privateStreamSubjects`, `internal/bus/stream.go`) that is not the session's own is not stored and is named in `warnings`.
-  Two more kinds of topic are left out of the session's consumer filter, and so of the stored row: a topic that does not begin with the literal `notifications.` (the stream stores nothing outside it, and one with a wildcard first token, such as `*.team.foo`, would widen the filter through the reduction below), and a wildcard topic that fed a merge of the filter's reduction reaching another session's private subjects (the server takes no overlapping filters, so two wildcards that each pass the rule above alone, such as `notifications.envoy.exceptions.foo.*` and `notifications.envoy.exceptions.*.bar`, would reduce to `notifications.envoy.exceptions.>`).
-  Each is named in `warnings` with the reason on every registration answered 200 and logged at WARN (`listener left a topic out of the session's consumer filter`, with the session and the topic) at most once per session and topic an hour, the stored row's own copy from an earlier build included, so no publish counts the session as a recipient for a topic its consumer never delivers; until that session's next registration, a publish counts no session as a recipient through such a topic of a row or a known-session record an earlier build stored, and the durable path skips such a session for a message it matches only through one, logging the same line (`from` `fanout`, with the subject) at most once per session and topic every ten minutes.
-  When a session consumer loses coverage on a subject, the listener logs the affected filter patterns in `topics` with `from` set to `narrowing`.
-  The listener compares the old and new filters without querying how many messages remain on those subjects.
-  An update logs once the server applies it.
-
-- At its start a drain takes a message past the cursor's `kept` that the cursor still claims, then what a walk has listed inside the gaps, from a gap's start on and only as far as walks that join one another read without a break (`nextKeptCopyInGap`).
-  Where none has, as on a listener that has walked nothing, it asks for that walk and goes on without it.
-  What a walk read begins at its `began`.
-  For a lane's next message a walk of the sweep counts from the stream's start on (`from`), since all before its `began` was done, but for a gap or a lost cursor record it counts for what it read alone.
-  So an ask for one of those (`keptWalkAwaited.whole`) has the loop read what lies before the `began` of such a walk, and no other ask does.
-  A gap ends once such walks have read all of it and list nothing more, or once the stream's first message lies behind it.
-  While a message of a gap waits, the sweep's next walk begins at the gap's start (`keptSweepHold`).
-  Each pass of the sweep asks once from each noted stretch on.
-  Where the server answers, the walks that went past it count no more, nor does one that still runs, and the pass begins at the stream's start.
-
-- A restart in fixed naming mode logs after the old consumer is deleted, even if its replacement fails.
-  If the delete goes unanswered, the listener reads the consumer back within the restart budget, for at most two seconds.
-  It logs if the consumer is gone, omits the warning if the consumer is still present, and logs with `delete_confirmed` set to `false` if the read also fails.
-  A restart in fresh naming mode logs when the selection write for the replacement is acknowledged.
-  If the write lands but its reply is lost, the replacement can become current without a warning.
-  A widening that preserves coverage and a create without a prior consumer produce no narrowing warning.
-  An optional `delivery` object (`consumer`, `epoch`, `resume`) asks for a session consumer, created or refiltered before the call answers.
-  A registration of `@sjawhar/pi-envoy` 14.1.0 or later that asks for none is given one as if it had asked, with no `epoch` and no `resume`, since every such build reads its relay subject whether it asked or not.
-  The answer's `delivery` says `consumer` (with the relay `subject` and `stream_id`), and a registration the listener can give no consumer is refused by name — `503 no_grant`, `consumer_limit` or `consumer_error`, `413 too_large` for a filter whose request is past the server's max payload, `409 not_requested` or `invalid_session_id` — with nothing written (`subscribeHandler` in `cmd/listener/api.go` decides before either write; the reasons are in `cmd/listener/session_delivery.go`).
-  A registration takes one of two paths.
-
-- `path_elsewhere`, `path_unknown` (503): The session moves to another path or is on one, or which path serves it is not known now, as the registration refusal of that name says
-
-- Both ask first which path serves the session: where another one does, the registration is refused with `path_elsewhere` and the relay ends.
-
-- Its start and gap are fixed under the session's lock (`bus.SessionConsumers.PrepareAt`), the create is sent on its own 5 s bound, and the registration waits for it at most 500 ms, or what is left of its budget.
-
-- `path_too_old` (`sessionDelivery.consumerFor`): the session's program takes its mail on the old path alone, and the session moves to another or is on one, answered 409 with the line that says which version to install.
-
-- `path_elsewhere` (`sessionDelivery.consumerFor`): the session moves to another path, or is on one, answered 503, so the program tries again.
-
-- `path_unknown` (`sessionDelivery.consumerFor`): which path serves the session is not known now, and the registration asks for something that does not stand yet, answered 503.
-  The message names what is missing: the record of the session's moves cannot be read or says unknown, no record names a move that the sign-in service has counted, or that service does not say the path.
-
-- A heartbeat whose topics, roles, consumer, directory, title and capabilities have not changed since the last full registration this listener keeps of the session, on the task that holds its machine's durable binding, with no repair owed since (`registrationCauses`, `cmd/listener/registration_memory.go`), takes the unchanged path (`registerUnchanged`, `cmd/listener/registration_path.go`): it writes only the session's entry, by one compare-and-swap at the revision of this listener's own last write of it (`session.SessionRegistry.PutAt`), and last its presence record, takes nothing from a read of the consumer or the stream, tells a resume point's gap from the stream's first sequence the listener holds, writes no interest row and no known-session record, renews the session's role claims as the full path does, logs its `listener subscribe` line at DEBUG, and is answered `200` once a read of the known-session bucket's leader finds the record still at the revision the admission read (`session.KnownSessions.LeaderHoldsAdmission`).
-  A compare-and-swap another write beat, and a leader read that does not find the record at that revision, run the full path in the same request.
-  Every other registration takes the full path, as each session's first does after the listener starts, and as a heartbeat that changes nothing does once the listener trusts the kept registration no more and the hub answers: it writes the entry and the interest row and sets the consumer, rewriting an unchanged row or record only once it is 5 or 10 minutes old (`store.InterestRefreshAge`, `session.KnownSessionRefreshAge`), and it is answered `200` only once the session's known-session record is written (`answerRegistration`, `cmd/listener/api.go`), the registration given a consumer it did not ask for included, with two exceptions below.
-  Of the writes that the answer depends on, that one comes last.
-  It is fenced on the registration's admission and has a bound of its own: one second from its start (`knownRecordWriteTimeout`), and never later than one second past the registration's budget.
-  The session's presence record is written after it, on this path and on the unchanged one, and a presence write that fails changes no answer.
-
-- A write that does not land in that bound is answered as the bus-unavailable `503` with `Retry-After: 1`, which every client retries, and so is any other write nothing answered, and a failed write whose leader read after it nothing answered, whatever the bucket's leader holds; nothing the registration stored is undone.
-  A write the bucket refused while its leader holds no record of the session, or one naming no recorded principal, gets the store's own refusal (`413` or `400`), which the client does not retry.
-  A write the bucket refused while its leader names another principal, and a write that a record written since the admission beat (`session.ErrPrincipalUnrecorded`), are answered `503` with `Retry-After: 1` naming it, and the client registers again.
-  The first exception is a write the bucket refused while its leader holds the session's record naming this registration's principal (`session.ErrRecordStands`): that is a WARN beside the `200`, since the session stays recorded as the principal it registers as.
-  The second is a listener whose known-session bucket is not open, which writes no record and still answers `200`.
-  `envoy_listener_registrations_total{path="full"\|"unchanged"}` counts each registration by the path that wrote the session's entry, an unchanged heartbeat whose write or fence sends it on to the full path once on each series, and `envoy_listener_full_registration_writes_total{bucket}` each bucket write a full registration sends.
-  A listener that repairs a session's consumer after deleting it writes the session's entry back unchanged (`session.SessionRegistry.RewriteUnchanged`, each compare-and-swap counted on `envoy_session_consumer_repair_rewrites_total`), and so does one whose fence of a consumer filter write ends unconfirmed, so the listener that answers the session, which may be another, loses its next compare-and-swap and registers the session in full.
-
-- Optional `holder_epochs` maps role names to the holder epoch the registration states for each role whose claim it renews (`listenerwire.SubscribeRequest.HolderEpochs`, `store.Registry.RenewRoleClaims`): each named role is read from the role bucket stream's leader, and if its standing claim carries a later epoch than stated (before the write or on the leader re-read after a lost compare-and-swap), nothing is written for that role (no failure is recorded) and the `200` answer lists `{role, reason: "superseded"}` in `role_refusals` (`listenerwire.RoleEffectRefusal`, `listenerwire.RoleEffectSuperseded`), while the registration's other roles and topics proceed; a role not named in `holder_epochs`, or stated there as `0` or `null` (no holder epoch is `0`), gets today's renewal checks.
-  The listener compares no stated epoch where it takes from the session a role that the registration's token may not hold, at the edge one outside the token's projects and on any other listener one of a private project the token does not name: it ends the session's own claim of that role, whichever process of the session holds it, at a registration it takes (`edgeTopicHold.releaseRefusedRoles`) and, off the edge, at one it refuses for a private project's topic (`dropRefusedStored`).
-  A request that runs both paths judges each stated epoch once per claim: the full path's renewal answers the unchanged path's refusals again with no read of their claims, and weighs every other stated role against the stated epoch, except that it never refuses the claim the unchanged path's own write sent, told by its session, process, grant and epoch (`store.HolderStatement.JudgedBy`).
-  So a claim the request itself adopted at a raised epoch refuses nothing the request stated, also where that write's answer was lost, a claim granted after it is refused as `superseded`, one granted to the same process included, and each refusal is logged once
-
-- `/v1/registry/{session_id}` (GET): The authoritative answer for one session — reads through the cache to the session bucket, so a session the cache has not read yet is still found; the cache may still hold a registration another listener deregistered, and the response still applies the entry-and-probe judgment of this build.
-  For an ordinary live/unresponsive entry-backed answer it returns the same body a `/v1/sessions` row carries, roles from the claims included, with the session's `state`, `last_seen` and `client_instance_id`, the client process that wrote the registration, left out where the entry carries none as `/v1/roles/{role}` leaves its own out.
-  It takes the list's selector: a session whose state is `unresponsive` is a 200 asked with `include=unresponsive`, and without it the 404 below, which names that session's `state` and `last_seen` all the same, so a caller reads `state` rather than the status code to decide whether the session ended.
-  `include=stopped`, which Dispatch's delivery sends beside `unresponsive`, answers an `unresponsive` session's entry the same 200, and a session with no entry within the gone horizon that the known-session store holds a record of a 200 built from that record (`listenerwire.StoppedSessionInfo`: `session_id`, `state`, `last_seen`, `title`, `capabilities` and `topics`, with no `port` and no `host`): `state` `unresponsive` where a plugin of the session answers the probe of its relay subject, and `stopped` where the probe meets silence or no responders.
-  A probe that fails, a publish this listener's grant denies among them, is `503` with `Retry-After: 1`, never `stopped` and never the 404.
-  Asked with `include=unresponsive` alone, such a session is that 200 with `state` `unresponsive` where its plugin answers, the 503 where its probe fails, and the 404 otherwise.
-  An entry within the gone horizon is judged by its age alone, with no probe, and the edge listener and the private-project rule hide a session as they hide any other before any probe.
-  A live session with no interest record is a 200 with `topics` as `[]`, as the list shows it, and so is one whose id only the interest bucket refuses as a key and that the listener's interest copy holds no record for, logged at WARN naming it: Dispatch's envoy client reads a 413 or 400 here as a session that cannot exist.
-
-- It refuses with 413 or 400 for an id the session bucket will not take as a key, `404 {"error":"no live session <id>", "state":…, "last_seen":…}` for a key the bucket does not hold, which is `gone`, and for an `unresponsive` session the caller did not ask for, the unreadable-interest-record 500 `/v1/interests/{session_id}` gives, and 503 with `Retry-After: 1` for a read that did not answer, the session's, its interest record's or the claims view's, all within a 3.5 s budget.
-  `view=registration` asks instead for the stored registration alone (`listenerwire.SessionRegistration`: `session_id`, `state`, `last_seen`, `updated_at`, `client_instance_id`), read from the session bucket's leader and never from this listener's cache, with no interest record and no role claims joined to it.
-  Caller visibility still applies: an edge or private-project rule can hide an entry with `404`, and visibility that cannot be judged is a retryable `503`.
-  No state filter applies to a visible entry: every one the bucket holds is a 200 carrying its record's own state, `gone` included, and a missing or hidden entry is a 404.
-  It is what the Legion daemon's clean stop of a role whose process ended (a probe judged it gone, or the daemon's own stop ended it) reads before it deletes — the full answer's two extra reads are none of the stop's business, and either refusing would leave a dead session's claims standing to the gone horizon.
-  `view=live-move-registration` is Dispatch-only (`403` for any other caller): it reads the registration from the session bucket's leader and requires it to be `live`, then reads the known-session record from its bucket's leader and requires a recorded nonempty principal.
-  A missing or non-live registration, or absent principal evidence, is a `404`; a read that did not answer is a retryable `503`, while a read this listener's NATS grant denies is a `403`.
-  Its `200` (`listenerwire.LiveMoveRegistration`) carries `session_id`, `registration_principal`, and `key_thumbprint` and `proof_hash` where recorded; after Dispatch is authorized the answer has `Cache-Control: no-store`.
-  `view=stopped-move-owner` is also Dispatch-only: it reads the known-session record from its bucket's leader and requires a recorded principal with a nonempty whitespace-free kind and a nonblank name, then succeeds only if the session bucket's leader holds no registration key, even one whose age is `gone`.
-
-- The `200` (`listenerwire.StoppedMoveOwner`, `Cache-Control: no-store`) carries `session_id` and either `person` for a `person:` principal, `non_person: true` for `service:`, or `unsupported: true` for any other well-formed kind, with no key thumbprint, proof hash or registration principal.
-  Missing or malformed owner evidence is a `404`, and a present registration, live, unresponsive or gone but not yet removed, is `409 {"code":"still_registered"}` (`listenerwire.CodeStillRegistered`); a read that did not answer is a retryable `503`, while a read this listener's NATS grant denies is a `403`.
-  `view=stopped-move-registration`, Dispatch-only too, answers `404` for a session with no stopped record and the same `409` for one that still has a registration.
-  Dispatch's read-only resolve over NATS (`read_only` `stopped_move`) answers `not_found` for both, and Dispatch reads a move only over HTTP.
-  Any other value of `view` is a 400 naming the selector
-
-- `/v1/messages/publish` (POST): Publish an event.
-  Required `message` becomes the human `payload_summary`; optional `payload` is distinct machine data in `payload`.
-  A body whose `source` is `dispatch`, `github`, `legion-daemon` or `program` is refused `400` naming `source`, on every topic (`publisherSourceRefusal`), since a session reads a message under one of them as that publisher's own; nothing is published, kept or woken.
-  Of the refusals of the topic, only those of a field that needs a role topic (`keep_for`, `connected_only`, `dispatch_post`) answer first.
-  It takes source `dispatch` on two publishes alone, each from the principal `ENVOY_DISPATCH_PRINCIPAL` names alone: Dispatch's delivery of a post (`dispatch_post`, `refuseDispatchPost`), and a role publish that asks for a keep time (`keep_for`, `parseKeepFor`).
-  An edge listener's sender rule (`403` `sender_not_session`) answers first.
-  A topic the stream captures is answered once JetStream stored it, bounded to five seconds; `notifications.team.<name>` is such a topic, and each session that follows it reads the stored copy from its own consumer.
-  That answer carries `recipients`, the sessions other than the sender whose interest row follows the topic, or, for a session with no interest row or one that names no topic, whose known-session record does, through a topic the filter built from its stored row holds, and `recipients_connected`, how many of those are live; a topic no session follows that way answers `recipients` 0, and a publish taken over core NATS, which happens only where the request's read of the stream's subjects, the read that refuses an uncaptured topic, could not be made, leaves both counts out, since whether the stream stores it is unknown: absent counts mean the listener does not know them.
-  Counting a controller notice lane reads that role's claim record from the role bucket stream's leader, within 500 ms, and a read that did not answer leaves both counts out.
-  A publish under a Legion daemon's own secrets-broker token (`daemonCaller`) carries neither count, and the listener makes no count for it, since the daemon reads only the holder of its answer; a publish under the shared bearer is counted, since no rule there tells the daemon from the callers whose answers a session may show.
-
-- The stream answers the publish as a duplicate of another request's copy (a repeat under the same key), and the listener reads that copy back at the sequence the verdict named: `200` as the rows above, with `duplicate: true` and an answer read from the stored copy (`publishHeld`, `cmd/listener/stored_copy.go`), which for a message to a session can lie on its agent subject or on Dispatch's form for it, since both are stored under one message id (`readCopyAt`): the copy's envelope whole (its `event_id`, `issued_at` and body) to the request's own copy and to the copy's own sender (the same `source` and the `source_session` the copy names, and, where the request presents a broker token, the session it proves) that may see that session and read the topic the copy names (a copy that names no session is whole to its own request and, of the callers that may read that topic, to three that repeat it: a Legion daemon proven by its token, under a daemon's key and with the same message, unless the copy's `sender` names another daemon (`senderOf`, `cmd/listener/stored_copy.go`); a session that names none either and whose send the role service hands over, with the same message under another key; and Dispatch, for its own message in a send that the role service hands over (`passedRepeat`, `cmd/listener/role_pass_send.go`); a copy that names the daemon's session is whole to that daemon only for the same message; and to a session whose send the role service hands over, its own copy is whole only for the same message); to the copy's own sender that may not see the session, such as one that never registered, the request's own envelope with the copy's `event_id`, times and `expects_reply`, where both have the same `payload_summary` and `payload` and the same topic, or the same role; to anyone else, and to that sender for other words or another role, where the request names `Envoy-Reads: key-taken` (`listenerwire.ReadsHeader`), only the copy's `event_id`, times, `dedupe_key` and `expects_reply` with the request's own `topic`, and otherwise the envelope the listener built for the request (`requestSender.answer`); the record line names the copy's `event_id` and the request's own sender; a verdict on a resend (`bus.StoredAck.Resent`: the bus's own after the connection's loss took the first send's answer, or one `publishPastInProcess` made after an unanswered send was refused as still in process) that names this request's first send is answered as a new copy, with no `duplicate`; a role send's repeat from a session that has since taken the role, which forwards nothing, is answered from the forward this listener's record names for the earlier holder for the same request (`settledBeforeForward`): the record is the listener's own and lasts 10 minutes; a repeat after that or on another listener answers its own new envelope
-
-- The interest index answers the count's match for every machine in one walk (`store.Registry.MatchAllMachines`), so the count's work follows the topic's followers and does not grow with the number of machines (`recipientCounts`).
-  A role topic is forwarded to its live holder's agent subject and answered once the stream stored that forward, or after four seconds with a 504, or with a 503 `maybe_stored` where the stream may hold the forward (see "Role delivery and exceptions").
-  Any other `notifications.` topic that neither the deployed stream nor this build captures is refused `400` by name, since no session would receive it.
-  A topic this build stores that the deployed stream does not capture, as during a hub move's quiesce, is sent nowhere and answered the 503 below that says the message was not sent, with `Retry-After: 1` (`bus.ErrSubjectNotDeployed`), once a read of the stream's subjects made for the request confirms the stream does not capture it: the caller may send it again later.
-  A topic under `notifications.dispatch.` or `notifications.github.` is refused `400` with an error that names the lane, under any other source, and nothing is published; an edge listener refuses every topic but its projects' role subjects before that, with `403` `topic_not_published` (`edgePublishRefusal`), so a session at the edge gets that answer for these lanes: Dispatch and the listener that receives GitHub's webhook publish those lanes straight to NATS, and no grant refuses a caller of this route on the listener whose own user holds the lane.
-
-- An agent topic (`notifications.agent.`) is refused `400` too, since a direct message goes through `/v1/messages/send`; so is a topic with a part between two dots that is empty or holds a `*`, a `>`, white space or a control character (`native.RefusedSubjectPart`), with an error that names the part, since no later service writes a copy that names such a topic; so is every Legion wake subject, `notifications.legion.wake` and `notifications.legion.<token>.wake` for any one token, a wildcard included, in each of its forms (`contracts.TopicForms`, `bus.IsLegionWakeSubject`), with an error naming the subject, since only the listener publishes a wake, and the edge's `403` answers it first; and so are every topic under `notifications.envoy.`, where Envoy's own programs write (`listenerLanePrefix`), the topics kept for programs (`notifications.team.program.`, `native.ProgramTopicPrefix`) and each project's agent input (`notifications.legion.<token>.input.` in every version, a wildcard for the token included, `native.ParseAgentInputSubject`), each whatever the deployed stream captures, so no caller stores a lane message under an id of its choosing.
-  A publish of a captured topic the bus did not serve, and a role-holder read at a role send's first resolution that did not answer, are both the 503 below rather than a 500.
-
-- While a lane holds a copy the listener kept that still waits for the role's holder, with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises the role's wake report again, on `notifications.legion.wake` and on the wake subject of the project the role's token names, at most once for a role in each five-minute interval on each subject across every listener.
-  A copy that the next walk ends whoever holds the role wakes nobody: one that a walk claimed for its dead letter or its expiry notice and did not confirm, or one that the source check refuses (`keptCopyWakesItsRole`).
-  A copy claimed for a forward still waits, since nobody knows that the holder got it.
-
-- An explicit `ids` list with `include=unresponsive` refuses an unrecorded candidate while the private-project list is unavailable, just as it refuses a hidden recorded candidate.
-  It excludes standing entries before that check, so a title filter that omits an authorized standing entry still answers an empty list.
-  The implicit gone-session scan and unrestricted callers keep their existing behavior.
-
-- On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` and the record of a refused message under `notifications.envoy.deadletter.` are private from that session too, since only services read them.
-
-- The store has no entry within the gone horizon, the known-session store holds a record of the session, and its probe failed (a publish the listener's grant denies, a probe never published because the connection was reconnecting or its window ended first, a lost connection): `503 {"code":"bus_unanswered","error":"envoy: the message bus did not answer: the listener could not probe the relay subject of session <id>: <reason>"}` with `Retry-After: 1`, recorded `bus_unavailable`; nothing is stored, handed off or woken, since the listener cannot tell whether the session runs (`probeUnread`)
-
-- The stream answers the publish as a duplicate, and the copy cannot be read back: the read fails or does not answer, the verdict names sequence 0, or that sequence no longer holds a copy with the request's dedupe key on a subject that the copy can lie on (the row above).
-  A keep that the stream has once answered as a duplicate is refused after that only for its size (`storeKeptRoleCopy`): it ends here when the read of its copy or of the lane's cursor fails, and when that copy has ended and the keep's next publish fails for a reason other than its size: `503 {"code":"stored_copy_unread","error":"envoy: the stream already knows this message's id, and no stored copy of it was read: try the same request again"}` with `Retry-After: 1` and no envelope, recorded `stored_copy_unreadable`, and with `"code":"maybe_stored"` in place of `stored_copy_unread` where `bus.ErrUnacknowledged` records storage uncertainty (an earlier send of the same publish went unanswered, or a role forward acknowledged past its fence could not be read back) or an attempt of it is still in process.
-  The response names no stored subject or key.
-  The server log retains the full original cause, in the request record or a separate warning when the answer hides a holder.
-  The same request again gets the copy once it can be read, or is kept anew where that copy has ended
-
-- Where a claim leaves the holder's entry without the project of a private role, the messages kept for the role wait until the entry names the project.
-  The relay gives back each message on that role that goes straight to the holder, until the entry names the project or the holder's next registration releases the role and the message is copied to the role's kept lane.
-  An edge listener's relay acknowledges such a message undelivered instead, for a role of any project that the entry does not name.
-  Where an edge listener cannot narrow the entry for a registration, it narrows its own admission whatever revision that carries, and the session's frames wait until its next registration or role claim.
-  Such a narrowing takes nothing from a newer registration or role claim: the registration reads the entry's credential and the edge admission before the judgement (`readRecorded`), and narrows them only while exactly those stand.
-
 - Before a registration changes anything of the session (its entry, its consumer, its relay, a role claim it releases or renews), the listener reads the session's known-session record from the bucket's leader (`session.KnownSessions.AdmitRegistration`).
   Three registrations write before that admission, and none of them changes the recorded principal.
   The renewal through an outage (`edgeTopicHold.renewThroughOutage`, `cmd/listener/project_scope.go`) first checks from the session's known-session record, and from the session's entry where the record names no key or cannot be read, whether the caller may register the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`), and records no missed renewal of the session's roles for a caller that it refuses.
@@ -4741,67 +3927,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the entry cannot be read either, the listener records the missed renewals for a caller with a broker token, and any other caller whose request needs the list changes nothing (`subscribeHandler`).
   An answer to that outage renews nothing for a caller without the session's own broker token, the shared key included, whose request itself needs the list, for a topic or a holder epoch that it states, while the session's known-session record cannot be read either.
   That check reads the session's record and then its entry, and each read takes at most a quarter of the time that the request has left when it starts (`outageReadShare`), so the session's own token still gets its renewals after a read that nobody answers.
-
-- A registration can run several passes, the unchanged path's and then each of the full path's, and each may compute a gap; the answer's gap counts once, where its 200 has left the listener (`writeToldAnswer`, from `answerRegistration` or the unchanged path in `subscribeHandler`).
-  Where the frame arrives first, the client tells the frame's gap, clears `gapTold`, and tells the answer's gap again, unless both have one key and the client confirms: two notices on the client for what the listener counts as one.
-  The listener counts the pair once.
-  For each session it keeps three facts apart (`gapAccount`): the registration under way, from before its relay can start until its answer has gone out or failed, the open pair of the last answer that told a gap, and the gap of a lost topic, which is owed or goes with a frame that the session has not answered.
-  A session's registrations run one at a time (`registrationLocks`), so there is one of each at most.
-
-- a registration begins (anywhere, 0): it is under way, and an earlier answer's pair stays open beside it
-
-- the run sends its next frame under the answer's bind epoch, with or without `Envoy-Gap` (a pair is open, 0): the pair is closed
-
-- the run sends its next frame, after a later read found another holder, or a later take replaced another process's lease record (a pair is open, as for a frame with no pair open): the pair is closed
-
-- a frame with `Envoy-Gap`, or the edge's repository mark (no pair is open, and a registration is under way, 0): that registration's frame has told the gap
-
-- a frame with `Envoy-Gap`, or the edge's repository mark (no pair is open, and no registration is under way or its frame has told already, +1): as before
-
-- the 200 that tells a gap has left the listener (a registration is under way, +1): its own pair is open, in place of an earlier one
-
-- the 200 that tells a gap has left the listener (its frame has told, +1): no pair is open
-
-- the registration answers anything but 200, its answer does not go out, or its 200 tells no gap (a registration is under way, 0): an earlier answer's pair is open still, where nothing closed it meanwhile
-
-- the same (its frame has told, +1, the frame's notice): no pair is open
-
-- a `session_not_ours` or `session_gone` pass rejects the answer's entry or a later one (a pair is open, 0): the pair is closed
-
-- such a pass rejects the entry that a registration under way wrote, or a later one (a registration is under way, 0): its answer still counts, and opens no pair
-
-The gap of a lost topic goes its own way beside these counts and changes none of them:
-
-- a topic is found lost (anywhere): the gap is owed
-
-- the run sends its next frame with that gap (it is owed): it goes with the frame
-
-- the session answers the frame `received`, `progress` or `done` (it goes with the frame): it is told
-
-- the frame ends in another way, or is sent without the gap (it goes with the frame): it is owed again
-
-- the 200 that tells a gap has left the listener (it is owed, or goes with a frame): it is told
-
-- a `session_gone` pass (it is owed, or goes with a frame): nothing of it is kept
-
-- The listener pairs the answer and the next frame once, whatever their order, and a frame takes the oldest open pair.
-  A pair records the revision returned by the registration's own entry write.
-  A pass that finds the session not this listener's to relay closes a pair only for `relayCancelNotOurs` or `relayCancelSessionGone`, and only where the revision the pass read is at least the answer's revision.
-  For a missing entry, the pass compares the cache's retained fence revision: the delete or purge marker's, or the lapsed entry's own; a cache with no retained revision supplies 0, which cannot close the pair of a later write.
-  A pass that read an older entry before the registration's write and settles after its gap answer leaves that newer pair alone.
-  A `relayCancelTermEnded` pass closes nothing.
-
-- Across a binding hand-over, an open pair follows the same bind rule as a move mark.
-  It remains valid unless, after the answer, an acquisition read found another process holding the binding or this process's take replaced another process's lease record; an earlier holder read cannot invalidate it when the bind completes later.
-  Where the binding passes between processes of the machine between the answer and the next frame, or where the evidence names a holder that never relayed (`holder-never-relayed`, `lease-without-binding`), this process-local pairing can be off by one: the pair can count as two notices, or the pairing can join notices the session shows apart.
-  The session shows one notice when the answer comes first, or where both have one key and the client confirms, and two when a gapped frame arrives before an answer under another key.
-
-- A newer registration that lands while a refusal releases a role keeps the role: the refusal reads the entry first and releases no role whose project a newer entry names and Dispatch did not refuse (`session.TokenProjects.Received`).
-  It releases only a claim that nobody wrote since the judgement read it (`store.Registry.ReleaseUnrenewedRoleClaims`), and gives it back, with the grant and the epoch it had, where the entry, read after the release, is a newer one that names the role's project and Dispatch did not refuse it (`releaseJudgedRoles`, `cmd/listener/private_projects.go`).
-  Another session gets the role only where the newer registration lands between the first read and the read after the release, and the other session claims the role before it is given back.
-  A newer registration that lands while a refusal removes a topic keeps the topic: the refusal stores it again where the entry, read after the removal, is a newer one that names its project, also where another writer has changed the row since.
-  A topic that an unsubscribe through the same listener has named since stays out (`keepNewerTopics`, `cmd/listener/private_projects.go`, and `store.TopicRemoval`).
-  A refused registration reads the entry once more after it gave a role or a topic back (`releaseJudgedRoles`, `keepNewerTopics`, `cmd/listener/private_projects.go`), and takes it again where the entry no longer names the project: another refused registration can have narrowed the entry in between, and found nothing to take.
 
 - The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session.
   It reads the listing of private projects to judge what a Legion daemon may get (`visible.JudgeHandOff`) and what a message says of its sender; as a static NATS user it reads none, and then a sender is its session id alone.
@@ -4908,8 +4033,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
 - Beside those writes, every write that changes a known-session record's topics sets them to the record's ∩ the interest row's, reading the record from the bucket's leader before the row and both again when the record moved (`KnownSessions.ReconcileTopicsWithin`): every topic on a record came from a registration that wrote its row first, so a topic the later row read lacks was removed; the write touches no other field but the time, and a record's own topics count as evidence only where a registration's full write or a verified copy of the same chunk generation wrote them.
   A write that changes the interest row moves the known record's revision, since a registration's write is fenced on that revision and the record does not mirror the row: an interest change whose removal took a topic off the row, or named one the row no longer holds, writes the record even where its topics stay as they are, and a registration whose own row write changed the row writes its record even where its bytes match the record its admission read, so a registration's write held behind either meets a new revision.
   An expiry-only write may move that fence only with the same full registration source and an uninterrupted origin chain whose previous revision matches the stored compare-and-swap header; an interest, scope, heartbeat or registration write still breaks it.
-  A registration retries only while that non-expiry source is unchanged and the leader's record names the same ordinary-write origin.
-  It tries up to eight times: a session's return alone makes four expiry-only writes, one after the other, while its first registration runs (`session.KnownReturn`).
   Only the leader entry that a read took carries the header that proves that chain.
   A read whose chunk hydration followed a newer head proves no origin.
   Admission reads the head again within its context, at most three reads in all, and answers the retryable `503` when the head moves under each.
@@ -4937,44 +4060,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   Identity protects a standing record but does not establish success after an uncertain write or a write since admission: a `200` also requires the admission revision still at the leader after the row mutation, then a read-only full leader record in the same bucket incarnation whose validated ordinary-source origin is newer than that admission revision, containing the requested topics still present in the leader row, without re-admission or replacement of that standing record.
   A revision that only expiry-only writes moved past the admission proves nothing, since a writer admitted at or before it can still cross that chain and replace the record's topics.
   The settled permanent-refusal warning/`200` and unopened-known-store exceptions remain; required maintenance still precedes response selection, and optional proof metadata shares the earlier of its own timeout and final.
-
-- The record's other writes, an interest change and a clean stop, keep the principal the bucket's stream leader holds, writing over the revision they read it at, so a listener whose copy has not applied another listener's registration yet never writes the principal that registration replaced back over it; where the leader does not answer they write nothing, and where it holds no record, or a delete or purge marker, they create none (`session.KnownSessions.ReconcileTopicsWithin`, `TouchWithin`): only a registration creates a record.
-  An interest change sets the record's topics to the record's ∩ the interest row's, both read from the bucket's leader, the record first, and touches no other field but the time; a removal that took a topic off the row, or named one the row no longer holds, writes the record even where its topics stay as they are, so a registration's write held behind it meets a new revision, and that write, or an interest change over a record past the 10-minute refresh age, moves the record's time where the record is inside its retention and its recorded scope covers the session's entry.
-  A registration whose own row write changed the row writes its record even where the bytes match the record its admission read, and runs the same reconcile once its record lands, the record that stands from an earlier attempt included, within its answer's budget (`answerRegistration`): a row it cannot read from the leader, or a reconcile that does not land, answers the retryable `503`.
-  Where the leader holds a record whose chunks are gone, the reconcile writes the head's own fields, its scope, principal, recorded flag, key thumbprint and proof hash included, with the topics of a copy of the manifest's chunk generation ∩ the row's, and no topic where no such copy is held, since a manifest's view can carry a wildcard no registration followed.
-  The write checks the known bucket's creation time before it writes, as an admission does.
-  Listeners create no copied bucket, but operator provisioning beside a live admitted writer is not fenced by that rule.
-
-- Before a registration changes anything of the session (its entry, its consumer, its relay, a role claim it releases or renews), the listener reads the session's record from the bucket's leader, and where it names another principal, recorded, writes it again with no principal recorded over the revision the read found, keeping its topics, title, capabilities, last_seen, key thumbprint and proof hash, whatever its age (`session.KnownSessions.AdmitRegistration`): from then on the gate refuses every handover to or from the session until the registration's own write records the new principal, while, for a record inside its 30 days, a send to the session still finds the record if that write never comes, and so does a publish's count for a session with no interest row, as for a stopped session whose registration is refused after its admission, and the next registration's key is judged against the key and proof hash the record kept.
-  Three registrations write before that admission, and none of them changes the recorded principal.
-  One answered `503` before its admission, because the list of private projects or, at an edge listener, the repositories of its projects could not be read, renews what the row of `/v1/interests/unsubscribe` says of that outage (`renewThroughOutage`, `cmd/listener/project_scope.go`).
-  The listener first checks from the same record, and from the session's entry where the record names no key or cannot be read, whether the caller may register the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`), and records no missed renewal of the session's roles for a caller that it refuses.
-  The other two are first judged as the admission would judge them, by a read of the record that writes nothing (`session.KnownSessions.JudgeRegistration`), and change nothing of the session where that judgement refuses them or the read fails.
-  One with a broker token that leaves out a project that the session's entry or an edge listener's own admission names narrows both to the projects the token names (`narrowRecorded`, `cmd/listener/private_projects.go`).
-  One refused for a topic of a private project its token does not name narrows them too, then takes from the session what the token may not hold (`dropRefusedStored`, `cmd/listener/private_projects.go`; the item `registration_repair_failed` above says what).
-
-- A role claim writes the entry last, so the refusal stores the lane of a role that the session holds after the removal again, whatever the entry says.
-  A record stored in chunks is joined and written again with every topic it held.
-  If chunks are gone, principal clear preserves topics and newer-build fields only from a verified full copy matching the head's revision, bucket epoch and generation, otherwise no topics; the manifest's reduced or synthesized wildcard topics are never full-record evidence.
-  A chunked record whose checksum-valid body this build cannot decode keeps its readable manifest's principal, key thumbprint, key holder and proof hash for key continuity, with no topic, expiry evidence or newer-build field.
-  A full registration admitted over unreadable metadata can replace it only at that exact admitted revision, with its own complete topics and fields, never the manifest's summary topics or an unverified layout used to delete chunks.
-  A leader that does not answer, and a clear the bucket refuses, answer the registration `503` with `Retry-After: 1` (`session.ErrPrincipalUnrecorded`) with nothing of it admitted.
-  Of two registrations of one session admitted before either writes, the one that writes first stands, and the other registers again at once; until it does, its session entry can stand beside a record naming the first one's principal.
-  A registration skips its known-record write inside the refresh age only when the full leader record admitted by this call matches, its principal, projects and key match, the leader still holds that revision, and no pass of the operation changed or may have changed the interest row.
-  That monotonic row-write fact survives lost acknowledgements, reconnects, replans and entry-write failures; it is not reconstructed from the last pass's revisions.
-  Every operation attempts required maintenance within its remaining budget before selecting its HTTP answer, including a registration whose committed record answer was lost with no retry room left.
-  For an uncertain write or a record written since admission, matching identity protects the standing record but proves no successful topic registration.
-
-- The admission revision must still stand at the leader after the row mutation, before the known write, and a later read-only full leader record in that admission's bucket incarnation must name a validated ordinary-source origin newer than that admission revision and contain the requested topics still present in the leader row before that operation can answer `200`; otherwise it preserves the standing record and answers `503` with `Retry-After: 1`, without re-admission or overwrite.
-  Optional proof metadata is omitted on timeout and uses the earlier of its existing timeout and the registration's final deadline.
-  `RegistrationBucket` checks the bucket incarnation after the write to supply that optional proof metadata, not as a pre-write incarnation fence.
-  A refused private-topic registration still judges a missing row and narrows the live credential when the known record is absent, undecodable or unopened, without creating a record.
-  The same typed missing-row judgment applies after an uncertain removal or failed filter repair: its recorded delivery chooses the consumer hold, its cause is logged, the registration cache is invalidated and the credential is narrowed, while the original `503` with `Retry-After: 1` remains.
-  An unknown-outcome removal attempts forced reconciliation within its remaining budget before its `503`, including named, remove-all and administrator DELETE; a conclusively empty remove-all replay forces no write.
-  If that attempted repair fails and a held registration's own attempted repair also fails, truthful `503` responses can leave stale known topics until a successful reconciliation.
-  A successful removal whose required reconciliation fails instead keeps its existing 2xx answer with WARN and can leave stale known topics until a later successful reconciliation.
-  What no step fences is a registration whose listener stops between the session entry's write and the record's write: the record another registration wrote since stands beside its entry until its client registers again.
-  A claim read or a copy that failed for any other cause gives the frame back with a delay, neither delivered nor acknowledged, while the relays' term allows an act on the consumer; once the term is over or its loss deadline has passed, the frame is left at the consumer, unanswered, for the next relay of the session (`takeOverFrame`).
 
 - Over a record whose chunks are gone, admission, principal clear, reconcile and a clean stop's touch use the head's own fields, its scope, principal, key thumbprint and proof hash included, with topics and newer-build fields only from a full copy read before the leader read matching revision, bucket epoch and chunk generation, and no topic otherwise, since a manifest's view can carry a wildcard no registration followed.
   Replacing unreadable metadata owes one loss notice under that record's revision; expiry evidence, like topics and newer-build fields, comes only from a verified full copy, never the manifest's view.
@@ -5038,12 +4123,9 @@ The gap of a lost topic goes its own way beside these counts and changes none of
 - For a stopped legacy workload, only Dispatch reads the prior registration from the known-session leader, and only the configured watch can record the exact source and destination assignment.
   The watch puts prior-key evidence on the attested destination Sandbox, not in a request from the pod.
   For a keyed move the leader fences the cleared registration to that destination until its new key is recorded, so a failed write cannot leave the old identity available to register again.
-  A session with no known-session record registers as a first registration, whatever registration its token names.
 
 - A kept message of a private project's role stays on its lane while the entry of the role's holder does not name that project, or Dispatch refused the holder that project at the last check, since the holder's relay would not deliver it: it gives such a message back until the role is released, and an edge listener's relay acknowledges it undelivered.
   Every walk of a kept lane holds to that, a handover's and the sweep's.
-  A walk reads the holder's entry from the leader of the entries' bucket before each such copy (`keptRoleWithheld`, `cmd/listener/role_keep.go`), because this listener's own copy of it can still name a project that the holder has given up.
-  The waiting copies are handed over by the claim of the role that records the project for its holder, by the holder's next registration that changes the projects of its entry, or else by the next sweep.
   As a static NATS user the listener beside Dispatch reads no listing of private projects, so its walks then leave the lane of each role whose project its holder does not receive to another listener's.
 
 - Dispatch answers a switch to private once `envoy_private_projects` has held the key of that switch for 3 seconds.
@@ -5093,26 +4175,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   A topic that Dispatch alone had subscribed it to comes back only when Dispatch does so again.
   The bus client refuses to read an id that is no key of the bucket, before it asks the leader, and no session can hold an entry under such an id.
   A deletion that has to judge the entry is refused then (`session.ErrEntryUnjudged`), while an unconditional one that a record allows goes on.
-
-- The list, registry read and send authorize the same known-session record snapshot that supplies their answer's metadata, delivery capabilities and `last_seen`: the `UpdatedAt` of an entry past the gone horizon read with the record, else the record's own `last_seen`, never a heartbeat the registry remembers, which can be a later registration's.
-  They read the record (`knownRecordOf`) and decide what it shows (`privateHold.shownRecord`) from one look at the store's copy (`session.KnownSessions.Look`), and show that snapshot only to a caller the record's own scope shows it to: where an entry newer than the record decides that the session is shown, a record whose scope the caller may not see is answered as no record, so a newer public entry shows nothing of an older private registration's record.
-  The list's `dir` and `title` filters judge a session, by its entry or by its record, only once the private-project rule shows it to the caller, so whether a hidden session's directory or title matches changes no answer, the `503` of a rule that cannot judge it included.
-  A `404` for a session with no entry, in either view of `GET /v1/registry/<id>` and on the send route, names the session's last-seen time only where the private-project rule shows the caller the registration that time is of, which the registry reads with it (`session.SessionRegistry.LastSeenEntry`).
-
-- An interest row, `GET /v1/roles/<role>`, a role publish's `202` and `404`, and a role question name a session's `last_seen` by the same rule (`privateHold.shownHeartbeat`).
-  Where the rule does not show the caller that registration, each leaves `last_seen` out, and the error of a role's `404` says `last seen unavailable`.
-  Two answers have the key there too: the `200` of `GET /v1/roles/<role>` says 0, and the answer to a role question `null`.
-  The resolution of a role carries the registration that its time is of (`roles.Resolution.LastSeenEntry`), and the rule judges that one, also where the holder registers again before the answer is written.
-  For a role that the role service serves, the lookup also has the service's time, the moment at which the presence record of the holder's process was stored, which names no registration (`resolveAtService`).
-  A caller from whom nothing can be hidden gets a role's time unchanged: everybody while no project is private, a token that names every private project, and always Dispatch and a Legion daemon that asks by the role question.
-  Only the first two can get the service's time: the lookup of a role of the service is refused to Dispatch (`callerForLookup`), and the role question reads the listener's own claims (`whoHolds`).
-  Where the service gives no time, those two get that of the registration which stands for the holder's session, or else of the last one that the listener remembers, if the holder's process made it.
-  Every other caller gets the time of the registration that the rule judged, never the service's, and none where that registration is hidden or unknown (`privateHold.shownHolder`).
-  For a role of the service, the rule counts a registration of another process than the holder's as unknown (`resolveAtService`).
-  A Legion daemon that looks a role up over HTTP is such a caller, with its token's one project.
-  An edge listener applies this rule to nobody: it shows a holder by its own projects, with the time unchanged (`edgeScope.holderConfirmed`).
-  An interest row's `updated_at` names no registration: a registration writes its own time there, a later one that changes nothing else can leave it, and the interest reaper writes the session's last heartbeat there.
-  So an interest row, and the `200` of a role claim, which carries the claimant's row, answer `updated_at` as 0 to a caller from whom the rule can hide any private project, the session's own token included (`privateHold.shownRow`).
 
 - A registration with a broker's token that leaves out a project that the entry or an edge's admission names narrows both once, before its topics are judged, where the listener can read the session's known-session record and the recorded key or proof, or without a recorded key the entry's admission token, allows the registration.
   The entry then holds those of its projects that the token names, those that Dispatch refused among them, and the time of that check, written as one value, and the admission holds the same projects without the refused ones.
@@ -5721,9 +4783,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   The listener's durable and Dispatch's push intakes read from a delivery address of their own, each on a plain subscription (`bus.Client.OwnMessages`, `bus.Client.Subscribe`).
   Such a reader answers the server's flow control itself, on a `$JS.FC.` subject that names its own stream and consumer alone, and never for a message that carries an acknowledgement address.
 
-- A relay's pull request that a server has already sent over a route to a leader that stops can go unanswered, which the pull's bound on silence (two heartbeat intervals) covers (`bus.SessionPull.Next`).
-  The server drops a waiting pull request once no subscription takes its reply subject, which ends when the relay drains the ended pull's inbox subscription (`bus.SessionPull.Detach`) or stops it.
-
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
   A service that signs in with a platform token starts to log in again before then (`natscred.Service`'s keeper): at the latest 2 minutes before the shortest login a hub that draws login lengths can give ends (`natscred.ShortestCalloutLife`).
   The keeper draws that moment for each login, so two copies whose tokens end together do not stay in step and lose their connections together.
@@ -5740,42 +4799,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   Each service login draws its own length evenly between 70 and 100 percent of the smaller of its maximum, which is `natsgrant.MailLoginLife` for a login that hands out mail, and the rest of its token, so two copies that sign in together need not end together.
   With less than two minutes left it gets all that is left, without a draw; `operator` and `topology`, sessions and ClickHouse get no draw.
   Every wait for an old grant to end counts from the maximum, never a draw.
-
-- Each of these searches is one `bus.Client.NextKeptOfAnyRole`.
-  Each listener, a host's too, sends one at a time (`bus.WithKeptSearchesInTurn`), and a publish waits behind one of them, not behind several.
-  That does not make one search shorter: a publish still waits for the longest one.
-  A drain waits for the search that is out, then for those that asked before it, and never for the whole of a walk.
-  The turn covers one request and its answer.
-  It is not held while a search waits for its connection.
-  A wait for the turn ends with the caller's context, and with the connection that the search would go out on: a drain that holds a lock then fails at once (`bus.WithLockHeld`), and any other one waits for a connection and then for its turn again.
-  A search gets the client's ten seconds from the moment it has its turn.
-  Such a search is sent once, since nats-server runs each one that it gets.
-  It keeps its turn until its answer or the end of those ten seconds.
-  It does so also where its caller has left or its connection was lost, since the server can still be at work on it.
-  So after a lost connection the next search can wait that long.
-  A search that takes the server longer can still run beside the next one.
-
-- Dispatch's outbox searches with no turns.
-  The handovers behind the keeps of one role in a batch share five seconds of reading (`keptHandoverBound`), and the read of the next expiry notice has two seconds (`probeTimeout`), so a wait for each other would use that time up.
-
-- Where another leader answers, or none, the copy counts as not found: the drain searches a short stretch itself, and has the loop walk a long one under the new leader.
-  A search asks the same before it takes a copy past a message that it crossed, and starts again after the cursor where the leader changed under it.
-  A stream that was recovered can hold a message again that had left it, so a new identity of the stream counts as a new leader, also where one server holds its only copy and gives no time for its term.
-
-- Who leads and how many messages the lane holds are questions that a short search can go without, so each ends after one second.
-  A search with no answer goes on from the cursor and keeps no progress, and a change of leader inside it goes unseen.
-  A drain with a long stretch before it asks a second time.
-  After a second slow answer it searches for itself, however far the next copy lies.
-  Where that search learns the leader's name, it still ends after `keptSearchMessages` kept messages and keeps its place, and the drain looks at the walk's copy again.
-  That limit holds for no search without the leader's name.
-  Such a search keeps no progress, so one that ended at a limit would begin at the same place again.
-
-- A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass of the same handover goes on from there, or from where a walk got to that lies further on and still stands.
-  `keptSearchMessages` kept messages or `roleKeepDrainWindow` end a drain's search, and two seconds end each slice of the outbox's.
-
-- So a search is first sent again after five seconds, one that takes its turn never, and every other read after one.
-  The claim route's handover runs passes before it walks the lane, on whichever pod of the machine served the claim and within its handover window rather than the request, and the sweep runs passes of every record that is not finished every five minutes, on the pod holding the machine's delivery lease alone, each copy and record write held to its receive term and the lease's loss deadline; two pods' passes over one record store each copy once, so a listener that stopped at any step delays a message and loses none.
-  A handover record's passes are a takeover record's, run where those run - the claim route's on the pod that served the claim, the sweep's on the pod holding the machine's delivery lease alone, each copy and record write held to its receive term - with five differences.
 
 - One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`cmd/cipherd/nats_sets.go`).
   Only today's servers decide whether a copy is ready, because the same copy gives out every secret, and a fault of the new servers must not hold up its release.
@@ -5799,7 +4822,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   A deny beats an allow in NATS, so the grant denies each other family of that lane by name, and takes the names from `contracts.SubjectProjectFamilies`.
   A family that the table lacks is refused too, but for its subjects with as many tokens as those copies have.
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.
-  The listener beside `envoy-dispatch` shares Dispatch's grant, or has one of its own that reads no consumer but its own durable, and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the stream's consumer names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
 
 - `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and the auth service gives such a session these rights alone.
   At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt`, `refuse` and `read`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
@@ -5893,68 +4915,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   A takeover copy and its withdrawal mark instead share a logical identity containing the original frame's stream sequence; compatible readers retain those coordinates separately from the storage id.
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
 
-- The target's entry, or for a target with no entry its known-session record when that record carries capabilities, does not advertise the frame's `delivery.mode`, or that mode cannot be read unambiguously.
-  A record that carries none takes any mode, whether the probe finds the session stopped or running: the message is stored, a stopped session judges it once its next registration declares what it takes, and a running one registers again within a heartbeat, after which its entry judges every send (`recordDeliveryModeVerdict`); an entry that advertises none refuses every mode: `403` naming the session, and the mode when it could be read
-
-- There are five kinds: an outbox copy (source `dispatch`, no role mark, and either a key that does not begin with `publish.` and no post in its source event id, or a key that begins `publish.takeover.` and an event's number in its source event id, which is a takeover's copy of an event that went out under a mention's key), a copy of a Dispatch post (the same, under a `publish.` key and with a post in its source event id), a copy Dispatch asked to keep for a time of its own (every other copy that carries `Envoy-Keep-For` and source `dispatch`, `keep_for` above), a copy owed a dead letter (every other copy that names a source session, a Legion daemon's copy kept for its keep time among them), and a copy no one hears of.
-  Its cursor in `outbox_kept_expiry_cursor` names the stream it counts in by the stream's identity (`bus.StreamIDMetadataKey`), which the outbox reads at most every 30 seconds: a stream created again numbers its notices below a cursor of the one before it, so the outbox sets such a cursor back to the new stream's start, with one Error line, and reads its notices from the first.
-  It passes over a notice whose role is no valid role name or is longer than 2,600 bytes, that was stored on another role's expiry subject, whose event was never routed to that role, or that does not name that event's copy: the notice's sequence is not below its own; the stream holds a message there on none of the role's kept lanes, one that no read can decode, or another copy than Dispatch's copy of that event under the notice's dedupe key; or the stream holds nothing there, and the sequence is at or past the first message that the server can read, so the stream's retention did not remove a copy there: the stream removes kept-lane messages oldest first by their age alone, since it discards new messages at its byte limit and, under interest retention, the retention durable (`keep-to-max-age-g<stream generation>`) covers `notifications.envoy.kept.>`, so no acknowledgement removes one mid-stream; and this assumes it has no per-subject limit, which would remove older messages mid-stream.
-
-- So can each copy of an event that the outbox kept a second time because its first copy was near its end (`bus.KeptCopyMargin`), where both notices come after the event's record.
-  Where any notice carries `forward_unconfirmed`, or any try may have arrived, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
-
-- An event's copy for a role ends `model.RoleMaxTryAge` after its first try, whichever way Dispatch sends to roles.
-  That is the stream's duplicate window of 72 hours less `model.RoleSendMargin`, the longest time from a sender's check of the limit to the moment when the stream holds what it sent.
-  Each sender proves at compile time that its own waits fit in that margin, and the words of a comment still say 72 hours.
-  The outbox judges that before each send, in the batch and in the keep-again, and ends the copy in its place (`errPastRoleLimit`, `pastRoleLimit`).
-  A later send could show the event twice, since the stream drops a repeat for its window only.
-  The event's other destinations go on, and an event of the controller feed has no retry limit.
-  The role service's own mailbox keeps an unread copy for up to 72 hours from its first store, rather than the listener's one-hour keep.
-  Dispatch's retry limit is separate: it prevents another send after the copy's first try is too old, even when Envoy has not answered.
-
-- Before its first send, a batch writes in one statement when its try of each role begins (`openRoleTries`), on the role's row of `event_recipients`: as the copy's first try (`first_tried_at`) where it has none, and as its open try (`open_try_at`).
-  A batch that tries no role writes nothing there.
-  `recordBatch` closes those tries, and writes the reason of each that ended with no outcome (`roleForward.failedTry`): a publish that failed, a role service that was unavailable, or a holder that could not be read.
-  A send that the batch never made is no try, such as one that the hold's deadline or a lost connection kept back, and neither is a wait for a silent holder, a mention or a controller, so the event's count of attempts says nothing about it, and the record takes its first try back.
-  A try that is still open at a later read is one whose process stopped between its send and its record, so it counts as `maybe_stored`.
-  A batch that lost the publisher hold records nothing of its events, and closes only those of its tries that certainly gave the role nothing (`closeMissedRoleTries`).
-  A copy that the role service keeps is recorded only under the publisher hold, since a later holder passes over the notice of a kept copy whose event is still open.
-  Where the hold is gone by then, the event and the copy's try stay open, and the next holder sends the copy again under the same publication id.
-  A reason of `maybe_stored` stays whatever a later try hears, since a session that has gone may have the copy.
-  At `listener` only a forward leaves that reason, a kept copy's handover among them: no session reads the outbox's own keep.
-  The first expiry notice takes the first try and the doubt over into `outbox_role_copy_expiries`, and each keep-again leaves its reason on its own row there.
-  The statement that claims a row to keep its copy again opens that try (`expiryClaimQuery`), and `recordExpiredCopies` closes it.
-  The deletion pass keeps each row of a comment for good, and a role's row of any other event for the 72 hours that the role service keeps a copy, and a day more, after the event was published, so that the first notice finds it (`store.DeleteUnlistedRecipients`).
-  The comment gives the first try, or the first keep where none is recorded before it, and says that the time is not known where an older build may have tried the copy (`first_try_unknown`).
-  Such a try can have lost its answer, which no column tells, so the comment then says that Dispatch does not know whether the copy arrived.
-  The commit's recipient writer sets `first_try_unknown` to false.
-  With recipient recording at commit off, the outbox sets it when it inserts the role's row, from the event as its batch read it: a counted attempt or any reached or refused destination means an older build may have tried.
-  The event's `owed_keys` is no such sign, since a record writes it for an event that its batch only read too.
-  It inserts that row at the event's first record for each role that the batch lists, tried or not, since its own wait for a silent holder or behind an earlier event leaves the same traces.
-  So a role's row says that a batch listed the role, its `first_tried_at` that a try of the copy began, and neither that it arrived.
-  Nothing changes that value later.
-
-- Three ends count: the relay's limit with no final answer (`model.DeliveryIntent.RetryDeadline`), an expiry notice of the copy that was kept for it, and a refusal of the role service.
-  A refusal of the listener stays on the delivery line alone, except where an earlier answer of the role service was lost (`rolesend.UnconfirmedCause`): the session that is refused now, or another one, may have the post, so the comment says that Dispatch does not know.
-  The comment gives the time of the post's first try (`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
-  An expiry notice ends each attempt without a reply that holds the envelope of the kept copy, also one that reads `sent`.
-  There the role's holder was sent the post and gave the role up before it read it, and the listener moved the post to the role's kept lane.
-  That session can have the post, and no read was recorded, so the comment says just that, also where the notice carries `forward_unconfirmed` (`rolesend.KeptEnd`).
-  The relay does the same where it records the send only after the notice was read (`keptDeliveryExpired`).
-  Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that Dispatch does not know, whatever the last answer was.
-  So the intent of a role's post that Envoy took still holds the cause of a lost answer, whether a session has the post or Envoy keeps it, and a first try with no recorded outcome, which a stopped process leaves, counts as one that may have arrived.
-  That is asked of every attempt of the post for the role, also one that a Retry took the place of: each text that leaves it open holds `rolesend.PossiblyDeliveredWords` (`readUndeliveredPost`).
-  No comment is written where the post, its mention or its document is gone, or where another attempt of it for the role is on its way or arrived, nor about an event's copy while a later release still sends the role the comment or the message that the event tells of.
-  An attempt that nobody sends any more (`model.MentionAbandonedSQL`) is not on its way, which is judged by the limit that the relay itself sends it by.
-
-- The line in the log that goes with the comment has the role, the event's id and the reason.
-  While somebody who wrote what was sent, or who asked for an ended attempt of it, may not see a project of the role, no comment is written and the log alone tells of it (`roleHiddenFromASender`): the comment would tell them whether anybody holds the role.
-
-- Both send paths recheck release ownership in their last database write before sending, then check the delivery's limit again.
-  That write also asks for an attempt that is still pending, so a post that its author deletes while the try waits for its turn does not go out.
-
-- The role sender asks for that limit once the send has its place, and again right before the request leaves.
-
 - A message's logical identity and its storage id are two values.
   The logical identity (`bus.ForwardMsgID`, `bus.KeptMsgID`, `bus.KeptAttemptMsgID`) is a protocol value: envelope ids and keys, mention keys, receipts, the role service's `publication_id` and the listener's records stay clear.
   The storage id is the `Nats-Msg-Id` header alone, and `internal/bus` gives it a distinct Go type and makes it where it builds the header.
@@ -5962,11 +4922,9 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   A Legion hand-off is stored under the kind of the message it carries (`bus.Client.PublishRetained`), and the lookup of a stored copy asks under that kind (`bus.Client.StoredUnderID`), so a keyed send keeps one destination with the key as without it.
   The physical id has a fixed version prefix and lowercase digest, with no clear suffix.
   Without the key, the storage id is the existing clear logical id.
-  Retries on one connection and after reconnect keep the already constructed header bytes; a later publication derives its own storage id from its own logical inputs.
   The stream drops a second message under one id on any subject, so a session that could work out an id could make another program's message vanish.
   Nothing appends to a keyed storage id or extracts logical coordinates from it.
-
-- A keyed kept copy carries compact versioned ASCII metadata on the listener-owned role kept lanes; the lane supplies its role, its validated envelope supplies an ordinary keep's key, and a takeover copy or withdrawal mark retains the original key in unpadded base64url.
+  A keyed kept copy carries compact versioned ASCII metadata on the listener-owned role kept lanes; the lane supplies its role, its validated envelope supplies an ordinary keep's key, and a takeover copy or withdrawal mark retains the original key in unpadded base64url.
   Writers supply the attempt, original frame sequence and after-mark lineage explicitly.
   One builder makes the logical id from those coordinates, and a keyed kept publication without valid coordinates is refused before storage.
   Metadata is validated against the trusted lane and envelope, and caller-supplied headers on ordinary lanes confer no authority.
@@ -5980,33 +4938,15 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   The listener stores its own notice through `PublishOwnNotice`, which keeps the notice's random id on a session's agent subject too, so a repeat of a recorded notice after the notice lane starts storing is stored once across the two subjects.
   From any other writer, an id of that form on another subject is keyed.
   Predictable repair, backfill and lane-control ids use the normal storage codec.
-  Upgrade every Legion daemon before the listener: a daemon that composes a retried notice again sends other bytes under the same key where the text's source changed between tries, which this listener names as another message and can deliver again, where a listener that names an outbox message by its key alone drops the retry.
   Keep and receipt headers are authoritative only on listener-owned lanes, the listener's unqualified agent subjects and Dispatch's own form for a session.
   Only the first two carry an origin header: a copy on Dispatch's form was first published there.
   On other subjects, `KeepOf` returns only the stored subject as the origin.
   The relay also requires an owed receipt's id to belong to the listener's `envoy.receipt.` namespace.
 
-- The receipt is an envelope from source `envoy` on the daemon's report subject, `notifications.legion.<project>.reports` (`bus.LegionReportSubject`), under that logical id as its dedupe key and the corresponding storage id in `Nats-Msg-Id`, so in either storage form the stream suppresses repeat receipt copies for each message and holder within its duplicate window.
-  The receipt's `source_event_id` names the message and `source_dedupe_key` names the sender's key.
-  Its text says when Envoy kept the message, for a frame from a kept lane, or when the stream stored it for that session, for a frame the publish route forwarded at once, and names the session that took it and when.
-  A receipt whose message is acknowledged at the publish result, or was dropped at a floor or a removal by then, has no later delivery to retry it, so its first retryable failure counts `not_stored`.
-  A claim with no frame, including a claim at a drop, also gives up its first retryable failure.
-  `envoy_role_receipts_total{result}` counts terminal outcomes: an acknowledged publish as `stored`, a permanent refusal as `refused`, or a publish whose storage remains unconfirmed when the relay gives up as `not_stored`.
-  A retryable failure below delivery 20 counts nothing while the in-frame claim's message is unacknowledged and no floor or removal dropped it.
-  A receipt itself wakes nobody: on the agent subject of a session with no record, or one whose consumer did not take it, it is acknowledged with no wake and no hand-off (`envoyReceipt`).
-
-- Where a later pass finds that nobody holds the role while a forward is unsettled, the send answers that 503 at once: it keeps nothing for the next holder, hands nothing to the role's daemon and raises no wake, since the session that held the role may have the message.
-  The sender's next request under the same key has no forward in doubt, and is delivered, kept or handed over.
-  504 `delivery_failed` is left for a send no forward of which could have stored the message: each refused by the stream, answered no-responders, or ended before its publish.
-
-- The stream compares message ids over all its subjects, so the message that a duplicate names can be one that the drain of the role's kept lanes hands to nobody, and no writer takes such a message for its own copy, except a withdrawal mark.
-  A takeover copy or a withdrawal that meets the mark of its own frame lets that mark stand, because the message was withdrawn on purpose; a mark whose source the listener's check refuses does not stand.
-
-- Only keyed listener admission measures the copy that a takeover would store, before it accepts the original request, including when no session holds the role.
+- Only keyed listener admission reserves predictable future-copy room, while the original sender awaits acceptance, including when no session holds the role.
   One listener-owned builder supplies the takeover copy for actual publication and admission; the bus checks that supplied copy's bytes.
   Delivery of accepted mail checks the actual publication's bytes, not a hypothetical later copy.
   Preflight and publication count complete headers and body against `max_payload` and headers against JetStream's 65,535-byte header-block limit.
-  An async window or a fast batch also leaves 8 KiB free (`native.OriginHeaderRoomBytes`) in a first copy on a session's subject or a role's kept lane, for the headers of a later copy (`windowSendTooLarge`).
   Required metadata that alone exceeds either bound gets the typed metadata size refusal; a body already too large keeps its ordinary size refusal.
   A definitive retained-copy identity refusal logs an invariant failure and completes the sender report or log-only terminal disposition before advancing.
   A failed required terminal report retains the frame for retry.
@@ -6045,19 +4985,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   Message routing and other topic families compare the old and project forms through `contracts.TopicForms`.
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`, whose one table of the forms is `listenerwire/native`'s; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
 
-- `refused`: The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a message too large to frame, under `too_large`, counted when the notice sent in its place settles the message: at a `done` to the notice that settles the session client's entry, at the edge's withheld `done` to the notice unless the host has answered it before or the relay has tried to send the frame again since, or at the relay's end where a notice the relay sent is still unanswered, nothing settled the message and its stream is still the relay's (`noticeSettledLocked`, `finishLocked`, `streamGoneLocked`); the relay records each notice's reply token as unanswered before it publishes the notice, takes the token back if the publish fails before any answer to it, and clears it only at an answer to that token.
-  The session's client hands its host the first copy of a message that reaches it and sends `done` to each copy of that entry in the order they arrived (`packages/envoy-client/src/consumer-delivery.ts`), so the entry's settling answer names the copy the host was handed: a whole copy's `done` counts the completion and no refusal, and the notice's `done` counts the refusal, leaves any receipt open for the message as it is, and leaves each copy the client took with the notice owing no role receipt.
-  A copy whose first answer, its `received` or a `done` with no `received` before it, reaches the relay while no entry of the message is open is a new delivery to the host: it counts the receipt if the relay counted none for the message, the completion, and the role receipt the completion owes, and the refusal stays counted once.
-  A whole copy's `done` that settles the message through a forgotten reply token acknowledges nothing, so the role receipt its completion owes goes out at the `done` of the message's next live frame, a notice's included, or at a pause probe's settlement (`receiptClaimLocked`), or at once, with no acknowledgement, where the relay acknowledged the message before.
-  A notice's `received` counts nothing, and its `nak`, the edge's marked `Envoy-Relay-Answer: withheld` included, unless the host has answered the copy before or the relay has tried to send the frame again since, counts a nak and no refusal; one marked `Envoy-Relay-Withheld: true` alone counts nothing: the copy sent after it decides.
-
-- Also the edge's withheld verdict (the edge verdict's reason); on a listener that is not an edge, the private-project rule's dropped verdict (`sessionRelays.privateCheckedWithholds`: `private_project_not_named`, `frame_unread`, or the edge's reason for a frame the edge's readers cannot place); on every listener, a copy on another session's per-session form (`another_session_form`), a session's list (`session_list`), a frame whose topic or role mark names what the subject it is stored on does not, or cannot be read, or whose envelope holds a doubled field (`forged_topic`, `copyrules.ReadStoredFrame`) and a message on the broker's or the notice lane that its writer did not store (`lane_header_block`, `lane_direct_get`, `lane_message_id`); with `ENVOY_LISTENER_SOURCE_CHECK=true`, a copy that the source rule refuses (`forged_source`, `topic_mismatch`); while a frame it gives back counts nothing; and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages
-
-- `dead_letter`: A dead letter that the bus confirmed to the sender of a message this listener ended: a kept role copy (`endKeptCopyWithDeadLetter`), or a message whose copy does not fit the bus, in a takeover or a hand-over with or without the header that names where it was first published, and in a role's lane or a relay only where it would fit without that header, or a message whose kept copy the bus refuses for a missing or invalid identity (`bus.ErrInvalidKeptIdentity`), in a takeover or a relay (`endedOriginCopy.end` for both).
-  A letter that was refused, that got no confirmation, or that no one could be sent counts nothing, and so do the role receipts and hand-over notices that the same publisher sends.
-  Where the listener ends a message again, as after an acknowledgement that failed, a letter confirmed again counts again.
-  On the session's notice lane the bus stores that letter too, because `endedOriginCopy.end` gives each one a new identity; a kept role copy's letter, which repeats the identity in its cursor, and a letter on the agent subject are stored once within the bus's duplicate window
-
 - `ENVOY_LEGION_KEY_POLICY=enforce` also decides who writes the registry of Legion's agents (`PUT /v1/legion/agents`, `/v1/legion/agents/sessions/{id}` and `/v1/legion/projects/{project}`): a Legion daemon's own broker token alone, and only for its own project.
   Every other caller is refused, and the registry keeps what it holds.
 
@@ -6080,11 +5007,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   A session's answers bind no recorded name: they read the rows of `event_recipients`, which hold the session's id.
   The recipients' catch-up pass reads that id off a recorded name in any of its forms (`subjectnames.SessionOfSubject`).
 
-- Every wake subject that the listener reports on is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
-  The stream also takes a private project's wake subject, `private.<KEY>.notifications.legion.wake` (`bus.PrivateLegionWakeSubjects`), where the role service alone publishes: it stores the wake of a private project's role there, and on no other subject.
-  No session follows it, since a registration stores no topic outside `notifications.` (`sessionFilter`), and the durable acknowledges a message on it unread, without a delivery or a wake (`durableEndsUnread`).
-  A daemon that reads `notifications.legion.wake` alone gets every wake that a listener reports too.
-
 - A read of a session's own mail from the middle of the log names one subject in full, never a wildcard: the reader first lists the subjects that hold a message (`bus.Client.StoredSubjects`).
   nats-server stores a message that a client published on a literal `*` or `>`, so a listed name can be a wildcard: a reader leaves out each name that `bus.ConcreteSubject` refuses.
   On a stream of 65,536 subjects or more, nats-server reads each storage block up to a wildcard's next match, and every write to the stream waits for that read.
@@ -6105,12 +5027,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   Where the stream cannot be asked, the letter of a kept message stays owed.
   It stores the ids of a kept message's letter and of a pending hand-over's notice before the first publish, so that a repeat, also by another listener or once the lane changed, is the same message.
   `cmd/listener/notice_lane.go` has the lanes, `bus.NoticeIdentity` and `native.NoticeKeptMessageID` the ids, and `internal/rolenotice` the sizes.
-
-- `listenerwire` adds the optional `holder_epoch` and `claimed_at` to `RoleHolder` and `RoleRefusal`, `holder_epochs` (`HolderEpochs`) to `SubscribeRequest` and `UnsubscribeRequest`, and `role_refusals` (`RoleRefusals []RoleEffectRefusal`, with `RoleEffectSuperseded = "superseded"`) to `SubscribeResponse` and `UnsubscribeResponse`.
-  `modelreplay/roleepoch` checks the one-holder model's properties, step rule, read rule and witnesses in `TestTheOneHolderModelHolds`.
-  `TestEachPlantedFaultBreaksTheOneHolderModel` checks that a trace of each patched model violates the patch's named property.
-  `TestTheRoleEpochCodeFollowsTheOneHolderModel` replays its traces against `internal/store` on an in-process NATS server.
-  The `role-epoch` entry in `tests/models/manifest.json` names all three Go tests and the three fault patches that `models run` applies separately.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` and `eventline` do.
   Every Go client of the listener's `/v1` API uses the bodies in `listenerwire`, and Dispatch and its load test call the listener through `listenerclient`.
@@ -6209,64 +5125,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   A removal takes the topic out of that record too, also for a stopped session whose interest row stands, by the rule of the route's own removal (`reconcileRemoval`).
   It asks the bucket's leader for that record before it names a session unknown, where the route trusts its copy.
 
-- Before it reads the session, `sends_resolve` refuses what `POST /v1/messages/send` refuses there, by the same functions (`sendProjectRefusal`, `taskSubagentRefusal`, `blankSenderRefusal`, `sendRefusal`).
-  That is a message in a project that is no key or under another source than `dispatch`, one with a blank sender, one that is no valid send, one with a forged source or sender while the source check is on, one under another publisher's source, and one that leaves less than 8 KiB of the max payload free.
-  It answers `bad_request` with the route's words.
-  It also refuses each message from or to a task subagent's address, of which the route takes a plain message of an agent, and each message with a role mark, since a send for a role does not go through it.
-  Where the hand-off to the session's Legion daemon went out and the stream's answer did not come back, or the call failed after it could hand off, `sends_resolve` answers `unavailable` with the reason `maybe_stored`, as the route answers its code `maybe_stored`: the stream may hold the hand-off, so a caller that sends the message another way can show it twice.
-  A request with `read_only` never has that reason, since it hands nothing off.
-  A read of a stopped move answers `still_registered` where the route answers its 409 `still_registered`, and `not_found` where the route answers a 404.
-  A read of a session says `from_record` where the session has no registration and its known-session record answers for it, as the route does.
-  `sessions_roles` also lists, in `unregistered`, each session that runs with no registration, which has no presence record: `GET /v1/sessions` lists the same ones as `unresponsive`.
-  Where the bucket `envoy_known_sessions` is missing nobody knows these sessions, so `sessions_roles` answers `unavailable` with the reason `failed` and names the bucket.
-
-- `/v1/messages/send` (POST): Send a direct agent-to-agent message.
-  The listener reads the session store, then the known-session store (sessions whose known-session record still lives: a reader ages a record by its `last_seen` and answers none 30 days past it; a registration sets `last_seen`, and every other write, the sweep's daily touch of each session of the listener's machine that is not gone among them, moves it only where the record is not yet 30 days old and its scope covers the registration it writes for, and an interest change only where that scope is also recorded, so an interest change's removal of a topic where no recorded scope covers, or from a record past its 30 days, leaves the record's age as it was).
-  `200` with `state` `connected`, `no_receiver` or `stopped`, or with an empty `state` and `recipient_state` `unresponsive` for a target whose entry stands and whose probe met no responders, stores the message.
-  `409 {"error":"the session is stopped"}` refuses a target that is not connected now when the request sets `connected_only`: a stopped one, with no entry within the gone horizon whose probe met silence or no responders, and one whose entry stands and whose probe met no responders, which the answer without the flag names `unresponsive`.
-  A failed store read, a failed probe of a session with no entry within the gone horizon, or an unacknowledged publish returns `503` with `Retry-After: 1` (see “Send and publish answers”).
-  The source `dispatch`, which every Dispatch send carries, is taken only from the principal `ENVOY_DISPATCH_PRINCIPAL` names, as `apiAuth` verified it, and refused `403` naming `source` from every other caller and from every caller of a listener that names no principal (`dispatchFieldRefusal`); the sources `github`, `legion-daemon` and `program` are refused `400` naming `source` from every caller (`publisherSourceRefusal`).
-  Each is refused once the envelope is built, so the `listener send` line records the refused source, and before the sender limit or any read: nothing is stored and no wake is reported.
-  An edge listener's sender rule (`403` `sender_not_session`) and a role mark's refusal answer first.
-  So a Dispatch whose own listener names no `ENVOY_DISPATCH_PRINCIPAL`, or that presents no identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`), sends no direct message through this route.
-
-- A message to a session that no store of the listener knows does not take this route: Dispatch publishes it on the session's subject itself (`QueueForUnknownSession`), and it still goes where Dispatch has NATS, but not one that asks for a running session (`connected_only`), which fails.
-  The start log's `listener role marks:` line names whose sends may carry the source `dispatch` and a role mark: that principal alone, or no caller while it is unset.
-  Only `ENVOY_DISPATCH_PRINCIPAL` may send the optional `role` field, and so `keep_for` on a send, which needs a role mark: a Legion daemon's own broker token that sends `keep_for` with no `role` is refused `400` naming `keep_for`; one whose `role` is another project's, or whose keep time is past the hour, is refused naming `keep_for` (`403`, `400`), since the keep time is read first; and one within both is refused `403` naming `role`.
-  Other callers get `403` naming the field.
-  If the role moves before the send, the listener can keep the message for its new live holder (`202` with `kept` and `kept_until`).
-  With `keep_for`, a target that still holds the role but is not live counts as no live holder.
-  With no live holder, it may hand the send to the Legion daemon and return `200` with its `recipient`, without reporting a wake.
-  Otherwise it keeps a copy (`202`) only when the send names a `source_session` or asks for a keep time (`keep_for`).
-  A send with neither returns `404 role_not_kept` and raises the role's wake.
-  The corresponding publish refusal has no code.
-  Dispatch leaves a refused message or comment mention pending and retries the same attempt.
-  If the listener still refuses after the hour, Dispatch records the attempt as failed with the listener's reason.
-
-- `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` keeps such a publish all the same, for a daemon of an earlier release, and hands it to a stopped agent's daemon only when it sets `"handoff": true`; its copy ends telling no one.
-  It has no effect on a role that the role service serves, which keeps a send that names no session for a live holder alone.
-  Two publishes under the source `dispatch` that name no `source_session` are kept whatever that setting says: one that asks for a keep time (`keep_for`, below), and one that names a Dispatch post (`dispatch_post`, `{"kind":"comment"|"message","id":"<uuid>"}`, `listenerwire.DispatchPost`).
-
-- Where the cursor record of a lane lies in the stretch, a server that has let go of the block's list of subjects answers a write as for a lane with no record.
-  So the drain writes a record that expects none (`goPastUnreadCursor`), once walks that have ended, and its own reads behind them, have gone from the last stretch to the newest kept message and found no record of the lane there.
-  A walk that still runs is waited for: the record can lie in a block that it has yet to come to.
-  A server that still has the list refuses that write with the old record's sequence (`bus.NamedLastSequence`), and the drain writes again in its place, with a gap that ends with the stretch of that sequence.
-  The gap of the new record names no start.
-  It says that the old record is the lane's newest one at or before a sequence, and the gap begins behind that record's `kept`.
-  Where the server named the old record, the drain reads that one alone.
-  Otherwise it waits until the walks have read every record of the lane that the stream counts (`readFormerCursor`).
-
-- A block can go bad after the walks have passed it.
-  A listed copy in it then has the listener walk again from there.
-  A lane's record is in no list of copies, so the first time that the sweep cannot read one and no stretch is noted, its next pass begins at the stream's start (`recordUnread`).
-  Where that walk notes no stretch either, the record is damaged alone, and the lane waits.
-  Where a stretch is noted already and a walk that stands had read the record, the drain reads once from the record's number on: that notes the block in which the record lies now, and the drain goes past it (`goPastUnreadCursor`).
-  A record that stays unread is reported once for as long as the same leader leads, with the gap's own line where there is a gap.
-
-- Where the message that a duplicate names has left the stream, the listener's keep stores the message again, because it answers the sender until when the copy is kept.
-  A takeover and a session's relay take their copy as stored, because that message can have been handed over already, and a second copy would hand it over twice.
-  The withdrawal of a late forward and the check whether one was withdrawn end with an error, because nothing there tells a withdrawal mark from a copy.
-
 - A session of `nativeclient` stores nothing in NATS: its heartbeat, its claims and its receipts are requests, and the services store what they say.
   Each role has one loop, which waits for no call, so a slow host or a stuck request of one role delays no other.
   A role's items go to the host in stored order, at most 16 at one time, and what the host's answers change stands behind one lock (`delivery.go`): the count of its "not now"s and the choice of the next item are one step, or the host could show a message past one that it put off.
@@ -6354,8 +5212,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   An overtaken refusal of the last try counts as no answer where what is known would end the wish and the refusal does not say so too: a soft claim goes at once, and its answer decides, since that claim takes nothing from a session that keeps the role.
   Where a claim has gone again since, a `held_by_other` for the earlier try ends no wish and names nobody: if the session held an epoch when that try went out, the library stops for that epoch and looks for the holder, as after `superseded`.
   No epoch is held again while a release of it is on its way, since that release could arrive late and free the role: a claim waits until the release is answered, or for five seconds where a higher epoch is known.
-
-- `envoy_session_consumer_restarts_total` (listener, counter, `reason`: `redeliver`, `lost`, `repair`, `other`, each time this listener, relaying a session, finds another consumer there than it last found, by its reason): sum
 
 - What a session of `nativeclient` decides about its own mail stands apart from what it does (`inbox.go` for the copies, `follows.go` for the topics).
   That code knows no clock, no network, no lock and no goroutine: it takes an event and the time, and says what is due.
@@ -7018,36 +5874,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
   A client made from the options of another, as `probe` in `natscred/service.go` makes one, connects through `natsconn.Connect` too, because two clients with one such dialer would close each other's connection.
   `natsconn.Connect` leaves a `nats://` server to nats.go's own dialer, so there a connection whose login was refused on a reconnect stays open until Go collects memory.
 
-- A relay that finds no consumer looks again 1, 3, 7, 15, 31, 61, 91 and 120 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
-  That is longer than the time between two registrations of a session, so the relay still looks when the next one makes the consumer through another listener.
-  With fresh names a restart that finds the named consumer gone reads the session's record once more, for the count alone: where another process has changed the record so that it no longer says that the session has none, or where that read fails, the relay looks again and counts no find (`bus.ErrSessionConsumerUnsettled`).
-  Its waits do not begin anew there, as they do after a find that counts, so its next look can come later or earlier than after such a find.
-  Where it comes earlier, a message that another listener's session has taken and not yet confirmed can come a second time, until the next change.
-  That takes another consumer, which another process makes within the second after a look that found none, and before it a changed record or one refused read of it.
-  A call that makes the consumer after such a failed read counts no find either.
-  A listener of this build without a lease also relays beside the holder once its link comes back, on the same subject, and goes on until its receive term ends (`judgeReconnect` keeps the term, and `probe` accepts it).
-
-- A create of a session's consumer that brought no answer can still be made, also long after the listener stopped to wait for it.
-  While one is under way (`bus.SessionConsumers.CreateUnderWay`), this listener sends no second create of that consumer: a registration is answered with a warning that the consumer is still starting, and the relay looks for it.
-  The first look comes 2 to 3 s after the listener stopped to wait, at a time that depends on the session's id, and each next wait is twice as long, up to 30 s.
-  The looks end when the consumer is there or the session has ended, and a consumer that is there is delivered to at once.
-  A consumer with another start than the create's is another call's, so it does not show that the create has ended.
-  Where it starts no later than the create, the session gets its messages from it at once.
-  The listener makes no such consumer again until 60 s after the create was sent, since that would send a second create beside the first.
-  A create counts as lost once a look finds no consumer 60 s or more after it was sent; an earlier "not found" proves nothing, since the server also gives it for a consumer that it is still making.
-  That look sends the create again, at the start that the lost one carried or at an earlier one that a failed restart had left, so the session needs no new registration and gets every message from the start that it was told.
-  Where the lost create started after a loss of messages and no answer 200 to a registration left while it was under way, a message of the new consumer tells the session of the gap (`bus.SessionConsumers.LossTold`).
-  A registration that asks for an earlier start than the create's is answered with its own start.
-  Before the relay delivers from the consumer that it finds, it compares the consumer's start with the one in the session's record, and makes the consumer again where the record promises an earlier one (`bus.SessionConsumers.SetPromised`).
-  A create that was cut off with its connection after it was sent is held to the same 60 s, and so is one whose time ended while it was written; one that never left the listener is not.
-  A registration whose own create was cut off with its connection is answered with the create's start and the same warning, not refused.
-  Where NATS refuses the listener that look, for want of the grant to manage consumers, a registration is refused with `no_grant`, and the relay ends until the session's next registration.
-
-- This rule has two limits:
-
-- For the restart count, a look that finds no consumer while the create can still be made is no look, and the one that finds the create lost is a start of the relay that finds none.
-  A consumer that is lost again once the session has left the gauge is a new find, with a bound of its own.
-
 - A document block's text at a version is read only through the view `document_block_history`, and in a released server only the block index (`internal/dispatch/refs/blocks.go`) writes its table, `document_block_texts`.
   That writer names the plain view `document_block_text_store`, with the text in `kept_text`, and never the table, since the table takes that name and that column in a later release while servers of this one still save.
   The table keeps every past text whole, and its bound comes in a later release, which stores an old text as a range of its version's Markdown and redefines the view in the same migration.
@@ -7110,134 +5936,6 @@ The gap of a lost topic goes its own way beside these counts and changes none of
 - Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.
-
-
-```text
-GitHub and Slack webhook ──> intake receiver ──> cloud queues ──> listener webhook handlers
-Agent messages ────────────> NATS ── JetStream ──────────────────> listener ──> session wake / cold resume
-                              |
-                              +── core NATS role lane ────────> listener arbitration ──> current role holder
-```
-
-- It verifies signatures and stores the original body, selected headers and arrival time in the cloud queue before it acknowledges delivery.
-  The listener reads CI events and other events independently, then signs each stored delivery with its current secret before passing it to the existing webhook handler.
-  Both the queued and direct HTTP routes share handled delivery IDs when queue reading is enabled.
-
-- `not_sent` (503): Nothing was sent, since the deployed stream does not capture the topic, or the lookup of a copy stored under the message's key did not answer
-
-- Within a relay, a new run replaces the run only where `sessionRelays.apply` starts one: a registration of a new delivery epoch that the run does not hold yet, or one heard after the run last restarted (`relayRun.restartedBefore`), or a registration that resumes a run that ended or is returning on its own.
-
-- Only those two are a copy's first answer: a `progress`, which the client sends every 20 s to each reply of an entry it has not settled, marks none, and neither does a `nak`.
-
-- The bind's read of the durable (`readListenerDurable`) found another holder when it answered push-bound with a deliver subject other than the one this process subscribes on; at the start of a term, before the process subscribes, any push binding is another holder's, unless the process holds the lease, has bound before, and since that bind has met no lease record that was gone, unreadable or another process's: then a binding with the subject and the settings of that bind is its own.
-
-- It misses a move that was due wherever a `machine` mark wrongly counts in its place, in the windows of the `machine` count above, since the mark takes precedence.
-  Beside that, it is wrong in ten windows:
-
-- Each cycle reads the stream's identity, first sequence and `num_deleted` twice, with the expiry walk (below) between the two reads.
-  The read before the walk serves the heartbeats alone, which must not wait for the walk.
-  The read after it judges the owed messages, since a restore of the stream can bring a message back while the walk runs; where it fails, the cycle judges none.
-
-- An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read, unless the relay acknowledged it, and then it counts nothing and stays in the record.
-
-- With `num_deleted` above 0, under either retention, the cycle selects the owed messages at or above the first sequence that the relay has not acknowledged and whose successful read is not cached since the first sequence or `num_deleted` last changed.
-
-- A new stream identity retires every message of the old stream, with no expiry: none of them counts in an owed gauge any more, and a completed one claims the role receipt it owes and leaves the record.
-
-- The observer changes no acknowledgement, and with no hole in the stream it costs two stream info reads a minute, beside those of the expiry walk.
-  With holes, a cycle also makes the exact reads above, and where one of them finds no message it asks once for the stream's list of holes, whose size grows with their number and with the width of their sequences.
-  In a test on one server with one replica, the list of 200,000 holes was 1.3 MB and the proof took half a second; a replicated stream, a listener behind a leaf node and a server under load are not measured.
-
-- So each presence cycle, once its first read of the stream's state has ended, walks the messages that have lived two thirds of the stream's `max_age` (48 of 72 hours), and records each one a session has not settled on that session's known-session record (`sessionRelays.walkExpiry`, `cmd/listener/expiry_walk.go`).
-  The walk also runs where that read failed.
-
-- Dispatch's receipt recovery does not use this proof: a retained receipt alone authorizes no credentials, object request, claim, answer, or recovery-checked mark.
-  Once a lost prefix of the copy stream authorizes a canonical object read, its claim may include matching debts through the read-start boundary.
-
-- An answer's gap counts once the answer has left the listener (`writeToldAnswer`): one whose write or flush fails counts nothing, and leaves the next frame's gap to count by itself.
-
-- A session's consumer has lost a topic where a registration, a filter write, a restart or a repair finds it without a topic that the session's stored row held and that the call puts back, and a message on that topic can have gone by (`bus.SessionConsumerStep.LostTopics`, `sessionDelivery.noteLostTopics`).
-  A filter update that landed late, or one that another listener made from an older row, leaves the consumer so, and a pull can then have passed a message on that topic.
-  A registration plans from its listener's copy of the row, which can be behind, so before it takes a topic that it puts back for a new one it reads the row at the bucket's leader (`sessionDelivery.followedBefore`).
-  Where that read fails, the topic counts as one that the row held.
-  A consumer that its server shows past its start can have passed one.
-  On a stream with one copy the server shows a consumer that has delivered nothing at its start, however far it has looked, so the listener then asks the stream (`sessionDelivery.mayHavePassed`).
-  A message can have gone by where the stream holds one on the topic from the consumer's start on, where it has removed messages from there, and where it gives no answer.
-  A relay that finds the topic off while the session's path is not known puts nothing back and waits, and its listener owes the gap all the same: another listener can put the topic back before that relay goes on.
-  The listener logs a WARN line that names the topics, keeps the owed gap in its memory, and sends the session's next heartbeat to the full path.
-  The next answer that tells a gap settles it, whether or not it arrives.
-  A frame that tells it settles it once the session answers that frame `received`, `progress` or `done`.
-  The gap is owed again where the frame ends with no answer, as where the session was away, where the session answers `nak`, and where a relay socket withholds the frame and answers for the session (`gapNotices.topicGapLeaves`).
-  A `nak` shows nothing of the gap: a client that is closed sends it before it tells its host.
-  So a session can hear of it twice, and `gap` counts both.
-  The comparison cannot say whether a message was on the topic, so the session can be told where nothing was missed: also where a build adds a subject to what a repository wildcard takes, where two registrations of one session at the same moment leave a topic off between them, and where the call makes the consumer again from its old start or an earlier one, which delivers those messages again.
-  A topic that the session follows anew, or that the call drops, is no lost one.
-
-- A full registration decides when its record lands whether it has anything to judge: a front gap on its answer, a gap it confirms, or mail its record holds as owed (`expiryOwed`); it judges after the reconcile of the record's topics (`answerRegistration`).
-  Its answer leaves out the front gap that a start of this listener's relay after the registration recorded, whether that write lands before the registration's record or after it: the start's first frame alone tells that gap.
-  What the record owed before that start, which the start's front notice can take in, the answer still tells, as a notice of its own (`setAsideFronts`).
-
-- Its key is `delivery.gap_key` on the answer, and `Envoy-Gap-Stream-Id` with `Envoy-Gap-Stream-Seq` on a frame.
-  A gap of the stream's front has the front's own key, `front:` and the stream's identity with the last sequence that had left the stream, where that gap tells of each loss in the notice as well.
-  Every other notice has `report` and the revision of the record that it was written over.
-  One write lands over a revision, so no two notices share such a key, which matters since a client shows nothing for a key it has confirmed.
-  A front's key can come to a session a second time, where the record missed its confirmation.
-  So a front gap with a loss that came after it goes out under `report`, and on a record that was replaced unread so does each front gap that a registration tells, until the session confirms a front there.
-  A frame's front gap on such a record stands for no loss and no other notice, and those are told after it.
-  A gap of the front that lies behind a later one, which the session was told of and has not confirmed, gets no notice: the later one covers it (`KnownExpiry.Notice`).
-
-- Each listener holds the stream's identity and first sequence from the presence observer's reads of the stream's state, two in each cycle of 60 seconds ("The presence observer", `sessionDelivery.heldStream`), which it makes apart from registrations and never on the unchanged path.
-  It holds what the first read answered before the rest of that cycle's work, the expiry walk among it, so a long walk delays no heartbeat's gap.
-  So when the stream's first sequence rises above a resume point plus 1, the point is told at the first heartbeat after the listener's next successful read: at most 150 seconds after the rise plus the time that read takes, which is at most 5.25 s, while the reads succeed, each cycle ends within 60 seconds and the heartbeats come every 90 seconds.
-
-- `envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer at its last restart (`sessionRelays.looked`), until a restart, a repair or a registration's consumer call gives them one, or the relay leaves this listener.
-  The last look of a restart decides: one that finds none puts the session in the gauge, also where the restart meant to make the consumer again and could not, as where the server refuses each create, and one that finds a consumer takes it out, also where the restart then fails for another reason.
-  A restart whose first update of `AckWait` finds the consumer gone takes no look at what answers the second, so where another listener has made the consumer and the restart then fails before its create, the session stays in the gauge until the next restart or registration.
-  A restart that had not found the consumer gone, deletes it itself and then fails before its create is answered leaves the gauge as it was.
-  `envoy_session_consumer_missing_total` counts each session that enters the gauge.
-  It can count one absence twice: a registration's create ends only after the registration was answered, another listener has removed its consumer by then, the relay finds none before the create's landing takes the session out of the gauge (`land`), and the repair after that landing is refused.
-
-- Each refusal site of the route passes its cause to the writer it calls (`cmd/listener/registration_refusals.go`).
-  The route's writer is wrapped in `v1API` (`registrationRefusals.countUncaused`), right under `checkRefusalCodes` and outside the request record, the startup gate and the auth middleware: an answer of status 400 or above written before any cause of the request is counted counts once under `other`, with a WARN that names the route and the status.
-
-- `bind` (each successful bind of the machine's binding, at the start of a receive term before its gain reaches the relay loop, or within a term, which starts no relay): `bind_id`; `branch`: `holder`, `same` or `none`; `holder_push_bound`, `holder_deliver_subject` and `holder_created`, each where the read that judged gives it; `deliver_subject`, this process's own; `process_start`; `read_at`; `read_at_source`: `consumer_info`, `stream_info` or `lease`
-
-- A receive term ends when its lease term does, when the listener stops, or when the pod leaves the durable to wait it out (`leaveDurable`), which a policy correction that goes unanswered or crosses a reconnect also does.
-  The probe has the listener bind again (`resubscribe`) where a read answers that the durable does not exist, or where two reads `durableProbeConfirm` apart both find it without a push-bound subscription on this listener's subject; a read that gets no answer changes nothing.
-  On that rebind, and on a replaced connection (`keepsDurable`), another policy or a push binding on another subject ends them in the same way.
-
-- `envoy.jetstream_api_error` (listener, Dispatch, role service, daemon): `family`, `code`, `caller`
-
-- Each site in the listener, Dispatch, the role service or the daemon that handles a JetStream API answer writes one `envoy.jetstream_api_error` line for an answer that carries an error code a server sent.
-
-- The measurement reads the production deployment alone.
-
-- An answer that tells a session of a gap or of lost messages has its record once the answer is flushed (`recordRegistrationAnswer`), before the listener notes the telling, which can wait for the message server.
-
-- An oversized chunked `/v1` request receives its `413` without completing the upload.
-  Response wrappers still account for the reply, but the limiter receives the underlying server writer because Go's body-limit connection signal does not follow `Unwrap`.
-
-- `/webhook/github`, a check_suite or check_run (CI record writes (`cistore.Store.Record`, `RecordSuite`), each record 4 s (`cistore.RecordWait`: the wait for a write it queues behind, the gap of at most 1 s after a write of the same record that won, which leaves the oldest delivery that waits its write budget, and that budget of 2 s), every KV call included, and up to 4 s more where the write may have created the record, to take in the job attempts that waited for it; the request's work stops at least 500 ms before the socket's write deadline, but for that second wait): `503 service unavailable` with code `bus_unanswered`, as a failed record, for the delivery that leads the write; the others that it carried go into the next write while their own 4 s last
-
-- Two callers that hold something while they wait have shorter bounds: a broker token's spent-proof create waits up to 3.5 s (`spentProofCreateBound`, `cmd/listener/brokerauth.go`), and each write under Dispatch's `ci-verify` lease waits up to 4 s (`cistore.RecordWait`), and up to 4 s more where it may have created the head's record, to take in the job attempts that waited for it (`takePendingJobs`).
-  The CI verify loop starts no new request after its 30-second admission window, which begins after the read-request listing and verify-placement refresh under its lease; each of those batches has one `cistore.RecordWait` bound.
-  An admitted request has a separate 25 s deadline; a write that may have created the head's record can end up to 4 s after it, since that second wait does not end with the request.
-  A request that hits its own deadline backs off; one the pass did not start stays queued without backoff.
-
-- `envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk came to its end, whose messages the start rests on the stream still held after the lane heads, and whose context did not end, so copies walked with no pass counted are passes that failed or were cut off.
-  A walk that finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep, which waits for the role's next live holder.
-  Each forwarded copy carries `kept_at`, the Unix-millisecond time its message was first kept, so the holder can judge the message's age, and the forward's headers carry the same time (`Envoy-Keep-Since`, `bus.Keep.Since`): a takeover's copy of the frame keeps it, and a copy's keep window counts from it, not from the copy's own store time (`bus.KeptCopyStart`), so a message moved from holder to holder ends, with its dead letter, one window after its publish.
-
-- The first bind of a receive term does so before it gives the relays that term (`sessionRelays.setOwned`).
-
-- The first successful subscription for a receive term sets relay ownership: `sessionRelays.setOwned` takes the term as a `relayTerm`.
-  Under a lease, the term holds the receive term's context and reads from the lease how long the lease term has before it is lost and before it is handed over (`leaseRelayTerm`); without a lease, it holds only the context.
-  `setOwned` ignores a term whose context has already ended.
-  The relays' calls to NATS are bounded by the term they follow: a call ends when the term's context ends or, under a lease, when the time before the loss runs out (`sessionRelays.termContext`, `sessionRelays.fencedTerm`); a restart's keep of a listed consumer (`bus.SessionConsumers.KeepListed`) is one of them, while a restart's setting back of `AckWait`, above, is still sent after the term has ended.
-  A relay acks or naks a message it took and judged, as it withholds or gives it back, only while the term its pull was held to lasts, leaving it unanswered for the next relay after that (`termAcker`).
-  Ending the receive term clears ownership (`sessionRelays.clearOwned`).
-  A pod that finds another pod holding the lease passes how long its hand-over wait has left; a pod whose term ends another way passes nothing.
-  Tests give the relays a term that never ends (`setOwned(endlessTerm())`).
 
 - Each writer of Dispatch's `deploys` table keeps the pair's `current` row of `deploys` in the same transaction, under the deploy writer lock of that repository and program (`lockDeployProgram` in `internal/dispatch/delivery`), and clears the old row before it marks the new one, since `deploys_current_pair` allows one current row to a pair: the deploys routes with an Apply receipt (`RecordReceiptDeploy`) and without one (`RecordDeploy`), and the delivery reconciler (`RecordProductionDeploys`).
   `linearhistory.ShipLinearly`, which makes the deploys of a test's or a benchmark's repository, inserts them first and marks the newest of each pair in a second transaction (`SwitchDeployPointer`).
@@ -7561,64 +6259,6 @@ Agent messages ────────────> NATS ── JetStream ─�
   A reconnect is judged before policy correction, so the old build cannot regain delivery after that judgment through its automatically restored subscription.
   The holder refreshes the merge-state records of subscribed pull requests when its term starts, and any pod that accepted a delivery before its merge-state store opened refreshes them once after opening, whether active or standby.
   A listener without a lease, including an edge listener, runs as its machine id's only pod.
-
-- `envoy_session_consumer_restarts_total` counts the restarts of session consumers (`consumerLooks`).
-  The listener that relays a session counts one each time it finds that the session's consumer is not the one it last found, whoever made the new one, by whichever call, and whether or not that call got its answer.
-  A consumer is known by its creation time.
-  A listener relays a session from the first bind of its receive term until that term ends, while the session's entry names consumer delivery on its machine and the listener does not run with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, whether or not a relay of the session runs.
-
-- It looks at these points, each time at a read made under the session's lock that the look still holds, so the looks come in the order of their reads.
-  The one read made without that lock is the list of the binding's gain.
-
-- Each call answers what it read and did, in order (`bus.SessionConsumerStep`), and the read is the look, also where the call then fails.
-  A registration that does not write the session's entry and a pass of a relay that was told to end are no looks: they leave only what they did, and that they found none.
-  A create is one object that holds the consumer's name, the stream's last sequence read before it and how it ended (`bus.SentCreate`), and whoever sends it records that end there.
-  So a create that ends after its registration was answered is no look either, and the repair that follows it reads the consumer.
-  A create that was refused, or that no server took, made nothing, and neither did one that was not sent because an earlier one can still be made.
-  The listener keeps each create that was answered, and the last 256 that got no answer (`openCreatesKept`), until a look finds a consumer: with fresh names a relay that never gets an answer sends more at each retry, and with fixed names one more each time that a create counts as lost.
-  Each relay keeps its own in the same way, and its next start takes their boundary and gap.
-  After more than 256 creates with no answer, and no look that finds a consumer, a start on the consumer of an older one leaves the boundary too low and does not tell the gap, and its restart can count under another cause, with a record that names another reading, relay or run.
-  With fixed names every consumer of a session has one name, so the listener takes a consumer that it finds after a create with no answer for that create's, also where another process made it.
-  It does the same where the server answered the create with that consumer: the server answers two creates of the same settings alike and names no maker.
-
-- A replacement that a pass of the relay began explains one consumer (`begunReplacement`).
-  It begins once its reservation is written with fresh names, and once its delete may have reached the server with fixed names: a delete that no server took began nothing.
-  It does not explain the consumer that it set out to replace: the replacement before it does, where the listener has found no consumer since that one began.
-  It ends at the first consumer that its create is answered with or that a look finds, the old one included, and where a call finds no consumer while no replacement is open.
-  A consumer that an answered create made keeps the replacement that the create was sent for, also where the relay has begun another since.
-  Open is the operation in the session's record with fresh names, and with fixed names the kept start of a restart, for as long as the listener remembers the restart that kept it, so a replacement that was given up, as at the consumer limit, does not hide a loss.
-  The first consumer it finds counts nothing, unless its relay had looked before and found none, also in a pass that then failed to make one, and a consumer found again after the relay found none is the same one and counts nothing.
-
-- It forgets what it last found:
-
-  - when the session's record names another listener, or its registration replaced a record that did, or none;
-    a change that it hears of only after a later look is passed over, by its place among the changes that the session registry recorded (`session.Change.Order`);
-
-  - when it binds again, unless the bind finds no other holder (branch `same`);
-
-  - when the session's record ends, except for its own delete of the consumer and the repair after that delete, and two to three consumer sweep intervals after that end, on a timer of the process's own (`startEndedSessionPrune`), which runs also where this listener makes no delete or holds no lease and leaves a session whose delete is under way, or waits in a batch of deletes tried again, to its next pass.
-
-- Each relay keeps its own creates and the `consumer_recreated` records that it owes (`relayLooks`).
-  It writes those records at its next start or its end, also where the session's next relay has begun by then, so a record has the boundary of the relay that owed it.
-  A start whose read of the stream names no identity writes none of them: it pulls, and they wait for the relay's next start that reads an identity, or its end.
-  A relay that ends before it started writes them with the ids and the boundary of the run that started last before it, also where that run started only after the relay began.
-  A count made while no relay runs is owed by the next relay that begins, and where none does, whatever makes the listener forget the session writes its record, the listener's stop included.
-
-- The `reason` is one of these:
-
-  - `redeliver`: a restart of this listener's relay began to replace a consumer with messages awaiting an acknowledgement, and anything but this listener's repair then made the new one.
-    A restart keeps such a consumer and has the server put the messages back, which counts nothing, except where a pull request waits on the consumer, the filter changed, the message that the relay's probe looked at is outside it, or the consumer is past the stream's end.
-    No alert reads this reason.
-
-  - `lost`: the relay, or a registration or a repair of this listener, had found no consumer while no replacement was open.
-    A restart that read the consumer and then found it gone, at an update or at its last read before the delete, found none.
-    It counts one, also where another process had made the consumer again before the restart made its own.
-    With fresh names, the listener reads the session's record again before it says so (`gone`, in `consumernames/names.go`), since a replacement by another process between its two reads looks the same.
-
-  - `repair`: this listener's repair made the consumer, or a registration made a consumer again that starts later than the session asks, than its resume record says or than the registration's last pass left the session (`owedBefore`, `passPlace`).
-
-  - `other`: a restart of the relay began to replace a consumer with nothing awaiting, such as one whose next sequence was past the stream's end or one with a waiting pull request of a lost connection (`RestartAtFloorDroppingRequests`), or something else than this listener replaced it, as at a hand-over between two processes.
-    A replacement that another process began and a call of this listener finished counts here too, since that call read no missing consumer, and where the call is a pass of the relay, the record names that pass.
 
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.

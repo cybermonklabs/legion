@@ -114,7 +114,7 @@ The agent host entries describe calls from the TypeScript plugins.
 
 - The daemon calls Dispatch's HTTP API and the listener's `/v1` API, and takes Dispatch and GitHub events from Envoy's stream.
   Where `role_service` is set in its `legion.yaml`, it sends its messages to roles over NATS to the role service instead of the listener, and asks that service who holds a role.
-  The Go command `legion gh wait-ci` reads a check settlement for one repository, pull request and full head SHA directly from the Listener API.
+  The Go command `legion gh wait-ci` reads a check settlement for one repository, pull request and full head SHA directly from the [Listener API](packages/envoy/docs/architecture.md#listener-api).
 
 - `packages/daemon` and `packages/envoy` are two Go modules, and `dispatch/internal` is a third, to which Dispatch's packages move from `packages/envoy/internal/dispatch`.
   Its module path stands below Envoy's `internal`, so Go lets Envoy's packages and its own import them and no others.

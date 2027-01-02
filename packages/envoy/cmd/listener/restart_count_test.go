@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +32,11 @@ const (
 	windowFirstConsumer    = "first-consumer"
 	windowUnknownBegin     = "unknown-begin"
 	windowMadeBetweenReads = "made-between-reads"
+)
+
+const (
+	restartWindowsBegin = "<!-- restart-count-windows:begin -->"
+	restartWindowsEnd   = "<!-- restart-count-windows:end -->"
 )
 
 type restartRow struct {
@@ -532,6 +538,27 @@ func TestALossThatEndsBeforeTheRelayLooksAgainCountsOnce(t *testing.T) {
 			requireCounts(t, r.met, outcomeCounts{consumerMissingMetric: missing + 1, sessionsWithoutConsumerMetric: 0})
 		})
 	}
+}
+
+func docsRestartWindows(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile(architectureDoc)
+	if err != nil {
+		t.Fatalf("read %s: %v", architectureDoc, err)
+	}
+	_, rest, begun := strings.Cut(string(raw), restartWindowsBegin)
+	list, _, ended := strings.Cut(rest, restartWindowsEnd)
+	if !begun || !ended {
+		t.Fatalf("%s holds no list between %s and %s", architectureDoc, restartWindowsBegin, restartWindowsEnd)
+	}
+	var windows []string
+	for line := range strings.Lines(list) {
+		if item, isItem := strings.CutPrefix(line, "- `"); isItem {
+			name, _, _ := strings.Cut(item, "`")
+			windows = append(windows, name)
+		}
+	}
+	return windows
 }
 
 func TestABatchOfRepeatedDeletesForgetsNoSessionThatWaitsForItsTurn(t *testing.T) {

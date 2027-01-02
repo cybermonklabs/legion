@@ -2071,6 +2071,34 @@ func neverServedRows() (rows []restartRow) {
 	return rows
 }
 
+// The cases in which docs/architecture.md says the restart count is wrong are the ones a row
+// plays. Control: the docs list with one left out fails, naming it.
+func TestTheRestartCountsWrongCasesAreTheDocsList(t *testing.T) {
+	t.Parallel()
+	var played []string
+	for _, row := range restartRows() {
+		if row.window != "" && !slices.Contains(played, row.window) {
+			played = append(played, row.window)
+		}
+	}
+	for _, row := range loopRows() {
+		if row.window != "" {
+			played = append(played, row.window)
+		}
+	}
+	listed := docsRestartWindows(t)
+	for _, window := range played {
+		if !slices.Contains(listed, window) {
+			t.Errorf("a row plays the wrong case %s, which the docs list of %s does not name", window, architectureDoc)
+		}
+	}
+	for _, window := range listed {
+		if !slices.Contains(played, window) {
+			t.Errorf("the docs list of %s names the wrong case %s, which no row plays", architectureDoc, window)
+		}
+	}
+}
+
 // Where the create of a restart past the stream's end makes its consumer and loses its answer, the
 // retry finds that consumer, made after the loss was judged, and keeps it. So the session's consumer
 // changed once, and one restart counts, with the boundary that stood before that create.

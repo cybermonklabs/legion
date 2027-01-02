@@ -739,7 +739,7 @@ Where a listener sends for nobody or for a caller for which it may not send, `ca
 A `read` to which no listener gave an answer that can be read writes one line `no listener said who holds a role`, with `role`, `project`, `caller_kind`, `caller` and a `reason`: `no_listener`, `no_answer`, `no_connection` or `unreadable_answer`.
 No line holds an envelope, a token or a value of an `authority` other than the caller's kind and name, and, for a daemon that a listener named wrongly, its scope and its project.
 
-The lines with an `event` are those of Envoy's event log (`eventline`), which each server of Envoy writes in one form.
+The lines with an `event` are those of Envoy's event log (`docs/architecture.md`, "Event lines"), which each server of Envoy writes in one form.
 This service writes `envoy.mark` at its start and then every 60 seconds, and `envoy.jetstream_api_error` for each request that JetStream refuses.
 A request can be refused with nothing wrong, such as the read of a message that ended just before.
 
@@ -748,5 +748,4 @@ A request can be refused with nothing wrong, such as the read of a message that 
 SIGTERM or SIGINT turns `/readyz` to 503 and ends the subscription, so another process of the service takes the next send.
 Each send and call that runs gets its answer, for which the service waits at most `native.RolePassWait` and two seconds.
 The process then exits 0, so give it a stop limit of 15 seconds or more.
-The service stops its event lines' `Log` in `run`: its kill after a signal is the 15 seconds that this section asks a deployment to give its stop (`stopGrace`), stamped as the signal arrives, and a run that fails ends the write 5 seconds after its failure.
 A second signal ends it at once.

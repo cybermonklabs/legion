@@ -915,15 +915,11 @@ Unix milliseconds. The reason is `unclaimed` when nothing claims the role, or wh
 `holder_state` ([The session list](#the-session-list)) and its `last_seen` where it is known and the caller may see the registration it is of. That claim stands: the publish forwards nothing to the holder and does not release the claim, so a holder that is `unresponsive` keeps
 its role. Nothing is kept for a role that nobody holds and whose name is longer than 255 bytes, its
 project not counted, because no session can claim it: the publish is answered `404` with the reason
-`unclaimed`.
-The send route refuses a send marked with a role that no session can take with `400`
-naming `role`: before it looks for a holder where no claim can ever name the token, and otherwise
-only once it found that nobody holds the role and no Legion daemon took the send.
-The next session to hold the role live before `kept_until` is handed each kept message
+`unclaimed`. The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
 again. If no session takes a message by then, the listener drops it and sends the sender's
 session a dead letter, when the publish named that session as one subject token, the listener did not find it holding the role before the hour ended, and Dispatch does not answer for the copy.
-The dead letter is an Envoy message on `notifications.envoy.notice._.<session id>` where the stream stores that lane, and on the session's agent subject where that lane cannot take it and source checking is off.
+The dead letter is an Envoy message on `notifications.envoy.notice._.<session id>` where the stream stores that lane, and on the session's agent subject otherwise.
 It names the role, the message's event id, its first line, why Envoy dropped it, and when Envoy kept it and
 dropped it. A dead letter quotes nothing of a message from Dispatch. A comment or a message is
 named by its id and its `dispatch://` reference, where its event carries them, because its author
@@ -945,7 +941,7 @@ holder's session answers the message done to the listener that relays it, the li
 naming the session that took the message, the role, the message's event id, its first line, when
 Envoy kept it or stored it for that session, and when the session took it. The daemon's dead
 letters go to that subject too.
-Other senders' dead letters and pending hand-over notices use their no-project notice lane where it is stored, and their agent subject where that lane cannot take them and source checking is off.
+Other senders' dead letters and pending hand-over notices use their no-project notice lane where it is stored, and their agent subject otherwise.
 Each notice stored on an agent subject is logged with its event id and session.
 A shared listener may publish every project's report subject and an edge listener only those of the
 projects it serves; the publish route refuses one. The
@@ -1672,13 +1668,9 @@ The listener reports three kinds of wake, on the subjects that the next paragrap
 topic a gone session follows, naming the session and, unless a private project can be its owner,
 the topic. A shared listener reports a
 followed-topic wake once for a session and a subject in each five minutes, and once more each time
-the session has run and stopped again within them.
-A stop moves `last_seen` on the session's known-session record, and the report's key holds it, so a session that was woken, ran and stopped again is woken by the next message in the same interval.
-A listener that holds no such record, or an older copy of it, makes another key, so it can store one more report.
-One more can also follow where the record's `last_seen` moves after the session is already gone: a message that lands before the stop has written it, a role claim whose write comes after the stop, or a session that ended without a stop, whose last heartbeat the reaper writes up to a minute later.
-An edge listener reports none.
-The listener also publishes `listener_ready` to say that it is reporting.
-The daemon sends its own notices to roles and to the controller through the listener's HTTP API, not over NATS.
+the session has run and stopped again within them. An edge listener reports none. The listener also
+publishes `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
+controller through the listener's HTTP API, not over NATS.
 
 The listener stores each wake of a known public project a second time, on that project's own wake
 subject, `notifications.legion.<project>.wake`, where that project's daemon reads its own project's

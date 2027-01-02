@@ -3,7 +3,7 @@ load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")  # keep
 load(":listener_variant.bzl", "listener_variant")
-load(":test_groups.bzl", "GROUPS", "ORDER_NORACE_TESTS", "ORDER_TESTS", "RESTART_WALKS", "ROLE_TEXT_TESTS", "listener_notice_previous", "listener_order_norace_test_parts", "listener_order_test_parts", "listener_test_parts")  # keep
+load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TESTS", "ORDER_TESTS", "RESTART_WALKS", "ROLE_TEXT_TESTS", "listener_notice_previous", "listener_order_norace_test_parts", "listener_order_test_parts", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test,multiprocess
 # gazelle:build_tags natslive
@@ -2001,7 +2001,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ORDER_TESTS + RESTART_WALKS + ROLE_TEXT_TESTS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + _CI_WAIT_CLIS + _EVENT_LINES),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + ROLE_TEXT_TESTS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + _CI_WAIT_CLIS + _EVENT_LINES),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -2707,6 +2707,22 @@ go_test_part(
         anchored(GROUPS[2]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group3_test.tsv",
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_docs_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(ARCHITECTURE_DOC_READERS),
+    ],
+    data = ["//packages/envoy:docs/architecture.md"],
+    deadline = 60,
+    services = [],
     shared = True,
 )
 

@@ -171,8 +171,6 @@ const CodeMalformedRecord = "malformed_record"
 // it. A 404 is a session with no stopped record.
 const CodeStillRegistered = "still_registered"
 
-// CodeRefilling (503): a list read one of whose copies cannot be served: the sessions, the
-// interests or, with include=unresponsive, the known sessions.
 const CodeRefilling = "refilling"
 
 // The codes of the listener's refusals of a request's broker access token, in the upper-case form
@@ -187,8 +185,7 @@ const (
 	CodeBrokerUnavailable = "BROKER_UNAVAILABLE"
 )
 
-// Every 503 refusal of the listener's /v1 routes, its webhook routes and a send that the role
-// service hands over (rolePass in cmd/listener) names its cause in its code, so a client tells the
+// Every 503 refusal of the listener's /v1 routes names its cause in its code, so a client tells the
 // causes apart without reading the error, which is written for a person and quotes what failed. A
 // code never changes. The codes above that a 503 can carry are CodeMaybeStored,
 // CodeIdentityUnchecked, CodeHandoverUnrecorded, CodeRoleClaimNotWritten, CodeMalformedRecord,
@@ -245,9 +242,7 @@ const (
 	CodeRegistrationLockHeld = "registration_lock_held"
 	// CodeAnswerUnrecorded: the registration's answer could not be recorded.
 	CodeAnswerUnrecorded = "answer_unrecorded"
-	// CodeKnownRecordUnreadable: the session's known-session record could not be read or cleared
-	// before the registration, or no such record names the session's key and the session's entry
-	// does not name the caller.
+	// CodeKnownRecordUnreadable: the session's known-session record could not be read.
 	CodeKnownRecordUnreadable = "known_record_unreadable"
 	// CodeEdgeReleaseFailed: the bus answered the release of the session's claim of a role the
 	// access token may not hold (another project's at an edge listener, or a private project's the
@@ -298,9 +293,6 @@ const (
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
 // The listener holds each 503 it answers to such a code, so a code added above belongs in codes
 // too: the listener's tests fail on a 503 whose code this set lacks.
-// Where no writer that judges every 503 serves the request (checkRefusalCodes in cmd/listener), as
-// for a send handed over or when a test calls a handler itself, writeJSON judges the 503 it writes
-// (requireRefusalCode), and a 503 written another way is not judged.
 func IsCode(code string) bool {
 	_, known := codes[code]
 	return known

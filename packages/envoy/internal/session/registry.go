@@ -1518,8 +1518,7 @@ type ClaimedCredential struct {
 // entry then holds the claim's credential, and the time of the later claim that kept it out. A later refresh alone takes nothing from it, since the
 // claim that made it may be refused. It writes also where the entry holds that credential already,
 // and moves NarrowedUntil on: the refresh, which a refused claim makes too, moves only the entry's
-// times. A claim through a listener of a release that does not know narrowed_until does not move it
-// on, and is then still seen where it names other projects, but not where it names the same ones.
+// times.
 func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects TokenProjects, brokerToken bool) (ClaimedCredential, error) {
 	missing := errors.New("the bucket holds no entry of the session")
 	var claimed ClaimedCredential
