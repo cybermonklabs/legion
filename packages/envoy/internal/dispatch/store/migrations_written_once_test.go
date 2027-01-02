@@ -84,6 +84,7 @@ var writtenAgain = map[string]string{
 	"function comment_side_table_watermark":                          "the release that made it answers for a table without error_author, which a later release adds",
 	"function delivery_runs_changed":                                 "the later one only also passes over jobs_final_attempt_verified, which its own file adds in the same step, so no row has that column while the first one stands",
 	"function append_controller_feed":                                "the first one records no recipients of the event that it writes, and the outbox looks those of such an event up",
+	"function event_delivery_truncated":                              "the first one also moves the cursor of event_delivery_rollout, which its release still has, and the later one only leaves that out",
 	"function events_controller_feed":                                "the first three write their feeds for the same writes to the same projects: the second only asks first whether a controller can receive one, the third names no strategic priority, and the fourth leaves out a feed that told of a deleted one",
 	"function events_controller_feed_lock":                           "the later one only locks fewer projects, and no row keeps a lock",
 	"function events_row_security_stamp":                             "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project, and the events of replies from before a later one get their keys from a step of the key fill",

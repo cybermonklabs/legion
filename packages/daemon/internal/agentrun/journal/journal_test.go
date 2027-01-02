@@ -928,6 +928,55 @@ func TestAKeyWithoutItsFileIsForgotten(t *testing.T) {
 	r.wantSaved("with a there again", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "b"), "a")
 }
 
+func TestWorkedSinceTheTurnOfAKey(t *testing.T) {
+	t.Parallel()
+	compaction := func(r *rig) string {
+		turn, err := r.BeginTurn(KindCompact, "", "", 1, false, true)
+		r.must(err)
+		return turn.ID
+	}
+	for name, tc := range map[string]struct {
+		later func(r *rig)
+		want  bool
+	}{
+		"no later turn":                                 {later: func(*rig) {}},
+		"a compaction runs":                             {later: func(r *rig) { compaction(r) }},
+		"a compaction has ended":                        {later: func(r *rig) { r.end(compaction(r), launcherwire.EndReasonCompleted, "a") }},
+		"a turn that has asked the model nothing runs":  {later: func(r *rig) { r.beginUnasked("message-2") }},
+		"a turn that asked the model nothing has ended": {later: func(r *rig) { r.end(r.beginUnasked("message-2"), launcherwire.EndReasonCompleted, "a") }},
+		"a person stopped a turn that had asked nothing": {want: true, later: func(r *rig) {
+			turn := r.beginUnasked("message-2")
+			r.must(r.Stop(turn))
+			r.end(turn, launcherwire.EndReasonStopped, "a")
+		}},
+		"a turn that has asked the model runs":  {want: true, later: func(r *rig) { r.must(r.Asked(r.beginUnasked("message-2"))) }},
+		"a turn that asked the model has ended": {want: true, later: func(r *rig) { r.end(r.begin("message-2"), launcherwire.EndReasonCompleted, "a") }},
+		"a turn that asked the model failed":    {want: true, later: func(r *rig) { r.end(r.begin("message-2"), launcherwire.EndReasonFailed, "a") }},
+		"a compaction ended after a turn that asked": {want: true, later: func(r *rig) {
+			r.end(r.begin("message-2"), launcherwire.EndReasonCompleted, "a")
+			r.end(compaction(r), launcherwire.EndReasonCompleted, "a")
+		}},
+		"the next turn saved another key": {want: true, later: func(r *rig) { r.end(r.begin("message-2"), launcherwire.EndReasonCompleted, "a", "b") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.end(r.begin(""), launcherwire.EndReasonCompleted)
+			r.end(r.begin("message-1"), launcherwire.EndReasonCompleted, "a")
+			tc.later(r)
+			for _, when := range []string{"in memory", "after a reopen"} {
+				if got := r.WorkedSince("a"); got != tc.want {
+					t.Errorf("%s: the agent has worked since the turn of a: %t, want %t", when, got, tc.want)
+				}
+				if r.WorkedSince("b") {
+					t.Errorf("%s: the agent has worked since the turn of b, which no end or the newest one has", when)
+				}
+				r.reopen()
+			}
+		})
+	}
+}
+
 func TestTheCallerCannotChangeTheKeysAfterEndTurn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

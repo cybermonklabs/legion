@@ -597,7 +597,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 					 where markdown is not null and search is distinct from document_version_words(markdown)`).Scan(&without); err != nil {
 					return versions.PassReport{}, err
 				}
-				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+				return versions.Pass(ctx, scratch.Pool, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
 			}
 		})
 		if err != nil {
