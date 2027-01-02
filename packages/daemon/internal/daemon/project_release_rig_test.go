@@ -568,7 +568,7 @@ func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, im
 	t.Helper()
 	bound, timing := countedReleaseStopTiming()
 	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second, podLoadSettle: idleRigFastPodLoadSettle, releaseTiming: timing,
-		configure: func(cfg *config.Config) { cfg.PodUpdateGrace = 30 * time.Minute }},
+		configure: func(cfg *config.Config) { cfg.ProjectReleaseBound = 30 * time.Minute }},
 		idleRigSeed{name: "held", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}})
 	held = rig.issue("held")
 	rig.launchAll()

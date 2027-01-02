@@ -59,10 +59,7 @@ type Settings struct {
 	GitHubApps                              *GitHubAppsSettings        `json:"github_apps,omitempty"`
 	LingerHours                             float64                    `json:"linger_hours"`
 	ProductionCheckHours                    float64                    `json:"production_check_hours"`
-	PodUpdateGraceMinutes                   float64                    `json:"pod_update_grace_minutes"`
 	GoalCheckIntervalMinutes                float64                    `json:"goal_check_interval_minutes,omitempty"`
-	PodUpdateMaxOpenRounds                  *int                       `json:"pod_update_max_open_rounds"`
-	PodUpdateRoundsPerMinute                *int                       `json:"pod_update_rounds_per_minute"`
 	Controller                              config.ControllerLaunch    `json:"controller"`
 	ControllerSessionMaxAgeHours            float64                    `json:"controller_session_max_age_hours"`
 	ConsumerNames                           consumernames.Mode         `json:"consumer_names"`
@@ -235,10 +232,7 @@ func SettingsOf(cfg config.Config) Settings {
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
 		LingerHours:                             cfg.Linger.Hours(),
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
-		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),
 		GoalCheckIntervalMinutes:                cfg.GoalCheckInterval.Minutes(),
-		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,
-		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
 		Controller:                              cfg.ControllerLaunch,
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
 		ConsumerNames:                           consumernames.ModeFixed,

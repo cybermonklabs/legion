@@ -57,10 +57,13 @@ tls_cert_file: /etc/legion/tls/tls.crt
 tls_key_file: /etc/legion/tls/tls.key
 `
 
+// actorsBase is a whole actors file: the TLS API, the minimal file and the actors block.
+const actorsBase = actorsTLS + minimalFile + actorsBlock
+
 func actorsFile(t *testing.T, old, new string) string {
 	t.Helper()
 	if old == "" {
-		return actorsTLS + minimalFile + actorsBlock
+		return actorsBase
 	}
 	if !strings.Contains(actorsBlock, old) {
 		t.Fatalf("the actors block holds no %q to replace", old)
@@ -105,7 +108,7 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 			BuildEndpoints: []ActorEndpoint{{"build.cluster.internal", 443}},
 		},
 	}
-	if cfg.Runtime.Name != RuntimeActors || cfg.Runtime.Kubernetes != nil || cfg.Runtime.Tmux != nil {
+	if cfg.Runtime.Name != RuntimeActors || cfg.Runtime.Tmux != nil {
 		t.Fatalf("Runtime = %+v, want actors and no other block", cfg.Runtime)
 	}
 	if !reflect.DeepEqual(cfg.Runtime.Actors, want) {
@@ -226,11 +229,11 @@ func TestTheDaemonRunsTheActorsRuntimeOnlyWithItsAPIOnTLS(t *testing.T) {
 	}
 }
 
-// RunsLaunchers is true for the runtimes whose roles run under a launcher on the worker stream,
-// kubernetes and actors, and false for tmux.
+// RunsLaunchers is true for the runtime whose roles run under a launcher on the worker stream,
+// actors, and false for tmux.
 func TestRunsLaunchersNamesTheRuntimesWithALauncher(t *testing.T) {
 	t.Parallel()
-	for name, want := range map[string]bool{"tmux": false, "kubernetes": true, RuntimeActors: true} {
+	for name, want := range map[string]bool{"tmux": false, RuntimeActors: true} {
 		if got := (Runtime{Name: name}).RunsLaunchers(); got != want {
 			t.Errorf("Runtime{Name: %q}.RunsLaunchers() = %t, want %t", name, got, want)
 		}
@@ -496,7 +499,7 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 
 // TestAnActorsDaemonWithNoEnvoyBearerPresentsItsBrokerToken: an actors daemon runs in its own pod and
 // trades that pod's identity at the secrets broker, so with no envoy_token_file it presents its broker
-// token to the Envoy listener, as a kubernetes daemon under agent_secrets.exchange_audience does.
+// token to the Envoy listener.
 //
 // Control: the same daemon with envoy_token_file presents the file's bearer, and a tmux daemon with
 // neither presents no broker token.
@@ -518,7 +521,7 @@ func TestAnActorsDaemonWithNoEnvoyBearerPresentsItsBrokerToken(t *testing.T) {
 // TestTheActorsBlockReadsThePluginPair: runtime.actors.plugins names the exact pi-legion and pi-envoy
 // pair a stale-plugin relaunch installs into an actor's role.
 //
-// Control: a dist-tag is refused, as it is under runtime.kubernetes.plugins.
+// Control: a dist-tag is refused.
 func TestTheActorsBlockReadsThePluginPair(t *testing.T) {
 	t.Parallel()
 	const pair = "    plugins:\n      pi_legion: 9.7.0\n      pi_envoy: https://cache.example/pi-envoy-9.6.1.tgz\n    env:\n"

@@ -32,7 +32,7 @@ func TestProjectReleaseRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
 		Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}}}
 	mark := &projectRelease{}
-	s := &supervision{cfg: config.Config{Project: "LEGION", PodUpdateGrace: time.Minute, WorkerStopTimeout: time.Second},
+	s := &supervision{cfg: config.Config{Project: "LEGION", ProjectReleaseBound: time.Minute, WorkerStopTimeout: time.Second},
 		log: quietLogger(), plan: plan{project: "legion", release: mark}, runtime: releasePodRuntime{Runtime: rt, releasePods: pods}, supervisor: sup}
 	const operatorToken = "operator-token"
 	server := api.NewServer("127.0.0.1", 8437, api.Options{

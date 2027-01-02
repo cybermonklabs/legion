@@ -162,7 +162,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 		grants: credential.New(nil), handoffs: &fleetHandoffs{},
 		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}}
 	rig.s = &supervision{
-		cfg: config.Config{Project: "LEGION", PodUpdateGrace: podUpdateGrace},
+		cfg: config.Config{Project: "LEGION", ProjectReleaseBound: podUpdateGrace},
 		log: quietLogger(), plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: (&workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}).enqueueOutbox},
 		runtime: rt, supervisor: sup,

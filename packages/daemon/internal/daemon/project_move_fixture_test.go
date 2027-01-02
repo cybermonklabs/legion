@@ -109,7 +109,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		orphanSweep: 250 * time.Millisecond,
 		configure: func(cfg *config.Config) {
 			moveConfiguration(cfg)
-			cfg.PodUpdateGrace = 30 * time.Minute
+			cfg.ProjectReleaseBound = 30 * time.Minute
 		},
 		// The boot launches the seeded tasks, so their briefs read the work only if it is named before the boot.
 		BeforeBoot: func(r *idleWakeRig) {

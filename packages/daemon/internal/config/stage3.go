@@ -778,32 +778,6 @@ func commandError(field string, err error) error {
 	return fmt.Errorf("%s failed (%s)", field, end)
 }
 
-// checkPodUpdateRuntime refuses the pod-update keys under a runtime that replaces no pod. Only
-// runtime.kubernetes has pods to replace: the pod-update rounds that pod_update_max_open_rounds and
-// pod_update_rounds_per_minute limit open only where the runtime reports a pod's drift, and the
-// project release that pod_update_grace_minutes bounds runs only where the runtime lists the
-// project's pods, both of which only the Kubernetes runtime does. Under tmux or actors a key would be
-// read and never used, so the file is refused instead.
-func checkPodUpdateRuntime(file fileConfig, rt Runtime) error {
-	if rt.Kubernetes != nil {
-		return nil
-	}
-	for _, key := range []struct {
-		name, use string
-		set       bool
-	}{
-		{"pod_update_max_open_rounds", "it limits the pod-update rounds, which replace the issue pods of runtime.kubernetes", file.PodUpdateMaxOpenRounds != nil},
-		{"pod_update_rounds_per_minute", "it limits the pod-update rounds, which replace the issue pods of runtime.kubernetes", file.PodUpdateRoundsPerMinute != nil},
-		{"pod_update_grace_minutes", "it bounds a project release, which moves the pods of runtime.kubernetes", file.PodUpdateGrace != nil},
-	} {
-		if key.set {
-			return fmt.Errorf("%s is not used when runtime is %s: %s, and a daemon under runtime %s runs no pod; remove %s",
-				key.name, rt.Name, key.use, rt.Name, key.name)
-		}
-	}
-	return nil
-}
-
 func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) error {
 	broker := file.DispatchTokenBroker != nil && *file.DispatchTokenBroker
 	switch {
@@ -819,9 +793,6 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 }
 
 func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
-	if err := checkPodUpdateRuntime(file, cfg.Runtime); err != nil {
-		return err
-	}
 	if file.DispatchURL != nil {
 		url, err := dispatchBase(*file.DispatchURL, "dispatch_url")
 		if err != nil {
@@ -865,20 +836,11 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.Linger != nil {
 		cfg.Linger = *file.Linger
 	}
-	if file.PodUpdateGrace != nil {
-		cfg.PodUpdateGrace = *file.PodUpdateGrace
-	}
 	if file.GoalCheckInterval != nil {
 		cfg.GoalCheckInterval = *file.GoalCheckInterval
 	}
 	if file.StalledTreeNotice != nil {
 		cfg.StalledTreeNotice = *file.StalledTreeNotice
-	}
-	if file.PodUpdateMaxOpenRounds != nil {
-		cfg.PodUpdateMaxOpenRounds = file.PodUpdateMaxOpenRounds
-	}
-	if file.PodUpdateRoundsPerMinute != nil {
-		cfg.PodUpdateRoundsPerMinute = file.PodUpdateRoundsPerMinute
 	}
 	return nil
 }

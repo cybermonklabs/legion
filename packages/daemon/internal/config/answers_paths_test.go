@@ -65,23 +65,11 @@ func TestAnswersAndTmuxDSNFilesAreAbsoluteWhenLegionYamlIsNamedRelatively(t *tes
 	t.Parallel()
 	dir, file := relativeConfigFixture(t)
 	writeRoutesFile(t, filepath.Join(dir, "models.yml"), routesYAML)
-	kubernetes := kubernetesWith(
-		"  implement: { app_id: \"1\", private_key_command: \"exit 1\" }\n  review: { app_id: \"2\", private_key_command: \"exit 1\" }\n",
-		"  implement: { app_id: \"1\", private_key: implement-test-key }\n  review: { app_id: \"2\", private_key: review-test-key }\n")
-
 	for _, tc := range []struct {
 		name, body string
 		fields     func(cfg Config) map[string]string
 		dsnFile    string
 	}{
-		{
-			name: "kubernetes postgres, a relative dsn_file",
-			body: kubernetes + answersBlock(anthropicByFile, opusPrice, daemonDSNFile),
-			fields: func(cfg Config) map[string]string {
-				return map[string]string{"Answers.ConversationStore.DSNFile": cfg.Answers.ConversationStore.DSNFile}
-			},
-			dsnFile: "conversations-dsn",
-		},
 		{
 			name: "tmux postgres, a relative session_dsn_file",
 			body: minimalFile + tmuxPostgresStore + answersBlock(anthropicByFile, opusPrice, ""),

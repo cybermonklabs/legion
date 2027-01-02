@@ -834,12 +834,19 @@ func withoutMissingPlugins(command shimwire.LauncherStart, image string) (shimwi
 	return command, missing
 }
 
-func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string) error {
+// agentFilesOfTheImage refuses a start whose skill installer, program beside the agent, or absolute word of whose
+// command is not in the image. An extension's path is left to withoutMissingPlugins, and a word under a directory
+// that the start itself fills is not the image's and is not read: the generation's private files, which writeFiles
+// writes after this check, and the plugins that the generation's start script installs (RolePluginGenDir of the
+// role's state home).
+func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string, generation uint64) error {
 	named := []struct{ what, path string }{
 		{"the skill installer of the role", order.SkillInstaller},
 	}
+	written := []string{m.roleGenerationDir(generation), RolePluginGenDir(RoleStateHome(m.role), generation)}
 	for i, each := range argv {
-		if filepath.IsAbs(each) && (i == 0 || argv[i-1] != extensionFlag) {
+		if filepath.IsAbs(each) && (i == 0 || argv[i-1] != extensionFlag) &&
+			!slices.ContainsFunc(written, func(dir string) bool { return inDir(each, dir) }) {
 			named = append(named, struct{ what, path string }{"the command of the agent program", each})
 		}
 	}
@@ -856,6 +863,12 @@ func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv [
 		}
 	}
 	return nil
+}
+
+// inDir says that path is dir or lies under it.
+func inDir(path, dir string) bool {
+	rest, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rest)
 }
 
 func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherStart, env []string, dir string, active *child, mark startMark) error {

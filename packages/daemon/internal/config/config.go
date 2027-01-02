@@ -113,37 +113,35 @@ type Config struct {
 	NatsDaemonNkeySeedFile     string
 	NatsDaemonServiceTokenFile string
 
-	DispatchURL              string
-	DispatchTokenFile        string
-	DispatchTokenBroker      bool
-	Projects                 map[string]Project
-	Gates                    Gates
-	GitHubApps               GitHubApps
-	Linger                   time.Duration
-	ProductionCheckBound     time.Duration
-	PodUpdateGrace           time.Duration
-	GoalCheckInterval        time.Duration
-	StalledTreeNotice        time.Duration
-	PodUpdateMaxOpenRounds   *int
-	PodUpdateRoundsPerMinute *int
-	ControllerWakeInterval   time.Duration
-	ControllerLaunch         ControllerLaunch
-	ControllerP0             bool
-	ControllerSessionMaxAge  time.Duration
-	Capabilities             Capabilities
-	RoleTypes                []plan.Type
-	WorkerBackends           map[claim.Role]runtime.Backend
-	ACPRoles                 []claim.Role
-	CodexIssues              []string
-	Answers                  *Answers
-	RoleConfigFiles          map[claim.Role][]string
-	Models                   []string
-	RepositoryRenames        ghrepo.Renames
-	LeakCheck                leakguard.Setting
-	ScopedNATSIntake         bool
-	RoleService              bool
-	Hooks                    []Hook
-	Warnings                 []string
+	DispatchURL             string
+	DispatchTokenFile       string
+	DispatchTokenBroker     bool
+	Projects                map[string]Project
+	Gates                   Gates
+	GitHubApps              GitHubApps
+	Linger                  time.Duration
+	ProductionCheckBound    time.Duration
+	ProjectReleaseBound     time.Duration
+	GoalCheckInterval       time.Duration
+	StalledTreeNotice       time.Duration
+	ControllerWakeInterval  time.Duration
+	ControllerLaunch        ControllerLaunch
+	ControllerP0            bool
+	ControllerSessionMaxAge time.Duration
+	Capabilities            Capabilities
+	RoleTypes               []plan.Type
+	WorkerBackends          map[claim.Role]runtime.Backend
+	ACPRoles                []claim.Role
+	CodexIssues             []string
+	Answers                 *Answers
+	RoleConfigFiles         map[claim.Role][]string
+	Models                  []string
+	RepositoryRenames       ghrepo.Renames
+	LeakCheck               leakguard.Setting
+	ScopedNATSIntake        bool
+	RoleService             bool
+	Hooks                   []Hook
+	Warnings                []string
 }
 
 // APITLSRequested treats a partial pair as TLS so the daemon cannot fall back to plaintext.
@@ -162,9 +160,9 @@ const (
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
 
-	DefaultGoalCheckInterval = time.Hour
-	DefaultStalledTreeNotice = 6 * time.Hour
-	defaultPodUpdateGrace    = 30 * time.Minute
+	DefaultGoalCheckInterval   = time.Hour
+	DefaultStalledTreeNotice   = 6 * time.Hour
+	defaultProjectReleaseBound = 30 * time.Minute
 
 	defaultControllerSessionMaxAge = 72 * time.Hour
 )
@@ -250,12 +248,9 @@ type fileConfig struct {
 	Gates                      *Gates
 	GitHubApps                 *GitHubApps
 	Linger                     *time.Duration
-	PodUpdateGrace             *time.Duration
 	GoalCheckInterval          *time.Duration
 	StalledTreeNotice          *time.Duration
 	ControllerSessionMaxAge    *time.Duration
-	PodUpdateMaxOpenRounds     *int
-	PodUpdateRoundsPerMinute   *int
 	Controller                 *string
 	ConsumerNames              *string
 	ScopedNATSIntake           *bool
@@ -954,7 +949,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		Gates:                   Gates{Design: DesignGateRootIssues.Steps()},
 		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
-		PodUpdateGrace:          defaultPodUpdateGrace,
+		ProjectReleaseBound:     defaultProjectReleaseBound,
 		GoalCheckInterval:       DefaultGoalCheckInterval,
 		StalledTreeNotice:       DefaultStalledTreeNotice,
 		ControllerSessionMaxAge: defaultControllerSessionMaxAge,

@@ -74,8 +74,6 @@ func reads[T any](read func(*yaml.Node, string) (T, error), keep func(*fileConfi
 	}
 }
 
-func roundCap(value *yaml.Node, key string) (*int, error) { return readPositiveInteger(value, key, 0) }
-
 var topLevelKeys = func() []keyDescriptor {
 	table := []keyDescriptor{
 		{
@@ -373,11 +371,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.Linger = v }),
 		},
 		{
-			Name: "pod_update_grace_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "How many minutes a project release waits for the roles of each issue before it cuts the turns that still run, unless `legion release --bound` names another bound; decimals allowed.",
-			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.PodUpdateGrace = v }),
-		},
-		{
 			Name: "goal_check_interval_minutes", Default: "`60`", RequiredBy: "no",
 			Description: "How many minutes apart the daemon wakes a root's architect for its goal check while the root's goal is open; decimals allowed.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.GoalCheckInterval = v }),
@@ -394,16 +387,6 @@ var topLevelKeys = func() []keyDescriptor {
 				file.StalledTreeNotice = hours
 				return nil
 			},
-		},
-		{
-			Name: "pod_update_max_open_rounds", Default: "no limit at all: the daemon opens a round for any number of issues at once", RequiredBy: "no",
-			Description: "How many issues may hold an open pod-update round at once, a round being the ask, to each role of its issue that it waits for, to push its work, let its subagents and background jobs finish or stop them, push what they made and wait. Refused unless the runtime is `kubernetes`: no other runtime runs a pod for a round to replace.",
-			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.PodUpdateMaxOpenRounds = v }),
-		},
-		{
-			Name: "pod_update_rounds_per_minute", Default: "no limit at all: a sweep opens as many rounds as it has issues for", RequiredBy: "no",
-			Description: "How many pod-update rounds one sweep of the daemon opens; a sweep within 50 seconds of the last opening opens none. Refused unless the runtime is `kubernetes`: no other runtime runs a pod for a round to replace.",
-			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.PodUpdateRoundsPerMinute = v }),
 		},
 		{
 			Name: "controller_wake_interval_seconds", RequiredBy: "no",
