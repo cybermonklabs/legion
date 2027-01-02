@@ -78,6 +78,11 @@ func TestAnAcceptedArchitectReviewWithALostAnswerDoesNotReachTheReplacement(t *t
 	testGitHubReviewNotice(t, "octocat", "COMMENTED", false, false, false, "fallback-lost-answer")
 }
 
+func TestAStoredArchitectReviewIsNotSentToTheNextArchitectWhenTheHolderMoves(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", false, false, false, "architect-lost-then-moved")
+}
+
 func TestAReviewKeepsItsOriginalKeyWhenTheListenerRollsBack(t *testing.T) {
 	t.Parallel()
 	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "predecessor-listener")
@@ -291,7 +296,8 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	predecessorListener := schedule == "predecessor-listener"
 	pinnedBeforeSend := schedule == "pinned" || schedule == "unknown-history" || headMovesAfterPin || predecessorListener
 	unknownHistory := schedule == "unknown-history"
-	fallbackLostAnswer := schedule == "fallback-lost-answer"
+	architectLostThenMoved := schedule == "architect-lost-then-moved"
+	fallbackLostAnswer := schedule == "fallback-lost-answer" || architectLostThenMoved
 	holderMovedOnce, holderMovedTwice := schedule == "holder-moved", schedule == "holder-moved-twice"
 	architectMoves := schedule == "architect-moved"
 	ineligibleHolder := prepared || schedule == "session-missing" || schedule == "retired" || schedule == "ended" || schedule == "scope-ended"
@@ -368,6 +374,10 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 				}
 				if architectMoves && !architectMoved.Load() {
 					architectMoved.Store(true)
+					holderMoved(w)
+					return
+				}
+				if architectLostThenMoved && architectKey.Load() != nil && got.TargetSession == "ses-architect" {
 					holderMoved(w)
 					return
 				}
@@ -582,6 +592,9 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	if architectMoves && (directAttempt.Load() != 0 || fallbackAttempt.Load() != 2 || !slices.Equal(architectTargets, []string{"ses-replacement-architect"})) {
 		t.Errorf("an architect that moved once left %d direct attempts and %d architect sends, stored for %v; want 0, 2 and the replacement alone",
 			directAttempt.Load(), fallbackAttempt.Load(), architectTargets)
+	}
+	if architectLostThenMoved && !slices.Equal(architectTargets, []string{"ses-architect"}) {
+		t.Errorf("an architect send stored before its answer was lost and its holder moved was stored for %v, want the first architect alone", architectTargets)
 	}
 	if legacyBranch && (directAttempt.Load() != 1 || fallbackAttempt.Load() != 0) {
 		t.Errorf("a launch bound before branches were recorded left %d direct attempts and %d architect sends, want 1 and 0", directAttempt.Load(), fallbackAttempt.Load())
