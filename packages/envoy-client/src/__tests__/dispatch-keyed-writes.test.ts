@@ -427,9 +427,7 @@ describe("DispatchClient's writes", () => {
         ({ key, route }) => (key !== null) !== (route === undefined || readsKey(route))
       )
     ).toEqual([]);
-    expect(changes.filter(({ route }) => route === undefined).map(({ by }) => by)).toEqual([
-      "acceptCommentDelivery",
-    ]);
+    expect(changes.filter(({ route }) => route === undefined)).toEqual([]);
     const keys = changes.flatMap(({ key }) => (key === null ? [] : [key]));
     expect(new Set(keys).size).toBe(keys.length);
     expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
@@ -510,7 +508,7 @@ describe("DispatchClient's writes", () => {
       new TypeError("fetch failed"),
       refusal(503, "UNAVAILABLE", "dispatch is restarting"),
       json(routeAnswer("POST /api/v2/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
-      json(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1 })),
+      json(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 1 })),
       json(posted),
     ]);
     const dispatch = client(fetchImpl, pacing().retry);
@@ -2419,8 +2417,8 @@ describe("DispatchClient's writes to an issue another write holds", () => {
 describe("a DispatchClient write as one call", () => {
   const result = { commit: "0".repeat(40), check: "p-1", verdict: "pass" } as const;
   const noRoute = () =>
-    refusal(404, "NOT_FOUND", "no route for POST /api/v1/projects/ACME/results", {
-      hint: "GET /api/v1 lists every route",
+    refusal(404, "NO_ROUTE", "no route for POST /api/v2/projects/ACME/spec-check-results", {
+      hint: "GET /api/v2 lists every route",
     });
   const keysOf = (sent: readonly Sent[]) =>
     new Set(sent.map((request) => request.headers["Idempotency-Key"]));

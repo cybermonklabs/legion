@@ -21,6 +21,7 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
+import { pressChord } from "./keyboard";
 import { modKey, openIssue } from "./keyboard-palette";
 import { searchable, searchPath, searchTerm } from "./search";
 import { knownMisses } from "./stub/known-misses";
@@ -66,6 +67,12 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1?artifacts=documents&referenced_by_count=none&versions=latest",
+    row: "a board card's row runs on the card that opened the palette",
   }
 );
 
@@ -187,13 +194,11 @@ test("g d opens the route's project Documents, from an issue key or a project pa
 }) => {
   await openIssue(page, scene.documents, "Documents from an issue");
 
-  await page.keyboard.press("g");
-  await page.keyboard.press("d");
+  await pressChord(page, "g", "d");
   await expect(page).toHaveURL(/\/projects\/CORE\/documents$/);
 
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("p");
+  await pressChord(page, "g", "p");
   const dialog = page.getByRole("dialog", { name: "Search" });
   const input = page.getByRole("combobox", { name: "Search" });
   await input.fill("operations");
@@ -205,8 +210,7 @@ test("g d opens the route's project Documents, from an issue key or a project pa
 
   await expect(page.getByRole("heading", { level: 1, name: "Operations" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("d");
+  await pressChord(page, "g", "d");
   await expect(page).toHaveURL(/\/projects\/OPS\/documents$/);
 });
 

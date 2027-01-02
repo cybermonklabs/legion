@@ -2,7 +2,7 @@ package usecases
 
 import (
 	"bytes"
-
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,12 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -85,23 +86,23 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]requestkit.K
 			case "error":
 				text = requestkit.KeptSpan{Start: start, End: end}
 			case "related", "other_projects":
-				if names := requestkit.KeptNameList(member, start, requestkit.OfferReader); len(names) > 0 {
+				if names := keptNameList(member, start, requestkit.OfferReader); len(names) > 0 {
 					offers = append(offers, requestkit.KeptPlace{Names: names})
 				}
 			case "design_gates":
-				if names := requestkit.KeptNameList(member, start, requestkit.NearCopyReader); len(names) > 0 {
+				if names := keptNameList(member, start, requestkit.NearCopyReader); len(names) > 0 {
 					*places = append(*places, requestkit.KeptPlace{Names: names, Member: whole})
 				}
 			case "title_matches":
-				if names := requestkit.KeptNameList(member, start, requestkit.NearCopyReader); len(names) > 0 {
+				if names := keptNameList(member, start, requestkit.NearCopyReader); len(names) > 0 {
 					nearCopies = append(nearCopies, requestkit.KeptPlace{Names: names})
 				}
 			case "candidates":
-				if names := requestkit.KeptNameList(member, start, requestkit.NearCopyReader); len(names) > 0 {
+				if names := keptNameList(member, start, requestkit.NearCopyReader); len(names) > 0 {
 					candidates = &requestkit.KeptPlace{Names: names}
 				}
 			case "likely_duplicate":
-				if named, ok := requestkit.KeptNameOf(member, requestkit.NearCopyReader); ok {
+				if named, ok := keptNameOf(member, requestkit.NearCopyReader); ok {
 					named.Start, named.End = whole.Start, whole.End
 					nearCopies = append(nearCopies, requestkit.KeptPlace{Names: []requestkit.KeptName{named}})
 				}
@@ -133,6 +134,50 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]requestkit.K
 	return err
 }
 
+func keptNameList(list []byte, at int, reader requestkit.KeptReader) []requestkit.KeptName {
+	decoder := json.NewDecoder(bytes.NewReader(list))
+	if opened, err := decoder.Token(); err != nil || opened != json.Delim('[') {
+		return nil
+	}
+	var names []requestkit.KeptName
+	for decoder.More() {
+		var element json.RawMessage
+		if err := decoder.Decode(&element); err != nil {
+			return nil
+		}
+		named, ok := keptNameOf(element, reader)
+		if !ok {
+			return nil
+		}
+		named.End = at + int(decoder.InputOffset())
+		named.Start = named.End - len(element)
+		names = append(names, named)
+	}
+	return names
+}
+
+func keptNameOf(value []byte, reader requestkit.KeptReader) (requestkit.KeptName, bool) {
+	var item struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+		Key  string `json:"key"`
+		// A design gate names its issue so.
+		Issue string `json:"issue"`
+	}
+	if json.Unmarshal(value, &item) != nil {
+		return requestkit.KeptName{}, false
+	}
+	if reader == requestkit.NearCopyReader {
+		key := cmp.Or(item.Key, item.Issue)
+		return requestkit.KeptName{Kind: "issue", Id: key, Reader: reader}, key != ""
+	}
+	kind := item.Kind
+	if kind == search.SearchMessageKindName {
+		kind = searchkit.SearchIndexedKinds[searchkit.SearchCommentKind]
+	}
+	return requestkit.KeptName{Kind: kind, Id: item.ID, Reader: reader}, kind != "" && item.ID != ""
+}
+
 var keptNamesReadableQuery = `
 select named.place
   from unnest($1::text[], $2::text[], $3::boolean[]) with ordinality as named (kind, id, near, place)
@@ -146,13 +191,11 @@ select named.place
               when 'document' then exists (select from artifacts a
                 where a.id = ` + store.CastableUUID("named.id") + ` and ` + access.DocumentClause("a", "$6") + ` offset 0)
               when 'comment' then exists (select from comments c
-                where c.id = ` + store.CastableUUID("named.id") + ` and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$6") + `
+                where c.id = ` + store.CastableUUID("named.id") + ` and ` + access.PostClause("c", "$6") + `
                   and ` + refs.StatusCommentBodySQL("c.body", "c.author", "$6") + ` = c.body offset 0)
               when 'ask' then exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID) + ` k
                 where k.id = ` + store.CastableUUID("named.id") + `
                   and ` + access.ItemOwnerClause("k.issue_key", "coalesce(k.artifact_id, k.block_artifact_id)", "$6") + ` offset 0)
-              when 'message' then exists (select from messages m
-                where m.id = ` + store.CastableUUID("named.id") + ` and ` + access.MessageClause("m", "$6") + ` offset 0)
               else false end
        end`
 
@@ -220,7 +263,7 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 	return readable, nil
 }
 
-// keptAnswerFor is a kept answer less the hidden issues that its own members name, and less what became of a message that went to
+// keptAnswerFor is a kept answer less the hidden issues that its own members name, and less what became of a post that went to
 // an agent whose answers the caller may not read. A run of a step has the attempt that the caller counts now.
 func (s *Server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
 	ctx, stored := r.Context(), held.StoredSuccess()
@@ -233,8 +276,8 @@ func (s *Server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byt
 	switch route.Shape.Response.(type) {
 	case model.PlanRecord:
 		cut, err = core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
-	case model.MessageDelivery:
-		cut, err = conversations.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
+	case model.CommentDelivery, model.MessageDelivery:
+		cut, err = conversationkit.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
 	case displaymodel.CheckResult:
 		cut, err = core.ProjectKeptResult(ctx, s.Deps.Store.Pool, stored)
 	case model.StepRecord:

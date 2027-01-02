@@ -512,7 +512,7 @@ func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 		t.Fatal("minimalFile names no dispatch_url to take out")
 	}
 	for name, tc := range map[string]struct{ body, want string }{
-		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane presents to Dispatch, where each Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token"},
+		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane and each agent of a role in acp_roles presents to Dispatch, where every other Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token"},
 		"without dispatch_url":        {withoutURL, "dispatch_token_broker is set but dispatch_url is not"},
 	} {
 		t.Run(name, func(t *testing.T) {
