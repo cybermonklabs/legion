@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -34,8 +35,6 @@ const (
 	widgetsPull     = "notifications.github.acme.widgets.pr.7.>"
 	everyWidget     = "notifications.github.acme.widgets.>"
 	widgetsReviews  = "notifications.github.acme.widgets.pr.7.review"
-
-	listsStillOnTheirWayAtTheFirstComparison = 2 * listsInOnePull
 )
 
 type sessionLists struct {
@@ -87,6 +86,17 @@ func refusesStreamInfo(t *testing.T, url string, bySubject bool) (refusing strin
 	}), refuses
 }
 
+func failsStoredReads(t *testing.T, url, session string) (failing string, fails *atomic.Bool) {
+	t.Helper()
+	fails = &atomic.Bool{}
+	return testnats.ChangeAnswersOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream, func(request []byte, answer map[string]any) error {
+		if fails.Load() && bytes.Contains(request, []byte(session)) {
+			answer["error"] = map[string]any{"code": 500, "err_code": 10049, "description": "the message cannot be read"}
+		}
+		return nil
+	}), fails
+}
+
 func holdsStoredAnswer(t *testing.T, url string) (holding string, next *atomic.Bool, named <-chan struct{}, release func()) {
 	t.Helper()
 	next = &atomic.Bool{}
@@ -101,6 +111,38 @@ func holdsStoredAnswer(t *testing.T, url string) (holding string, next *atomic.B
 		}
 		return nil
 	}), next, held, func() { close(released) }
+}
+
+func answersFromTheFirstMessage(t *testing.T, url string) (old string, answersOld *atomic.Bool) {
+	t.Helper()
+	answersOld = &atomic.Bool{}
+	return testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream, func(request []byte) ([]byte, error) {
+		if answersOld.Load() {
+			return []byte(`{"seq":1}`), nil
+		}
+		return request, nil
+	}).URL(), answersOld
+}
+
+func changesReader(t *testing.T, url string, change func(config map[string]any)) string {
+	t.Helper()
+	return testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+".>", func(data []byte) ([]byte, error) {
+		var create struct {
+			Stream string         `json:"stream_name"`
+			Config map[string]any `json:"config"`
+			Action string         `json:"action"`
+		}
+		if err := json.Unmarshal(data, &create); err != nil {
+			return nil, err
+		}
+		change(create.Config)
+		return json.Marshal(create)
+	}).URL()
+}
+
+func listsBeforeTheReadersMinute(t *testing.T, url string) string {
+	t.Helper()
+	return changesReader(t, url, func(config map[string]any) { config["opt_start_time"] = time.Now().Add(time.Hour) })
 }
 
 func (l *sessionLists) operate(t *testing.T, url string) {
@@ -580,35 +622,199 @@ func TestEachListThatAQuestionWaitedForIsOwed(t *testing.T) {
 
 func TestAListThatAQuestionOfTheReadingBeforeWasGivenIsOwedByTheNewOne(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name string
+		late bool
+	}{
+		{"the leader names it before the new reading begins", false},
+		{"the leader names it once the new reading goes on", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			holding, next, named, release := holdsStoredAnswer(t, url)
+			lists := newSessionListsOn(t, url, holding)
+			lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsPull}})
+			lists.open(t)
+			lists.holds(t, "an earlier list", following("ses_a", widgetsPull))
+			lists.warned(t, "the first comparison", time.Minute, 0)
+			before, _ := lists.reading()
+			lists.breakReader(t)
+			lists.clock.Advance(time.Second / 2)
+			lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsCI}})
+			next.Store(row.late)
+			answered := lists.ask(t, lists.questions()["Follows"])
+			if row.late {
+				testwait.Receive(t, "the leader to name the newest list", named)
+			} else {
+				awaitQuestion(t, lists, "Follows", answered)
+			}
+			lists.loseNewest(t)
+			lists.store(t, "ses_later", listentry.List{})
+			lists.clock.Advance(time.Second / 2)
+			testwait.Until(t, "the later list to be read anew", func() (uint64, bool) {
+				reading, reached := lists.reading()
+				return reached, reading != before && reached == 3
+			})
+			release()
+			awaitQuestion(t, lists, "Follows", answered)
+			lists.clock.Advance(time.Second / 2)
+			if testwait.Receive(t, "Follows to answer", answered) {
+				t.Fatal("no session follows the topic of a list that the reading before did not bring, want that one may")
+			}
+			lists.holds(t, "the new reading")
+			lists.follows(t, "the new reading passed over a list that the leader had named", true, widgetsJob)
+		})
+	}
+}
+
+func TestTheIndexAsksForTheNewestListOfEachSessionAtItsStart(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	lists := newSessionListsOn(t, url, listsBeforeTheReadersMinute(t, url))
+	var want []Interest
+	for i := range 2*listsAtOnce + 1 {
+		session := fmt.Sprintf("ses_%02d", i)
+		lists.store(t, session, listentry.List{Topics: []string{widgetsPull}})
+		lists.store(t, session, listentry.List{Topics: []string{widgetsCI}})
+		want = append(want, following(session, widgetsCI))
+	}
+	lists.open(t)
+	lists.holds(t, "lists from long before the start", want...)
+	lists.follows(t, "lists from long before the start", false, widgetsConflict)
+	lists.store(t, "ses_00", listentry.List{Topics: []string{widgetsPull}})
+	want[0] = following("ses_00", widgetsPull)
+	lists.holds(t, "a list after the start", want...)
+	lists.follows(t, "a list after the start", true, widgetsConflict)
+}
+
+func TestAnEarlierListThatComesAfterALaterOneDoesNotCount(t *testing.T) {
+	t.Parallel()
 	url := testnats.URL(t)
 	holding, next, named, release := holdsStoredAnswer(t, url)
-	lists := newSessionListsOn(t, url, holding)
+	lists := newSessionListsOn(t, url, listsBeforeTheReadersMinute(t, holding))
 	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsPull}})
-	lists.open(t)
-	lists.holds(t, "an earlier list", following("ses_a", widgetsPull))
-	lists.warned(t, "the first comparison", time.Minute, 0)
-	before, _ := lists.reading()
-	lists.breakReader(t)
-	lists.clock.Advance(time.Second / 2)
-	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsCI}})
 	next.Store(true)
-	answered := lists.ask(t, lists.questions()["Follows"])
-	testwait.Receive(t, "the leader to name the newest list", named)
-	lists.loseNewest(t)
-	lists.store(t, "ses_later", listentry.List{})
-	lists.clock.Advance(time.Second / 2)
-	testwait.Until(t, "the later list to be read anew", func() (uint64, bool) {
-		reading, reached := lists.reading()
-		return reached, reading != before && reached == 3
+	lists.open(t)
+	testwait.Receive(t, "the leader to answer with the list from before the start", named)
+	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsCI}})
+	testwait.Until(t, "the list after the start to be read", func() (uint64, bool) {
+		_, reached := lists.reading()
+		return reached, reached == 2
 	})
 	release()
-	awaitQuestion(t, lists, "Follows", answered)
-	lists.clock.Advance(time.Second / 2)
-	if testwait.Receive(t, "Follows to answer", answered) {
-		t.Fatal("no session follows the topic of a list that the reading before did not bring, want that one may")
+	lists.holds(t, "the list from before the start came last", following("ses_a", widgetsCI))
+	lists.follows(t, "the list from before the start came last", false, widgetsConflict)
+}
+
+func TestAReadThatFailsIsAskedAgainByItself(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	leader := bustest.StartUnreadableReads(t, url)
+	failing, fails := failsStoredReads(t, leader.URL(), "ses_b")
+	fails.Store(true)
+	lists := newSessionListsOn(t, url, listsBeforeTheReadersMinute(t, failing))
+	want := map[string]int{}
+	for session, reads := range map[string]int{"ses_a": 1, "ses_b": 2, "ses_c": 1} {
+		lists.store(t, session, listentry.List{Topics: []string{widgetsPull}})
+		want[native.SessionListPrefix+session] = reads
 	}
-	lists.holds(t, "the new reading")
-	lists.follows(t, "the new reading passed over a list that the leader had named", true, widgetsJob)
+	lists.open(t)
+	lists.warned(t, "a list that is not read", time.Second, 1)
+	lists.follows(t, "a list that is not read", true, widgetsJob)
+	first, _ := lists.reading()
+	fails.Store(false)
+	lists.clock.Advance(time.Second)
+	lists.holds(t, "each list is read", following("ses_a", widgetsPull), following("ses_b", widgetsPull), following("ses_c", widgetsPull))
+	lists.follows(t, "each list is read", false, widgetsJob)
+	if now, _ := lists.reading(); now != first {
+		t.Fatal("the index reads all lists anew after one read failed, want it to go on")
+	}
+	got := map[string]int{}
+	for _, read := range leader.Reads() {
+		if read.Kind == bustest.LastRead && read.Subject != everySessionList {
+			got[read.Subject]++
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the newest lists were asked for %v times, want %v", got, want)
+	}
+}
+
+func TestAListThatAServerWithAnOldStateLacksIsReadBeforeANo(t *testing.T) {
+	t.Parallel()
+	pause := func(config map[string]any) { config["pause_until"] = time.Now().Add(time.Hour) }
+	for _, row := range []struct {
+		name   string
+		reader func(config map[string]any)
+	}{
+		{"both lists are from the reader's minute", pause},
+		{"the earlier list is from before the reader's minute", func(config map[string]any) {
+			pause(config)
+			delete(config, "opt_start_time")
+			config["deliver_policy"], config["opt_start_seq"] = "by_start_sequence", 2
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			old, answersOld := answersFromTheFirstMessage(t, changesReader(t, url, row.reader))
+			answersOld.Store(true)
+			lists := newSessionListsOn(t, url, old)
+			lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsPull}})
+			lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsCI}})
+			lists.open(t)
+			testwait.Until(t, "the first comparison to wait or to end", func() (string, bool) {
+				reading, _ := lists.reading()
+				lists.known.mu.Lock()
+				defer lists.known.mu.Unlock()
+				return lists.said.String(), lists.known.changed != nil || reading != nil && reading.compared
+			})
+			lists.follows(t, "the reader has not brought the later list", true, widgetsJob)
+			lists.clock.Advance(time.Second)
+			lists.warned(t, "the first comparison", time.Minute, 0)
+			for name, settles := range lists.questions() {
+				answered := lists.ask(t, settles)
+				awaitQuestion(t, lists, name, answered)
+				lists.clock.Advance(time.Second)
+				if testwait.Receive(t, name+" to answer", answered) {
+					t.Fatalf("%s answered from the earlier list of a server with an old state", name)
+				}
+			}
+			answersOld.Store(false)
+			lists.resumeReader(t)
+			lists.holds(t, "the reader has brought the later list", following("ses_a", widgetsCI))
+			lists.follows(t, "the reader has brought the later list", false, widgetsConflict)
+		})
+	}
+}
+
+func TestASessionThatTheLeaderNamesCountsUntilTheLeaderAnswersForIt(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	var names atomic.Bool
+	naming := testnats.ChangeAnswersOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream, func(request []byte, answer map[string]any) error {
+		state, _ := answer["state"].(map[string]any)
+		if subjects, listed := state["subjects"].(map[string]any); listed && names.Load() && !bytes.Contains(request, []byte("ses_gone")) {
+			subjects[native.SessionListPrefix+"ses_gone"] = 1
+		}
+		return nil
+	})
+	failing, fails := failsStoredReads(t, naming, "ses_gone")
+	lists := newSessionListsOn(t, url, failing)
+	lists.store(t, "ses_a", listentry.List{})
+	lists.open(t)
+	lists.holds(t, "a list without a topic")
+	lists.warned(t, "the first comparison", time.Minute, 0)
+	names.Store(true)
+	fails.Store(true)
+	lists.clock.Advance(time.Minute)
+	lists.warned(t, "a comparison that got no answer for a session", time.Minute, 1)
+	lists.follows(t, "a comparison that got no answer for a session", true, widgetsJob)
+	fails.Store(false)
+	lists.clock.Advance(time.Minute)
+	lists.warned(t, "the leader holds no list of it", time.Minute, 1)
+	lists.follows(t, "the leader holds no list of it", false, widgetsJob)
 }
 
 func TestNoAnswerStandsBesideANewestListThatAnotherQuestionDidNotGet(t *testing.T) {
@@ -679,9 +885,6 @@ func TestEachTopicCountsAsFollowedAtOnceWhileTheReaderCannotBeginAgain(t *testin
 func TestAListThatTheLeaderCannotReadCountsAsFollowingEachTopic(t *testing.T) {
 	t.Parallel()
 	lists := newSessionLists(t)
-	for session := range listsStillOnTheirWayAtTheFirstComparison {
-		lists.store(t, fmt.Sprintf("ses_%d", session), listentry.List{})
-	}
 	lists.store(t, "ses_read", listentry.List{Topics: []string{widgetsPull}})
 	damaged := lists.store(t, "ses_damaged", listentry.List{Topics: []string{everyWidget}})
 	if _, err := lists.js.Publish(testwait.Context(t), widgetsReviews, nil); err != nil {
@@ -725,8 +928,9 @@ func TestAListThatTheLeaderCannotReadCountsAsFollowingEachTopic(t *testing.T) {
 		lists.clock.Advance(time.Minute)
 		lists.clock.AwaitArmedAt(t, "the pause after a further comparison", lists.clock.Now().Add(time.Minute))
 	}
-	if got := strings.Count(lists.said.String(), "session_id="); got != 1 || !strings.Contains(lists.said.String(), "session_id=ses_damaged") {
-		t.Fatalf("the index named a session %d times, want ses_damaged once and no other:\n%s", got, &lists.said)
+	said := lists.said.String()
+	if all, damaged := strings.Count(said, "session_id="), strings.Count(said, "session_id=ses_damaged"); all != 2 || damaged != 2 {
+		t.Fatalf("the index named a session %d times and ses_damaged %d times, want ses_damaged once in each of two readings and no other:\n%s", all, damaged, said)
 	}
 	lists.store(t, "ses_damaged", listentry.List{})
 	lists.holds(t, "a readable list of the same session", following("ses_read", widgetsPull))

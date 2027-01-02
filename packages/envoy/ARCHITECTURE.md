@@ -3287,18 +3287,25 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the index cannot begin to read for another reason, it tries each second and says why once, and until it can, each topic counts as followed without a wait.
   Before it says that nobody follows a topic, and before it names sessions, it asks the log's leader for the newest list and waits until it has read that far, for a second at most.
   Where it cannot show that, each topic counts as followed (`Follows`), and a question that names sessions gets an error and no session (`store.ErrListsBehind`).
-  While it reads the newest list of every session, at each start and each time its reader has to begin anew, and after the log was replaced or went back, `Follows` says yes at once, and the other questions wait their second for that reading.
-  Together with each such reading it starts a comparison, again each second until one has succeeded, and then each minute: it waits for a second at most until it has read as far as the newest list, and compares the sessions whose lists the leader names with the sessions whose lists it got.
-  Where a comparison fails, the leader names the newest list and does not return it, or the reader is behind that list at two comparisons in a row, one WARN says why, and the next one comes only after a comparison has succeeded.
-  While it cannot read or decode the newest list of any session, each topic counts as followed, until that session stores a readable list or the log drops this one; the index names no such session, and one WARN in each reading does.
-  The same holds for each list that the leader named as the newest and that the reader passed over, whatever became of the question that asked.
-  Once the leader returns the newest list again after it did not, the index reads all lists anew, because its reader can have passed over one; only a comparison or a question that names sessions finds that out.
   So whether a session follows a topic it answers with a yes too many rather than with one too few.
-  Two lists escape this, where the reader was never given a list and another session's list follows before anything asks for the newest: a list of a session that the index holds an earlier list of, until the next reading of all lists, and the first list of a session, until the next comparison that succeeds, about a minute.
   A yes it says at once, and it can rest on a list that has changed since.
   What a session follows ends with its next list, or once the log has dropped the list: each minute the index forgets the lists below the log's first number.
+
+- `store.ListFollowers` reads the newest list of every session at each start, each time its reader has to begin anew, and after the log was replaced or went back.
+  It asks the log's leader for the sessions that have a list, and then for the newest list of each one by itself, eight at a time, so that no request makes the server load the blocks of all lists in one piece under the log's lock.
+  Its reader begins a minute before the log's last message, because a server that has lost the others can answer as the leader for about 20 seconds more: the reader brings the lists that such an answer lacks.
+  An earlier list that comes after a later one of the same session does not count.
+  All lists are read once each session has an answer and the reader has brought each list that waited for it when it was made.
+  Until then `Follows` says yes at once, and the other questions wait their second.
+  A session whose list gets no answer is asked for again by itself, a second later in the first comparison and a minute later after it, and each topic counts as followed meanwhile.
+  The index makes that comparison at the start of each reading, again each second until one has succeeded, and then each minute: it asks for the list of each session that the leader names and that it holds none of, and waits for a second at most until it has read as far as the newest list.
+  Where a comparison fails, the leader names the newest list and does not return it, or the reader is behind that list at two comparisons in a row, one WARN says why, and the next one comes only after a comparison has succeeded.
+  A reader that is behind and has brought no list for a minute begins anew, and each new reading has a WARN of its own.
+  While the index cannot read or decode the newest list of any session, each topic counts as followed, until that session stores a readable list or the log drops this one; the index names no such session, and one WARN in each reading does.
+  The same holds for each list that the leader named as the newest and that the reader passed over, whatever became of the question that asked, and in the next reading too.
+  Once the leader returns the newest list again after it did not, the index reads all lists anew, because its reader can have passed over one; only a comparison or a question that names sessions finds that out.
+  Two lists escape this, where the reader was never given a list and another session's list follows before the leader has named it to a question or a comparison: a list of a session that the index holds an earlier list of, until the next reading of all lists, and the first list of a session, until the next comparison that succeeds, about a minute.
   Each time it has read every newest list anew, it also forgets a session whose list the log no longer gave it, as after the log was replaced.
-  A reader that is behind and has brought no list for a minute begins anew.
 
 - To answer a check settlement request, the listener reads retained or live settlements through a temporary JetStream pull consumer on `ENVOY_NOTIFICATIONS` and matches the exact repository, pull request and full head SHA.
   The listener uses `AckNone` for this consumer, sends no acknowledgments and saves no resume position.
