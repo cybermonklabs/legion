@@ -265,6 +265,7 @@ func TestTheControllerHearsOnceForEachLaunchThatAnArchitectLeavesOpenWithoutAWor
 	}
 	notice := controllerWordsTo(t, st, startTaskIssue)[0]
 	for _, words := range []string{"The architect of " + startTaskIssue, "its own task " + first.Task, "attempt " + first.Attempt + ", launch 1", "Legion asked it once",
+		"`dispatch api --path /api/v2/issues/" + startTaskIssue + "/workflow`", "do nothing. Else start the architect",
 		record.ControllerOrder("new-conversation", token)} {
 		if notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, words) {
 			t.Errorf("the controller hears %+v, want it about the architect with %q", notice, words)

@@ -1577,8 +1577,10 @@ An architect whose plugin was built before the daemon API contract entry that ad
 
 An architect that the launcher runs has no such timer.
 The launcher asks it once when it ends its turn and leaves its own acceptance or its own retro open: it started the task, or was told of it, and there is no report and no wait that it declared.
-When it ends that turn so too, the daemon tells the project's controller once for that launch of the task, with a `worker-died` notice that says that the architect still runs.
+When it was asked to start the task, and starts it, it is asked once more when it leaves the task open then.
+When it ends the turn of the question so too, the daemon tells the project's controller once for that launch of the task, with a `worker-died` notice that says that the architect still runs.
 The notice has the command that starts the architect in a new conversation, `legion controller new-conversation --claim <TOKEN>`, and the task goes to it there as its next launch.
+The controller first reads `dispatch api --path /api/v2/issues/<KEY>/workflow`, and does nothing when the attempt has a `report` by now or a wait in `people.waits` that is `current`.
 About its other tasks the launcher asks it nothing.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.

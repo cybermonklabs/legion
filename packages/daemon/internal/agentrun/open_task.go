@@ -24,6 +24,8 @@ const waitingKey = "legion-task-waiting/"
 // The ID of a question begins with this.
 const questionKey = "task-open/"
 
+const startQuestion = "/start"
+
 const acceptanceRole = "acceptance"
 
 var errUnread = errors.New("a saved request cannot be read now")
@@ -115,14 +117,14 @@ func (r *runner) judge(t *turn, ending *journal.Ending) (question *item, waiting
 	if started && slices.ContainsFunc(saved, waits) {
 		return nil, waiting, nil
 	}
-	open, text, done := r.left, startPrompt, said(r.left) || r.over(r.left)
+	open, text, starts, done := r.left, startPrompt, true, said(r.left) || r.over(r.left)
 	if done {
 		open = journal.Launch{}
 	}
 	next := slices.IndexFunc(waiting, r.asksAbout)
 	switch {
 	case started && !said(task) && !r.over(task):
-		open, text = task, silentPrompt(task, r.running, r.hearsSilence())
+		open, text, starts = task, silentPrompt(task, r.running, r.hearsSilence()), false
 	case next >= 0:
 		open = waiting[next]
 	case started, state == nil && (!r.anew || done), state != nil && task.Attempt != "":
@@ -131,7 +133,11 @@ func (r *runner) judge(t *turn, ending *journal.Ending) (question *item, waiting
 	if !r.asksAbout(open) {
 		return nil, waiting, nil
 	}
-	question = &item{id: r.questionID(t, open, requests), blocks: []acp.ContentBlock{acp.TextBlock(text)}}
+	id := r.questionID(t, open, requests)
+	if starts && r.architect() && r.unasked(id) {
+		id += startQuestion
+	}
+	question = &item{id: id, blocks: []acp.ContentBlock{acp.TextBlock(text)}}
 	if r.unasked(question.id) {
 		ending.Question, ending.About = question.id, open
 		return question, waiting, nil

@@ -281,9 +281,10 @@ func SilentArchitect(issue string, launch claim.TaskLaunch, architect claim.Toke
 	return fmt.Sprintf("The architect of %s leaves its own task %s open and says nothing about it (%s, attempt %s, launch %d): there is no report, "+
 		"and no wait that it declared is open. Legion asked it once, and it ended that turn without an answer too. "+
 		"The architect still runs, but Legion does not ask it again, and no other architect hears of this. The issue does not go on before the task has a report.\n\n"+
-		"Start the architect in a new conversation with %s. It gets the task again there, and the old conversation stays saved. "+
+		"First run `dispatch api --path /api/v2/issues/%s/workflow`. If this attempt has a `report` by now, or `people.waits` has a wait of it that is `current`, do nothing. "+
+		"Else start the architect in a new conversation with %s. It gets the task again there, and the old conversation stays saved. "+
 		"You need no order for it. Then tell the people of the issue. The daemon sends no second notice for this launch.",
-		issue, launch.Task, launch.Issue, launch.Attempt, launch.Launch, record.ControllerOrder("new-conversation", architect))
+		issue, launch.Task, launch.Issue, launch.Attempt, launch.Launch, launch.Issue, record.ControllerOrder("new-conversation", architect))
 }
 
 func orderOfFailedArchitect(fact intake.ClaimFailed, architect claim.Token) string {

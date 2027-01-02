@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  An architect that the launcher runs and that ends its turn with its own acceptance or retro open is asked once about it, as a worker is. It is asked too when it was told that such a task waits and did not start it.
-  When it ends that turn without a report or a wait too, the project's controller hears it once for that launch. The notice has the command that starts the architect in a new conversation, where it gets the task again. Before, the issue stood still and nobody heard of it.
+  An architect that the launcher runs and that ends its turn with its own acceptance or retro open is asked once about it, as a worker is. It is asked too when it was told that such a task waits and did not start it, and then once more about the report if it starts the task and leaves it open.
+  When it ends that turn without a report or a wait too, the project's controller hears it once for that launch. The notice has the command that starts the architect in a new conversation, where it gets the task again, and says what to read first. Before, the issue stood still and nobody heard of it.
   An architect is still not asked about its other tasks. With a Dispatch or a launcher from before, it is not asked at all.
 time: 2027-01-02T12:52:47Z
 custom:

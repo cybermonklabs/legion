@@ -77,6 +77,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The launcher asks an agent about a launch of which the agent says nothing (`internal/agentrun/open_task.go`).
   It asks a worker about each of its tasks, and an architect only about its own acceptance and its own retro, because the issue stands still until they have a report.
+  The question that tells an architect to start such a task does not take the place of the one about its report: the message about the task can reach the program while the launcher asks, and then the architect would be silent without a question about its report.
   An architect talks with people while another task of it is open, so nobody asks it about that one.
   The launcher reads the role of a started task from `task.json`, where the command writes the role that Dispatch says, and the role of a launch that waits for an architect from the daemon's word about it.
   When neither says the role, as with a Dispatch or a daemon from before, the architect is not asked.

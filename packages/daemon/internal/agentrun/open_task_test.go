@@ -1470,11 +1470,18 @@ func TestAnArchitectIsAskedOnceToStartAnAcceptanceThatWaits(t *testing.T) {
 	t.Parallel()
 	next := journal.Launch{Issue: "LEG-7", Task: "accept", Role: "acceptance", Attempt: "a2", Number: 1, BindingID: "b2"}
 	for name, tc := range map[string]struct {
-		turn  func(r *rig)
-		waits journal.Launch
-		asked bool
+		turn   func(r *rig)
+		waits  journal.Launch
+		asked  bool
+		then   func(r *rig)
+		after  []string
+		silent []journal.Launch
 	}{
-		"it goes on without a start":                      {waits: next, asked: true},
+		"it goes on without a start": {waits: next, asked: true, silent: []journal.Launch{next}},
+		"it starts it when it is asked, and says nothing": {waits: next, asked: true, then: func(r *rig) { r.startTask(next) },
+			after: []string{"your task `accept` of LEG-7 is still open"}, silent: []journal.Launch{next, next}},
+		"it starts it when it is asked, and reports": {waits: next, asked: true,
+			then: func(r *rig) { r.startTask(next); r.save(reportOf(next.Attempt, next.Number, 0)) }},
 		"it starts it and reports":                        {turn: func(r *rig) { r.startTask(next); r.save(reportOf(next.Attempt, next.Number, 0)) }, waits: next},
 		"a design waits":                                  {waits: withRole(next, "architect")},
 		"a task waits whose role the daemon does not say": {waits: withRole(next, "")},
@@ -1489,6 +1496,10 @@ func TestAnArchitectIsAskedOnceToStartAnAcceptanceThatWaits(t *testing.T) {
 					<-told
 					if tc.turn != nil {
 						tc.turn(r)
+					}
+				}), does(func() {
+					if tc.then != nil {
+						tc.then(r)
 					}
 				}))
 				r.launch()
@@ -1505,11 +1516,12 @@ func TestAnArchitectIsAskedOnceToStartAnAcceptanceThatWaits(t *testing.T) {
 					wantSilent(t, r)
 					return
 				}
-				prompts = append(prompts, asksStart)
+				prompts = append(append(prompts, asksStart), tc.after...)
 				wantPrompts(t, r, prompts...)
-				wantSilent(t, r, tc.waits)
+				wantSilent(t, r, tc.silent[:min(1, len(tc.silent))]...)
 				r.says("m2")
 				wantPrompts(t, r, append(prompts, "Do m2.")...)
+				wantSilent(t, r, tc.silent...)
 			})
 		})
 	}
