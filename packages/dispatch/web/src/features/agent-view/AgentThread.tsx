@@ -628,7 +628,7 @@ function HistoryPageButton({
   });
   return (
     <div
-      className={`mt-1 xl:any-pointer-coarse:mt-2 ${retries ? "flex items-center any-pointer-coarse:min-h-11" : ""}`}
+      className={`mt-1 xl:any-pointer-coarse:mt-2 ${retryName === undefined ? "" : "flex items-center any-pointer-coarse:min-h-11"}`}
     >
       <Button
         {...page.props}
