@@ -316,7 +316,7 @@ export function NameCell({
       <div className="flex min-w-0 items-start gap-2">
         {first}
         {compact && acts.length > 0 ? (
-          <div className="-my-2 -mr-2 flex shrink-0">
+          <div className="-mt-2 -mr-2 -mb-1 flex shrink-0">
             <RowActs acts={acts} />
           </div>
         ) : null}
