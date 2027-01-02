@@ -180,6 +180,25 @@ function RunDisclosure({
   );
 }
 
+function ChildLink({
+  child,
+  target,
+}: {
+  child: NonNullable<PlanTask["child"]>;
+  target: ReferenceTarget | undefined;
+}): ReactNode {
+  if (target === undefined || target.gone) return null;
+  return (
+    <div
+      className="flex flex-wrap items-baseline gap-x-2 gap-y-1"
+      data-testid="plan-task-child-link"
+    >
+      <span className={`text-xs font-medium ${textMutedOnSurface}`}>Runs in</span>
+      <ReferenceLink label={child.key} reference={child.reference} />
+    </div>
+  );
+}
+
 function Task({
   children,
   recordedNeeds,
@@ -198,6 +217,9 @@ function Task({
       data-testid="plan-task"
     >
       <BlockLink reference={task.reference} target={targets.get(task.reference)} />
+      {task.child === undefined ? null : (
+        <ChildLink child={task.child} target={targets.get(task.child.reference)} />
+      )}
       <Pointers
         label="Serves"
         references={task.serves}
