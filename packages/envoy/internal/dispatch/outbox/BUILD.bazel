@@ -376,6 +376,7 @@ go_test(
         "delivery_write_cost_test.go",
         "dispatch_form_test.go",
         "dispatch_subjects_test.go",
+        "due_read_plan_test.go",
         "edit_failed_mention_test.go",
         "event_ids_restore_test.go",
         "event_share_nats_test.go",
