@@ -272,7 +272,7 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 			problem := change.description()
 			if source := reads[change.column]; source != "" {
 				problem += fmt.Sprintf(" (previous release uses it at %s)", source)
-			} else if source := named[change.column]; source != "" && change.dropsRelation {
+			} else if source := named[change.column]; source != "" && change.dropsRelation && false { // MUTANT: names are ignored
 				problem += fmt.Sprintf(" (previous release names it in %s)", source)
 			} else if change.risk == "" {
 				continue
