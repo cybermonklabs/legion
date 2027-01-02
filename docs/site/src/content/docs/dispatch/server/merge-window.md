@@ -219,6 +219,7 @@ A required check run that a CI record of the head holds and the rollup does not 
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
 A sweep that leaves a retry mark wakes the readiness repair, which can run in another process and sleeps while nothing is owed.
+The sweep's first page of open pull requests also reads the repository's name as GitHub spells it, its default branch and that branch's tip, and the sweep reads no merge queue: ordinary reconciliation reads it, so a queue entry that GitHub answers with no pull request does not hold back the sweep's coverage.
 The first sweep that lists every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
 For such a pull request, that sweep removes the positive evidence from an observation older than the sweep (its review, conflict result and check sets), so the pull request stays unread on its own until a read answers it.
 

@@ -148,6 +148,7 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 		repository := map[string]any{"nameWithOwner": repo}
 		switch {
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+			repository["defaultBranchRef"] = map[string]any{"name": "main", "target": map[string]any{"oid": merge}}
 			repository["pullRequests"] = map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
 		case strings.Contains(body.Query, "mergeQueue{"):
 			repository["defaultBranchRef"] = map[string]any{"name": "main", "target": map[string]any{"oid": merge}}

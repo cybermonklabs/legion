@@ -471,7 +471,7 @@ func TestGitHubReadinessCensusRejectsIncompleteMembership(t *testing.T) {
 					nodes = append(nodes, pull)
 				}
 				mustEncode(t, w, map[string]any{"data": map[string]any{"rateLimit": map[string]any{"cost": 1},
-					"repository": map[string]any{"nameWithOwner": "acme/widgets", "pullRequests": map[string]any{
+					"repository": map[string]any{"nameWithOwner": "acme/widgets", "defaultBranchRef": fake.defaultBranchRef(), "pullRequests": map[string]any{
 						"pageInfo": page, "totalCount": total, "nodes": nodes}}}})
 				return true
 			}
@@ -686,11 +686,11 @@ func TestGitHubReadinessStampOutlastsTheBound(t *testing.T) {
 }
 
 // TestGitHubReadinessSlowRepositoryHoldsNoOther: GitHub holds the first readiness read of
-// acme/widgets, the first repository of the sweep, at its merge queue. The first read of
+// acme/widgets, the first repository of the sweep, at its first page. The first read of
 // acme/other, the second repository, on another installation, still ends complete, and it reads
 // again once the sweep's interval has passed, while GitHub still holds acme/widgets. That second
-// read of acme/other does not end: in "held" GitHub holds it at the merge queue, and in "retrying"
-// GitHub answers its merge queue with 504 and the read waits to ask again. GitHub then answers
+// read of acme/other does not end: in "held" GitHub holds it at its first page, and in "retrying"
+// GitHub answers its first page with 504 and the read waits to ask again. GitHub then answers
 // acme/widgets: the first read of acme/widgets ends complete, and it does not read again, though
 // its interval has passed, because every first read of the sweep has ended. The sweep then ends
 // at once, with no error, and cuts short the second read of acme/other, so that read holds no
@@ -728,13 +728,13 @@ func TestGitHubReadinessSlowRepositoryHoldsNoOther(t *testing.T) {
 			answerSlow, answerFast := sync.OnceFunc(func() { close(slowRelease) }), sync.OnceFunc(func() { close(fastRelease) })
 			defer answerSlow()
 			defer answerFast()
-			var fastQueueReads atomic.Int64
+			var fastListReads atomic.Int64
 			var gatewayTimeout atomic.Bool
 			fake.mu.Lock()
-			fake.beforeQueueOf = func(ctx context.Context, repo string) {
+			fake.beforeListOf = func(ctx context.Context, repo string) {
 				held, release := slowHeld, slowRelease
 				if repo == fast {
-					if fastQueueReads.Add(1) != 2 {
+					if fastListReads.Add(1) != 2 {
 						return
 					}
 					if tc.retrying {
@@ -753,7 +753,7 @@ func TestGitHubReadinessSlowRepositoryHoldsNoOther(t *testing.T) {
 				}
 			}
 			fake.reply = func(w http.ResponseWriter, _, query string) bool {
-				if !strings.Contains(query, "mergeQueue") || !gatewayTimeout.CompareAndSwap(true, false) {
+				if !strings.Contains(query, "pullRequests(states:OPEN") || !gatewayTimeout.CompareAndSwap(true, false) {
 					return false
 				}
 				w.WriteHeader(http.StatusGatewayTimeout)
@@ -835,12 +835,12 @@ func TestGitHubReadinessSweepEndCutsShortAStampPastItsBound(t *testing.T) {
 	answerSlow, answerFast := sync.OnceFunc(func() { close(slowRelease) }), sync.OnceFunc(func() { close(fastRelease) })
 	defer answerSlow()
 	defer answerFast()
-	var fastQueueReads atomic.Int64
+	var fastListReads atomic.Int64
 	fake.mu.Lock()
-	fake.beforeQueueOf = func(ctx context.Context, repo string) {
+	fake.beforeListOf = func(ctx context.Context, repo string) {
 		held, release := slowHeld, slowRelease
 		if repo == fast {
-			if fastQueueReads.Add(1) != 2 {
+			if fastListReads.Add(1) != 2 {
 				return
 			}
 			held, release = fastHeld, fastRelease
@@ -918,7 +918,7 @@ func TestGitHubReadinessSweepEndCutsShortAStampPastItsBound(t *testing.T) {
 }
 
 // TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes: GitHub holds the first read of
-// acme/widgets at its merge queue, and acme/other reads again one interval later. In that second
+// acme/widgets at its first page, and acme/other reads again one interval later. In that second
 // read GitHub answers #7 UNKNOWN, so #7 owes the readiness repair another read, and then holds the
 // next review page of #8, in the same batch as #7. In "cut", GitHub then answers acme/widgets: its
 // first read ends, and the sweep's end cuts the second read of acme/other. In the control, GitHub
@@ -960,7 +960,7 @@ func TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes(t *testing.T) {
 			defer answerSlow()
 			defer answerReview()
 			fake.mu.Lock()
-			fake.beforeQueueOf = func(ctx context.Context, repo string) {
+			fake.beforeListOf = func(ctx context.Context, repo string) {
 				if repo == fast {
 					return
 				}

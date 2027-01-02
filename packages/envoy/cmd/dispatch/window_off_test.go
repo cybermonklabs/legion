@@ -707,7 +707,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		githubtest.Unexpected(g.t, w, r)
 		return
 	}
-	if label == windowOffQueueRead {
+	if label == windowOffQueueRead || label == "POST /graphql (open pull request list)" {
 		select {
 		case <-g.handled:
 		case <-r.Context().Done():
@@ -745,7 +745,7 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
 		if strings.Contains(query, "pullRequests(states:OPEN") {
-			return "open pull request list", repo + `,"pullRequests":{` + page + `,"totalCount":1,"nodes":[` + pull(false) + `]}}`
+			return "open pull request list", repo + `,"defaultBranchRef":{"name":"main","target":{"oid":"` + windowOffBase + `"}},"pullRequests":{` + page + `,"totalCount":1,"nodes":[` + pull(false) + `]}}`
 		}
 		if strings.Contains(query, "mergeQueue") {
 			return "merge queue", repo + `,"defaultBranchRef":{"name":"main","target":{"oid":"` + windowOffBase + `"}},"mergeQueue":{"entries":{` + page + `,"nodes":[]}}}`
@@ -771,7 +771,7 @@ func (g *windowOffGitHub) brokerGraphQL(query string, variables map[string]any) 
 			"mergeQueue":{"entries":{%s,"nodes":[{"headCommit":{"oid":%q},"position":1,"state":%q,
 			"pullRequest":{"number":8,"headRefOid":%q}}]}}}`, f.base, page, f.group, windowOffQueueState, f.peer)
 	case strings.Contains(query, "pullRequests(states:OPEN"):
-		return "open pull request list", repo + `,"pullRequests":{` + page + `,"totalCount":2,"nodes":[` +
+		return "open pull request list", repo + fmt.Sprintf(`,"defaultBranchRef":{"name":"main","target":{"oid":%q}}`, f.base) + `,"pullRequests":{` + page + `,"totalCount":2,"nodes":[` +
 			f.pull(7, false) + `,` + f.pull(8, false) + `]}}`
 	case strings.Contains(query, "p0:pullRequest("):
 		rollups := strings.Contains(query, "readinessHead:statusCheckRollup")

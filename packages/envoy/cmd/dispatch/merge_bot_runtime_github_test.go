@@ -255,7 +255,7 @@ func (h *mergeBotRuntime) startPushRuns() {
 
 func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	if r.URL.Path == "/graphql" && bytes.Contains(body, []byte("mergeQueue")) {
+	if r.URL.Path == "/graphql" && (bytes.Contains(body, []byte("mergeQueue")) || bytes.Contains(body, []byte("defaultBranchRef{name target{oid}} pullRequests("))) {
 		select {
 		case <-h.ready:
 		case <-r.Context().Done():
@@ -630,15 +630,21 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		}
 		return out
 	}
-	switch {
-	case strings.Contains(request.Query, "mergeQueue"):
+	defaultBranchRef := func() map[string]any {
 		head, err := h.bareGit("rev-parse", "refs/heads/main")
 		if err != nil {
 			head = h.base
 		}
-		repository["defaultBranchRef"] = map[string]any{"name": "main", "target": map[string]any{"oid": head}}
+		return map[string]any{"name": "main", "target": map[string]any{"oid": head}}
+	}
+	switch {
+	case strings.Contains(request.Query, "mergeQueue"):
+		repository["defaultBranchRef"] = defaultBranchRef()
 		repository["mergeQueue"] = map[string]any{"entries": map[string]any{"pageInfo": page, "nodes": []any{}}}
 	case strings.Contains(request.Query, "pullRequests(states:OPEN"):
+		if strings.Contains(request.Query, "defaultBranchRef") {
+			repository["defaultBranchRef"] = defaultBranchRef()
+		}
 		nodes := []any{}
 		for _, p := range h.pulls[:h.visible] {
 			if !p.Merged {

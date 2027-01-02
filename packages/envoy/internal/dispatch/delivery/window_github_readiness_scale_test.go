@@ -716,7 +716,7 @@ func TestAReadinessReadAtStartTriesAgainWhenACoveredRepositoryIsDue(t *testing.T
 	defer answer()
 	fake.mu.Lock()
 	fake.failListOf = failing
-	fake.beforeQueueOf = func(ctx context.Context, repo string) {
+	fake.beforeListOf = func(ctx context.Context, repo string) {
 		if repo != failing || !holdNext.CompareAndSwap(true, false) {
 			return
 		}

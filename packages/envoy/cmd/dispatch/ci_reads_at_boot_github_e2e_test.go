@@ -427,7 +427,8 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		for _, pull := range pulls {
 			nodes = append(nodes, bootReadsPullNode(pull))
 		}
-		data["repository"] = map[string]any{"nameWithOwner": repo, "pullRequests": map[string]any{"pageInfo": page, "totalCount": len(nodes), "nodes": nodes}}
+		data["repository"] = map[string]any{"nameWithOwner": repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": bootReadsBaseSHA}},
+			"pullRequests": map[string]any{"pageInfo": page, "totalCount": len(nodes), "nodes": nodes}}
 	default:
 		repository := map[string]any{"nameWithOwner": repo}
 		for i := 0; ; i++ {

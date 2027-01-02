@@ -76,8 +76,8 @@ func TestEachReadinessSweepQueryWaitsItsOwnShare(t *testing.T) {
 	queries, _, err := pace.run(func() error {
 		return r.sweepGitHubReadiness(ctx)
 	})
-	if err != nil || queries != 3 || len(pace.waits) != 3 {
-		t.Fatalf("the readiness sweep made %d queries, waited %v and returned %v, want the queue, subject list, and candidate batch with no error", queries, pace.waits, err)
+	if err != nil || queries != 2 || len(pace.waits) != 2 {
+		t.Fatalf("the readiness sweep made %d queries, waited %v and returned %v, want the subject list and candidate batch with no error", queries, pace.waits, err)
 	}
 	for i, wait := range pace.waits {
 		if wait != 14*time.Second {
