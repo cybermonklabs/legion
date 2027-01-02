@@ -95,6 +95,8 @@ _INBOX_SEND_TESTS = [
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
+_TREE_LINES_PERSON_TEST = "web/src/features/conversation-tree/tree-lines-person.test.tsx"
+
 _TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.tsx"
 
 _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.test.tsx"
@@ -165,6 +167,7 @@ web_test_shards(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [
             _SIGN_OUT_TEST,
+            _TREE_LINES_PERSON_TEST,
             _TREE_ROW_EDITS_TEST,
             _TREE_ROW_EDITS_2_TEST,
             _TREE_FIRST_PAINT_TEST,
@@ -261,6 +264,7 @@ test_suite(
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
         ":bun_test_web_tree_first_paint",
+        ":bun_test_web_tree_lines_person",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
     ],
@@ -271,6 +275,17 @@ web_test_shard(
     size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_FIRST_PAINT_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_lines_person",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_LINES_PERSON_TEST],
     tags = [
         "cpu:2",
         "resources:memory:2800",
@@ -1785,7 +1800,10 @@ test_suite(
 
 _STUB_ENGINE_SPECS = {
     "stub-firefox": [_STUB_ENGINE_SPEC],
-    "stub-webkit": [_STUB_ENGINE_SPEC],
+    "stub-webkit": [
+        _STUB_ENGINE_SPEC,
+        "e2e/done-issues.stub.e2e.ts",
+    ],
     "stub-webkit-iphone": [
         _STUB_ENGINE_SPEC,
         "e2e/nav.stub.e2e.ts",
@@ -1825,13 +1843,16 @@ filegroup(
             ":cross-build-chromium-netlink.so",
             ":e2e_stub_command",
             ":web_dist",
-        ] + specs + glob([
-            "e2e/__recordings__/%s/%s/**" % (
-                project,
-                spec[4:-len(".stub.e2e.ts")],
-            )
-            for spec in specs
-        ]),
+        ] + specs + glob(
+            [
+                "e2e/__recordings__/%s/%s/**" % (
+                    project,
+                    spec[4:-len(".stub.e2e.ts")],
+                )
+                for spec in specs
+            ],
+            allow_empty = True,
+        ),
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",

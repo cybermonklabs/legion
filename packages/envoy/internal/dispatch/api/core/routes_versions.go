@@ -32,14 +32,13 @@ type RouteRow struct {
 	Position     routing.PositionField
 	CrossProject bool
 
-	Query       any
-	Body        routing.RequestBody
-	Shape       RouteShape
-	Refusals    []apicode.Refusal
-	RefusalForm routing.RefusalForm
-	List        routing.ListBounds
-	Orders      []keyset.Order
-	OwnPage     routing.OwnPage
+	Query    any
+	Body     routing.RequestBody
+	Shape    RouteShape
+	Refusals []apicode.Refusal
+	List     routing.ListBounds
+	Orders   []keyset.Order
+	OwnPage  routing.OwnPage
 
 	Authorities             []routing.AuthorityRule
 	CreatesCredential       bool
@@ -52,6 +51,7 @@ type RouteRow struct {
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
 	FullMembersOnly         bool
+	OnRequestPool           bool
 	SessionPath             string
 	IDs                     *routing.IDRoute
 	Read                    routing.Read
@@ -84,6 +84,7 @@ type RouteRow struct {
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 	WithholdsStoredSuccess func(*http.Request, []byte) (bool, error)
+	KeepsDecision          func(r *http.Request, owner, key string) (bool, error)
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
 	Recovery               RecoveryRoute

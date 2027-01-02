@@ -1,19 +1,20 @@
-import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
-import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import type {
   ArchitectureTree,
   ArchitectureTreeIssueRef,
   ArchitectureTreeNoneRead,
   ArchitectureTreeRetired,
-} from "../../api/types";
+} from "@legion/contracts/dispatch-api-v2";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
+import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { returnFromPlaceOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { statusText } from "../../lib/issue-status";
 import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -26,7 +27,6 @@ import {
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { type IssueComponentsWrite, useIssueComponents } from "../issue/useIssueComponents";
-import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";

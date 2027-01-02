@@ -114,6 +114,13 @@ func (r *Reservation) Release() {
 	r.work.Done()
 }
 
+// IsIdle reports whether all reserved work has returned.
+func (w *Work) IsIdle() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.running == 0
+}
+
 func (w *Work) Wait() {
 	for idle := w.busy(); idle != nil; idle = w.busy() {
 		<-idle

@@ -365,6 +365,19 @@ func (s *Service) ReleaseLiveWritePause(artifactID string, point LiveWritePauseP
 	return releasePause(h, h.pauses, livePauseKey{artifactID: artifactID, point: point}, ErrLiveWritePauseNotArmed)
 }
 
+// HoldWriterForTest keeps artifactID's writer busy until release, as a write does that has not its
+// document's turn (store.Pool.BeginInTurn).
+func (s *Service) HoldWriterForTest(artifactID string) (release func(), err error) {
+	state := s.lockState(artifactID)
+	defer s.unlockState(artifactID, state)
+	if state.liveWriter != nil {
+		return nil, fmt.Errorf("document %s has a writer already", artifactID)
+	}
+	write := &liveWrite{artifactID: artifactID, state: state, published: make(chan struct{}), done: make(chan struct{})}
+	state.liveWriter = write
+	return sync.OnceFunc(func() { s.finishLiveWrite(write) }), nil
+}
+
 // LoseNextCommitAnswer lets the next commit of a write to artifactID land, and gives the write
 // ErrCommitAnswerLost, as a connection that breaks between the two does.
 func (s *Service) LoseNextCommitAnswer(artifactID string) error {

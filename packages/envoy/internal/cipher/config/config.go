@@ -1164,9 +1164,10 @@ type Config struct {
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
-	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
-	// BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS,
-	// BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL, BROKER_NATS_PATHS_LET_IN: the NATS
+	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_WAKE_READERS,
+	// BROKER_NATS_SERVER_NAMES, BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES,
+	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL,
+	// BROKER_NATS_PATHS_LET_IN: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1197,6 +1198,11 @@ type Config struct {
 	// Two ids that spell one durable, or an id that spells the CI repair reader's durable, are
 	// refused. An invalid entry is refused by its list and position, and a seed split across
 	// entries by its list, never with its text.
+	// BROKER_NATS_WAKE_READERS is read only while the auth service runs: the space-separated names of
+	// the wake readers that the wake-advisories subscriber's grant enrolls (natsgrant.WakeAdvisories).
+	// Each must be a wake reader of a project of BROKER_NATS_LEGION_PROJECTS or the session watch's
+	// reader (natsgrant.WakeReaders), and none may be listed twice. A wake-advisories entry of
+	// BROKER_NATS_SERVICES is refused while it is unset or empty.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
 	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
@@ -1242,6 +1248,12 @@ type Config struct {
 	// takes no machine id and refuses -;
 	// consumer-drill, the one job that manages the drill durable and reads the notification
 	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
+	// wake-advisories, the subscriber that reads the wakes of the notification stream through its own
+	// pool of push consumers and watches the wake readers that BROKER_NATS_WAKE_READERS enrolls: its
+	// grant creates only the consumers of its pool, each on the create subject that names its one wake
+	// filter, answers their flow control, and subscribes its own inbox and, by each reader's full name,
+	// the reader's acknowledgements and its MSG_TERMINATED and MAX_DELIVERIES advisories
+	// (natsgrant.WakeAdvisories); its entry takes no machine id and requires *;
 	// catchup-store and catchup-answer, the two logins of the read service, whose one account has an
 	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
 	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
@@ -1653,6 +1665,7 @@ type NATSCallout struct {
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService
+	WakeReaders                            []string
 	K8sAudience, GoogleAudience            string
 	HoldRead                               bool
 	StreamsOperatorMade                    bool
