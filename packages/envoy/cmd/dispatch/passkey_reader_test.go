@@ -427,11 +427,12 @@ func lastIssueEvent(t *testing.T, h *passkeyHarness, issue string) int64 {
 // TestPasskeyInvitationProjectReaders signs in a person an administrator invited to one project
 // with a passkey from a single-use link, and holds every way they read, write and listen to that
 // project alone: a private or public project they are not invited to answers as one that does not
-// exist, and the routes and sockets that answer from every project a caller sees refuse them in
-// this release. A full member not listed on a private project gets the same answers for its issues
-// and its document socket as for missing ones. The passkey person's results token that lists a
-// private project they cannot see is refused as for a missing project, and the same token of a
-// person who sees the project reaches the handler.
+// exist, and the routes that answer from every project a caller sees refuse them in this release,
+// while the live socket and the document socket serve their project alone. A full member not listed
+// on a private project gets the same answers for its issues and its document socket as for missing
+// ones. The passkey person's results token that lists a private project they cannot see is refused
+// as for a missing project, and the same token of a person who sees the project reaches the
+// handler.
 func TestPasskeyInvitationProjectReaders(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -518,14 +519,14 @@ func TestPasskeyInvitationProjectReaders(t *testing.T) {
 	t.Run("document-socket", func(t *testing.T) {
 		missing := uuid.NewString()
 		t.Run("passkey-session", func(t *testing.T) {
+			if opened := dialInvitationDocument(t, h, session, invited.document); opened.status != http.StatusSwitchingProtocols {
+				t.Fatalf("the invited project's document socket answered the passkey person %d %s, want 101", opened.status, opened.body)
+			}
 			absent := dialInvitationDocument(t, h, session, missing)
-			for _, subject := range []invitationSubject{invited, private, public} {
-				held := dialInvitationDocument(t, h, session, subject.document)
-				requireSameSocketRefusal(t, "the document socket of "+subject.project, held, absent, subject.document, missing)
-				if held.status != http.StatusForbidden || !strings.Contains(held.body, `"RESTRICTED_MEMBER"`) {
-					t.Errorf("the document socket of %s answered %d %s, want 403 RESTRICTED_MEMBER", subject.project, held.status, held.body)
-				}
-				requireNoInvitationMarker(t, "the document socket of "+subject.project, []byte(held.body), invited, private, public)
+			for _, hidden := range []invitationSubject{private, public} {
+				held := dialInvitationDocument(t, h, session, hidden.document)
+				requireSameSocketRefusal(t, "the document socket of "+hidden.project, held, absent, hidden.document, missing)
+				requireNoInvitationMarker(t, "the document socket of "+hidden.project, []byte(held.body), invited, private, public)
 			}
 		})
 		t.Run("full-member", func(t *testing.T) {
@@ -550,17 +551,13 @@ func TestPasskeyInvitationProjectReaders(t *testing.T) {
 	}
 	t.Run("event-socket-and-replay", func(t *testing.T) {
 		control := openInvitationLiveSocket(t, h, adminSession, "0")
-		control.awaitEvent(t, "administrator's replay", lastIssueEvent(t, h, private.issue))
-		conn, refused := dialInvitationLive(t, h, session)
-		if conn != nil {
-			_ = conn.Close()
-			t.Errorf("the live socket opened for the passkey person, whom this release holds from it")
-		} else if refused.status != http.StatusForbidden || !strings.Contains(refused.body, `"RESTRICTED_MEMBER"`) {
-			t.Errorf("the passkey person's live socket answered %d %s, want 403 RESTRICTED_MEMBER", refused.status, refused.body)
-		} else {
-			t.Logf("the passkey person's live socket: 403 RESTRICTED_MEMBER; the administrator's replays %s", private.issue)
-		}
-		requireNoInvitationMarker(t, "the passkey person's live socket", []byte(refused.body), invited, private, public)
+		reader := openInvitationLiveSocket(t, h, session, "0")
+		requirePasskeyStatus(t, admin(t, http.MethodPost, "/api/v1/issues/"+invited.issue+"/comments",
+			`{"body":"A comment after every other fixture."}`, uuid.NewString()), http.StatusCreated, "")
+		last := lastIssueEvent(t, h, invited.issue)
+		control.awaitEvent(t, "administrator's replay", last)
+		frames := reader.awaitEvent(t, "passkey person's replay", last)
+		requireNoInvitationMarker(t, "the passkey person's live socket", []byte(strings.Join(frames, "\n")), private, public)
 	})
 	t.Run("removed", func(t *testing.T) {
 		h.uninvite(t, invitationInvited, invitationOutsider)
