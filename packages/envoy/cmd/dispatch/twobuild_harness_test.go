@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -16,9 +18,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -239,6 +243,9 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 			if seed != nil && i == 0 {
 				seed(t, p, dsn)
 			}
+			if i+1 < len(steps) && steps[i+1].step == "migrate" {
+				endTableCopies(t, db)
+			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
 			for _, hold := range endLiveHolds(t, db) {
@@ -250,6 +257,54 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 			}
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, step.step)
+	}
+}
+
+// endTableCopies has the copies that this build's migrations wait for end, as they do in production while the release
+// before serves: the job of each copy runs over what that release wrote, until its comparison finds both places equal.
+// It changes nothing on a database that has passed those migrations, or that no release with the copies has migrated.
+func endTableCopies(t *testing.T, database *store.Store) { //nolint:unused,nolintlint // used by the twobuild rows
+	t.Helper()
+	if !hasTable(t, database, "table_copies") {
+		return
+	}
+	ctx := testwait.Context(t)
+	var passed bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, storetest.CopiesEndedMigration).Scan(&passed); err != nil {
+		t.Fatalf("read whether the migration that waits for the copies has run: %v", err)
+	}
+	if passed {
+		return
+	}
+	quiet := slog.New(slog.DiscardHandler)
+	alone := func(context.Context, store.Queryer) (bool, error) { return true, nil }
+	for _, copied := range []struct {
+		name, stage string
+		copier      store.TableCopier
+	}{
+		{refs.TextLinksCopy, "both-ways", refs.NewTextLinks(quiet)},
+		{refs.TextEditionsCopy, "edition-numbers", &refs.TextEditions{}},
+	} {
+		job := database.NewTableCopyJob(copied.name, copied.copier, quiet, clock.Real(), 10*time.Millisecond).CompareAnewOnceAlone(copied.stage, alone)
+		testwait.Until(t, "the comparison of "+copied.name+" to find both places equal", func() (string, bool) {
+			for {
+				more, err := job.Step(ctx)
+				if err != nil && !errors.Is(err, store.ErrTableCopyHeld) {
+					t.Fatalf("take a step of the copy %s: %v", copied.name, err)
+				}
+				var equal bool
+				var state string
+				if err := database.Pool.QueryRow(ctx, `
+					select compared_at is not null and coalesce(place ->> 'stage' = $2, false), concat_ws(' ', place, counts, (
+						select string_agg(concat_ws(' ', kind, id, why, detail), ', ') from table_copy_open o where o.copy = c.copy))
+					from table_copies c where copy = $1`, copied.name, copied.stage).Scan(&equal, &state); err != nil {
+					t.Fatalf("read the copy %s: %v", copied.name, err)
+				}
+				if equal || err != nil || !more {
+					return state, equal
+				}
+			}
+		})
 	}
 }
 
@@ -447,6 +502,9 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 
 func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
+	if binary == b.executable {
+		endTableCopies(t, b.database)
+	}
 	page := lanePage(t)
 	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page, nil))
 }
