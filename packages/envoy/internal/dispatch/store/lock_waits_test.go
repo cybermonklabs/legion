@@ -56,15 +56,15 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		})
 	}
 	if _, err := s.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-		values ('message', 'lock-wait', now(), 'message', 'lock-wait', 'small', ''::tsvector)`); err != nil {
+		values ('ask', 'lock-wait', now(), 'ask', 'lock-wait', 'small', ''::tsvector)`); err != nil {
 		t.Fatalf("record the search item whose row the BM25 fill's lock waits on: %v", err)
 	}
 	searchItemRow := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `select 1 from search_items where (kind, id) = ('message', 'lock-wait') for update`)
+		_, err := tx.Exec(ctx, `select 1 from search_items where (kind, id) = ('ask', 'lock-wait') for update`)
 		return err
 	}
 	bm25FillRows := func(ctx context.Context, tx pgx.Tx) error {
-		return lockBM25CountsFillRows(ctx, tx, []string{"message"}, []string{"lock-wait"})
+		return lockBM25CountsFillRows(ctx, tx, []string{"ask"}, []string{"lock-wait"})
 	}
 	var primaryBound int64
 	for _, row := range []struct {

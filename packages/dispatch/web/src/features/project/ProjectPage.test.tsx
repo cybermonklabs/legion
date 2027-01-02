@@ -33,9 +33,9 @@ import {
   projectAsksWaitingCountQuery,
 } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
@@ -1823,6 +1823,32 @@ test("shows a compact blocker link only when asks await the viewer", async () =>
     expect(screen.queryByRole("link", { name: /Blocked on you/ })).not.toBeInTheDocument();
   } finally {
     clear.restore();
+  }
+});
+
+test("Documents offers New document beside Blocked on you while its list loads and after the list failed, and Issues does not", async () => {
+  const user = userEvent.setup();
+  const page = renderPage("/projects/CORE/documents", undefined, "alice", 1);
+  const list = Promise.withResolvers<never>();
+  page.listProjectArtifacts.mockReturnValue(list.promise);
+  try {
+    const create = await screen.findByRole("button", { name: "New document" });
+    const blocked = await screen.findByRole("link", { name: "Blocked on you · 1" });
+    expect(screen.getByLabelText("Loading project documents")).toBeTruthy();
+    expect(create.compareDocumentPosition(blocked)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await user.click(create);
+    await user.paste("Design notes");
+    await act(async () => list.reject(new ApiError(400, { code: "BAD", error: "no list" })));
+    expect(await screen.findByText("Could not load documents.")).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Design notes");
+    await user.click(screen.getByRole("tab", { name: "Issues" }));
+    expect(screen.queryByRole("button", { name: "New document" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    expect(screen.getByRole("button", { name: "New document" })).toBeTruthy();
+    expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
+  } finally {
+    page.restore();
   }
 });
 

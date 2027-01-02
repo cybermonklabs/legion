@@ -142,8 +142,8 @@ func aReplyBeforeAClear(t *testing.T, one, _ *turnProcess) overtakenScene {
 			apitest.RequireTaken(t, "the person's reply", write.response, http.StatusCreated)
 			var replied, cleared time.Time
 			if err := one.seen.Pool.QueryRow(testwait.ReadingContext(t), `
-				select m.created_at, s.cleared_before from messages m, user_agent_state s
-				where m.id = $1 and s.login = 'alice' and s.session_id = 's1'
+				select c.created_at, s.cleared_before from comments c, user_agent_state s
+				where c.id = $1 and s.login = 'alice' and s.session_id = 's1'
 			`, apitest.DecodeBody[model.Message](t, write.response).ID).Scan(&replied, &cleared); err != nil {
 				t.Fatalf("read the reply and the Clear: %v", err)
 			}
