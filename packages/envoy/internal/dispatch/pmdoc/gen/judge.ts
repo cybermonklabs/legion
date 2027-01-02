@@ -194,11 +194,18 @@ const missingAnswers = new Set(Object.values(missing));
 const refusedByParse = "refused by Parse";
 const refusesDefinitions = /unsupported markdown block LinkReferenceDefinition$/;
 
+function sourceOf(side: Side): string {
+  return side.doc ? JSON.stringify(side.doc) : side.md;
+}
+
+function documentToWrite(side: Side): DocumentNode | null {
+  return (side.doc && side.textStored) ?? readingOf(side.editor, sourceOf(side)) ?? side.stored;
+}
+
 export function judge(side: Side): string[] {
-  const source = side.doc ? JSON.stringify(side.doc) : side.md;
-  const read = readingOf(side.editor, source);
-  const kinds = side.doc ? [] : judgeReadings(side, read);
-  if (side.stored) kinds.push(...judgeTexts(side, side.stored, read, source));
+  const source = sourceOf(side);
+  const kinds = side.doc ? [] : judgeReadings(side, readingOf(side.editor, source));
+  if (side.stored) kinds.push(...judgeTexts(side, side.stored, source));
   if (side.stored && side.parseRefusal && !refusesDefinitions.test(side.parseRefusal)) {
     kinds.push(refusedByParse);
   }
@@ -232,14 +239,9 @@ function judgeReadings(side: Side, read: DocumentNode | undefined): string[] {
   return kinds;
 }
 
-function judgeTexts(
-  side: Side,
-  stored: DocumentNode,
-  read: DocumentNode | undefined,
-  source: string
-): string[] {
+function judgeTexts(side: Side, stored: DocumentNode, source: string): string[] {
   const kinds: string[] = [];
-  const held = (side.doc && side.textStored) ?? read ?? stored;
+  const held = documentToWrite(side) ?? stored;
   if (!side.textStored && !side.textRefusal) kinds.push(missing.writer);
   if (side.text === null) kinds.push("no text from the server");
   else {
@@ -276,26 +278,34 @@ function serverAnswered(side: Side): boolean {
   return Boolean(answers && unprinted.length === 0);
 }
 
-const answersToOneQuestion: readonly (readonly string[])[] = [
+const answersOnReading: readonly (readonly string[])[] = [
   ["reading", "no reading from the editor"],
   ["display", "no display from the editor"],
   ["Parse's reading", refusedByParse],
+];
+const answersOnWriting: readonly (readonly string[])[] = [
   ["server's text", "no text from the server"],
   ["editor's text", "no text from the editor", "refused for the editor's text"],
 ];
 
-function faultBefore(kind: string, before: readonly string[]): string | undefined {
+function faultBefore(kind: string, head: Side, base: Side): string | undefined {
+  const before = judge(base);
   if (before.includes(kind)) return kind;
   const question = kind.replace("spacing", "text");
-  const others = answersToOneQuestion.find((kinds) => kinds.includes(question)) ?? [];
-  return before.find((other) => others.includes(other));
+  const others = (answers: typeof answersOnReading) =>
+    answers.find((kinds) => kinds.includes(question));
+  const writing = others(answersOnWriting);
+  const kinds = writing ?? others(answersOnReading) ?? [];
+  const was = before.find((other) => kinds.includes(other));
+  if (was || !writing || !before.includes("reading")) return was;
+  const [one, other] = [head, base].map(documentToWrite);
+  return one && other && same(one, other, head.md) ? undefined : "reading";
 }
 
 export function verdicts(head: Side, base?: Side): Verdict[] {
-  const before = base?.editor ? judge(base) : undefined;
   const found = judge(head).map((kind): Verdict => {
-    if (!before || missingAnswers.has(kind)) return { state: "FOUND", kind };
-    const was = faultBefore(kind, before);
+    if (!base?.editor || missingAnswers.has(kind)) return { state: "FOUND", kind };
+    const was = faultBefore(kind, head, base);
     if (!was) return { state: "NEW", kind };
     return was === kind ? { state: "HELD", kind } : { state: "HELD", kind, before: was };
   });
