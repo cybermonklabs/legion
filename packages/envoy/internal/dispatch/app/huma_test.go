@@ -3,9 +3,12 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
@@ -163,6 +167,7 @@ func TestTheHumaAPIKeepsTheRules(t *testing.T) {
 		forms.answers(t, prefix+", a body past its bound", write("application/json", `{"name":"`+strings.Repeat("a", 32<<20)+`"}`), http.StatusRequestEntityTooLarge, `{"code":"`)
 	}
 	t.Run("the request of a new address", func(t *testing.T) { holdsTheRulesOfANewAddress(t, forms) })
+	t.Run("the upload of a new address", func(t *testing.T) { readsAFormAsItReadsJSON(t, forms) })
 	documents := []string{"GET /openapi.json", "GET /openapi.yaml", "GET /openapi-3.0.json", "GET /openapi-3.0.yaml", "GET /docs", "GET /schemas/{schema}"}
 	for _, mount := range forms.operations.(*routing.RecordingMux).Mounts {
 		if slices.Contains(documents, mount.Pattern) {
@@ -267,6 +272,93 @@ func holdsTheRulesOfANewAddress(t *testing.T, forms scratchForms) {
 	if again.Code != http.StatusCreated || again.Body.String() != first.Body.String() || again.Header().Get("Idempotency-Replayed") != "?1" {
 		t.Errorf("%s: under one key the write answered %d %s and then %d %v %s, want the first answer replayed",
 			prefix, first.Code, first.Body, again.Code, again.Header(), again.Body)
+	}
+}
+
+// readsAFormAsItReadsJSON sends uploads to the scratch module's write at an address that nothing served before.
+// Huma holds a form's fields to the type that it holds a JSON body to, each fault has the code of a
+// fault of the input, a refused upload leaves its key free, and the handler sees every field that was sent
+// but the one that says how the page chose the file.
+func readsAFormAsItReadsJSON(t *testing.T, forms scratchForms) {
+	type field struct{ name, file, value string }
+	form := func(fields ...field) (contentType, body string) {
+		var written bytes.Buffer
+		parts := multipart.NewWriter(&written)
+		for _, field := range fields {
+			part, err := parts.CreateFormField(field.name)
+			if field.file != "" {
+				part, err = parts.CreateFormFile(field.name, field.file)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = part.Write([]byte(field.value))
+		}
+		if err := parts.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return parts.FormDataContentType(), written.String()
+	}
+	send := func(contentType, body, key string) *httptest.ResponseRecorder {
+		answer := httptest.NewRecorder()
+		forms.operations.ServeHTTP(answer, forms.build(t, scratchRequest{
+			method: http.MethodPost, path: "/api/v2/projects/ACME/scratch-decals", person: "alice", body: body,
+			headers: []string{"Content-Type", contentType, "Idempotency-Key", key},
+		}))
+		return answer
+	}
+	name, gloss, file := field{"name", "", "dusk"}, field{"finish", "", `{"gloss":true}`}, field{"file", "dusk.bin", "red"}
+	goodType, good := form(name, gloss, field{"issue", "", "7"}, field{contracts.DispatchUploadSourceField, "", contracts.DispatchFilePickerUploadSource}, file)
+	const (
+		asForm = `{"name":"dusk","file_name":"dusk.bin","content_type":"application/octet-stream","content":"cmVk","by":"alice","gloss":true,"members":["file","finish","issue","name"]`
+		asJSON = `{"name":"dusk","file_name":"","content_type":"","content":"cmVk","by":"alice","gloss":true,"members":["content","finish","issue","name"]`
+	)
+	for index, sent := range []struct {
+		why    string
+		fields []field
+		code   string
+		names  string
+	}{
+		{"no name", []field{gloss, file}, "INVALID_INPUT", "name"},
+		{"a name over its type's limit", []field{{"name", "", "a dusk that is far too long"}, file}, "CAP_EXCEEDED", "name"},
+		{"a name given twice", []field{name, name, file}, "INVALID_INPUT", "name"},
+		{"a field that it does not declare, given twice", []field{name, {"issue", "", "7"}, {"issue", "", "8"}, file}, "INVALID_INPUT", "issue"},
+		{"a name that Dispatch cannot store", []field{{"name", "", "du\x00sk"}, file}, "INVALID_INPUT", "name"},
+		{"a name that is not UTF-8", []field{{"name", "", "du\xffsk"}, file}, "INVALID_INPUT", "name"},
+		{"an object that is no JSON", []field{name, {"finish", "", "glossy"}, file}, "INVALID_INPUT", "finish"},
+		{"an object of another type", []field{name, {"finish", "", `{"gloss":"very"}`}, file}, "INVALID_INPUT", "finish"},
+		{"two files", []field{name, file, file}, "INVALID_INPUT", "file"},
+		{"no end", nil, "INVALID_INPUT", ""},
+	} {
+		contentType, body := form(sent.fields...)
+		if sent.fields == nil {
+			contentType, body = goodType, good[:len(good)/2]
+		}
+		key := fmt.Sprintf("a-decal-%d", index)
+		refused := send(contentType, body, key)
+		var refusal struct{ Code, Error string }
+		if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil || refused.Code != http.StatusBadRequest || refusal.Code != sent.code || !strings.Contains(refusal.Error, sent.names) {
+			t.Errorf("%s: answered %d %s, want 400 %s that names %q", sent.why, refused.Code, refused.Body, sent.code, sent.names)
+		}
+		if corrected := send(goodType, good, key); corrected.Code != http.StatusCreated || corrected.Header().Get("Idempotency-Replayed") != "" {
+			t.Errorf("%s: the corrected upload under the same key answered %d %v %s, want a new 201", sent.why, corrected.Code, corrected.Header(), corrected.Body)
+		}
+	}
+	if answer := send("text/plain", good, "a-decal-of-text"); answer.Code != http.StatusUnsupportedMediaType || !strings.Contains(answer.Body.String(), `"JSON_CONTENT_TYPE"`) {
+		t.Errorf("an upload of no JSON type and no form answered %d %s, want 415 JSON_CONTENT_TYPE", answer.Code, answer.Body)
+	}
+	for why, sent := range map[string]struct{ contentType, body, want string }{
+		"a form": {goodType, good, asForm},
+		"JSON":   {"application/json", `{"name":"dusk","content":"red","finish":{"gloss":true},"issue":7}`, asJSON},
+	} {
+		key := "a-kept-decal-" + strings.ReplaceAll(why, " ", "-")
+		first, again := send(sent.contentType, sent.body, key), send(sent.contentType, sent.body, key)
+		if first.Code != http.StatusCreated || !strings.HasPrefix(first.Body.String(), sent.want) {
+			t.Errorf("%s answered %d %s, want 201 %s", why, first.Code, first.Body, sent.want)
+		}
+		if again.Code != http.StatusCreated || again.Body.String() != first.Body.String() || again.Header().Get("Idempotency-Replayed") != "?1" {
+			t.Errorf("%s again under its key answered %d %v %s, want the first answer replayed", why, again.Code, again.Header(), again.Body)
+		}
 	}
 }
 
