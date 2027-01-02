@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+diag() { printf 'DIAG with-tools %s %s\n' "$(date -u +%T.%N)" "$*" >&2; }
+diag "begins"
 
 runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
 resolve() {
@@ -97,12 +99,15 @@ if [ -n "${LEGION_MOVES_TYPESCRIPT_KEY:-}" ]; then
   ln -s "${LEGION_MOVES_TYPESCRIPT_KEY%/*}" "$XDG_CACHE_HOME/legion-carry/typescript-$key"
 fi
 
+diag "tools resolved"
 if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
   tree=${TEST_TMPDIR:?the source tree is copied under bazel test, which sets TEST_TMPDIR}/checkout
   mkdir -p "$tree"
   cp -RL "$runfiles/_main/." "$tree/"
   chmod -R u+w "$tree"
   export LEGION_TEST_CHECKOUT=$tree
+  diag "source tree copied"
+  diag "source tree holds $(du -sh "$tree" 2>/dev/null | cut -f1) in $(find "$tree" | wc -l) entries; largest: $(find "$tree" -type f -size +5M -printf '%s %P\n' 2>/dev/null | sort -rn | head -5 | tr '\n' ';')"
   if [ "$LEGION_SOURCE_TREE" = git ]; then
     (
       cd "$tree"
@@ -128,6 +133,7 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
   fi
   bash "${LEGION_BUN_CHECKOUT_TOOL:?bun_checkout names its publisher in LEGION_BUN_CHECKOUT_TOOL}" \
     publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
+  diag "bun checkout published; install archive $(du -shL "$LEGION_BUN_CHECKOUT_INSTALL" 2>/dev/null | cut -f1)"
 fi
 
 if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
@@ -148,6 +154,7 @@ if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
   done
 fi
 
+diag "runs the wrapped test"
 wrapped=$(resolve "${LEGION_WRAPPED_TEST:?with_tools_test names the wrapped test in LEGION_WRAPPED_TEST}")
 if [ -n "${LEGION_RACE_MEMORY:-}" ]; then
   exec python3 -I -S -B "$(resolve "$LEGION_RACE_MEMORY")" "$wrapped" "$@"
