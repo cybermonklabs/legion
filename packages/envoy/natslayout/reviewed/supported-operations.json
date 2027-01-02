@@ -2147,6 +2147,42 @@
     "crosses": true
   },
   {
+    "kind": "linux-flush",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.linux-podless-flush",
+    "crosses": true
+  },
+  {
+    "kind": "linux-flush",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.linux-podless-flush",
+    "crosses": true
+  },
+  {
+    "kind": "linux-flush",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.linux-podless-flush.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "linux-flush",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "linux-flush-consumers",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.linux-podless-flush",
+    "crosses": true
+  },
+  {
+    "kind": "linux-flush-consumers",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.linux-podless-flush",
+    "crosses": true
+  },
+  {
     "kind": "session-watch",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.notifications.legion.wake",

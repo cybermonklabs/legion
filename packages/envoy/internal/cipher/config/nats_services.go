@@ -22,39 +22,41 @@ const NATSServicesVariable = "BROKER_NATS_SERVICES"
 type NATSServiceKind string
 
 const (
-	NATSDispatch          NATSServiceKind = natsgrant.KindDispatch
-	NATSDispatchListener  NATSServiceKind = natsgrant.KindDispatchListener
-	NATSListener          NATSServiceKind = natsgrant.KindListener
-	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
-	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
-	NATSBrokerWake        NATSServiceKind = natsgrant.KindBrokerWake
-	NATSDaemon            NATSServiceKind = natsgrant.KindDaemon
-	NATSMeasure           NATSServiceKind = natsgrant.KindMeasure
-	NATSJSRead            NATSServiceKind = natsgrant.KindJSRead
-	NATSProofFrontier     NATSServiceKind = natsgrant.KindProofFrontier
-	NATSStepDown          NATSServiceKind = natsgrant.KindStepDown
-	NATSOSSVFind          NATSServiceKind = natsgrant.KindOSSVFind
-	NATSOSSVFindConsumers NATSServiceKind = natsgrant.KindOSSVFindConsumers
-	NATSOperator          NATSServiceKind = natsgrant.KindOperator
-	NATSProbe             NATSServiceKind = natsgrant.KindProbe
-	NATSEdgeListener      NATSServiceKind = natsgrant.KindEdgeListener
-	NATSTopology          NATSServiceKind = natsgrant.KindTopology
-	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
-	NATSConsumerDrill     NATSServiceKind = natsgrant.KindConsumerDrill
-	NATSWakeAdvisories    NATSServiceKind = natsgrant.KindWakeAdvisories
-	NATSCatchupStore      NATSServiceKind = natsgrant.KindCatchupStore
-	NATSCatchupAnswer     NATSServiceKind = natsgrant.KindCatchupAnswer
-	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
-	NATSRoleService       NATSServiceKind = natsgrant.KindRoleService
-	NATSRoleStorage       NATSServiceKind = natsgrant.KindRoleStorage
-	NATSAuditRead         NATSServiceKind = natsgrant.KindAuditRead
-	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
-	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
-	NATSConnectionCut     NATSServiceKind = natsgrant.KindConnectionCut
-	NATSSessionMove       NATSServiceKind = natsgrant.KindSessionMove
-	NATSFanout            NATSServiceKind = natsgrant.KindFanout
-	NATSFanoutAnswer      NATSServiceKind = natsgrant.KindFanoutAnswer
-	NATSSessionWatch      NATSServiceKind = natsgrant.KindSessionWatch
+	NATSDispatch            NATSServiceKind = natsgrant.KindDispatch
+	NATSDispatchListener    NATSServiceKind = natsgrant.KindDispatchListener
+	NATSListener            NATSServiceKind = natsgrant.KindListener
+	NATSWebhookListener     NATSServiceKind = natsgrant.KindWebhookListener
+	NATSIntakeReceiver      NATSServiceKind = natsgrant.KindIntakeReceiver
+	NATSBrokerWake          NATSServiceKind = natsgrant.KindBrokerWake
+	NATSDaemon              NATSServiceKind = natsgrant.KindDaemon
+	NATSMeasure             NATSServiceKind = natsgrant.KindMeasure
+	NATSJSRead              NATSServiceKind = natsgrant.KindJSRead
+	NATSProofFrontier       NATSServiceKind = natsgrant.KindProofFrontier
+	NATSStepDown            NATSServiceKind = natsgrant.KindStepDown
+	NATSOSSVFind            NATSServiceKind = natsgrant.KindOSSVFind
+	NATSOSSVFindConsumers   NATSServiceKind = natsgrant.KindOSSVFindConsumers
+	NATSLinuxFlush          NATSServiceKind = natsgrant.KindLinuxFlush
+	NATSLinuxFlushConsumers NATSServiceKind = natsgrant.KindLinuxFlushConsumers
+	NATSOperator            NATSServiceKind = natsgrant.KindOperator
+	NATSProbe               NATSServiceKind = natsgrant.KindProbe
+	NATSEdgeListener        NATSServiceKind = natsgrant.KindEdgeListener
+	NATSTopology            NATSServiceKind = natsgrant.KindTopology
+	NATSConsumerAge         NATSServiceKind = natsgrant.KindConsumerAge
+	NATSConsumerDrill       NATSServiceKind = natsgrant.KindConsumerDrill
+	NATSWakeAdvisories      NATSServiceKind = natsgrant.KindWakeAdvisories
+	NATSCatchupStore        NATSServiceKind = natsgrant.KindCatchupStore
+	NATSCatchupAnswer       NATSServiceKind = natsgrant.KindCatchupAnswer
+	NATSCaptureRead         NATSServiceKind = natsgrant.KindCaptureRead
+	NATSRoleService         NATSServiceKind = natsgrant.KindRoleService
+	NATSRoleStorage         NATSServiceKind = natsgrant.KindRoleStorage
+	NATSAuditRead           NATSServiceKind = natsgrant.KindAuditRead
+	NATSAuditDrill          NATSServiceKind = natsgrant.KindAuditDrill
+	NATSAuditDrillControl   NATSServiceKind = natsgrant.KindAuditDrillControl
+	NATSConnectionCut       NATSServiceKind = natsgrant.KindConnectionCut
+	NATSSessionMove         NATSServiceKind = natsgrant.KindSessionMove
+	NATSFanout              NATSServiceKind = natsgrant.KindFanout
+	NATSFanoutAnswer        NATSServiceKind = natsgrant.KindFanoutAnswer
+	NATSSessionWatch        NATSServiceKind = natsgrant.KindSessionWatch
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -62,6 +64,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSCatchupStore: false, NATSCatchupAnswer: false, NATSFanout: false, NATSFanoutAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
+	NATSLinuxFlush: false, NATSLinuxFlushConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
 	NATSRoleStorage: false, NATSConnectionCut: false,
@@ -310,6 +313,10 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the OSS Verify find-index runner to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSOSSVFindConsumers:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+		case NATSLinuxFlush:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the Linux podless flush to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream and reads that stream's info, which serve every project, so write *", NATSServicesVariable, text)
+		case NATSLinuxFlushConsumers:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the Linux podless flush's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSTopology:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSConsumerAge, NATSConsumerDrill:

@@ -171,16 +171,18 @@ func stepDownRequest(raw string) Request {
 }
 
 const (
-	listenerAccount          = "system:serviceaccount:example-ns:example-listener"
-	webhookListenerAccount   = "system:serviceaccount:example-ns:example-webhook-listener"
-	daemonAccount            = "system:serviceaccount:example-ns:example-daemon"
-	measureAccount           = "envoy-measure@example-project.iam.gserviceaccount.com"
-	edgeAccount              = "system:serviceaccount:example-ns:example-edge-listener"
-	jsreadAccount            = "system:serviceaccount:example-ns:example-jsread"
-	proofFrontierAccount     = "system:serviceaccount:example-ns:example-proof-frontier"
-	stepdownAccount          = "system:serviceaccount:example-ns:example-stepdown"
-	ossvFindAccount          = "system:serviceaccount:ossv-find:ossv-find-builder"
-	ossvFindConsumersAccount = "system:serviceaccount:ossv-find:ossv-find-consumers"
+	listenerAccount            = "system:serviceaccount:example-ns:example-listener"
+	webhookListenerAccount     = "system:serviceaccount:example-ns:example-webhook-listener"
+	daemonAccount              = "system:serviceaccount:example-ns:example-daemon"
+	measureAccount             = "envoy-measure@example-project.iam.gserviceaccount.com"
+	edgeAccount                = "system:serviceaccount:example-ns:example-edge-listener"
+	jsreadAccount              = "system:serviceaccount:example-ns:example-jsread"
+	proofFrontierAccount       = "system:serviceaccount:example-ns:example-proof-frontier"
+	stepdownAccount            = "system:serviceaccount:example-ns:example-stepdown"
+	ossvFindAccount            = "system:serviceaccount:ossv-find:ossv-find-builder"
+	ossvFindConsumersAccount   = "system:serviceaccount:ossv-find:ossv-find-consumers"
+	linuxFlushAccount          = "system:serviceaccount:linux-analysis:linux-podless-flush"
+	linuxFlushConsumersAccount = "system:serviceaccount:linux-analysis:linux-podless-flush-consumers"
 )
 
 var exampleServices = []config.NATSService{
@@ -193,6 +195,8 @@ var exampleServices = []config.NATSService{
 	{Kind: config.NATSStepDown, Account: inCluster(stepdownAccount), AllProjects: true},
 	{Kind: config.NATSOSSVFind, Account: inCluster(ossvFindAccount), AllProjects: true},
 	{Kind: config.NATSOSSVFindConsumers, Account: inCluster(ossvFindConsumersAccount), AllProjects: true},
+	{Kind: config.NATSLinuxFlush, Account: inCluster(linuxFlushAccount), AllProjects: true},
+	{Kind: config.NATSLinuxFlushConsumers, Account: inCluster(linuxFlushConsumersAccount), AllProjects: true},
 	{Kind: config.NATSDaemon, Account: inCluster("system:serviceaccount:example-ns:held-daemon")},
 }
 
@@ -880,6 +884,27 @@ func TestAnOSSVFindTokenGetsItsKindsGrant(t *testing.T) {
 	for raw, want := range map[string]Decision{
 		"ossv-find-token":           {Name: "ossv-find/" + ossvFindAccount, Grant: natsgrant.OSSVFind(), Owner: natsgrant.OSSVFindOwner(), Expires: now.Add(time.Hour), Drawn: true},
 		"ossv-find-consumers-token": {Name: "ossv-find-consumers/" + ossvFindConsumersAccount, Grant: natsgrant.OSSVFindConsumers(), Owner: natsgrant.OSSVFindConsumersOwner(), Expires: now.Add(30 * time.Minute), Drawn: true},
+	} {
+		t.Run(raw, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
+			require.NoError(t, err)
+			require.Equal(t, want, decision)
+		})
+	}
+}
+
+// The Linux podless flush signs in with a projected token of 600 seconds, and the Job that makes its
+// durable with a token of its own: each is answered with its kind's grant and owner alone.
+func TestALinuxFlushTokenGetsItsKindsGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"linux-flush-token":           {account: linuxFlushAccount, issued: now, expiry: now.Add(10 * time.Minute)},
+		"linux-flush-consumers-token": {account: linuxFlushConsumersAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+	})}
+	for raw, want := range map[string]Decision{
+		"linux-flush-token":           {Name: "linux-flush/" + linuxFlushAccount, Grant: natsgrant.LinuxFlush(), Owner: natsgrant.LinuxFlushOwner(), Expires: now.Add(10 * time.Minute), Drawn: true},
+		"linux-flush-consumers-token": {Name: "linux-flush-consumers/" + linuxFlushConsumersAccount, Grant: natsgrant.LinuxFlushConsumers(), Owner: natsgrant.LinuxFlushConsumersOwner(), Expires: now.Add(30 * time.Minute), Drawn: true},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))

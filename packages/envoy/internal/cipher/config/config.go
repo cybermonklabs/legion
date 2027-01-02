@@ -1195,7 +1195,7 @@ type Config struct {
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
 	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
-	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
+	// proof-frontier, stepdown, ossv-find, ossv-find-consumers, linux-flush or linux-flush-consumers; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
 	// broker-wake publishes only notifications.envoy.brokerwake.* and subscribes only
@@ -1225,6 +1225,15 @@ type Config struct {
 	// a filter subject it names admits, and deliver each to a subject of its choosing,
 	// so the deployment runs that account only in the Job of its apply; each of the two takes no
 	// machine id and refuses -;
+	// linux-flush is the Linux podless flush, whose grant reads the info of its one durable of
+	// ENVOY_NOTIFICATIONS, linux-podless-flush, pulls its messages and acknowledges them, reads the
+	// info of ENVOY_NOTIFICATIONS, creates no consumer and subscribes its own inbox
+	// (natsgrant.LinuxFlush). That stream info answers a subjects_filter with the count of every
+	// project's subjects, so a deployment lists the entry only where no project is private;
+	// linux-flush-consumers is the Job that makes that durable, whose grant creates or updates it and
+	// reads its info, and no other consumer, and subscribes its own inbox
+	// (natsgrant.LinuxFlushConsumers), so the deployment runs that account only in that Job; each of
+	// the two takes no machine id and refuses -;
 	// topology, the provisioning Job that applies topology's public table, whose grant creates
 	// and updates only the declared streams and their declared consumers, and updates the log (natsgrant.Topology): a
 	// stream create or update carries a configuration whose source or republish can read any

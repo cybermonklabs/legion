@@ -42,6 +42,7 @@ const (
 	consumerProofFrontier
 	consumerFanout
 	consumerSessionWatch
+	consumerLinuxFlush
 )
 
 type consumerCalls uint8
@@ -101,6 +102,8 @@ const (
 	ownerFanout
 	ownerCatchupStore
 	ownerSessionWatch
+	ownerLinuxFlush
+	ownerLinuxFlushConsumers
 )
 
 type ConsumerOwner struct {
@@ -148,6 +151,14 @@ func OSSVFindOwner() ConsumerOwner {
 
 func OSSVFindConsumersOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerOSSVFindConsumers}
+}
+
+func LinuxFlushOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerLinuxFlush}
+}
+
+func LinuxFlushConsumersOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerLinuxFlushConsumers}
 }
 
 func TopologyOwner() ConsumerOwner {
@@ -253,6 +264,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(bus.ListenerCIRepairsDurable, consumerCIRepairs, "", 0)
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
+	pc.add(LinuxFlushDurable, consumerLinuxFlush, "", 0)
 	pc.add(SessionWatchDurable, consumerSessionWatch, "", 0)
 	pc.add(catchupRetirementsDurable, consumerCatchup, "", 0)
 	for _, name := range topology.CatchupTopicDurables() {
@@ -383,6 +395,14 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 		}
 	case ownerOSSVFindConsumers:
 		if name.family == consumerOSSVFind {
+			return consumerCreate
+		}
+	case ownerLinuxFlush:
+		if name.family == consumerLinuxFlush {
+			return consumerPull | consumerAck
+		}
+	case ownerLinuxFlushConsumers:
+		if name.family == consumerLinuxFlush {
 			return consumerCreate
 		}
 	case ownerTopology:

@@ -613,6 +613,8 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"stepdown", natscred.StepDownUser, long(stepdownAccount), capped},
 		{"ossv-find", natscred.ServiceUser, long(ossvFindAccount), capped},
 		{"ossv-find-consumers", natscred.ServiceUser, long(ossvFindConsumersAccount), capped},
+		{"linux-flush", natscred.ServiceUser, long(linuxFlushAccount), capped},
+		{"linux-flush-consumers", natscred.ServiceUser, long(linuxFlushConsumersAccount), capped},
 		{"probe", natscred.ServiceUser, long(probeAccount), capped},
 		{"operator", natscred.ServiceUser, long(operatorAccount), tenMinutes},
 		{"role-service", natscred.RoleServiceUser, long(roleServiceAccount), tenMinutes},

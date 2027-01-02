@@ -2215,6 +2215,12 @@ Also deny it the stream's bare create, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATI
 through it such a user can replace the durable's configuration.
 A user that needs the bare create keeps that reach.
 
+The release that protects the Linux podless flush's durable, `linux-podless-flush` (`natsgrant.LinuxFlushDurable`), adds its denies the same way:
+a listener user's create, pull, acknowledgement, delete, pause and reset of it, and a daemon user's create, pull and acknowledgement.
+Only the `linux-flush-consumers` grant keeps its create, and only the `linux-flush` grant its pull and acknowledgements.
+It changes no allow, and its upgrade restarts or replaces a hub that has such a user once, as above.
+Give a hand-written `permissions` user whose allow reaches the durable's calls an explicit deny of each, as for the session watch's durable.
+
 ### The stream barriers' release
 
 The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit a stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
@@ -3621,7 +3627,7 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-8`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-9`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3722,6 +3728,7 @@ Below that level the hub can sign in an auth service without the kind, a release
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
 A step over several levels has the conditions and the costs of each step between them.
+From level 9 to 8 it passes where no auth service lists a `linux-flush` or `linux-flush-consumers` entry and no stored stream captures the subjects of the Linux podless flush's durable, `linux-podless-flush`: level 8 lacks only the denies of that durable.
 From level 8 to 7 it passes, since both deny the same subjects.
 Below level 8 an auth service of an earlier release can answer a sign-in again.
 It refuses the topology step the consumer `catchup-old-mail`, and the read service each of its consumers.
