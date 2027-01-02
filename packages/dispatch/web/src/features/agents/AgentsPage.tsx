@@ -681,6 +681,7 @@ function AgentRow({
 
   return (
     <article
+      // biome-ignore lint/plugin/literal-style: the 12 px corner that the card of a question has too; rounded-lg would draw it at 8 px
       className={`rounded-xl border outline-none focus-visible:ring-2 ${card} ${borderDefault} ${focusVisibleRing}`}
       data-agent-row={agent.session_id}
       data-agent-section={section}
@@ -1129,13 +1130,13 @@ function SelectionHeader({
     // Reserve 44 px on touch: Clear selection does not move the list when a row is selected, and
     // the press square of the box stays clear of the search field. With a mouse alone, the header
     // stays 32 px from 768 px.
-    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
       // biome-ignore lint/plugin/literal-style: 13 px is a row's edge of 1 px and its padding of 12 px, so this box stands right above the boxes of the rows
       className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 any-pointer-coarse:min-h-11"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}
+      role="none"
     >
       <Checkbox
         aria-describedby={countId}
@@ -1382,7 +1383,7 @@ class RecipientPressAnchor extends Component<{ children: ReactNode }, object, nu
  * The box owns the window, which is why it is a component of its own rather than part of the
  * page. The window's state moves with every scroll event the page hears, and the page groups,
  * sorts and filters every listed session on each of its own renders; here a scroll re-renders
- * this box alone, and what the page worked out - `items`, `kept`, `keptAside` and `renderItem` -
+ * this box alone, and what the page worked out - `items`, `kept`, `keptAside` and `children` -
  * is untouched by it.
  *
  * The box is a list, and each drawn item - a section's heading or a session's card - is one of its
@@ -1390,22 +1391,22 @@ class RecipientPressAnchor extends Component<{ children: ReactNode }, object, nu
  * (`aria-posinset`), so a screen reader hears the whole list and where it is in it rather than
  * the drawn items alone. A kept row it no longer holds is a hidden item, which it does not count.
  */
-function WindowedList({
+function WindowedList<Item extends { readonly key: string }>({
+  children,
   items,
   kept,
   keptAside,
-  renderItem,
 }: {
+  /** A heading or a row, as the page draws it. */
+  children: (item: Item) => ReactNode;
   /** The page's list in the order it draws it, each item under the key it is drawn with. */
-  items: readonly ListItem[];
+  items: readonly Item[];
   /** The items drawn wherever they have scrolled to (D1). */
   kept: ReadonlySet<string>;
   /** The kept rows the list no longer holds, which the page draws hidden. They ride after the
    *  drawn items in the one array: two arrays would be two slots, and a row moving between
    *  them would remount. */
   keptAside: readonly ReactNode[];
-  /** A heading or a row, as the page draws it. */
-  renderItem: (item: ListItem) => ReactNode;
 }): ReactNode {
   const list = useListWindow(
     items.map((item) => item.key),
@@ -1432,7 +1433,7 @@ function WindowedList({
                 key={item.key}
                 style={{ top: `${list.tops[index] ?? 0}px` }}
               >
-                {renderItem(item)}
+                {children(item)}
               </li>,
             ];
           }),
@@ -1927,7 +1928,9 @@ export function AgentsPage(): ReactNode {
             />
           ) : null}
           <KeptSelection within={AGENT_LIST_SELECTOR}>
-            <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+            <WindowedList items={items} kept={kept} keptAside={keptAside}>
+              {renderItem}
+            </WindowedList>
           </KeptSelection>
         </>
       )}
