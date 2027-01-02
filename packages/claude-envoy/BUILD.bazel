@@ -190,6 +190,7 @@ bun_script_test(
         [
             "hooks/**/*.test.ts",
             "src/**/*.test.ts",
+            "tests/**",
         ],
         allow_empty = True,
     ) + ["biome.json"],
