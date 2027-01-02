@@ -149,8 +149,8 @@ func (rs DriftReasons) Breaks() bool {
 }
 
 func (rs DriftReasons) OpensRound() bool {
-	for _, r := range rs {
-		if !r.Kind.Drains() || r.Kind.StartWaits() {
+	for range rs {
+		if len(rs) > 0 {
 			return true
 		}
 	}
