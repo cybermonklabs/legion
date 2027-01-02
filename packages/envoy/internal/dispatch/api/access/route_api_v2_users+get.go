@@ -5,8 +5,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"keeps at most %d Unicode code points after control characters and invisible format characters other than "+
 			"the zero-width joiner and non-joiner are removed, and a later sign-in without a name keeps it for the "+
 			"same account. Every authenticated caller permitted to read the present reads the list: it belongs to no "+
-			"project. limit 1 to 200 (default 50) and offset.", peoplestore.MaxPersonNameRunes),
+			"project. limit 1 to 200 (default 50) and offset.", model.MaxPersonNameRunes),
 		Handler:  (&Server{Server: s}).listUsersV2,
 		Resource: "users", Kind: routing.KindCollection,
 		Query:    usersV2Query{},
