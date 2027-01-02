@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// errIntentLeftToLaterRelease answers a relay whose attempt changed hands after the batch read
-// it (model.IntentOutcome's LeftToLaterRelease). The batch waits as for a mention still being
-// sent (sendState waiting): nothing failed, and the next read decides who sends the attempt.
-var errIntentLeftToLaterRelease = errors.New("delivery intent relay: a later release sends this attempt")
-
 var errIntentSettledUnsent = errors.New("delivery intent relay: settled without a send")
 
 const eventAwaitsSendWindow = "dispatch outbox: event waits for its post's send window"
@@ -75,8 +70,6 @@ func relayIntentDestination(
 		}
 		var failure error = intentRetryError{text: outcome.Error}
 		switch {
-		case outcome.LeftToLaterRelease:
-			failure = errIntentLeftToLaterRelease
 		case outcome.SendWindowPassed:
 			failure = sendWindowWait{text: outcome.Error}
 		case outcome.AwaitsRoleService:
@@ -127,14 +120,16 @@ func relayWithTurn(
 }
 
 // relayingIntents is Deps.relaying: the delivery intents a relay of this outbox runs for now
-// (relayWithTurn), by their ids, each as it was read before that relay. An event's batch and the intent pass each relay intents, and both can
-// reach one intent at once: the pass reads an intent past its bound whatever its event's state
-// (loadDuePassIntents), while that event's batch relays the same intent. Two relays of one intent
-// each re-take its claim (intentClaimHeldHere in internal/dispatch/api), so both send it, and the
-// first settle wins: for a message queued for a session the listener has no record of, that can
-// be the second publish, which the stream reports as a duplicate with no envelope. The publisher
-// hold keeps every other process's outbox from relaying (intentFence), so this set is the one
-// place two relays of one intent meet.
+// (relayWithTurn), by their ids, each as it was read before that relay. An event's batch and the
+// intent pass each relay intents, and both can reach one intent at once: the pass reads an intent
+// past its bound whatever its event's state (loadDuePassIntents), while that event's batch relays
+// the same intent. Two relays of one intent each re-take its claim (intentClaimHeldHere in
+// internal/dispatch/api), so both send it, and the first settle wins: for a message queued for a
+// session the listener has no record of, that can be the second publish, which the stream reports
+// as a duplicate with no envelope. A pair's later intent relays the pair's first intent too
+// (relayFirstOfPair in internal/dispatch/api), which takes it here through the relay's fence
+// (intentFence). The publisher hold keeps every other process's outbox from relaying (intentFence),
+// so this set is the one place two relays of one intent meet.
 type relayingIntents struct {
 	mu  sync.Mutex
 	ids map[string]model.DeliveryIntent
@@ -179,11 +174,19 @@ func (r *relayingIntents) release(id string) {
 
 // intentFence is the fence of holder's hold passed to deps.Intents (model.Fence): its Hold locks
 // the publisher hold for share (lockPublisherHold) and refuses once this process lost it
-// (errIntentFenced). A nil holder - a batch a test runs with no outbox - holds nothing.
+// (errIntentFenced), and its Guard takes an intent in deps.relaying. A nil holder - a batch a test
+// runs with no outbox - holds nothing.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
+	relaying := deps.relaying
 	fence := model.Fence{
 		Deadline:       deps.holdDeadline,
 		OnAcknowledged: func(roundTrip time.Duration) { deps.RoundTrips.observe(sendIntent, roundTrip) },
+		Guard: func(first model.DeliveryIntent) (func(), bool) {
+			if !relaying.take(first) {
+				return nil, false
+			}
+			return func() { relaying.release(first.ID) }, true
+		},
 	}
 	if intent.EventCreatedAt != nil {
 		fence.OnDelivered = func(destination string) {
@@ -201,6 +204,7 @@ func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model
 		fence.OnTakenByRoleService = func() { deps.relayed(time.Time{}) }
 	}
 	deps.armAfterIntentSend(&fence, intent)
+	deps.armAfterIntentHandOn(&fence, intent)
 	if holder != uuid.Nil {
 		fence.Hold = func(ctx context.Context, tx pgx.Tx) error {
 			mine, err := lockPublisherHold(ctx, tx, holder)

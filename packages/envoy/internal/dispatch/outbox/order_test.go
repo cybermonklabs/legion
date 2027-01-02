@@ -66,50 +66,6 @@ func holdingProcess(t *testing.T, database *store.Store) uuid.UUID {
 	return holder
 }
 
-type statementTracer struct {
-	mu         sync.Mutex
-	statements []tracedStatement
-}
-
-type tracedStatement struct {
-	sql  string
-	args []any
-}
-
-func (s *statementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.statements = append(s.statements, tracedStatement{sql: data.SQL, args: slices.Clone(data.Args)})
-	return ctx
-}
-
-func (s *statementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (s *statementTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, query := range data.Batch.QueuedQueries {
-		s.statements = append(s.statements, tracedStatement{sql: query.SQL, args: slices.Clone(query.Arguments)})
-	}
-	return ctx
-}
-
-func (s *statementTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (s *statementTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func (s *statementTracer) matching(fragments ...string) []tracedStatement {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var found []tracedStatement
-	for _, statement := range s.statements {
-		if !slices.ContainsFunc(fragments, func(fragment string) bool { return !strings.Contains(statement.sql, fragment) }) {
-			found = append(found, statement)
-		}
-	}
-	return found
-}
-
 func tracedStore(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *store.Store {
 	t.Helper()
 	config := database.Pool.Config().Copy()
@@ -1123,12 +1079,12 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	publisher := &recordingPublisher{}
 	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: publisher}).scan(ctx, unfenced{})
 	scanned := 0
-	for _, statement := range tracer.matching() {
-		if _, ok := counted.sql[statement.sql]; ok {
+	for _, statement := range tracer.Matching() {
+		if _, ok := counted.sql[statement.SQL]; ok {
 			scanned++
 		}
 	}
@@ -1209,7 +1165,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	}
 	breakDocumentCredits(t, database, broken)
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
@@ -1229,7 +1185,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 				index, row.publishedAt, row.attempts, row.destinations, want)
 		}
 	}
-	reads := len(tracer.matching("artifact_versions"))
+	reads := len(tracer.Matching("artifact_versions"))
 	if limit := 1 + 2*int(math.Ceil(math.Log2(n))); reads > limit {
 		t.Fatalf("the batch ran %d document credit reads for %d documents, one broken, want at most %d", reads, n, limit)
 	}
@@ -1423,7 +1379,7 @@ type claimCost struct {
 //
 // A reset moves neither row figure: what it makes the backend read again is catalogs and btree
 // metapages, and neither is a row of events.
-func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, blocks int64, kept []int64) {
+func claimReads(t *testing.T, conn *pgxpool.Conn, claim storetest.RecordedStatement) (rowsRead, seqRead, blocks int64, kept []int64) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := conn.Begin(ctx)
@@ -1431,16 +1387,16 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "explain "+claim.sql, claim.args...); err != nil {
-		t.Fatalf("lock the tables the claim reads and their indexes: %v\n%s", err, claim.sql)
+	if _, err := tx.Exec(ctx, "explain "+claim.SQL, claim.Args...); err != nil {
+		t.Fatalf("lock the tables the claim reads and their indexes: %v\n%s", err, claim.SQL)
 	}
 	if _, err := tx.Exec(ctx, claimLocksSQL); err != nil {
 		t.Fatalf("lock the catalogs and the toast tables: %v", err)
 	}
 	before := readEventsRows(t, tx)
 	var explained []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.sql, claim.args...).Scan(&explained); err != nil {
-		t.Fatalf("count what the claim read from events: %v\n%s", err, claim.sql)
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.SQL, claim.Args...).Scan(&explained); err != nil {
+		t.Fatalf("count what the claim read from events: %v\n%s", err, claim.SQL)
 	}
 	after := readEventsRows(t, tx)
 	var plan []struct {
@@ -1451,9 +1407,9 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 	}
 	blocks = plan[0].Plan.eventsBlocks()
 
-	claimed, err := tx.Query(ctx, claim.sql, claim.args...)
+	claimed, err := tx.Query(ctx, claim.SQL, claim.Args...)
 	if err != nil {
-		t.Fatalf("run the claim: %v\n%s", err, claim.sql)
+		t.Fatalf("run the claim: %v\n%s", err, claim.SQL)
 	}
 	columns := make([]any, len(claimed.FieldDescriptions()))
 	var id int64
@@ -1465,7 +1421,7 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 		kept = append(kept, id)
 	}
 	if err := claimed.Err(); err != nil {
-		t.Fatalf("run the claim: %v\n%s", err, claim.sql)
+		t.Fatalf("run the claim: %v\n%s", err, claim.SQL)
 	}
 	seqRead = after.seq - before.seq
 	return seqRead + after.fetched - before.fetched, seqRead, blocks, kept
@@ -1602,9 +1558,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		t.Fatalf("analyze events and delivery state: %v", err)
 	}
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}).scan(ctx, unfenced{})
-	claims := tracer.matching("from event_delivery_outstanding", "limit")
+	claims := tracer.Matching("from event_delivery_outstanding", "limit")
 	if len(claims) == 0 {
 		t.Fatal("the scan ran no statement choosing a batch")
 	}
@@ -1621,9 +1577,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 			t.Fatalf("begin: %v", err)
 		}
 		var plan []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.sql, claim.args...).Scan(&plan); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.SQL, claim.Args...).Scan(&plan); err != nil {
 			_ = tx.Rollback(ctx)
-			t.Fatalf("explain the claim: %v\n%s", err, claim.sql)
+			t.Fatalf("explain the claim: %v\n%s", err, claim.SQL)
 		}
 		_ = tx.Rollback(ctx)
 		var explained []struct {

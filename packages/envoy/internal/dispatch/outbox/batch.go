@@ -283,9 +283,6 @@ func (s *chainSend) sent() bool {
 	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil || s.dest.unjudged != nil || errors.Is(s.err, errPastRoleLimit) {
 		return false
 	}
-	if errors.Is(s.err, errIntentLeftToLaterRelease) {
-		return true
-	}
 	switch s.state {
 	case unsent, held, skipped, waiting:
 		return false
@@ -618,8 +615,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		case errors.Is(err, bus.ErrWindowStopped), lostToContextEnd(ctx, err):
 			send.state = lost
 		case send.state == skipped, send.state == waiting:
-		case errors.Is(err, errIntentLeftToLaterRelease):
-			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				slog.Warn("dispatch outbox: a stand-in went out with the payload left out",

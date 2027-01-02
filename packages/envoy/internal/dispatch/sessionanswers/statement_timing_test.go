@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestStatementTimings measures the agents' answers read (query) against main's (mainQuery) on
+// TestStatementTimings measures the agents' answers read (queries) against main's (mainQuery) on
 // the seeded measurement database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never
 // sets that variable, so CI never runs a measurement.
 //
@@ -41,7 +41,7 @@ func TestStatementTimings(t *testing.T) {
 	for _, session := range subjects.AnswerSessions {
 		name := "the answers read for " + session.Name
 		mains := benchtime.Statement{SQL: mainQuery, Args: mainsArguments(session.Session, subjects.AnswersSince)}
-		reads := benchtime.Statement{SQL: query, Args: []any{session.Session, subjects.AnswersSince, serverVisibility}}
+		reads := benchtime.Statement{SQL: queries.of(legacyReader), Args: []any{session.Session, subjects.AnswersSince, serverVisibility}}
 		t.Run(name+", its rows", func(t *testing.T) {
 			requireTheSameAnswerRows(t, database, session, subjects.AnswersSince)
 		})
@@ -55,13 +55,17 @@ func TestStatementTimings(t *testing.T) {
 func requireTheSameAnswerRows(t *testing.T, database *store.Store, session benchtime.AnswerSession, since time.Time) {
 	t.Helper()
 	want := readAnswerRows(t, database, mainQuery, session.Session, mainsArguments(session.Session, since))
-	got := readAnswerRows(t, database, query, session.Session, []any{session.Session, since, serverVisibility})
+	got := readAnswerRows(t, database, queries.of(legacyReader), session.Session, []any{session.Session, since, serverVisibility})
 	t.Logf("%s, since %s: main's read answers %d rows, and the read %d",
 		session, since.Format(time.RFC3339Nano), len(want.raw), len(got.raw))
 	if len(want.raw) == 0 {
 		t.Errorf("main's read answers no row for %s, so the comparison holds nothing", session)
 	}
-	if !sameAnswerRows(t, "the read for "+session.String(), got, want) {
+	shapes, err := messageShapes(database, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameAnswerRows(t, "the read for "+session.String(), session.Session, got, want, shapes) {
 		t.FailNow()
 	}
 }

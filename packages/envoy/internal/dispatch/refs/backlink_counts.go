@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,13 +29,15 @@ const backlinkCountStatementTimeout = 170 * time.Second
 // silently low.
 //
 // It counts only edges whose source is a node kind this build reads, so the count is the rows its
-// list shows, and counts a document's, comment's, message's or ask's mention once for each of its
-// blocks' links to the node, in place of the item's own edge (heldByABlock): a comment citing a
-// node from two paragraphs counts 2, and a document's block pointing at the node counts once
-// whatever its link's kind. An edge at a current block of a counted item is counted as that
-// item's, since the item's own read lists it (readEdgeRows): a comment citing one part of an ask
-// counts once for that ask. A node with no inbound edge is absent from counts; the caller
-// decides what zero means.
+// list shows, and counts a document's, comment's or ask's mention once for each of its blocks'
+// links to the node, in place of the item's own edge (heldByABlock): a comment citing a node from
+// two paragraphs counts 2, and a document's block pointing at the node counts once whatever its
+// link's kind. An edge at a current block of a counted item is counted as that item's, since the
+// item's own read lists it (readEdgeRows): a comment citing one part of an ask counts once for
+// that ask. An edge that starts at a message or at one of its blocks counts for nothing, and an
+// edge that ends at one counts for the comment with the same id, as the list reads them
+// (releaseOneEdge): a message's count is its comment's. A node with no inbound edge is absent
+// from counts; the caller decides what zero means.
 //
 // It is for a caller that counts beside its other reads instead of spending a round trip on it (the
 // issue read's own count, issues.getIssue). No id queues nothing and leaves counts as it is, so a
@@ -82,6 +85,13 @@ func queueCountStatement(b *pgx.Batch, toKind, statement string, args []any, cou
 // generic plan; the issue read forces a custom plan because its backlink counts vary widely.
 func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string, ids, excludeKinds []string) (string, []any, error) {
 	one := len(ids) == 1
+	if toKind == ItemMessage.BlockKind() {
+		blocks := make([]string, len(ids))
+		for index, id := range ids {
+			blocks[index] = movedPostBlockNode(id)
+		}
+		ids = blocks
+	}
 	statement, ok := backlinkCountSQL(toKind, excludeKinds, one)
 	if !ok {
 		return "", nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
@@ -112,6 +122,9 @@ func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) err
 		if err := rows.Scan(&id, &count); err != nil {
 			return fmt.Errorf("scan %s backlink count: %w", toKind, err)
 		}
+		if toKind == ItemMessage.BlockKind() {
+			id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
+		}
 		counts[id] = count
 	}
 	return rows.Err()
@@ -131,6 +144,7 @@ func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) err
 // to_kind predicate is; only a kind backlinkArms declares reaches that, so nothing a caller names
 // is ever written into a statement.
 func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, bool) {
+	toKind, _ = MovedPostTarget(toKind, "")
 	arms, ok := backlinkTargetArms(backlinkTarget{kind: toKind, one: one}, excludeKinds)
 	if !ok {
 		return "", false
@@ -143,6 +157,15 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 			return "", false
 		}
 		arms = append(arms, atBlocks...)
+	}
+	switch toKind {
+	case string(ItemComment):
+		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: string(ItemMessage), one: one}, excludeKinds)...)
+		arms = append(arms, mentionBacklinkArms(backlinkTarget{
+			kind: ItemMessage.BlockKind(), blocks: "comment_blocks", item: "comment_id", movedBlocks: true, one: one,
+		}, excludeKinds)...)
+	case ItemComment.BlockKind():
+		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: ItemMessage.BlockKind(), movedNodes: true, one: one}, excludeKinds)...)
 	}
 	return `select to_id, count(*)::int from (` + strings.Join(arms, " union all ") + `) edge (to_id) group by to_id`, true
 }
@@ -162,29 +185,46 @@ func backlinkTargetArms(target backlinkTarget, excludeKinds []string) ([]string,
 	return arms, true
 }
 
+// backlinkTarget is what the arms built for it count: kind is the node kind their edges point
+// at, written into each mention arm as a literal. The address counted is the edge's own to_id,
+// unless blocks names an item's blocks table and item the column of it that names the item, when
+// each arm counts the item holding the current block its edge points at instead, because that
+// item's own read lists the edge (readEdgeRows). movedBlocks says the edges point at the blocks
+// of the message a comment is, each named as the message's block of the comment block's id
+// (partAddress), and movedNodes that the addresses bound are comment blocks whose edges point at
+// the message's block of the same id (addressed, countedAt).
 type backlinkTarget struct {
-	kind   string
-	blocks string
-	item   string
+	kind        string
+	blocks      string
+	item        string
+	movedBlocks bool
+	movedNodes  bool
 	// one says the count is over a single address, bound as itself rather than as an array
 	// of one (backlinkCountStatement), as a read of one node's page does.
 	one bool
 }
 
+func (t backlinkTarget) partAddress() string {
+	if t.movedBlocks {
+		return messageBlockSpelling(`part.node_id`)
+	}
+	return `part.node_id`
+}
+
 func (t backlinkTarget) read(toID string) (counted, join, keyed, address string) {
 	if t.blocks == "" {
-		return toID, "", toID + t.addressed(), toID
+		return t.countedAt(toID), "", toID + t.addressed(), toID
 	}
 	counted, keyed = t.currentBlockOfItem()
-	return counted, ` join ` + t.blocks + ` part on part.node_id = ` + toID, keyed, `part.node_id`
+	return counted, ` join ` + t.blocks + ` part on ` + t.partAddress() + ` = ` + toID, keyed, t.partAddress()
 }
 
 func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) string {
 	if t.blocks == "" {
-		return `select r.to_id from (` + rows(t.addressed()) + `) r where ` + where
+		return `select ` + t.countedAt(`r.to_id`) + ` from (` + rows(t.addressed()) + `) r where ` + where
 	}
 	counted, keyed := t.currentBlockOfItem()
-	return `select ` + counted + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = part.node_id`) + `) r where ` +
+	return `select ` + counted + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = `+t.partAddress()) + `) r where ` +
 		keyed + ` and ` + where
 }
 
@@ -193,11 +233,36 @@ func (t backlinkTarget) currentBlockOfItem() (counted, keyed string) {
 	return counted, counted + t.addressed() + ` and part.position is not null`
 }
 
+// addressed is the test every arm is keyed on: the one address bound as $1, or membership of
+// the array of them. Both read the same index the same way; which is written decides only what
+// the planner may assume about how many addresses there are, and so whether it can keep one
+// plan for the statement (backlinkCountStatement). For a target of moved nodes the addresses are
+// comment blocks', each tested in its message block's spelling (movedPostBlockNode).
 func (t backlinkTarget) addressed() string {
-	if t.one {
+	switch {
+	case t.movedNodes && t.one:
+		return ` = ` + messageBlockSpelling(`$1`)
+	case t.movedNodes:
+		return ` = any(array(select ` + messageBlockSpelling(`address`) + ` from unnest($1::text[]) address))`
+	case t.one:
 		return ` = $1`
 	}
 	return ` = any($1)`
+}
+
+func (t backlinkTarget) countedAt(expr string) string {
+	if t.movedNodes {
+		return commentBlockSpelling(expr)
+	}
+	return expr
+}
+
+func messageBlockSpelling(expr string) string {
+	return `'` + string(ItemMessage) + `/' || substr(` + expr + `, ` + strconv.Itoa(len(ItemComment)+2) + `)`
+}
+
+func commentBlockSpelling(expr string) string {
+	return `'` + string(ItemComment) + `/' || substr(` + expr + `, ` + strconv.Itoa(len(ItemMessage)+2) + `)`
 }
 
 const backlinkSeen = "$3"
@@ -355,6 +420,10 @@ func liveNode(kindExpr, address, visible string) string {
 		offset 0)`
 }
 
+func ownedComment(alias string) string {
+	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null)`
+}
+
 // backlinkArm is one arm of graph_edges whose edge kind is a SQL literal rather than a column:
 // kind is that literal, from the relations the arm reads, alias the one of them whose row the
 // arm's edge comes from, where the arm's own predicates and toID the address the view selects as
@@ -454,9 +523,13 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
 	}
 	relations := `t.kind = '` + a.kind + `' and t.from_kind in (` + store.QuoteLiterals(stored) + `)
 			and ` + graphstore.AddressKindSQL(`t.from_kind`, `t.from_id`) + ` in (` + store.QuoteLiterals(a.storedFrom) + `)`
+	kept := `r.asserted and ` + liveVisibleNodeOf(`r.from_kind`, `r.from_id`)
+	if slices.Contains(a.storedFrom, graphstore.KindComment) {
+		kept += ` and not ` + DirectPostSource(`r.from_kind`, `r.from_id`)
+	}
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelations(target.kind, toIDIs, relations)
-	}, `r.asserted and `+liveVisibleNodeOf(`r.from_kind`, `r.from_id`))
+	}, kept)
 }
 
 var authoredByReasoning = backlinkArm{kind: graphstore.TupleAuthoredBy, storedFrom: []string{
@@ -530,21 +603,15 @@ var backlinkArms = map[string][]backlinkArm{
 		lensStandsOn,
 	},
 	"comment": {
-		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.reply_to is not null`, toID: `c.reply_to::text`,
+		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.reply_to is not null and ` + ownedComment("c"), toID: `c.reply_to::text`,
 			fromKind: "comment", fromID: `c.id::text`},
-		{kind: "answers", from: `comments c`, alias: "c", where: `c.answers is not null`, toID: `c.answers::text`,
+		{kind: "answers", from: `comments c`, alias: "c", where: `c.answers is not null and ` + ownedComment("c"), toID: `c.answers::text`,
 			fromKind: "comment", fromID: `c.id::text`},
-		{kind: "part_of", from: `comment_blocks b`, alias: "b", where: `b.position is not null`, toID: `b.comment_id::text`,
+		{kind: "part_of", from: `comment_blocks b`, alias: "b", where: `b.position is not null and not ` + directPost(`b.comment_id`), toID: `b.comment_id::text`,
 			fromKind: "comment_block", fromID: `b.node_id`},
 		lensStandsOn,
 	},
-	"message": {
-		{kind: "replies_to", from: `messages m`, alias: "m", where: `m.in_reply_to is not null`, toID: `m.in_reply_to::text`,
-			fromKind: "message", fromID: `m.id::text`},
-		{kind: "part_of", from: `message_blocks b`, alias: "b", where: `b.position is not null`, toID: `b.message_id::text`,
-			fromKind: "message_block", fromID: `b.node_id`},
-		lensStandsOn,
-	},
+	"message": {},
 	"component": {
 		{kind: "part_of", from: `components c`, alias: "c", where: `c.parent is not null`, toID: `c.project_key || '/' || c.parent`,
 			fromKind: "component", fromID: `c.project_key || '/' || c.id`},
@@ -605,8 +672,8 @@ var backlinkArms = map[string][]backlinkArm{
 	// null, and neither carries a position filter, as the view's arms do not. A lens invoked on an
 	// item's block points at it too.
 	"comment_block": {
-		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.replies_to_block is not null`, addressIs: ` not like 'ask/%'`, toID: `c.replies_to_block`,
-			fromKind: "comment", fromID: `c.id::text`},
+		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.replies_to_block is not null and ` + ownedComment("c"), addressIs: ` not like 'ask/%'`,
+			toID: `c.replies_to_block`, fromKind: "comment", fromID: `c.id::text`},
 		lensStandsOn,
 	},
 	"ask_block": {
@@ -614,11 +681,7 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "comment", fromID: `c.id::text`},
 		lensStandsOn,
 	},
-	"message_block": {
-		{kind: "replies_to", from: `messages m`, alias: "m", where: `m.replies_to_block is not null`, toID: `m.replies_to_block`,
-			fromKind: "message", fromID: `m.id::text`},
-		lensStandsOn,
-	},
+	"message_block": {},
 }
 
 // mentionBacklinkArms is the arms of graph_edges whose edge kind and target kind are columns
@@ -656,30 +719,50 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	if target.kind == BlockNodeKind {
 		arms = append(arms, askShapedArm(target, excludeKinds))
 	}
-	// One arm per item kind over the links its blocks hold: <kind>_block_refs_to
-	// (to_kind, to_id, (<item>::text)).
 	for _, item := range itemKinds {
 		if target.kind == "issue" && target.blocks == "" && item == ItemComment {
 			arms = append(arms, issueCommentBlockArm(target, exclude))
 			continue
 		}
+		source := VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)
+		if item == ItemComment {
+			source += ` and not ` + directPost(`r.comment_id`)
+		}
 		tables, _ := item.tables()
-		arms = append(arms, arm(tables.refs+` r`, `true`,
-			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
+		arms = append(arms, arm(tables.refs+` r`, `true`, source))
 	}
 	return arms
 }
 
+// heldMentionsArm is the refs arm, read through refs_to (to_kind, to_id): every mention whose
+// source is a node kind this build reads, but one that starts at a message (releaseOneEdge) and
+// the item mentions a block of that item holds, whose blocks' own edges are counted in their
+// place (heldByABlock). heldByABlock belongs on this arm alone: it is gated on kind = 'mentions'
+// and from_kind in artifact, comment, ask, and refs is the only arm of the view that can emit that
+// pair, every other arm fixing from_kind as a literal that is none of the three. Its exists
+// probes carry no position filter, as the view's readers do not. The source-kind filter is this
+// arm's alone for the same reason: every other arm's from_kind is a literal, or one of a list of
+// literals (storedSQL), of a kind nodeRegistry resolves, so the filter would drop nothing there.
+// Its source's predicate is VisibleEnd's over the kinds a refs row's source can be (refsSources).
+// An issue's own count takes the same rule over sets (heldIssueMentionsArm).
+//
+// The rows a block holds are left out before the visibility predicate of their source is read,
+// in a subquery of their own that `offset 0` keeps the planner from merging into the arm: the
+// planner orders one filter's tests by their estimated cost, and it put the predicate's read of
+// the source's node first. On production that read ran for each of the 2,454 rows pointing at
+// one issue of 5,083 backlinks before heldByABlock dropped every one of them, a third of the time
+// of that issue's count. Leaving a held row out first counts the same rows, since a row the count
+// keeps passes both tests in either order.
 func heldMentionsArm(target backlinkTarget, exclude string) string {
 	if target.kind == "issue" && target.blocks == "" {
 		return heldIssueMentionsArm(target, exclude)
 	}
 	return target.readOnce(func(toIDIs string) string {
 		return `select r.to_id, r.from_kind, r.from_id from refs r
-			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
+			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2) and ` + releaseOneEdge("r") + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)+` and not `+DirectPostSource(`r.from_kind`, `r.from_id`))
 }
 
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
@@ -717,7 +800,7 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) string {
 	related := `select r.to_id, r.from_id, r.kind from (` +
 		currentRelationsFrom(target.kind, target.addressed(), fromKind, narrow) + `) r where ` + kept
-	return `select edge.to_id from (
+	return `select ` + target.countedAt(`edge.to_id`) + ` from (
 		with related as materialized (` + related + `)
 		select side.to_id, bool_or(side.stated) and bool_or(side.carried) as stands,
 			bool_or(bool_or(side.live)) over (partition by side.from_id collate "C") as live

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -167,6 +168,67 @@ func (rig *relayRig) directMessage(t *testing.T, session, body string) string {
 		map[string]any{"body": body, "delivery": "steer"}))
 }
 
+func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) string {
+	t.Helper()
+	return rig.baseMessage(t, session, model.Message{Body: body}, nil)
+}
+
+func (rig *relayRig) baseMessage(t *testing.T, session string, message model.Message, quote *string) string {
+	t.Helper()
+	return rig.baseMessageTo(t, "session:"+session, message, quote)
+}
+
+func (rig *relayRig) baseMessageTo(t *testing.T, target string, message model.Message, quote *string) string {
+	t.Helper()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	author, err := json.Marshal(alice)
+	if err != nil {
+		t.Fatalf("encode the message's author: %v", err)
+	}
+	_, addressee, _ := strings.Cut(target, ":")
+	id, owner := uuid.NewString(), "agent:"+addressee
+	if message.IssueKey != nil {
+		owner = *message.IssueKey
+	}
+	message.ID, message.Author, message.Target = id, alice, &target
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the base's message write: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var created model.Event
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("", `
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)
+		`, id, message.IssueKey, author, message.Body, target, message.InReplyTo, message.RepliesToBlock, quote)
+		return rig.broker.QueueAppend(b, model.Event{
+			IssueKey: message.IssueKey, Type: "message.created", Actor: alice,
+			Payload: model.MessageEventPayload{Message: message},
+		}, func(appended model.Event) { created = appended })
+	}); err != nil {
+		t.Fatalf("write the base's message and its event: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		with attempt as (
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
+			values ($1, 1, 'steer', '', 'pending', now(), $2)
+			returning claimed_at
+		)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+		select 'message', $1, $3, 1, $4, $5, $6, $7, 'direct', 'steer', false, $8, claimed_at from attempt`,
+		id, author, target, created.ID, owner, created.Seq, addressee, model.MessageIdempotencyKey(id, "steer"),
+	); err != nil {
+		t.Fatalf("write the base's attempt 1 and its intent: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the base's message: %v", err)
+	}
+	rig.broker.Publish(created)
+	return id
+}
+
 func (rig *relayRig) requireSentInOrder(t *testing.T, session string, intents []model.DeliveryIntent) {
 	t.Helper()
 	want := make([]string, len(intents))
@@ -191,6 +253,20 @@ func dispatchAs(t *testing.T, handler http.Handler, method, path string, body an
 	request := httptest.NewRequest(method, path, bytes.NewReader(encoded))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func takeAs(t *testing.T, handler http.Handler, post string, attempt int, session string) *httptest.ResponseRecorder {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{"state": "accepted", "actor": map[string]any{"kind": "session", "id": session}})
+	if err != nil {
+		t.Fatalf("encode %s's take of %s: %v", session, post, err)
+	}
+	request := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v2/comments/%s/deliveries/%d/state", post, attempt), bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -272,6 +348,13 @@ func requireCommittedIntents(t *testing.T, database *store.Store, post string, c
 		}
 	}
 	return intents
+}
+
+func seedExec(t *testing.T, database *store.Store, what, statement string, args ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
+		t.Fatalf("seed %s: %v", what, err)
+	}
 }
 
 func ageIntent(t *testing.T, database *store.Store, id string, age time.Duration) {
@@ -389,6 +472,19 @@ func commentReceipts(t *testing.T, database *store.Store, comment, target string
 		  and payload->>'attempt' = $3::int::text
 	`, comment, target, attempt).Scan(&count); err != nil {
 		t.Fatalf("count the receipts of attempt %d of %s's mention of %s: %v", attempt, comment, target, err)
+	}
+	return count
+}
+
+func commentReceiptsIn(t *testing.T, database *store.Store, comment, target string, attempt int, state string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from events
+		where type = 'comment.delivery' and payload->>'comment_id' = $1 and payload->>'target' = $2
+		  and payload->>'attempt' = $3::int::text and payload->>'state' = $4
+	`, comment, target, attempt, state).Scan(&count); err != nil {
+		t.Fatalf("count the %s receipts of attempt %d of %s's mention of %s: %v", state, attempt, comment, target, err)
 	}
 	return count
 }
@@ -593,9 +689,12 @@ func (l *standInListener) forget(session string) {
 	delete(l.answers, session)
 }
 
+// standInSend is one send the stand-in took: the session and the role it named, its idempotency
+// key, the attempt its frame names, the frame itself, and what the stand-in did with it.
 type standInSend struct {
 	session, role, key string
 	attempt            int
+	frame              string
 	answered           string
 }
 
@@ -722,7 +821,7 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		if err := json.Unmarshal([]byte(*send.Payload), &frame); err != nil {
 			t.Errorf("decode the frame of a send at the stand-in listener: %v", err)
 		}
-		taken.attempt = frame.Delivery.Attempt
+		taken.attempt, taken.frame = frame.Delivery.Attempt, *send.Payload
 	}
 	record := l.record
 	if gate := l.gateOf(send.IdempotencyKey); gate != nil {

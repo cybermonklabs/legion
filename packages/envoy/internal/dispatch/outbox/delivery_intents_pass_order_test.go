@@ -49,7 +49,7 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	`, intents[0].ID); err != nil {
 		t.Fatalf("lengthen the back-off of the first message's intent: %v", err)
 	}
-	second := eventOfPost(t, rig.database, "message.created", messages[1])
+	second := eventOfPost(t, rig.database, "comment.created", messages[1])
 	waitFor(t, fmt.Sprintf("the second message's event %d published", second), func() bool {
 		return publishedAt(t, rig.database, second) != nil
 	})

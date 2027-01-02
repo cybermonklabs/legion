@@ -315,13 +315,15 @@ func textOrNull(value string) *string {
 // written, whatever time it states. It reads the `part_of` tuples into the issue as
 // IssuesStepReads does. A run's write appends no event of the issue (the step.recorded its route appends is a row
 // no issue owns), so it moves no issues.updated_at, and a read of the issues changed since a time
-// asks this beside that column.
+// asks this beside that column. Its `offset 0` keeps Postgres from reading the steps of every issue
+// first, as in ProjectPlans.
 func StepWrittenSince(issueKey, since string) string {
 	return `exists (select 1 from workflow_tuples t
 			join workflow_tuples v on v.from_kind = t.from_kind and v.from_id = t.from_id
 				and v.to_kind = '` + KindValue + `' and v.asserted and v.at >= ` + since + `
 			where t.to_kind = '` + KindIssue + `' and t.to_id = ` + issueKey + ` and t.kind = '` + RelationPartOf + `'
-				and t.from_kind = '` + KindStep + `' and t.asserted)`
+				and t.from_kind = '` + KindStep + `' and t.asserted
+			offset 0)`
 }
 
 func readSteps(ctx context.Context, q store.Queryer, keys []string) (map[string][]Step, error) {

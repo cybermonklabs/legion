@@ -108,7 +108,8 @@ func entriesOf(entries []Entry) []string {
 
 // The record of a held reply on an ask, at its time: the ask with its replies before it, the
 // issue's primary document at the version current then, its title and decisions document, the
-// writer's comments and messages on the issue, and the reader's words recorded before it.
+// writer's posts on the issue, each once as a comment, the message the base wrote among them, and
+// the reader's words recorded before it.
 func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	database := storetest.Open(t)
 	s := seedRecords(t, database)
@@ -137,7 +138,7 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	if want := []string{
 		"comment, the writer agent: It has the least load.",
 		"comment, the writer agent: I moved the store.",
-		"message, the writer agent: Status: the tests pass.",
+		"comment, the writer agent: Status: the tests pass.",
 		"comment, the writer agent: The store is the database.",
 	}; !reflect.DeepEqual(entriesOf(record.WriterTexts), want) {
 		t.Errorf("writer's texts = %q, want %q", entriesOf(record.WriterTexts), want)
@@ -290,7 +291,7 @@ func TestBuildRecordReadsTheSubjectsDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	if record.IssueKey != "" || record.Document != nil || len(record.WriterTexts) != 0 {
-		t.Errorf("a direct message's record = %+v, want no issue", record)
+		t.Errorf("a direct conversation's record = %+v, want no issue", record)
 	}
 
 	record, err = BuildRecord(t.Context(), database, Subject{Text: Text{Kind: KindDocument, Body: "# Handbook\n\nHow we work.\n"}, ID: s.handbook, DocumentID: s.handbook, Writer: "s-writer"})
