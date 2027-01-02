@@ -747,6 +747,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
   Above it, each subject has a package under `api` for its handlers and route declarations.
   `issues/lists` holds the routes that list issues, above `issues`.
+  `issues/results` holds the routes that record and read the results of an issue's checks, above `issues`.
   Some routes that join several subjects stand in `usecases` or in `api` itself.
   From the lowest to the highest the packages are `platform`, `access`, `github`, `search`, `graph`, `inbox`, `issues`, `asks`, `conversations`, `documents`, `legion`, `checks`, `delivery`, `going` and `usecases`.
   None of them imports one that stands after it, or `api` itself, which assembles the server; `checks/subject-order` refuses such an import.
@@ -2205,6 +2206,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The router has put the caller into that context: the viewer that the server's own checks judge the request by, and the one project that the caller's token writes to, which triggers store as `writer_project`.
   Only the handler moves.
   The layers in front of it, the one that keeps an `Idempotency-Key` among them, and the server's work for no single caller stay on the system pool (`Deps.Store`).
+  So does the read of what the caller may see: the one before the handler, and the one after a wait (`ViewerAfterWait`).
   No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
   Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
   A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).
@@ -4249,6 +4251,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It asks for each answer that shows a route or a claim of a session, also where the listener lists none of their agents, and by the access that the answer itself was read by.
   The access rule costs by the number of agents that it is asked about, so of the reads that judge a route or a claim only an issue list that `route_status` narrows, which picks its issues by their holders, asks about every agent (`SeeEveryAgent`).
   The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
+  A route to a role of a project that the reader does not see reads `no_holder` too, whoever holds the role, and so does one to a role of a project that does not exist (`access.ReadsDelivery`).
+  Only the session that holds such a role reads itself there.
   While a project is private, a session that Dispatch has no record of counts as one that the reader may not see, also for the person whose pod it runs in.
   A later `takeable_at` would tell when the session was last seen, so such a reader gets none until the claim can be taken.
   The claim keeps the session's id, since an agent can ask that session to release it.
@@ -4302,7 +4306,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch judges by the projects that any login of the agent ever named (`agent_sessions.target_project_keys`, `access.CopiesOutOfSight`).
   Where none of the entry's projects is among them, no copy goes to the agent: a mention of it and a message to it fail with a reason, and the recipients of the write leave it out.
   Such a mention ends before Dispatch asks the listener anything, and its attempt names no session, so the writer reads the same of an agent of another project as of an id that no agent has (`endUnnamed`).
-  Where one is, the copy goes out, and the listener judges it by the login that the agent has then.
+  Where one is, Dispatch sends the copy, and the listener judges it by the login that the agent has then.
+  A post to one agent that this login does not get is not stored (`refusesPost`, `cmd/listener/private_frames.go`): the listener refuses the send before it wakes anyone, and the attempt fails with the words that Dispatch itself uses for such a session (`listenerwire.NoLoginForPost`), which name no project.
+  For a registered agent it reads the login from the registration, and for one on the native path from the agent's last list entry.
+  Its own copy of a registration can be behind, so it refuses only by the one that the bucket's leader holds, and where it cannot read that one, it stores the post.
+  It asks the rule by which its relay drops a stored copy, so it refuses a post of a private project in the same way, also one that a full member wrote.
+  The send route does not refuse a repeat of a post that it has stored, and neither route refuses one for a role, one to an agent for which neither record says what its projects are, one to an agent whose projects were checked too long ago, or one to an agent whose posts another session reads now.
+  While it cannot read the list of private projects, it refuses no post either.
+  The copy of each of these is judged when it is handed over.
   A copy of an event for a role is judged when it is handed over to the role's holder, so the answer says that the copy is kept and gives no session.
   A mention of a role and a message to it ask the same of the holder that Dispatch finds as of a session that is named directly (`judgedHolder`, `internal/dispatch/api/conversations/resolved_delivery.go`).
   The role's copy says the same whoever holds the role, so the holder's own words are no exception there.
@@ -4314,6 +4325,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The list of answers that an agent reads (`internal/dispatch/sessionanswers`) holds an item that a limited member wrote only where the agent's credential lists one of the projects that the entry of a copy would name (`access.LoginClause`).
   An item also shows the question that it answers, so the same holds for an answer to a question that a limited member asked or changed last.
   The answers to the agent's own questions go by who answered, and by who changed the question last where another person did.
+  What an agent gets from a full member names an issue by its title and a document by its name, whoever gave them, because that agent can open the item and read all of it.
   The cursor of the list goes by the same rule: an event that Dispatch has not sent yet holds it back only for an agent that gets the item of the event.
   The statement tests this for every agent, also while no project is private, and for no browser.
 
