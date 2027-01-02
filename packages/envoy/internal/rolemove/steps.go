@@ -67,8 +67,9 @@ type Action struct {
 type EndReason string
 
 const (
-	// EndDone says that the goal serves the group, and that no move of it is left unfinished. A cause then names messages
-	// that wait on the other side, or a list of roles that was not kept.
+	// EndDone says that no move of the group is left unfinished, and that the goal serves it. A start with FirstGone ends
+	// so too where the other side serves. A cause then names messages that wait on the other side, or a list of roles that
+	// was not kept.
 	EndDone EndReason = "done"
 	// EndSuperseded says that the group's record or a cutoff shows another mover, or another writer.
 	EndSuperseded EndReason = "superseded"
@@ -76,7 +77,8 @@ const (
 	EndLaterRelease EndReason = "later_release"
 	// EndOperator says that no record counts, and that none shows a move: an operator names the side that served last.
 	EndOperator EndReason = "operator"
-	// EndBlocked says that something stands in the way of a move, which is not stopped then.
+	// EndBlocked says that something stands in the way of a move. The group is not stopped then, unless the stores refuse
+	// its record too: a replica of the role service ends that stop.
 	EndBlocked EndReason = "blocked"
 	// EndUnanswered says that a store gave no answer before a move began. A later start can find it.
 	EndUnanswered EndReason = "unanswered"
@@ -86,11 +88,19 @@ const (
 	EndStops EndReason = "three_stops"
 )
 
+// Ends are all reasons for which a mover ends.
+func Ends() []EndReason {
+	return []EndReason{
+		EndDone, EndSuperseded, EndLaterRelease, EndOperator, EndBlocked, EndUnanswered, EndHolderLost, EndStops,
+	}
+}
+
 // Copied is a copy that this try has sent and whose write once had no answer. That write can still land, also after a
-// later one was confirmed.
+// later one was confirmed. Refused says that a store refused a later one, as a mailbox does where the first one stands.
 type Copied struct {
 	Message string
 	Role    rolelease.Role
+	Refused bool
 }
 
 // State is what a mover knows between two decisions. A start sets Group, Goal, FirstGone, Key and Leave, and leaves the
@@ -100,12 +110,16 @@ type Copied struct {
 // alone then, and the start only ends the move that is under way. Key is the secret that goes into the ids of copies.
 // Leave has the StoredID of each copy that no server can read and that a person leaves behind on a way back.
 //
-// Unkept names two different lists of the small group's roles, of which the mover goes by one.
+// Unkept names two different lists of the small group's roles, of which the mover goes by one. Disputed are the roles of
+// which a person has to ask the holder whether it still has the role. It stays until the mover ends.
 //
 // Number is the number of this try's first record, and Leaving the side that the group leaves. Own is the record that
 // stands by the mover's last knowledge, and Wants the one that it is writing. Plan are the writes that the last reading
 // asks for, Sent says how many of the first ones wait for their answers, and Busy how often in a row a store had another
 // write on the same cutoff. Cuts are the mover's own cutoffs, and Empty the empty ones that it wrote.
+//
+// Trouble is why the last write is not done, and Refusals how often in a row a store refused one that the next reading
+// asks for again. Refused is a refusal that ends the try.
 type State struct {
 	Group     string
 	Goal      rolelease.Side
@@ -122,9 +136,12 @@ type State struct {
 	Revisions [2]uint64
 	Small     []string
 	Unkept    string
+	Disputed  []Disputed
 	Plan      []Action
 	Sent      int
 	Busy      int
+	Trouble   string
+	Refusals  int
 	Cuts      map[Store]OwnCutoff
 	Empty     map[Store]uint64
 	Unsure    []Copied
@@ -146,48 +163,85 @@ type State struct {
 
 // Input is what happened since the last decision: the answers to its writes, or what it asked to read. What it did not
 // ask for is nil. Checked has what stands in the way of a move and no side shows, and Now is the time after all of it.
+// NotesAt is the time here once the records had come, since a reading of the sides can take long after that.
 type Input struct {
 	Now     time.Time
 	Results []WriteResult
 	Notes   *NotesRead
+	NotesAt time.Time
 	Sides   [2]*SideRead
 	Checked *[]string
 }
 
 // Decision is what a mover does next: writes that go out together, a reading, or its end. Until is when it does so at the
 // earliest. Notes, Sides and Check say what it reads, of the sides first the listeners' and then the role service's.
-// Cause says in words why a try was given up or begun anew, what the mover waits for, or why it ends. Alarm says that
-// somebody has to look at the cause.
+// StopLeft is how long it may wait for the answers while the group stands still, and 0 for no such limit. Cause says in
+// words why a try was given up or begun anew, what the mover waits for, or why it ends. Alarm says that somebody has to
+// look at the cause.
 type Decision struct {
-	State   State
-	Actions []Action
-	Until   time.Time
-	Notes   bool
-	Sides   [2]*ReadRequest
-	Check   bool
-	End     EndReason
-	Cause   string
-	Alarm   bool
+	State    State
+	Actions  []Action
+	Until    time.Time
+	Notes    bool
+	Sides    [2]*ReadRequest
+	Check    bool
+	StopLeft time.Duration
+	End      EndReason
+	Cause    string
+	Alarm    bool
 }
 
 const (
-	clockLimit    = 10 * time.Second
-	shortPace     = 10 * time.Second
-	clearOfMinute = 2 * time.Minute
-	renewalAge    = 30 * time.Second
-	betweenStops  = time.Minute
-	lookAgain     = 10 * time.Minute
-	stopsAtMost   = 3
-	voidAtMost    = 500
-	fewLeft       = 20
-	checkLasts    = time.Minute
-	busyPause     = 5 * time.Millisecond
-	busyAtMost    = 20
+	clockLimit     = 10 * time.Second
+	shortPace      = 10 * time.Second
+	clearOfMinute  = 2 * time.Minute
+	renewalAge     = 30 * time.Second
+	stopLasts      = time.Second
+	betweenStops   = time.Minute
+	lookAgain      = 10 * time.Minute
+	stopsAtMost    = 3
+	fewLeft        = 20
+	checkLasts     = time.Minute
+	busyPause      = 5 * time.Millisecond
+	busyAtMost     = 20
+	refusalsAtMost = 5
 )
 
 // Next decides what a mover does, and says it with what the mover knows from then on.
 func Next(state State, in Input) Decision {
 	m := &mover{State: state, in: in}
+	d := m.next()
+	if paused := in.Now.Add(m.pause); m.pause > 0 && d.Until.Before(paused) {
+		d.Until = paused
+	}
+	if !d.State.standsStill() {
+		return d
+	}
+	ends := d.State.StopAt.Add(stopLasts)
+	if d.Until.After(ends) {
+		d.Until = ends
+	}
+	d.StopLeft = max(0, ends.Sub(rolelease.Latest(in.Now, d.Until)))
+	return d
+}
+
+// standsStill says whether the group is stopped, or is once the next write lands. The write that gives a stop up has the
+// time that it needs.
+func (s State) standsStill() bool {
+	if s.Wants != nil && (s.Wants.StartedAt.IsZero() || s.Wants.Side == roles.GroupMoving) {
+		return !s.Wants.StartedAt.IsZero()
+	}
+	return s.Own.Side == roles.GroupMoving
+}
+
+type mover struct {
+	State
+	in    Input
+	pause time.Duration
+}
+
+func (m *mover) next() Decision {
+	in := m.in
 	if in.Checked != nil && len(*in.Checked) == 0 {
 		m.CheckedAt = in.Now
 	}
@@ -229,11 +283,6 @@ func Next(state State, in Input) Decision {
 	return m.start()
 }
 
-type mover struct {
-	State
-	in Input
-}
-
 // send gives the next write, or the next copies for different cutoffs: the servers take one write on a cutoff at a time.
 func (m *mover) send() Decision {
 	m.Sent = 1
@@ -243,7 +292,7 @@ func (m *mover) send() Decision {
 			under[m.Plan[m.Sent].Copy.Cutoff.Store] = true
 		}
 	}
-	d := Decision{State: m.State, Actions: m.Plan[:m.Sent]}
+	d := Decision{State: m.State, Actions: m.Plan[:m.Sent], Cause: m.Trouble}
 	if m.Busy > 0 {
 		d.Until = m.in.Now.Add(busyPause)
 	}
@@ -282,10 +331,7 @@ func (m *mover) side(side rolelease.Side) *SideRead { return m.in.Sides[at(side)
 
 // reads asks for the sides, and for the groups' records where a step rests on them.
 func (m *mover) reads(until time.Time, notes bool, sides ...rolelease.Side) Decision {
-	d := Decision{State: m.State, Until: until, Notes: notes, Cause: m.Refused}
-	if d.Cause == "" {
-		d.Cause = m.waitsFor()
-	}
+	d := Decision{State: m.State, Until: until, Notes: notes, Cause: cmp.Or(m.Refused, m.waitsFor(), m.Trouble)}
 	for _, side := range sides {
 		request := &ReadRequest{Small: m.Small, Place: m.Own.Place}
 		for _, store := range storesOf(side) {
@@ -347,7 +393,7 @@ const (
 // answered takes the answers to the writes that went out together. What has to go out once more stays ahead of the rest.
 func (m *mover) answered(results []WriteResult) (Decision, bool) {
 	sent, rest := m.Plan[:m.Sent], m.Plan[m.Sent:]
-	m.Sent, m.Plan = 0, rest
+	m.Sent, m.Plan, m.Trouble = 0, rest, ""
 	var again []Action
 	busy, drops := false, false
 	for i, a := range sent {
@@ -374,15 +420,35 @@ func (m *mover) answered(results []WriteResult) (Decision, bool) {
 	if drops {
 		m.Plan = nil
 	}
+	if m.Refusals >= refusalsAtMost {
+		return m.leaves(m.Trouble), true
+	}
 	return Decision{}, false
 }
 
 func (m *mover) taken(a Action, r WriteResult) (verdict, Decision) {
+	switch r.State {
+	case WriteDone:
+		m.Refusals = 0
+	case WriteRefused:
+		m.Trouble = "a store refused a write: " + r.Cause
+	default:
+		m.Trouble, m.pause = "a write had no answer: "+r.Cause, pause
+	}
 	switch {
 	case a.Kind == ActionNote:
-		return m.noteAnswered(a.Note, r)
-	case r.State == WriteRefused && a.Kind != ActionCutoff && a.Kind != ActionDelete && a.Kind != ActionLane:
-		m.Refused = "a store refused a write: " + r.Cause
+		v, d := m.noteAnswered(a.Note, r)
+		if r.State == WriteRefused {
+			m.refusedAgain()
+		}
+		return v, d
+	case r.State == WriteRefused:
+		switch {
+		case a.Kind == ActionCutoff || a.Kind == ActionDelete || a.Kind == ActionLane:
+			m.refusedAgain()
+		case a.Kind != ActionCopy || !m.mayStand(a.Copy.Message):
+			m.Refused = m.Trouble
+		}
 		return readAnew, Decision{}
 	case r.State != WriteDone:
 		switch a.Kind {
@@ -407,6 +473,26 @@ func (m *mover) taken(a Action, r WriteResult) (verdict, Decision) {
 		m.Told = append(m.Told[:len(m.Told):len(m.Told)], nameOf(a.Notice.Message))
 	}
 	return planGoesOn, Decision{}
+}
+
+// refusedAgain counts a refusal after which the next reading says what is missing. One can come of a store that has
+// changed meanwhile, and after that the mover waits longer each time.
+func (m *mover) refusedAgain() {
+	m.pause = time.Duration(m.Refusals) * pause
+	m.Refusals++
+}
+
+// leaves ends a try whose writes a store refuses each time, as it does where the mover lacks a right.
+func (m *mover) leaves(cause string) Decision {
+	m.Plan, m.Refusals = nil, 0
+	switch {
+	case m.Wants != nil && m.Wants.StartedAt.IsZero():
+	case m.Own.Side == roles.GroupMoving:
+		return m.giveUp(cause)
+	case m.Step == StepCutReceiving || m.Step == StepAhead:
+		return m.abandon(EndBlocked, cause)
+	}
+	return m.ends(EndBlocked, cause)
 }
 
 func (m *mover) holderLost(h Holder) Decision {
@@ -476,9 +562,7 @@ func (m *mover) repair() Decision {
 	for _, side := range both {
 		for _, c := range m.side(side).Cutoffs {
 			if n := len(c.Values); n > 0 && c.Values[n-1].Number == m.Number && m.isForeign(c.Store, c.Values[n-1]) {
-				m.forget()
-				m.Number = m.nextNumber(m.highestCutoff())
-				return m.repair()
+				return m.repairAnew()
 			}
 		}
 	}
@@ -496,14 +580,36 @@ func (m *mover) repair() Decision {
 	case m.Refused != "":
 		return m.ends(EndBlocked, m.Refused)
 	}
-	if plan := m.holdersToSettle(); len(plan) > 0 {
+	there := m.receiving()
+	m.dispute()
+	plan = m.holdersToSettle()
+	if slices.ContainsFunc(notes[:], func(n NoteRead) bool { return n.Answer.Group.Note(true).Side == there }) {
+		if d, waits := m.partly(there, both...); waits {
+			return d
+		}
+		if m.Partial {
+			return m.ends(EndBlocked, m.missing(there))
+		}
+		plan = append(plan, m.mailToSettle()...)
+	}
+	switch {
+	case len(plan) > 0:
 		return m.plans(plan)
+	case len(m.Unsure) > 0:
+		return m.repairAnew()
 	}
 	d := m.begin(mended(notes))
 	if d.Cause == "" {
 		d.Cause, d.Alarm = m.Unkept, m.Unkept != ""
 	}
 	return d
+}
+
+// repairAnew begins the repair with a number above each cutoff, so that no earlier write of a copy or a holder lands.
+func (m *mover) repairAnew() Decision {
+	m.forget()
+	m.Number = m.nextNumber(m.highestCutoff())
+	return m.repair()
 }
 
 func (m *mover) cutReceiving() Decision {
@@ -573,11 +679,11 @@ func (m *mover) copyAhead() Decision {
 	if why := m.unfit(); len(why) > 0 {
 		return m.abandon(EndBlocked, sentences(why))
 	}
-	if d, waits := m.partly(here, there); waits {
+	if d, waits := m.partly(here, here, there); waits {
 		return d
 	}
 	if m.Partial {
-		return m.abandon(EndBlocked, m.missing())
+		return m.abandon(EndBlocked, m.missing(here))
 	}
 	if old := m.oldRenewals(); len(old) > 0 {
 		return m.plans(old)
@@ -606,9 +712,9 @@ func (m *mover) checks(sides ...rolelease.Side) (Decision, bool) {
 	return d, true
 }
 
-// partly asks once more where the leader counts more messages than the reading has.
-func (m *mover) partly(sides ...rolelease.Side) (Decision, bool) {
-	short := m.missing() != ""
+// partly asks once more where the leader of the side of counts more messages than the reading has.
+func (m *mover) partly(of rolelease.Side, sides ...rolelease.Side) (Decision, bool) {
+	short := m.missing(of) != ""
 	if short && !m.Partial {
 		m.Partial = true
 		return m.again(true, sides...), true
@@ -658,11 +764,11 @@ func (m *mover) copyRest() Decision {
 	if why := m.unfit(); len(why) > 0 {
 		return m.giveUp(sentences(why))
 	}
-	if d, waits := m.partly(here, there); waits {
+	if d, waits := m.partly(here, here, there); waits {
 		return d
 	}
 	if m.Partial {
-		return m.giveUp(m.missing())
+		return m.giveUp(m.missing(here))
 	}
 	diff := m.compare()
 	if why := diff.cannotEnd(there); why != "" {
@@ -730,11 +836,6 @@ func (m *mover) clean() Decision {
 			plan = append(plan, Action{Kind: ActionDelete, Side: here, Delete: MailDelete{Store: e.Store, Subject: e.Subject}})
 		}
 	}
-	for _, u := range read.Unreadable {
-		if u.Sequence <= m.readUpTo(u.Store) {
-			plan = append(plan, Action{Kind: ActionDelete, Side: here, Delete: MailDelete{Store: u.Store, Subject: u.Subject}})
-		}
-	}
 	for _, lane := range read.Lanes {
 		if through := m.readUpTo(Store{Kind: StoreLog}); lane.Through < through || lane.Open && lane.Through == through {
 			plan = append(plan, Action{Kind: ActionLane, Side: here, Lane: LaneWrite{
@@ -787,7 +888,7 @@ func (m *mover) lookOnceMore() Decision {
 			return m.ends(EndBlocked, m.Refused)
 		}
 	}
-	if plan := slices.Concat(m.copiesOf(copies), deletes); len(plan) > 0 {
+	if plan := slices.Concat(m.copiesOf(copies, there), deletes); len(plan) > 0 {
 		d := m.plans(plan)
 		if len(copies) > 0 {
 			d.Cause, d.Alarm = "messages still came to the side that the group has left", true
