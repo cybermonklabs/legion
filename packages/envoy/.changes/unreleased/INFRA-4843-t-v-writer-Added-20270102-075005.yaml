@@ -19,8 +19,14 @@ body: |-
   it marks every open pull request of its repositories, and at boot with the same scope it marks
   each head that has no run of its App carrying the newest decision. A run counts as posted only
   where its App and repository are in the recorded scope and no issue with a pull request open at
-  its head is owed. Each post logs `dispatch: verification: posted the check run` with
-  `repository`, `pr`, `head`, `check_run_id`, `conclusion` and `revision`.
+  its head is owed. Each post logs `dispatch: verification: posted the check run` once for each
+  pull request that decides it, with `repository`, `pr`, `head`, `check_run_id`, `conclusion` and
+  the `revision` of that pull request's own decision. The writer keeps the run it logged last at
+  each head in `verification_logged_runs`, so a post whose read failed is logged by the retry.
+  Each run's summary links each pull request's stored decision on Dispatch's canonical address
+  (`DISPATCH_SERVER_URL`), at `/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>`,
+  beside the `dispatch verification` command that prints it; with no server URL it names the
+  command alone. Neither names anything of an issue of a private project.
   A mark of an issue also marks, in the same transaction, each issue whose decision reads it, and
   theirs in turn: the issues it blocks, those whose newest plan names it as a child issue or a need,
   and the owners of merged pull requests that landed through its pull requests.

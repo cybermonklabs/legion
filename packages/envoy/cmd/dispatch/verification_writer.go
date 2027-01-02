@@ -22,7 +22,9 @@ type verificationWriterRun interface {
 // and gives no reason, where DISPATCH_VERIFICATION is off, DISPATCH_VERIFICATION_REPOS holds no
 // entry, or this process's roles run no writer. It builds none and gives the reason where
 // gitHub, the merge window's primary App client, is missing or names no App id: the writer posts
-// its runs as that App, and keys each stored post by the App's id.
+// its runs as that App, and keys each stored post by the App's id. The writer links each stored
+// decision on the canonical origin of the origins the API reads links at (DISPATCH_SERVER_URL),
+// and on none where the boot has no server URL.
 func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verification.Writer, string) {
 	boot := state.boot
 	if !boot.Verification || len(boot.VerificationRepos) == 0 || !state.runner.allows(jobVerificationWriter) {
@@ -35,17 +37,19 @@ func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verifi
 		return nil, "the check runs it posts need the GitHub App's numeric id (DISPATCH_APP_ID)"
 	}
 	pool, log, clk := state.database.Pool, slog.Default(), clock.Real()
+	deps := state.appCtx.APIDeps()
 	return &verification.Writer{
 		AppID:  gitHub.AppID(),
 		Pool:   pool,
-		Reader: apidelivery.NewVerificationReader(state.appCtx.APIDeps()),
+		Reader: apidelivery.NewVerificationReader(deps),
 		// No LogPrefix: the publisher logs each post under its own prefix, and the writer logs the
 		// post with its repository and pull request; the writer's prefix there would log it twice.
 		Publisher: &mergewindow.CheckPublisher{Pool: pool, GitHub: gitHub, CheckName: checknames.DispatchVerificationCheck,
 			Tables: mergewindow.CheckRunTables, Log: log, Clock: clk},
-		Repos: boot.VerificationRepos,
-		Log:   log,
-		Clock: clk,
+		Repos:  boot.VerificationRepos,
+		Log:    log,
+		Clock:  clk,
+		Origin: deps.Origins.Canonical(),
 	}, ""
 }
 
@@ -63,7 +67,8 @@ func (state *startupState) startVerificationWriter() {
 		}
 		return
 	}
-	slog.Info("dispatch: verification writer on", "repositories", entries, "check", checknames.DispatchVerificationCheck, "app_id", writer.AppID)
+	slog.Info("dispatch: verification writer on", "repositories", entries, "check", checknames.DispatchVerificationCheck, "app_id", writer.AppID,
+		"origin", writer.Origin)
 	state.runVerificationWriter(writer)
 }
 

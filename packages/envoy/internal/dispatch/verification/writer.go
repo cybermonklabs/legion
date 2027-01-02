@@ -50,6 +50,9 @@ type Writer struct {
 	Repos     RepoEntries
 	Log       *slog.Logger
 	Clock     clock.Clock
+	// Origin is Dispatch's canonical origin (DISPATCH_SERVER_URL), on which each run's summary links
+	// the stored decision of each pull request it names (CheckRunText); "" links none.
+	Origin string
 
 	// caughtUp is true once a catch-up of this writer committed: from then on a pass whose scope
 	// stands as recorded marks nothing.
@@ -379,30 +382,39 @@ type openPull struct {
 	private bool
 }
 
-// planHead decides every pull request that decides at one head. Where any open pull request there
-// has its head branch in the repository itself (pull_request_head_in_repo, the rule the merge gate
-// and the results route read, which takes a head Dispatch holds no fact of as in the repository),
-// those decide; where none does, all decide. The claim and window-fact triggers mark a change of
-// that rule. Each deciding pull request is decided twice, in separate reads, and the head is stable
-// only where both reads agree: Decide's reads are separate statements, so one read can join records
-// of two moments.
-func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*headPlan, error) {
+// openPullsAt reads every open pull request at one head of repo in number order, with whether its
+// head branch is in the repository itself (pull_request_head_in_repo), the issue that owns it
+// (verification_pr_issue) and whether that issue's project is private. planHead decides what it
+// reads, and current reads it again just before a success is posted.
+func openPullsAt(ctx context.Context, q store.Queryer, repo, head string) ([]openPull, error) {
 	rows, err := q.Query(ctx, `
 		select h.number, h.head_ref, pull_request_head_in_repo(h.repo, h.number), verification_pr_issue(h.repo, h.number),
 			coalesce((select p.visibility = 'private' from issues i join projects p on p.key = i.project_key
 				where i.key = verification_pr_issue(h.repo, h.number)), false)
 		from pull_request_heads h
-		where lower(h.repo) = $1 and h.head_sha = $2 and h.state = 'open'
-		order by h.number`, key.repo, key.head)
+		where lower(h.repo) = lower($1) and h.head_sha = $2 and h.state = 'open'
+		order by h.number`, repo, head)
 	if err != nil {
-		return nil, fmt.Errorf("read the open pull requests at %s: %w", key.head, err)
+		return nil, fmt.Errorf("read the open pull requests at %s: %w", head, err)
 	}
 	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (openPull, error) {
 		var p openPull
 		return p, row.Scan(&p.number, &p.headRef, &p.inRepo, &p.issue, &p.private)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the open pull requests at %s: %w", key.head, err)
+		return nil, fmt.Errorf("read the open pull requests at %s: %w", head, err)
+	}
+	return pulls, nil
+}
+
+// planHead decides every pull request that decides at one head (decidingPulls). The claim and
+// window-fact triggers mark a change of which pull requests decide there. Each deciding pull request
+// is decided twice, in separate reads, and the head is stable only where both reads agree: Decide's
+// reads are separate statements, so one read can join records of two moments.
+func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*headPlan, error) {
+	pulls, err := openPullsAt(ctx, q, key.repo, key.head)
+	if err != nil {
+		return nil, err
 	}
 	plan := &headPlan{repo: key.repo, head: key.head, stable: true}
 	for _, pull := range decidingPulls(pulls) {
@@ -441,6 +453,10 @@ func headRefOf(pulls []openPull, number int) string {
 	return ""
 }
 
+// decidingPulls is the pull requests of pulls, the open ones at one head, that decide there. Where
+// any has its head branch in the repository itself (pull_request_head_in_repo, the rule the merge
+// gate and the results route read, which takes a head Dispatch holds no fact of as in the
+// repository), those decide; where none does, all decide.
 func decidingPulls(pulls []openPull) []openPull {
 	var own []openPull
 	for _, pull := range pulls {
@@ -493,27 +509,33 @@ func (w *Writer) storeDecision(ctx context.Context, q store.Queryer, head string
 	return revision, stored, nil
 }
 
-// current answers whether each pull request's decision is still the newest stored one at head, and
-// each pull request is still open at head: the publisher asks it just before it posts a success, so
-// a delayed or repeated input never restores a superseded success, and a head a pull request moved
-// off while the round ran gets none.
+// current answers whether the round's run at head still stands: the pull requests that decide there
+// now (openPullsAt, decidingPulls, the read and the rule planHead decides by) are prs, each owned by
+// the issue it was decided for, and each one's decision is still the newest stored one at head. The
+// publisher asks it just before it posts a success, so a delayed or repeated input never restores a
+// superseded success, and a head where a deciding pull request left, opened, changed issue or
+// changed its head repository while the round ran gets none.
 func current(repo, head string, prs []DecidedPR) func(context.Context, store.Queryer) (bool, error) {
 	return func(ctx context.Context, q store.Queryer) (bool, error) {
+		pulls, err := openPullsAt(ctx, q, repo, head)
+		if err != nil {
+			return false, err
+		}
+		if !sameDeciders(decidingPulls(pulls), prs) {
+			return false, nil
+		}
 		for _, decided := range prs {
 			if decided.Issue == "" {
 				return false, nil
 			}
 			var newest int64
-			var open bool
 			if err := q.QueryRow(ctx, `
-				select coalesce((select max(revision) from verification_decisions
-					where lower(repo) = lower($1) and number = $2 and head_sha = $3 and issue_key = $4), 0),
-					exists (select 1 from pull_request_heads
-						where lower(repo) = lower($1) and number = $2 and head_sha = $3 and state = 'open')`,
-				repo, decided.Number, head, decided.Issue).Scan(&newest, &open); err != nil {
+				select coalesce(max(revision), 0) from verification_decisions
+				where lower(repo) = lower($1) and number = $2 and head_sha = $3 and issue_key = $4`,
+				repo, decided.Number, head, decided.Issue).Scan(&newest); err != nil {
 				return false, err
 			}
-			if newest != decided.Revision || !open {
+			if newest != decided.Revision {
 				return false, nil
 			}
 		}
@@ -521,10 +543,29 @@ func current(repo, head string, prs []DecidedPR) func(context.Context, store.Que
 	}
 }
 
-// publishRepo stores the decisions of repo's stable heads and hands the publisher each head whose
-// run differs from the one it posted last.
+// sameDeciders answers whether deciding, the pull requests that decide at a head now, are prs: the
+// same numbers in the same order, each owned by the issue it was decided for ("" for none).
+func sameDeciders(deciding []openPull, prs []DecidedPR) bool {
+	if len(deciding) != len(prs) {
+		return false
+	}
+	for i, pull := range deciding {
+		var issue string
+		if pull.issue != nil {
+			issue = *pull.issue
+		}
+		if pull.number != prs[i].Number || issue != prs[i].Issue {
+			return false
+		}
+	}
+	return true
+}
+
+// publishRepo stores the decisions of repo's stable heads, hands the publisher each head whose
+// run differs from the one it posted last, and then logs each planned head's run that the journal
+// holds as posted and the writer has not logged (logPosted).
 func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo string, plans map[openHead]*headPlan, works map[string]*issueWork) error {
-	var posts []headPost
+	var planned, posts []headPost
 	var served []*headPlan
 	for _, key := range sortedHeads(plans, repo) {
 		plan := plans[key]
@@ -553,21 +594,19 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 					"issue", decided.Issue, "revision", rev, "pass", decided.Decision.Pass, "missing", len(decided.Decision.Missing))
 			}
 		}
-		conclusion, title, summary := CheckRunText(plan.prs)
+		conclusion, title, summary := CheckRunText(w.Origin, plan.prs)
 		post := mergewindow.HeadPost{Head: plan.head, Conclusion: conclusion, Title: title, Summary: summary, Revision: revision,
 			Current: current(repo, plan.head, plan.prs)}
 		unchanged, err := w.posted(ctx, lease, repo, post)
 		if err != nil {
 			return err
 		}
+		planned = append(planned, headPost{HeadPost: post, PRs: pullRevisions(plan.prs)})
 		if unchanged {
 			continue
 		}
-		posts = append(posts, headPost{HeadPost: post, PRs: numbers(plan.prs)})
+		posts = append(posts, planned[len(planned)-1])
 		served = append(served, plan)
-	}
-	if len(posts) == 0 {
-		return nil
 	}
 	out, err := w.publish(ctx, lease, repo, posts)
 	if err != nil || !out.Complete || !out.RetryAt.IsZero() {
@@ -590,6 +629,11 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 			}
 		}
 	}
+	for _, head := range w.logPosted(ctx, lease, repo, planned) {
+		for _, issue := range plans[openHead{repo: repo, head: head}].issues {
+			works[issue].failed = true
+		}
+	}
 	return nil
 }
 
@@ -604,10 +648,10 @@ func sortedHeads(plans map[openHead]*headPlan, repo string) []openHead {
 	return keys
 }
 
-func numbers(prs []DecidedPR) []int {
-	out := make([]int, 0, len(prs))
+func pullRevisions(prs []DecidedPR) []pullRevision {
+	out := make([]pullRevision, 0, len(prs))
 	for _, pr := range prs {
-		out = append(out, pr.Number)
+		out = append(out, pullRevision{Number: pr.Number, Revision: pr.Revision})
 	}
 	return out
 }
