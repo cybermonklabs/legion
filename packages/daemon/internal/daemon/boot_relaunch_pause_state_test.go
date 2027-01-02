@@ -33,7 +33,7 @@ func TestAnEarlierReleasesStartThatItsPauseEndedStartsOnceWithOneText(t *testing
 
 func checkEarlierReleasesStart(t *testing.T, reopened bool) {
 	t.Helper()
-	const session = "ses_tester_3_CF0132"
+	const session = "ses-tester"
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
 		func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
 	worker := mustClaimToken(t, custodyTestIssue, claim.RoleTester)

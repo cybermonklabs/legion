@@ -661,7 +661,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Existing sessions keep their work, reports, waits and evidence.
   An issue starts no new work until its import and retained reports have settled.
   The task roster alone gives retained work, including an outbox start the previous daemon did not yet queue on its claim.
-  It keeps the original attempt and binds the process first; a boot relaunch or a textless pause wake cannot start a second process for that work.
+  It keeps the original attempt and the original conversation, starts the one process and binds the retained message to it once that process is ready.
+  A boot relaunch or a textless pause wake does not start that work first, and the boot does not wait for the runtime to prove that the previous daemon's unfinished start ended.
+  A live process on an older plugin contract is still relaunched onto the current one.
+  A worker whose process ended before its relaunch gets one text: the retained task, with what the ended process left, in place of a separate relaunch record.
   A surviving process keeps a retained turn only when a turn or result names the exact delivery and the shim's acknowledgment belongs to that process.
   A wait that a worker declared before the import can end after it, at its time or when the issues that it waited for finish.
   The daemon then tells only the session that declared the wait, while Dispatch still holds that launch, and it starts no process: a worker that is gone goes on with the next launch that Dispatch gives.

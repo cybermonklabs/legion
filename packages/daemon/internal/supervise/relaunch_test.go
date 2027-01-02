@@ -141,8 +141,13 @@ func TestARelaunchSentenceWaitsForTheImportedTaskItsRosterHolds(t *testing.T) {
 	for _, held := range []bool{false, true} {
 		t.Run("held "+strconv.FormatBool(held), func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t)
-			h.deps.ImportedTaskPending = func(_ context.Context, c Claim) (bool, error) { return held && c.State == StateReady, nil }
+			h := newBareHarness(t)
+			h.deps.ImportedTaskText = func(context.Context, Claim) (bool, error) { return held, nil }
+			c := queuedClaim()
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 			h.must(StreamTurnStart{Claim: testToken})
