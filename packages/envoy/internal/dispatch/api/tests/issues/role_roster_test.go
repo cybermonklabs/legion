@@ -118,7 +118,7 @@ func rosterServer(t *testing.T, roster *apitest.FakeRoster, pages *toldHolderPag
 	}
 	held := clocktest.Held()
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: held, RolesAtService: true,
+		EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: held,
 		RoleHolders: envoy.NewRoleReader(caller, pages, held, slog.New(slog.DiscardHandler)),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
