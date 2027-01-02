@@ -1,0 +1,363 @@
+//go:build natslive
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/service"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/topology"
+)
+
+type servers struct {
+	t     *testing.T
+	urls  []string
+	token string
+	conn  *nats.Conn
+	js    nats.JetStreamContext
+
+	recordsID string
+}
+
+func startServers(t *testing.T, mailboxBytes int64) *servers {
+	t.Helper()
+	keys := testnats.NewCalloutKeys(t)
+	seed, admin := testnats.User(t)
+	cluster := testnats.StartClusterConfigWithSeed(t, 3, testnats.CalloutAuthorization(keys, testnats.StaticUser{
+		NKey: admin, Publish: []string{">"}, Subscribe: []string{">"},
+	})+fmt.Sprintf("\nno_auth_user: %s\n", admin), seed)
+	s := &servers{t: t, urls: cluster.URLs(), token: filepath.Join(t.TempDir(), "token")}
+	token := "e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(24*time.Hour).Unix())) + ".c2ln"
+	if err := os.WriteFile(s.token, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.conn = testnats.Connect(t, cluster.URL())
+	t.Cleanup(s.conn.Close)
+	var err error
+	if s.js, err = s.conn.JetStream(testnats.MaxWait(t)); err != nil {
+		t.Fatal(err)
+	}
+	s.makesStores(mailboxBytes)
+	s.admits(cluster.URL(), keys)
+	return s
+}
+
+func (s *servers) makesStores(mailboxBytes int64) {
+	s.t.Helper()
+	ctx := testwait.Context(s.t)
+	at := &fanouttest.Rig{URLs: s.urls}
+	if err := (&fanouttest.Sets{Log: at, Mailboxes: at}).MakeStores(ctx, mailboxBytes); err != nil {
+		s.t.Fatal(err)
+	}
+	wanted := map[string]bool{
+		"KV_" + topology.SessionRecordsBucket: true, "KV_" + topology.PrivateProjectsBucket: true, "KV_" + topology.PresenceBucket: true,
+		"KV_" + topology.FanoutLivenessBucket: true, "KV_" + native.TransfersBucket: true,
+	}
+	transfers := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.TransfersBucket, History: 1, Storage: nats.FileStorage}}
+	for _, store := range append(topology.Declared(), transfers) {
+		config := store.Config()
+		if !wanted[store.Name()] {
+			continue
+		}
+		delete(wanted, store.Name())
+		config.Replicas, config.Metadata = 3, maps.Clone(config.Metadata)
+		if config.Metadata == nil {
+			config.Metadata = map[string]string{}
+		}
+		config.Metadata[bus.StreamIDMetadataKey] = id.New()
+		if store.Name() == "KV_"+topology.SessionRecordsBucket {
+			s.recordsID = config.Metadata[bus.StreamIDMetadataKey]
+		}
+		testnats.CreateStreamOn(s.t, s.conn, config)
+	}
+	if len(wanted) != 0 {
+		s.t.Fatalf("the topology does not declare %v", wanted)
+	}
+	for _, reader := range topology.FanoutReaders() {
+		if _, err := s.js.AddConsumer(reader.Stream, &reader.Consumer.Config, nats.Context(ctx)); err != nil {
+			s.t.Fatalf("make the reader %s: %v", reader.Consumer.Config.Durable, err)
+		}
+	}
+	now := time.Now()
+	record, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now.Add(-time.Second)})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.puts(native.PresenceBucket, native.ReadServiceKey, record)
+	s.puts(topology.PrivateProjectsBucket, "SECRET", []byte("1 committed"))
+	s.puts(topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte(now.UTC().Format(time.RFC3339)))
+}
+
+func (s *servers) puts(bucket, key string, value []byte) {
+	s.t.Helper()
+	if _, err := kvpublish.Update(testwait.Context(s.t), s.conn, "$KV."+bucket+"."+key, value, 0); err != nil {
+		s.t.Fatalf("put %s in %s: %v", key, bucket, err)
+	}
+}
+
+func (s *servers) comparesTheLists() {
+	s.t.Helper()
+	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	stored := testwait.Until(s.t, "fan-out to draw the identity of the log", func() (*nats.RawStreamMsg, bool) {
+		stored, err := s.js.GetLastMsg("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+key, nats.Context(testwait.Context(s.t)))
+		return stored, err == nil
+	})
+	loss, err := native.DecodeFanoutLoss(stored.Data)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	done, err := stores.EncodeCompared(stores.Compared{LogID: look.Identity{Stream: loss.StreamID, Loss: loss.Value}.String(), RecordsID: s.recordsID})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	duty, err := stores.EncodeDuty(stores.Duty{Holder: strings.Repeat("a", 32), Since: 1, DoneFor: done, FirstSeen: done})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.puts(topology.SessionRecordsBucket, "duty."+stores.DutyLists, duty)
+}
+
+func (s *servers) admits(address string, keys testnats.CalloutKeys) {
+	s.t.Helper()
+	issuer, err := nkeys.FromSeed([]byte(keys.IssuerSeed))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	curve, err := nkeys.FromCurveSeed([]byte(keys.XKeySeed))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	conn, err := testnats.ConnectSeed(s.t, address, keys.ServiceSeed)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(conn.Close)
+	grants := map[string]natsgrant.Permissions{
+		natscred.FanoutUser: natsgrant.Fanout(), natscred.FanoutAnswerUser: natsgrant.FanoutAnswer(),
+		natscred.CatchupStoreUser: natsgrant.CatchupStore(), natscred.CatchupAnswerUser: natsgrant.CatchupAnswer(),
+	}
+	admit := func(m *nats.Msg) error {
+		opened, err := curve.Open(m.Data, m.Header.Get("Nats-Server-Xkey"))
+		if err != nil {
+			return err
+		}
+		claims, err := jwt.DecodeAuthorizationRequestClaims(string(opened))
+		if err != nil {
+			return err
+		}
+		grant, isKnown := grants[claims.ConnectOptions.Username]
+		if !isKnown {
+			return fmt.Errorf("nobody here is called %q", claims.ConnectOptions.Username)
+		}
+		user := jwt.NewUserClaims(claims.UserNkey)
+		user.Audience, user.Name, user.Expires = "$G", claims.ConnectOptions.Username, time.Now().Add(natsgrant.MailLoginLife).Unix()
+		user.Pub.Allow, user.Pub.Deny, user.Sub.Allow, user.Sub.Deny = grant.Publish, grant.PublishDeny, grant.Subscribe, grant.SubscribeDeny
+		response := jwt.NewAuthorizationResponseClaims(claims.UserNkey)
+		response.Audience = claims.Server.ID
+		if response.Jwt, err = user.Encode(issuer); err != nil {
+			return err
+		}
+		token, err := response.Encode(issuer)
+		if err != nil {
+			return err
+		}
+		sealed, err := curve.Seal([]byte(token), claims.Server.XKey)
+		if err != nil {
+			return err
+		}
+		return m.Respond(sealed)
+	}
+	if _, err = conn.Subscribe("$SYS.REQ.USER.AUTH", func(m *nats.Msg) {
+		if err := admit(m); err != nil {
+			s.t.Errorf("admit a login: %v", err)
+		}
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	if err = conn.FlushWithContext(testnats.Context(s.t)); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+type program interface {
+	Run(context.Context) error
+	Handler() http.Handler
+}
+
+func (s *servers) starts(name string, of func(*slog.Logger) program) (stop func()) {
+	s.t.Helper()
+	logs := &logtest.Buffer{}
+	p := of(slog.New(slog.NewJSONHandler(logs, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	ended, over := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(over)
+		ended <- p.Run(ctx)
+	}()
+	s.t.Cleanup(func() {
+		cancel()
+		testwait.ReceiveInCleanup(s.t, name+" to stop", over)
+		if s.t.Failed() {
+			said := logs.String()
+			s.t.Logf("%s said at last:\n%s", name, said[max(0, len(said)-20_000):])
+		}
+	})
+	testwait.Until(s.t, name+" to be ready", func() (string, bool) {
+		select {
+		case err := <-ended:
+			s.t.Fatalf("%s has stopped: %v", name, err)
+		default:
+		}
+		answer := httptest.NewRecorder()
+		p.Handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		return answer.Body.String(), answer.Code == http.StatusOK
+	})
+	return func() {
+		cancel()
+		testwait.Receive(s.t, name+" to stop", over)
+	}
+}
+
+func (s *servers) asListed(address string) string {
+	s.t.Helper()
+	target, err := url.Parse(address)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { _ = listener.Close() })
+	build := natsversion.CurrentHubRule().Patched[0]
+	relay := func(client net.Conn) {
+		defer client.Close()
+		server, err := net.Dial("tcp", target.Host)
+		if err != nil {
+			return
+		}
+		defer server.Close()
+		from := bufio.NewReader(server)
+		first, err := from.ReadBytes('\n')
+		info := map[string]any{}
+		if err != nil || json.Unmarshal(bytes.TrimPrefix(first, []byte("INFO ")), &info) != nil {
+			return
+		}
+		info["version"], info["git_commit"] = build.Version, build.GitCommit
+		delete(info, "connect_urls")
+		named, err := json.Marshal(info)
+		if err != nil {
+			return
+		}
+		if _, err := fmt.Fprintf(client, "INFO %s\r\n", named); err != nil {
+			return
+		}
+		go func() {
+			defer server.Close()
+			_, _ = io.Copy(server, client)
+		}()
+		_, _ = io.Copy(client, from)
+	}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go relay(client)
+		}
+	}()
+	return "nats://" + listener.Addr().String()
+}
+
+func (s *servers) startsFanout() {
+	s.t.Helper()
+	values := service.Values{TokenFile: s.token, QuietCopies: 1}
+	for _, address := range s.urls {
+		values.LogURLs = append(values.LogURLs, s.asListed(address))
+	}
+	s.starts("fan-out", func(logger *slog.Logger) program {
+		return service.New(values, logger, clock.Real(), service.Copying(values))
+	})
+	s.comparesTheLists()
+}
+
+func (s *servers) startsReadService() (stop func()) {
+	s.t.Helper()
+	values := catchup.Values{NATSURLs: s.urls, TokenFile: s.token}
+	return s.starts("the read service", func(logger *slog.Logger) program { return catchup.New(values, logger, clock.Real()) })
+}
+
+func (s *servers) comments(project string) uint64 {
+	s.t.Helper()
+	name, key := id.New(), project+"-1"
+	topic := contracts.DispatchIssueSubject(project, key, "comment.created")
+	body, err := json.Marshal(listenerwire.Envelope{
+		EventID: name, Source: "dispatch", SourceEventID: name, Topic: topic, DedupeKey: name, IssuedAt: time.Now().UnixMilli(), PayloadSummary: name, TraceID: name,
+		Payload: fmt.Sprintf(`{"id":1,"type":"comment.created","issue_key":%q,"project":%q,"actor":{"kind":"user","id":"alex"},"payload":{}}`, key, project),
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	stored, err := s.js.Publish(topic, body, nats.Context(testwait.Context(s.t)))
+	if err != nil {
+		s.t.Fatalf("publish on %s: %v", topic, err)
+	}
+	return stored.Sequence
+}
+
+func (s *servers) listOf(session string) (listentry.Entry, bool) {
+	s.t.Helper()
+	stored, err := s.js.GetLastMsg(bus.Stream, native.SessionListPrefix+session, nats.Context(testwait.Context(s.t)))
+	if err != nil {
+		return listentry.Entry{}, false
+	}
+	entry, err := listentry.Decode(stored.Header, stored.Data)
+	if err != nil {
+		s.t.Fatalf("read the list of %s: %v", session, err)
+	}
+	return entry, true
+}

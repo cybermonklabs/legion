@@ -94,10 +94,22 @@ func (r JoinedInputRig) Run(t *testing.T, task, session, head string, number int
 // every fact before it.
 func (r JoinedInputRig) WriteFact(t *testing.T, number int, branch, head, state, merge string) {
 	t.Helper()
+	r.WriteFactAt(t, number, branch, head, state, merge, r.Clock(t))
+}
+
+// Clock reads the database's time.
+func (r JoinedInputRig) Clock(t *testing.T) time.Time {
+	t.Helper()
 	var at time.Time
 	if err := r.Database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
+	return at
+}
+
+// WriteFactAt is WriteFact for a fact of a named time.
+func (r JoinedInputRig) WriteFactAt(t *testing.T, number int, branch, head, state, merge string, at time.Time) {
+	t.Helper()
 	fact := delivery.PullRequestHead{
 		Repo: mergewindowtest.Repo, Number: number, HeadSHA: head, HeadRef: branch, BaseRef: "main",
 		PullRepositoryID: mergewindowtest.RepositoryID, PullRequestID: mergewindowtest.PullRequestID(number),

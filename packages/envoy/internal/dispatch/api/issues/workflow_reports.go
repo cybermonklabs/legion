@@ -132,7 +132,7 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 			return legionkit.ErrReportDaemon
 		}
 		err = store.LockOwnersAndRead(ctx, tx, legionkit.TaskTakeOwners(target.Issue, teamIssue),
-			`select project_key, closed_at is null from issues where key = $1`, []any{target.Issue}, &write.project, &write.open)
+			store.IssueProjectAndOpenSQL, []any{target.Issue}, &write.project, &write.open)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return core.Errorf(apicode.IssueNotFound, "issue not found")
 		}
