@@ -16,7 +16,7 @@ import (
 // Operations binds the operations on documents to handlers that run on the server that server answers.
 func Operations(server func() *core.Server) []routing.Binding {
 	handle := documentHandlers{server}
-	byID := core.DocumentIDHook(server)
+	byID := documentkit.DocumentIDHook(server)
 	write := routing.Hooks{ID: byID, Project: func(ctx context.Context, path routing.PathValues) (string, bool, error) {
 		s := server()
 		return requestkit.Of(s).ProjectOfArtifact(ctx, s.Database(), path)

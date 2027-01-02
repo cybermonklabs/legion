@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -119,4 +120,18 @@ func (s *Server) RequireArtifactV2(w http.ResponseWriter, r *http.Request, id st
 
 func V2DocumentIDs() *routing.IDRoute {
 	return &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
+}
+
+// DocumentIDHook is the ID hook of an operation whose path names a document by its id, which the
+// caller can write short: it finds the id among those of the documents that the caller may read.
+func DocumentIDHook(server func() *core.Server) func(ctx context.Context, viewer any, path routing.PathValues, hole, prefix string) (string, error) {
+	return func(ctx context.Context, viewer any, _ routing.PathValues, _, prefix string) (string, error) {
+		caller, _, admitted := core.AdmittedCallerIn(ctx)
+		if !admitted {
+			return "", core.ErrNoAdmittedCaller
+		}
+		s := server()
+		return core.WholeID(ctx, s.Database(), "artifact", refs.Scope{}, prefix, caller,
+			refs.Viewer{Origins: s.Deps.Origins, Projects: viewer.(model.Viewer), Documents: true})
+	}
 }

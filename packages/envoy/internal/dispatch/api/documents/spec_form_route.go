@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -49,8 +48,8 @@ func (s *Server) specFormDocument(ctx context.Context, id string, file apicode.C
 	return artifact, nil
 }
 
-func (s *Server) readSpecForm(ctx context.Context, artifact model.Artifact, version int) (displaymodel.SpecFormRead, error) {
-	var none displaymodel.SpecFormRead
+func (s *Server) readSpecForm(ctx context.Context, artifact model.Artifact, version int) (specform.SpecFormRead, error) {
+	var none specform.SpecFormRead
 	pool := s.StoreOf(ctx).Pool
 	if version == 0 {
 		settled, err := documentkit.SettledVersionNumber(ctx, pool, artifact.ID)
@@ -80,7 +79,7 @@ func (s *Server) readSpecForm(ctx context.Context, artifact model.Artifact, vers
 	}
 	findings := held[:min(len(held), core.SpecFormFindingsHeld)]
 	refuses := document.InScope() && len(held) > 0
-	return displaymodel.SpecFormRead{
+	return specform.SpecFormRead{
 		ArtifactID:      artifact.ID,
 		Name:            artifact.Name,
 		Version:         version,

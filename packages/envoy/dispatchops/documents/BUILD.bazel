@@ -11,6 +11,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/resource",
         "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/specform",
         "@com_github_danielgtaylor_huma_v2//:huma",
     ],
 )

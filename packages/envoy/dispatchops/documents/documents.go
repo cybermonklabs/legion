@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
 // Operations is the module's set.
@@ -122,7 +123,7 @@ type SpecFormInput struct {
 	Version routing.Optional[int] `query:"version" minimum:"1" maximum:"2147483647" doc:"The number of the version to read, up to the largest that the store holds. Without it, the latest settled version is read."`
 }
 
-type SpecFormAnswer struct{ Body displaymodel.SpecFormRead }
+type SpecFormAnswer struct{ Body specform.SpecFormRead }
 
 type RenameInput struct {
 	routing.Chain
