@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -54,9 +55,11 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			rows.marked = append(rows.marked, item.project)
 		}
 		if item.arm.exactWhenShort && len(read) < q.walkDepth(item.arm) {
+			q.shortOpen = true
 			q.queue(&meaningItem{kind: meaningShortItem, arm: item.arm, project: item.project, copies: item.copies, walked: len(read)})
 		}
 	case meaningShortItem:
+		q.shortOpen = false
 		if answer.flag {
 			q.unwalked = append(q.unwalked, meaningWalkShort)
 			delete(rows.walks, item.project)
@@ -165,10 +168,20 @@ func (q *meaningQueue) reach() meaningVectorReach {
 
 const meaningWalkShort = "walk_short"
 
-func (q *meaningQueue) readExactlyBecause() []string {
+func (q *meaningQueue) howItRead() string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return slices.Clone(q.unwalked)
+	switch {
+	case len(q.unwalked)+len(q.causes) > 0:
+		return strings.Join(slices.Concat(q.unwalked, q.causes), ",")
+	case q.shortOpen:
+		return meaningWalkShort
+	case q.walks:
+		return nearestReadIndex
+	case q.built:
+		return nearestReadSmall
+	}
+	return ""
 }
 
 func (q *meaningQueue) degraded() []string {

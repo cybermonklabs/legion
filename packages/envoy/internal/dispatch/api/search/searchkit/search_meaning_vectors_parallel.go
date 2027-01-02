@@ -144,6 +144,7 @@ type meaningQueue struct {
 	rows                    map[*meaningVectorArmKind]*meaningArmRows
 	causes                  []string
 	unwalked                []string
+	walks, shortOpen        bool
 	coldDrops               searchColdDrops
 	filteredPasses          []*meaningFilteredPassState
 	worstKept               meaningKeptEnd

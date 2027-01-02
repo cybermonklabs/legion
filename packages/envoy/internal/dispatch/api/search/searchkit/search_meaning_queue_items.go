@@ -109,13 +109,13 @@ func (q *meaningQueue) queueWhole(slice meaningSlice) {
 	item := &meaningItem{arm: slice.arm, project: slice.project, copies: slice.reach.Copies}
 	switch slice.reach.State {
 	case store.MeaningReachWalked:
-		item.kind = meaningWalkItem
+		q.walks, item.kind = true, meaningWalkItem
 	case store.MeaningReachCold:
 		if !slice.arm.exactWhenUnwalkable {
 			q.causes = append(q.causes, SearchCauseGraphCold)
 			return
 		}
-		item.kind, item.cold = meaningWalkItem, true
+		q.walks, item.kind, item.cold = true, meaningWalkItem, true
 	case store.MeaningReachMoving:
 		if !slice.arm.exactWhenUnwalkable && slice.reach.Copies > int64(Of(q.s).meaningGraphKindOf(slice.arm).ExactBound) {
 			return

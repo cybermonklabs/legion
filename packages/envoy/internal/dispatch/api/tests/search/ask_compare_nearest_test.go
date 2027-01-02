@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -623,6 +624,58 @@ func TestTheNearestReadSaysThatItFailed(t *testing.T) {
 		if found, _, err := nearestTo(t.Context(), testserver.DirectServer(deps).Server, read.sought); err == nil {
 			t.Errorf("with %s the read gives %v, want an error", name, found)
 		}
+	}
+}
+
+func TestANearestReadThatRunsOutOfTimeSaysHowItRead(t *testing.T) {
+	t.Parallel()
+	w := newNearestWorld(t)
+	var seeded []nearestRow
+	for range 30 {
+		seeded = append(seeded, nearestRow{issue: w.other, windows: [][]float32{w.vector()}})
+	}
+	w.seedAll(t, seeded...)
+	deps := w.deps
+	deps.Embedder = w.embedder
+	for _, c := range []struct {
+		name, want string
+		set        func()
+		slow       core.MeaningItemKind
+	}{
+		{"a project so small that a walk would not be faster", "small", func() {}, searchkit.MeaningExactItemForTest},
+		{"a comparison with every question, for want of an index", "graph_missing", func() { w.walks = true }, searchkit.MeaningExactItemForTest},
+		{"a walk of the index", "index", func() { buildWalkTwinGraphs(t, w.database, "DEMO") }, searchkit.MeaningWalkItemForTest},
+		{"a comparison with every question after a walk that ended short", "walk_short", func() { w.once = true }, searchkit.MeaningShortItemForTest},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.set()
+			served := w.server(deps)
+			asked, stop := context.WithCancel(t.Context())
+			defer stop()
+			prepare := served.Hooks.BeforeMeaningItem
+			served.Hooks.BeforeMeaningItem = func(ctx context.Context, item core.MeaningItemSeen) []string {
+				if item.Kind == c.slow {
+					stop()
+				}
+				return prepare(ctx, item)
+			}
+			if found, read, err := nearestTo(asked, served, w.sought); err == nil || read != c.want {
+				t.Errorf("the search finds %d questions, says that it read by %q and ends with %v, want %q and an error", len(found), read, err, c.want)
+			}
+		})
+	}
+	lock, err := w.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(t.Context(), `lock table meaning_vectors_residency`); err != nil {
+		t.Fatal(err)
+	}
+	asked, stop := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer stop()
+	if _, read, err := nearestTo(asked, w.server(deps), w.sought); err == nil || read != "" {
+		t.Errorf("a search that cannot read the indexes' state in time says that it read by %q and ends with %v, want no word and an error", read, err)
 	}
 }
 

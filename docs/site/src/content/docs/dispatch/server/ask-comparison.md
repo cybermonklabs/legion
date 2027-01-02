@@ -97,6 +97,7 @@ Where it cannot do so, it compares the new question with every answered question
 | `reach_failed` | The same, because Dispatch could not read the state of the indexes. |
 
 Dispatch restarts with no index in memory after its database does, and reads them in again by itself.
+A search that fails or runs out of time has the word of the way that it was going, and none where it ended before that was known.
 A share of other words than `index` and `small` that stays means that the searches are slow in a large project: look at the fill and the indexes.
 
 ### Models that share a quota

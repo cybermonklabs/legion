@@ -86,7 +86,7 @@ type Earlier struct {
 
 // Waited is how long a comparison waited for the embedder, for its turn and its read of the nearest
 // questions, and for the Judge, each in milliseconds. A step that did not begin has nil. SearchRead is
-// how that read went, in the Finder's word, or "" where it did not begin.
+// how that read went, in the Finder's word, or "" where it ended before that was known.
 type Waited struct {
 	EmbedMS    *int64 `json:"embed_ms,omitempty"`
 	SearchMS   *int64 `json:"search_ms,omitempty"`

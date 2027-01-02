@@ -157,15 +157,13 @@ func (s *Server) runRelatedMeaningQueue(
 	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity)
 	queue.fillUnread = fill == core.FillUnread
 	if err := queue.join(ctx, tx, vector); err != nil {
-		return nil, err
+		return queue, err
 	}
 	if causes := queue.degraded(); len(causes) > 0 {
-		return nil, &meaningSlicesLeftOutError{causes: causes}
+		return queue, &meaningSlicesLeftOutError{causes: causes}
 	}
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(clock.Now()))); err != nil {
-		return nil, err
-	}
-	return queue, nil
+	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(clock.Now())))
+	return queue, err
 }
 
 func (s *Server) RelatedSearch(

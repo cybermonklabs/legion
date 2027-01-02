@@ -162,7 +162,8 @@ func (n NearestAsks) Vectors(ctx context.Context, sought compare.Sought) ([][]fl
 // a private one. read is "index" where it walked the project's own index, and "small" where it compared
 // every question of a project so small that a walk would not be faster. Else it names why it compared
 // every answered question of a large one: "fill_not_done", "fill_unread", "walk_short" where the walk
-// found too few, or the cause in the word that a search's record has for it.
+// found too few, or the cause in the word that a search's record has for it. It stands beside an error
+// too, and is "" where the read ended before it was known.
 func (n NearestAsks) Nearest(ctx context.Context, sought compare.Sought, vectors [][]float32) (ids []string, read string, err error) {
 	s := n.server
 	if err := requireSearchViewer(sought.Viewer); err != nil {
@@ -232,16 +233,16 @@ func (s *Server) walkNearestAsks(
 ) (found []nearestAsk, read string, err error) {
 	parameters := SearchParameters{Project: sought.Project, Kinds: SearchNoKind &^ (1 << searchAskKind), Viewer: sought.Viewer, Clock: s.Clock()}
 	arms := []*meaningVectorArmKind{nearestAnsweredArm}
-	read = nearestReadSmall
 	for _, vector := range vectors {
 		queue, err := s.runRelatedMeaningQueue(ctx, tx, core.FillDone, parameters, arms, meaningVectorReadProjects(parameters), vector, s.Deps.Embedder.Identity())
+		switch how := queue.howItRead(); how {
+		case "", nearestReadSmall, nearestReadIndex:
+			read = cmp.Or(read, how)
+		default:
+			read = how
+		}
 		if err != nil {
 			return nil, read, err
-		}
-		if why := queue.readExactlyBecause(); len(why) > 0 {
-			read = strings.Join(why, ",")
-		} else if read == nearestReadSmall && len(queue.reach().walked[searchAskKind]) > 0 {
-			read = nearestReadIndex
 		}
 		var near []struct {
 			ID         string    `json:"id"`
