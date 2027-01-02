@@ -1,0 +1,17 @@
+# nats-native-logins-keep-the-old-way: the auth service gives each login on the new servers its whole right of today's servers, so Dispatch and the listeners keep what only the old way of delivery needs.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheNewServersGiveNothingOfTheOldWay/dispatch
+# must fail: TestTheNewServersGiveNothingOfTheOldWay/listener
+# must fail: TestTheNewServersGiveNothingOfTheOldWay/webhook-listener
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -870,9 +870,6 @@
+ 	default:
+ 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
+ 	}
+-	if layout.Step == natslayout.StepNative {
+-		grant = natslayout.AtNative(string(entry.Kind), grant)
+-	}
+ 	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}, placed
+ }
+ 

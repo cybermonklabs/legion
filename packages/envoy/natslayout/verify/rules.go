@@ -707,12 +707,18 @@ func deliveryPrefix(j *judge) {
 		}
 		for k, x := range streams {
 			for _, y := range streams[:k] {
-				if x.From != y.From && natsgrant.SubjectsOverlap(x.Subject, y.Subject) && !SharedByCallers(x.Subject, y.Subject, x.From, y.From) {
+				apart := SharedByCallers(x.Subject, y.Subject, x.From, y.From) || (j.ackHeardAtItsSender(x) && j.ackHeardAtItsSender(y))
+				if x.From != y.From && natsgrant.SubjectsOverlap(x.Subject, y.Subject) && !apart {
 					j.reachFrom(RuleDeliveryPrefix, x.Account, x.Subject, x.From, y.Subject, "it comes from %s and overlaps %s from %s", x.From, y.Subject, y.From)
 				}
 			}
 		}
 	}
+}
+
+func (j *judge) ackHeardAtItsSender(x arrival) bool {
+	return j.onNewServers() && x.Account == natslayout.WakesAccount && x.Stream.Subject == x.Subject &&
+		subjectUnder(x.Subject, jsAck+bus.Stream+".>") && !j.jetStream(x.From)
 }
 
 func jetStreamAccountImport(j *judge) {

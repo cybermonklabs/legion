@@ -65,6 +65,9 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = proof
 		case natsgrant.KindStepDown:
 			grant = natsgrant.StepDown()
+			if l.Step == natslayout.StepNative {
+				grant = natslayout.AtNative(p.Kind, grant)
+			}
 		case natsgrant.KindOSSVFind:
 			grant = natsgrant.OSSVFind()
 		case natsgrant.KindOSSVFindConsumers:

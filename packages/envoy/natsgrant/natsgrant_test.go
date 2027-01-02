@@ -113,7 +113,7 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 	for name, grant := range grants {
 		var named []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
-			if strings.Contains(entry, "envoy_transfers") && !strings.HasPrefix(entry, "$JS.API.STREAM.LEADER.STEPDOWN.") {
+			if strings.Contains(entry, "envoy_transfers") {
 				named = append(named, entry)
 			}
 		}
@@ -464,16 +464,12 @@ func TestStepDownPublishesOnlyTheLeaderStepDownsOfItsStores(t *testing.T) {
 	want := []string{
 		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS", "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>",
 		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES", "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>",
-		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>", "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_CI_COPIES.>",
-		"$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_CI_RECEIPTS.>", "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_CI_EVENTS.>",
+		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>",
 	}
 	for _, stream := range []string{
 		"ENVOY_ROLE_MAILBOXES", "ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3",
 		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes", "KV_envoy_session_records",
-		"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_presence", "KV_envoy_transfers", "KV_envoy_role_groups",
-		"KV_envoy_role_groups_copy", "KV_envoy_listener", "KV_envoy_webhook_handled", "KV_envoy_ci_state", "KV_envoy_merge_state",
-		"KV_envoy_private_projects", "KV_envoy_webhook_redelivery", "KV_legion_agents", "KV_envoy_dpop_proofs",
-		"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "ENVOY_CI_EVENTS",
+		"KV_envoy_fanout", "KV_envoy_fanout_liveness",
 	} {
 		want = append(want, "$JS.API.STREAM.LEADER.STEPDOWN."+stream)
 	}

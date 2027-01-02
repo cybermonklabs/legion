@@ -3539,10 +3539,16 @@
       "local": "_INBOX.notifications.wake-advisories.>"
     },
     {
-      "from": "JETSTREAM",
+      "from": "DAEMON",
       "to": "WAKES",
       "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
       "local": "$JS.ACK.ENVOY_NOTIFICATIONS.*.>"
+    },
+    {
+      "from": "CLIENTS",
+      "to": "WAKES",
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.>",
+      "local": "$JS.ACK.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.>"
     }
   ],
   "families_here_alone": [

@@ -136,7 +136,8 @@ var nativeWhys = map[string]string{
 	DaemonAccount:     "Every Legion daemon. The services answer a daemon under its own prefix, which no login of theirs may hear.",
 	ClickHouseAccount: "ClickHouse's reader alone: it hears every plain reply address, which beside other programs would be theirs.",
 	WakesAccount: "The reader of what becomes of each wake. It hears the acknowledgements of other programs' readers, and its copies come on " +
-		"an address that would overlap a session's answers to a viewer.",
+		"an address that would overlap a session's answers to a viewer. An acknowledgement comes from the account of the program that sends it, " +
+		"since a server hands on to no other account what a service has just brought into the log's.",
 	AuditDrillAccount: "The two logins that prove the audit reports by the delete of a store that cannot exist. The delete crosses by its " +
 		"exact name, so nobody else may sit here.",
 }
@@ -173,7 +174,7 @@ func declareNative() (Layout, error) {
 	n.right(CatchupStoreAccount, natsgrant.CatchupStore().Publish)
 	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
 	n.right(TopologyAccount, natsgrant.Topology().Publish)
-	n.right(StepDownAccount, natsgrant.StepDown().Publish)
+	n.right(StepDownAccount, AtNative(natsgrant.KindStepDown, natsgrant.StepDown()).Publish)
 	n.right(FanoutAccount, natsgrant.Fanout().Publish)
 	n.right(MoveToolAccount, natsgrant.SessionMove().Publish)
 	n.right(DaemonAccount, natsgrant.Daemon().Publish)
@@ -344,9 +345,11 @@ func (n *nativeBuilder) wakes() {
 	n.service(StoreAccount, WakesAccount, jsInfo, readResponse)
 	n.service(JetStreamAccount, WakesAccount, jsAPI+"CONSUMER.CREATE."+bus.Stream+".>", Response{})
 	n.service(JetStreamAccount, WakesAccount, jsFlow+bus.Stream+".>", Response{})
-	for _, heard := range append(natsgrant.WakeReaderAdvisories(), WakeAdvisoriesInbox()+".>", jsAck+bus.Stream+".*.>") {
+	for _, heard := range append(natsgrant.WakeReaderAdvisories(), WakeAdvisoriesInbox()+".>") {
 		n.stream(JetStreamAccount, WakesAccount, heard)
 	}
+	n.stream(DaemonAccount, WakesAccount, jsAck+bus.Stream+".*.>")
+	n.stream(ClientsAccount, WakesAccount, jsAck+bus.Stream+"."+natsgrant.SessionWatchDurable+".>")
 }
 
 // OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: what it has

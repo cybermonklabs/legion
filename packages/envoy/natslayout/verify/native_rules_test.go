@@ -111,6 +111,10 @@ func nativeHoles() []nativeHole {
 		log                                  = natslayout.JetStreamAccount
 		sessionsLists                        = "notifications.envoy.list.*"
 		rateLimits                           = "notifications.envoy.github_rate.>"
+		wakes, daemons                       = natslayout.WakesAccount, natslayout.DaemonAccount
+		logsAcks                             = "$JS.ACK.ENVOY_NOTIFICATIONS.*.>"
+		copiesAcks                           = "$JS.ACK.ENVOY_CI_COPIES.*.>"
+		oneAck                               = "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-P1-wake.x"
 	)
 	catchupStore := natslayout.Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.CatchupStoreUser}
 	catchupAnswer := natslayout.Occupant{Kind: natsgrant.KindCatchupAnswer, User: natscred.CatchupAnswerUser}
@@ -123,6 +127,13 @@ func nativeHoles() []nativeHole {
 	}
 	stream := func(to, from, subject string, local natslayout.Local) func(*testing.T, *Input) {
 		return func(t *testing.T, in *Input) { importStream(t, &in.Layout, to, from, subject, local) }
+	}
+	fromDaemonsAndClients := func(to, subject string) func(*testing.T, *Input) {
+		return func(t *testing.T, in *Input) {
+			for _, from := range []string{daemons, clients} {
+				importStream(t, &in.Layout, to, from, subject, natslayout.SameName())
+			}
+		}
 	}
 	places := func(o natslayout.Occupant, account string) func(*testing.T, *Input) {
 		return func(_ *testing.T, in *Input) { place(&in.Layout, o, account) }
@@ -200,6 +211,12 @@ func nativeHoles() []nativeHole {
 		{"flow-control-without-the-create", flowControlExport, service(fanout, store, "$JS.FC.KV_envoy_fanout.>"), RuleFlowControlExport, "$JS.FC.KV_envoy_fanout.>"},
 		{"a-third-account-asks-the-read-service", deliveryPrefix, stream(clients, fanout, sessionsList, natslayout.SameName()), RuleDeliveryPrefix, sessionsList},
 		{"role-calls-from-two-accounts", deliveryPrefix, stream(clients, programs, sessionsRoleCalls, natslayout.SameName()), RuleDeliveryPrefix, sessionsRoleCalls},
+		{"the-log-passes-its-acks-on", deliveryPrefix, stream(wakes, log, logsAcks, natslayout.SameName()), RuleDeliveryPrefix, logsAcks},
+		{"another-stores-account-passes-acks-on", deliveryPrefix, stream(wakes, store, logsAcks, natslayout.SameName()), RuleDeliveryPrefix, logsAcks},
+		{"something-else-under-an-acks-name", deliveryPrefix, stream(wakes, clients, "ordinary.x", natslayout.MapTo(oneAck)), RuleDeliveryPrefix, oneAck},
+		{"acks-from-two-accounts-to-another-reader", deliveryPrefix, fromDaemonsAndClients(role, logsAcks), RuleDeliveryPrefix, logsAcks},
+		{"acks-of-another-store-from-two-accounts", deliveryPrefix, fromDaemonsAndClients(wakes, copiesAcks), RuleDeliveryPrefix, copiesAcks},
+		{"no-acks-from-two-accounts", deliveryPrefix, fromDaemonsAndClients(wakes, "ordinary.x"), RuleDeliveryPrefix, "ordinary.x"},
 		{"a-third-account-hears-the-read-service", doubleDelivery, service(clients, fanout, sessionsAnswers), RuleDoubleDelivery, sessionsAnswers},
 		{"one-call-from-two-accounts", doubleDelivery, service(fanout, store, "$JS.API.STREAM.MSG.GET.*"), RuleDoubleDelivery, "$JS.API.STREAM.MSG.GET.*"},
 
@@ -322,6 +339,22 @@ func TestTheVerifierRefusesEachHoleAtNative(t *testing.T) {
 			require.Contains(t, names, name)
 		}
 	})
+}
+
+func TestNoStepOfTheMoveTakesAcksFromTwoAccounts(t *testing.T) {
+	t.Parallel()
+	const acks = "$JS.ACK.ENVOY_NOTIFICATIONS.*.>"
+	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			in := productionInput(t, step)
+			in.Layout.Accounts = append(in.Layout.Accounts, natslayout.Account{Name: natslayout.WakesAccount}, natslayout.Account{Name: natslayout.DaemonAccount})
+			for _, from := range []string{natslayout.DaemonAccount, natslayout.ClientsAccount} {
+				importStream(t, &in.Layout, natslayout.WakesAccount, from, acks, natslayout.SameName())
+			}
+			requireRefusal(t, Check(in), RuleDeliveryPrefix, acks)
+		})
+	}
 }
 
 func TestACrossingByAPatternStaysOutOfTheExactNameRule(t *testing.T) {

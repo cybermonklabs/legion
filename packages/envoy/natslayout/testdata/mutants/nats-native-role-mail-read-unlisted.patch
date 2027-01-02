@@ -3,11 +3,11 @@
 # must fail: TestTheRoleServiceReadsItsMailAtNative
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -131,6 +131,7 @@
- 	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
- 	n.right(TopologyAccount, natsgrant.Topology().Publish)
- 	n.right(StepDownAccount, natsgrant.StepDown().Publish)
-+	n.right(RoleAccount, []string{jsAPI + "STREAM.INFO." + topology.RoleMailStream(0).Name()})
+@@ -177,6 +177,7 @@
  	n.right(FanoutAccount, natsgrant.Fanout().Publish)
- 	for _, account := range nativeStoreAccounts {
- 		for _, read := range natsgrant.JSRead().Publish {
+ 	n.right(MoveToolAccount, natsgrant.SessionMove().Publish)
+ 	n.right(DaemonAccount, natsgrant.Daemon().Publish)
++	n.right(RoleAccount, []string{jsAPI + "STREAM.INFO." + topology.RoleMailStream(0).Name()})
+ 	n.service(JetStreamAccount, DaemonAccount, jsAPI+"CONSUMER.DELETE."+bus.Stream+".*", Response{})
+ 	n.right(ClickHouseAccount, natsgrant.ClickHouse().Publish)
+ 	n.right(AuditDrillAccount, natsgrant.AuditDrill().Publish[:1])

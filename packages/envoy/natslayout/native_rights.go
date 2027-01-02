@@ -15,9 +15,20 @@ import (
 // Dispatch and the listeners lose there what only the old way of delivery needs: its stores, the readers of
 // sessions, each change of a store, a listener's answers to Dispatch, which also writes to the log, and what a
 // listener does for the role service beside the calls that it makes to it. They write no wake there, which fan-out
-// and the role service do, and nothing on the lanes that a listener kept for itself. Each other kind keeps its
-// grant; the operator's right there is OperatorAtNative.
+// and the role service do, and nothing on the lanes that a listener kept for itself. The leader-move login also
+// reaches the stores that move with the log. Each other kind keeps its grant; the operator's right there is
+// OperatorAtNative.
 func AtNative(kind string, grant natsgrant.Permissions) natsgrant.Permissions {
+	if kind == natsgrant.KindStepDown {
+		grant.Publish = slices.Clone(grant.Publish)
+		for _, stream := range nativeStepDownStreams {
+			grant.Publish = append(grant.Publish, jsAPI+"STREAM.LEADER.STEPDOWN."+stream)
+		}
+		for _, stream := range []string{topology.CICopiesStream, topology.CIReceiptsStream, topology.CIEventsStream} {
+			grant.Publish = append(grant.Publish, jsAPI+"CONSUMER.LEADER.STEPDOWN."+stream+".>")
+		}
+		return grant
+	}
 	if !slices.Contains([]string{natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener}, kind) {
 		return grant
 	}
@@ -29,6 +40,13 @@ func AtNative(kind string, grant natsgrant.Permissions) natsgrant.Permissions {
 	grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), func(entry string) bool { return slices.Contains(passed.Subscribe, entry) })
 	grant.PublishDeny = append(slices.Clone(grant.PublishDeny), lanesWithoutAClient...)
 	return grant
+}
+
+var nativeStepDownStreams = []string{
+	topology.CICopiesStream, topology.CIReceiptsStream, topology.CIEventsStream,
+	kvStream + native.PresenceBucket, kvStream + native.TransfersBucket, kvStream + bus.RoleGroupsBucket, kvStream + bus.RoleGroupsCopyBucket,
+	kvStream + bus.ListenerStateBucket, kvStream + topology.WebhookHandledBucket, kvStream + bus.CIStateBucket, kvStream + bus.MergeStateBucket,
+	kvStream + bus.PrivateProjectsBucket, kvStream + bus.WebhookRedeliveryBucket, kvStream + bus.LegionAgentBucket, kvStream + bus.DPoPProofBucket,
 }
 
 var lanesWithoutAClient = []string{

@@ -940,28 +940,23 @@ func ProofFrontier(projects []string) (Permissions, error) {
 const StepDownInbox = "_INBOX_envoy_stepdown"
 
 // StepDown moves a leader and does nothing else, for a person who repairs a hub on which a stream or a
-// reader stands still: the leader of each store that the new servers have, and of the readers of those that have
-// durable ones. It is one grant for every server: where a store does not stand, its entry reaches nothing.
+// reader stands still: the leader of the notification stream, of each store of the native message path, and of
+// the readers of those that have durable ones. Fan-out's liveness store has no reader of its own. It is one
+// grant for every server: where a store does not stand, its entry reaches nothing.
 func StepDown() Permissions {
 	publish := []string{
 		jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + native.MailboxStream + ".>",
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
-		jsAPI + "CONSUMER.LEADER.STEPDOWN." + topology.CICopiesStream + ".>",
-		jsAPI + "CONSUMER.LEADER.STEPDOWN." + topology.CIReceiptsStream + ".>",
-		jsAPI + "CONSUMER.LEADER.STEPDOWN." + topology.CIEventsStream + ".>",
 	}
-	streams := []string{native.MailboxStream, native.RoleMailboxStream, topology.CICopiesStream, topology.CIReceiptsStream, topology.CIEventsStream}
+	streams := []string{native.MailboxStream, native.RoleMailboxStream}
 	for n := range topology.RoleMailStreams {
 		streams = append(streams, n.Name())
 	}
 	for _, bucket := range []string{
 		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, topology.SessionRecordsBucket, bus.RoleOutcomesBucket,
 		native.FanoutBucket, topology.FanoutLivenessBucket,
-		native.PresenceBucket, native.TransfersBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket,
-		bus.ListenerStateBucket, topology.WebhookHandledBucket, bus.CIStateBucket, bus.MergeStateBucket,
-		bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket, bus.LegionAgentBucket, bus.DPoPProofBucket,
 	} {
 		streams = append(streams, kvStream+bucket)
 	}

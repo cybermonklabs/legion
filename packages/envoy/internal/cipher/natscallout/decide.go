@@ -402,6 +402,9 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 			}
 			grant = withPublish(grant, rows)
 		}
+		if layout.Step == natslayout.StepNative {
+			phase, grant = natsgrant.OperatorPhaseReleased, natslayout.OperatorAtNative()
+		}
 		account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
 	case natscred.HoldCensusUser:
 		if !held {
@@ -464,8 +467,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // service's delete of topology.LeftoverStream, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
-// phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no
-// phase, and every other client it would admit is refused (outsideTheHold), but for the
+// phase's (decideOperator), and natsgrant.Operator's of no phase while the hold row cannot be read;
+// at natslayout.StepNative its user service gets natslayout.OperatorAtNative whatever that row says.
+// While the row cannot be read, every other client it would admit is refused (outsideTheHold), but for the
 // connection-cut login, which is refused while that row reads held and admitted while it cannot
 // be read (decideConnectionCut). Each reads the row once, after the credential verified, so a
 // client refused for its credential costs the broker's

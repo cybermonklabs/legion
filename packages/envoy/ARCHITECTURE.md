@@ -3165,8 +3165,9 @@ The six share one module, which pins their dependency versions, and one image; t
   At `native` it refuses a layout whose logins or crossings are not those that `reviewed` lists, a right on a store that nothing carries there, and a crossing that no right needs.
   It also refuses what would let the server's answer to a request reach a store that the request names as its reply address, or a session's live mail and its answers from the read service and the role service.
   What Dispatch sends a session for the live view crosses as streams, and a stream can carry such an answer.
-  One subject may reach an account from two others only for the read service's calls and answers, from `SESSION` and `PROGRAMS`.
-  So each answer of the read service reaches both accounts, and only the grants there keep a session from a program's answer, and a program from a session's.
+  The read service's calls and answers may reach an account from both `SESSION` and `PROGRAMS`.
+  Each answer reaches both accounts, and only the grants there keep a session from a program's answer, and a program from a session's.
+  At `native`, `WAKES` also hears acknowledgements directly from `DAEMON` and `CLIENTS`: a service-imported acknowledgement is not re-exported from the log's account on the same server.
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
   It reads the accounts alone for `natsproof`, with what each server said of itself before its first answer and after its last.

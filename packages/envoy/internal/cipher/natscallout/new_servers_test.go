@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -147,35 +148,107 @@ func TestASessionsCallIsItsServicesAlone(t *testing.T) {
 	}, stood)
 }
 
-// TestTheNewServersGiveNothingOfTheOldWay holds Dispatch and the listeners to the right that the layout is made
-// from: what only the old way of delivery needs reaches nothing on the new servers.
+// TestTheNewServersGiveNothingOfTheOldWay signs Dispatch and each listener in at a server of every step. Today's
+// servers give each its whole grant. The new servers give it the right that their layout is made from: nothing
+// that only the old way of delivery needs, and the rest as it is.
 func TestTheNewServersGiveNothingOfTheOldWay(t *testing.T) {
 	t.Parallel()
-	r := newPlacementRig(t, config.NATSServiceKinds()...)
-	r.deps.Hold = nil
-	for _, kind := range []string{natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener} {
-		t.Run(kind, func(t *testing.T) {
+	lost := []string{
+		"$KV.envoy_sessions.>", "$JS.API.STREAM.MSG.GET.KV_envoy_sessions",
+		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", "$JS.API.STREAM.UPDATE.KV_envoy_ci_state", "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
+		"notifications.envoy.kept.role.>", "notifications.envoy.takeover.>", "notifications.legion.wake",
+	}
+	lostByListeners := slices.Concat(lost, []string{
+		"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*", "$KV.envoy_presence.>", "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+		"_INBOX_envoy.role-service.>", "notifications.envoy.resume.>",
+	})
+	kept := []string{"$KV.envoy_ci_state.>", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "notifications.agent.>"}
+	keptByListeners := slices.Concat(kept, []string{
+		"$KV.legion_agents.>", "$KV.envoy_dpop_proofs.>", "$JS.API.STREAM.MSG.GET.KV_envoy_presence", "envoy.roles.v1.send.listener.>",
+	})
+	handOvers := []string{"envoy.roles.v1.pass.send", "envoy.roles.v1.pass.read"}
+	for _, row := range []struct {
+		kind                string
+		lost, kept, unheard []string
+	}{
+		{natsgrant.KindDispatch,
+			slices.Concat(lost, []string{"_INBOX_envoy.dispatch.*.endpoints.>", "$KV.legion_agents.>", "$KV.envoy_dpop_proofs.>"}),
+			slices.Concat(kept, []string{
+				"notifications.dispatch.>", "notifications.github.>", "$KV.envoy_private_projects.>",
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events", "envoy.roles.v1.send.dispatch.>",
+			}), nil},
+		{natsgrant.KindListener, lostByListeners, keptByListeners, handOvers},
+		{natsgrant.KindWebhookListener, lostByListeners,
+			slices.Concat(keptByListeners, []string{"notifications.github.>", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs"}), handOvers},
+	} {
+		t.Run(row.kind, func(t *testing.T) {
 			t.Parallel()
-			occupant := natslayout.Occupant{Kind: kind, User: natscred.ServiceUser}
-			_, today, refused := r.placed(t, occupant)
-			require.Nil(t, refused)
-			_, there, refused := r.placed(t, occupant, nativeTag)
-			require.Nil(t, refused)
-			for _, old := range []string{
-				"$KV.envoy_sessions.>", "$JS.API.STREAM.CREATE.KV_envoy_sessions", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
-				"notifications.envoy.kept.role.>", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
-			} {
-				require.NotEmpty(t, rightsOn(today.Pub.Allow, today.Pub.Deny, old), "nobody loses %s", old)
-				require.Empty(t, rightsOn(there.Pub.Allow, there.Pub.Deny, old))
+			r := newPlacementRig(t, config.NATSServiceKind(row.kind))
+			r.deps.Hold = nil
+			whole, err := natsgrant.ListenerEntry(row.kind, r.services[0].MachineID, natslayout.StoreAccountWords(), true, nil)
+			require.NoError(t, err)
+			occupant := natslayout.Occupant{Kind: row.kind, User: natscred.ServiceUser}
+			for _, tags := range [][]string{nil, {firstHoldTag}, {containmentTag}} {
+				decision, user, refused := r.placed(t, occupant, tags...)
+				require.Nil(t, refused, "from a server tagged %q", tags)
+				for _, subject := range slices.Concat(row.lost, row.kept) {
+					require.NotEmpty(t, rightsOn(user.Pub.Allow, user.Pub.Deny, subject), "may not send to %s from a server tagged %q", subject, tags)
+				}
+				for _, subject := range row.unheard {
+					require.NotEmpty(t, rightsOn(user.Sub.Allow, user.Sub.Deny, subject), "does not hear %s from a server tagged %q", subject, tags)
+				}
+				require.Equal(t, whole, decision.Grant, "from a server tagged %q", tags)
 			}
-			require.NotEmpty(t, rightsOn(there.Pub.Allow, there.Pub.Deny, "notifications.github.>"))
-			require.NotEmpty(t, rightsOn(there.Pub.Allow, there.Pub.Deny, "$KV.envoy_ci_state.>"))
+			r.deps.NeedsLayout = true
+			decision, user, refused := r.placed(t, occupant, nativeTag)
+			require.Nil(t, refused)
+			for _, subject := range row.lost {
+				require.Empty(t, rightsOn(user.Pub.Allow, user.Pub.Deny, subject), "may send to %s on the new servers", subject)
+			}
+			for _, subject := range row.unheard {
+				require.Empty(t, rightsOn(user.Sub.Allow, user.Sub.Deny, subject), "hears %s on the new servers", subject)
+			}
+			for _, subject := range row.kept {
+				require.NotEmpty(t, rightsOn(user.Pub.Allow, user.Pub.Deny, subject), "may not send to %s on the new servers", subject)
+			}
+			require.Equal(t, natslayout.AtNative(row.kind, whole), decision.Grant)
+		})
+	}
+}
+
+// TestTheOperatorsRightOnTheNewServersIgnoresTheHold signs the operator's login `service` in at a new server in
+// each phase of the hold, which is that of today's servers alone. It has the right that the layout is made from in
+// each phase: it moves no lead and deletes no store of the role service, which two other logins do there.
+func TestTheOperatorsRightOnTheNewServersIgnoresTheHold(t *testing.T) {
+	t.Parallel()
+	refusedCalls := []string{"$JS.API.STREAM.LEADER.STEPDOWN.>", "$JS.API.CONSUMER.LEADER.STEPDOWN.>"}
+	for _, store := range roleServiceStores {
+		refusedCalls = append(refusedCalls, "$JS.API.STREAM.DELETE."+store)
+	}
+	for _, phase := range operatorPhases {
+		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t, config.NATSOperator)
+			r.setPhase(t, phase)
+			r.deps.NeedsLayout = true
+			decision, user, refused := r.placed(t, operatorService, nativeTag)
+			require.Nil(t, refused)
+			require.Equal(t, "CLIENTS", user.Audience)
+			for _, call := range refusedCalls {
+				require.Empty(t, rightsOn(user.Pub.Allow, user.Pub.Deny, call), "may call %s", call)
+			}
+			for _, call := range []string{"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "$KV.envoy_fanout.sign.*"} {
+				require.NotEmpty(t, rightsOn(user.Pub.Allow, user.Pub.Deny, call), "may not call %s", call)
+			}
+			require.Equal(t, natslayout.OperatorAtNative(), decision.Grant)
+			require.Equal(t, natsgrant.OperatorOwner(natsgrant.OperatorPhaseReleased), decision.Owner)
 		})
 	}
 }
 
 // TestTheOperatorInAStoresAccount holds the login of each store account on the new servers to a right that is
-// written by hand: the state of its account's stores, and the delete of those that are the role service's.
+// written by hand: the state of its account's stores, and the delete of those that are the role service's. At
+// today's servers, which have some of these accounts too, each such login is refused outside a hold.
 func TestTheOperatorInAStoresAccount(t *testing.T) {
 	t.Parallel()
 	state := func(stream string) []string {
@@ -216,14 +289,8 @@ func TestTheOperatorInAStoresAccount(t *testing.T) {
 			decision, user, refused := r.placed(t, occupant, nativeTag)
 			require.Nil(t, refused)
 			require.Equal(t, row.account, user.Audience)
-			grant := decision.Grant
-			if row.account == "MAILBOXES" {
-				grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool {
-					return slices.Contains(strings.Split(entry, "."), "ENVOY_ROLE_MAILBOXES")
-				})
-			}
-			require.ElementsMatch(t, want, grant.Publish)
-			require.Equal(t, []string{"_INBOX_envoy._operator.>"}, grant.Subscribe)
+			require.ElementsMatch(t, want, decision.Grant.Publish)
+			require.Equal(t, []string{"_INBOX_envoy._operator.>"}, decision.Grant.Subscribe)
 			r.deps.NeedsLayout = false
 			for _, tags := range [][]string{nil, {firstHoldTag}, {containmentTag}} {
 				r.refusedAs(t, "operator_user_not_held", occupant, tags...)

@@ -180,7 +180,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 		nativeLogin(l, natsgrant.KindFanout, natscred.FanoutUser, natsgrant.Fanout()),
 		nativeLogin(l, natsgrant.KindTopology, natscred.ServiceUser, natsgrant.Topology()),
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
-		nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natsgrant.StepDown()),
+		nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natslayout.AtNative(natsgrant.KindStepDown, natsgrant.StepDown())),
 		nativeLogin(l, natsgrant.KindSessionMove, natscred.ServiceUser, natsgrant.SessionMove()),
 		nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natsgrant.Daemon()),
 		nativeLogin(l, natsgrant.KindClickHouse, natscred.ClickHouseUser, natsgrant.ClickHouse()),
@@ -211,7 +211,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 			stores[store.Stream] = nativeStoreOnServer{c, account.Name, instance(store.Subjects[0]), createIn(t, admin.Conn, store.Stream, store.Subjects...), admin, on(1)}
 		}
 	}
-	require.Len(t, stores, 30)
+	require.Len(t, stores, 27)
 
 	for _, program := range programs {
 		t.Run(strings.ReplaceAll(program.name, "/", "-"), func(t *testing.T) {
@@ -275,6 +275,11 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 						if untilFilter, filtered := strings.CutSuffix(subject, ".>"); filtered {
 							filter = store.sample
 							subject = untilFilter + "." + filter
+						} else if operation == "CONSUMER.CREATE" {
+							_, afterConsumer, found := strings.Cut(subject, "."+consumer+".")
+							if found {
+								filter = afterConsumer
+							}
 						}
 						want := 1
 						if operation == "CONSUMER.MSG.NEXT" {
@@ -306,13 +311,19 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 						reached++
 					}
 					for _, kept := range store.stream.CachedInfo().Config.Subjects {
-						meet, ok := natsgrant.SubjectsMeet(entry, kept)
-						if !ok || slices.ContainsFunc(program.grant.PublishDeny, func(deny string) bool { return bus.SubjectContains(deny, meet) }) {
-							continue
+						patterns := []string{kept}
+						if kept == "notifications.legion.>" {
+							patterns = reviewed.LegionLanes()
 						}
-						answers := ask(instance(meet), []byte("stored"), 1)
-						require.Equal(t, name, namedStore(t, meet, answers[0]), "%s was stored elsewhere", meet)
-						reached++
+						for _, pattern := range patterns {
+							meet, ok := natsgrant.SubjectsMeet(entry, pattern)
+							if !ok || slices.ContainsFunc(program.grant.PublishDeny, func(deny string) bool { return bus.SubjectContains(deny, meet) }) {
+								continue
+							}
+							answers := ask(instance(meet), []byte("stored"), 1)
+							require.Equal(t, name, namedStore(t, meet, answers[0]), "%s was stored elsewhere", meet)
+							reached++
+						}
 					}
 				}
 				if reached == before {
@@ -629,9 +640,11 @@ func TestAReportNamesWhoMadeTheChange(t *testing.T) {
 	h := newNativeHub(t)
 	l := h.layout(t, nil)
 	job := nativeLogin(l, natsgrant.KindTopology, natscred.ServiceUser, natsgrant.Topology())
-	mover := nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natsgrant.StepDown())
+	mover := nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natslayout.AtNative(natsgrant.KindStepDown, natsgrant.StepDown()))
 	reader := nativeLogin(l, natsgrant.KindAuditRead, natscred.ServiceUser, natsgrant.AuditRead())
-	s := startRigServer(t, "layout-native", "", withStatic(t, h.text(t, l), job, mover, reader))
+	drill := nativeLogin(l, natsgrant.KindAuditDrill, natscred.AuditDrillUser, natsgrant.AuditDrill())
+	control := nativeLogin(l, natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, natsgrant.AuditDrillControl())
+	s := startRigServer(t, "layout-native", "", withStatic(t, h.text(t, l), job, mover, reader, drill, control))
 	hearing := static(t, s.url, reader.name, reader.seed)
 	reports, err := hearing.SubscribeSync(natsgrant.AuditAccountSubjects)
 	require.NoError(t, err)
@@ -651,10 +664,15 @@ func TestAReportNamesWhoMadeTheChange(t *testing.T) {
 	calls := []call{{job, "$JS.API.STREAM.CREATE." + records, "store", config}}
 	for stream, word := range map[string]string{
 		native.MailboxStream: "mailboxes", "KV_" + bus.RoleLeasesBucket: "roleleases", "KV_" + bus.RoleSuccessionBucket: "rolesuccession", records: "store",
+		bus.Stream: "notifications", "KV_" + bus.CIStateBucket: "cistate",
 	} {
 		calls = append(calls, call{mover, "$JS.API.STREAM.LEADER.STEPDOWN." + stream, word, nil})
 	}
 	conns := map[*rigStatic]*rigClient{job: job.connect(t, s.url), mover: mover.connect(t, s.url)}
+	for _, login := range []*rigStatic{drill, control} {
+		calls = append(calls, call{login, auditDrillDelete, "store", nil})
+		conns[login] = login.connect(t, s.url)
+	}
 	for _, call := range calls {
 		_, err := conns[call.by].RequestWithContext(rigContext(t), call.subject, call.body)
 		require.NoError(t, err, "%s was not answered", call.subject)
