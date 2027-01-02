@@ -175,7 +175,10 @@ export function measureColumns(
   const resized = table.getAttribute(mark);
   const measure = () =>
     headers.map(({ cell }, index) => stored?.[index] ?? cell.getBoundingClientRect().width);
-  if (resized === null || (stored !== undefined && headers.every((_, i) => stored[i] !== undefined))) {
+  if (
+    resized === null ||
+    (stored !== undefined && headers.every((_, index) => stored[index] !== undefined))
+  ) {
     return measure();
   }
 

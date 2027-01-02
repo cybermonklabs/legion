@@ -920,13 +920,15 @@ test("the first draw has an empty colgroup and a resize slot in each header", as
   const { cleanUp, frames, tableHost } = await mountTables(TABLE);
   try {
     const [frame] = frames;
-    const colgroup = frame.querySelector("table > colgroup[data-markdown-table-colgroup]");
+    const colgroup = frame.querySelector<HTMLTableColElement>(
+      "table > colgroup[data-markdown-table-colgroup]"
+    );
     expect(colgroup).not.toBeNull();
     expect(colgroup?.childElementCount).toBe(0);
     const host = tableHost();
-    expect(host.colgroup).toBe(colgroup);
+    expect(colgroup).toBe(host.colgroup);
     const edges = Array.from(
-      frame.querySelectorAll(
+      frame.querySelectorAll<HTMLElement>(
         "th [data-markdown-table-header-controls] > [data-markdown-table-resize]"
       )
     );
