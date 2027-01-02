@@ -809,6 +809,11 @@ html[data-issue-page-drawn]
   flex-wrap: wrap;
 }
 
+.dispatch-doc .milkdown [data-markdown-table-columns]:empty,
+.dispatch-doc .milkdown [data-markdown-table-resize] {
+  display: none;
+}
+
 .dispatch-doc .milkdown [data-markdown-table-count] {
   color: var(--color-text-muted);
   font-size: var(--text-xs);

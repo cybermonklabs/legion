@@ -413,7 +413,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     A heading fold hides its paragraph's host until the heading opens again.
 
 105. `src/lib.ts` takes `tableFrames` and installs the table and header node views from legion's own `./table-frames`, with the table scroller's label.
-     It exports `EditorTableFrame` and `TableFrameOptions`, and uses the original table scroller naming plugin only where there is no frame.
+     It exports `TableFrameHost` and `TableFrameOptions`, and uses the original table scroller naming plugin only where there is no frame.
      It places margin marks from a hidden source row at the table's frame, through `shownTableAnchor` from legion's own `./table-rows`.
      With `reveal`, `focusMark` and `focusBlock` call `revealTableRowsAt` from `./table-rows` on their element, which shows every row of a table whose first page hides that row, and then scroll to `shownTableAnchor` of the element, which is the table's frame while a sort, a search, a filter or a page the reader chose still hides the row.
      `@legion/proof-editor/table-rows` exports those DOM-only helpers, the page size and the first page's attribute directly from `src/table-rows.ts`, without loading the editor modules.

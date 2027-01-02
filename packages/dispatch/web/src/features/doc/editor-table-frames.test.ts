@@ -10,6 +10,7 @@ import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { createDoc, createEditor } from "./editor";
 import {
   EditorTableControls,
+  type EditorTables,
   loadEditorTableFrames,
   useEditorTableFrames,
 } from "./editor-table-frames";
@@ -98,9 +99,11 @@ async function mountTables(
   { stable = true, undo = "shared" }: { stable?: boolean; undo?: "local" | "shared" } = {}
 ) {
   let tableOptions: Parameters<typeof createEditor>[1]["tableFrames"];
+  let tableReports: EditorTables["reports"] | undefined;
   function Controls() {
     const { openTableFrames, tables } = useEditorTableFrames("checklist", undefined, stable);
     tableOptions ??= openTableFrames();
+    tableReports = tables.reports;
     return createElement(EditorTableControls, { tables });
   }
   const react = render(createElement(Controls));
@@ -127,6 +130,11 @@ async function mountTables(
     documentModel,
     editor,
     frames: Array.from(root.querySelectorAll<HTMLElement>("[data-markdown-table-frame]")),
+    tableHost() {
+      const host = tableReports?.read()[0]?.frame;
+      if (host === undefined) throw new Error("Expected the document table host");
+      return host;
+    },
     async cleanUp() {
       react.unmount();
       await editor.destroy();
@@ -905,5 +913,102 @@ test("after Read by page, a caret the page placed since then stays when the writ
     expect(view.posAtDOM(page.anchorNode, page.anchorOffset)).toBe(placed);
   } finally {
     await cleanUp();
+  }
+});
+
+test("the first draw has an empty colgroup and a resize slot in each header", async () => {
+  const { cleanUp, frames, tableHost } = await mountTables(TABLE);
+  try {
+    const [frame] = frames;
+    const colgroup = frame.querySelector("table > colgroup[data-markdown-table-colgroup]");
+    expect(colgroup).not.toBeNull();
+    expect(colgroup?.childElementCount).toBe(0);
+    const host = tableHost();
+    expect(host.colgroup).toBe(colgroup);
+    const edges = Array.from(
+      frame.querySelectorAll(
+        "th [data-markdown-table-header-controls] > [data-markdown-table-resize]"
+      )
+    );
+    expect(edges).toHaveLength(2);
+    expect(host.headers.map(({ resize }) => resize)).toEqual(edges);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("setting widths writes a col per header and clearing widths removes the layout", async () => {
+  const { cleanUp, tableHost } = await mountTables(TABLE);
+  try {
+    const host = tableHost();
+    expect(typeof host.setWidths).toBe("function");
+    host.setWidths([160, 240]);
+    expect(
+      Array.from(host.table.querySelectorAll<HTMLTableColElement>("colgroup > col"), (col) =>
+        col.style.getPropertyValue("width")
+      )
+    ).toEqual(["160px", "240px"]);
+    expect(host.table.hasAttribute("data-markdown-table-resized")).toBe(true);
+    expect(host.table.style.width).toBe("400px");
+
+    host.setWidths(null);
+    expect(host.table.querySelectorAll("colgroup > col")).toHaveLength(0);
+    expect(host.table.hasAttribute("data-markdown-table-resized")).toBe(false);
+    expect(host.table.style.width).toBe("");
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("measuring columns returns their natural widths before and after widths are applied", async () => {
+  const { cleanUp, tableHost } = await mountTables(TABLE);
+  try {
+    const host = tableHost();
+    expect(typeof host.measureColumns).toBe("function");
+    const natural = [112, 176];
+    const applied = [160, 240];
+    for (const [index, { cell }] of host.headers.entries()) {
+      cell.getBoundingClientRect = () => {
+        const col = host.colgroup.children.item(index) as HTMLTableColElement | null;
+        const width = col === null ? natural[index] : Number.parseFloat(col.style.width);
+        return new DOMRect(0, 0, width, 24);
+      };
+    }
+    expect(host.measureColumns()).toEqual(natural);
+
+    host.setWidths(applied);
+    expect(host.headers.map(({ cell }) => cell.getBoundingClientRect().width)).toEqual(applied);
+    expect(host.measureColumns()).toEqual(natural);
+    expect(host.headers.map(({ cell }) => cell.getBoundingClientRect().width)).toEqual(applied);
+    expect(host.table.hasAttribute("data-markdown-table-resized")).toBe(true);
+    expect(host.table.style.width).toBe("400px");
+
+    host.setWidths(null);
+    expect(host.measureColumns()).toEqual(natural);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("the frame revision stays through a node update and changes when the editor is built again", async () => {
+  const { cleanUp, editor, tableHost } = await mountTables(TABLE);
+  let revision: number;
+  try {
+    revision = tableHost().revision;
+    expect(typeof revision).toBe("number");
+    const { view } = editor;
+    await act(async () => view.dispatch(view.state.tr.insertText("new ", cellAt(view, 1, 0) + 2)));
+    const updated = tableHost();
+    expect(updated.node.child(1).child(0).textContent).toBe("new 10");
+    expect(updated.revision).toBe(revision);
+  } finally {
+    await cleanUp();
+  }
+
+  const rebuilt = await mountTables(TABLE);
+  try {
+    expect(rebuilt.tableHost().revision).not.toBe(revision);
+  } finally {
+    await rebuilt.cleanUp();
   }
 });
