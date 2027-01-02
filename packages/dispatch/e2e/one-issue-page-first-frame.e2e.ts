@@ -360,20 +360,36 @@ async function watchPaints(page: Page): Promise<void> {
   }, ACTIVE_PANEL);
 }
 
-function readLoads(page: Page): Promise<{ loads: FirstLoad[]; paints: Paint[] }> {
-  return page.evaluate((name) => {
-    const loads = performance.getEntriesByName(name).map((mark) => {
-      const detail = (mark as PerformanceMark).detail as Record<string, unknown>;
-      return {
-        ended: detail.ended,
-        first_screen_missing: detail.first_screen_missing,
-        first_screen_ms: detail.first_screen_ms,
-        first_screen_readable: detail.first_screen_readable,
-        tab: detail.tab,
-      };
-    });
-    return { loads, paints: window.firstFramePaints ?? [] };
-  }, FIRST_LOAD);
+function readLoads(page: Page): Promise<{ loads: FirstLoad[]; paints: Paint[]; panel: string }> {
+  return page.evaluate(
+    ({ activePanel, name }) => {
+      const loads = performance.getEntriesByName(name).map((mark) => {
+        const detail = (mark as PerformanceMark).detail as Record<string, unknown>;
+        return {
+          ended: detail.ended,
+          first_screen_missing: detail.first_screen_missing,
+          first_screen_ms: detail.first_screen_ms,
+          first_screen_readable: detail.first_screen_readable,
+          tab: detail.tab,
+        };
+      });
+      const shown = document.querySelector<HTMLElement>(activePanel);
+      const marked = Array.from(shown?.querySelectorAll("[elementtiming]") ?? [])
+        .slice(0, 6)
+        .map((element) => {
+          const box = element.getBoundingClientRect();
+          const words = (element.textContent ?? "").replace(/\s+/g, " ").slice(0, 30);
+          return `${element.tagName.toLowerCase()}[${element.getAttribute("elementtiming")}] ${box.width.toFixed(0)}x${box.height.toFixed(0)} opacity ${getComputedStyle(element).opacity} "${words}"`;
+        });
+      const words = (shown?.innerText ?? "").replace(/\s+/g, " ").slice(0, 160);
+      const panel =
+        shown === null
+          ? "no view is shown"
+          : `view ${shown.id}: marked ${marked.length === 0 ? "nothing" : marked.join("; ")}; words "${words}"`;
+      return { loads, paints: window.firstFramePaints ?? [], panel };
+    },
+    { activePanel: ACTIVE_PANEL, name: FIRST_LOAD }
+  );
 }
 
 async function seedWholeIssue(): Promise<string> {
@@ -428,19 +444,19 @@ for (const view of FIRST_LOAD_VIEWS) {
         () => undefined
       );
     await page.waitForTimeout(SECOND_LOAD_WAIT_MS);
-    const { loads, paints } = await readLoads(page);
+    const { loads, paints, panel } = await readLoads(page);
     await testInfo.attach("first loads", {
-      body: JSON.stringify({ loads, paints, view }, null, 1),
+      body: JSON.stringify({ loads, paints, panel, view }, null, 1),
       contentType: "application/json",
     });
     expect(
       loads,
-      `the ${view} view records one first load; the marked paints were: ${painted(paints)}`
+      `the ${view} view records one first load; the marked paints were: ${painted(paints)}; ${panel}`
     ).toHaveLength(1);
     const [load] = loads;
     expect(
       load,
-      `the ${view} view's first load; the marked paints were: ${painted(paints)}`
+      `the ${view} view's first load; the marked paints were: ${painted(paints)}; ${panel}`
     ).toMatchObject({
       ended: "settled",
       first_screen_missing: false,
