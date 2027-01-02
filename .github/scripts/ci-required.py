@@ -286,22 +286,37 @@ PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
 PMDOC = DISPATCH + '/pmdoc'
 BLOCK_SCHEMA = PMDOC + '/schema/blocks.json'
+RELEASE_ONE_FRAMES = ENVOY + '/cmd/listener/testdata/release_one_direct_post_frames.json'
+REFUSAL_DESCRIPTIONS = ENVOY + '/internal/cipher/oauth/testdata/refusal-descriptions.json'
 SERVER_FILES = {
     'packages/envoy-client': {
         'bun_test': {DISPATCH + '/model/testdata/cases/ask-answer-lines.json',
                      ENVOY + '/internal/bus/testdata/private-stream-subjects.json'},
+        'bun_test_base_release': {RELEASE_ONE_FRAMES},
         'bun_test_connections': {ENVOY + '/natscred/testdata/refusals.json'},
+        'bun_test_device_login': {REFUSAL_DESCRIPTIONS},
         'bun_test_dispatch': {DISPATCH + '/asof/testdata/absent-fields.json', API + '/testdata/status-change/*.json',
                               API + '/testdata/main-answer-shapes/*.shape.json'},
         'bun_test_dispatch_io': {ENVOY + '/internal/cipherclient/testdata/github-actions-token.json'},
     },
+    'packages/cipher-client': {
+        'bun_test': {
+            REFUSAL_DESCRIPTIONS, ENVOY + '/cmd/cipher/testdata/settings-file-keys.json',
+            ENVOY + '/internal/cipher/api/testdata/unreadable-key-set-answers.json',
+            ENVOY + '/internal/cipher/oauth/testdata/refusal-codes.json',
+            *(ENVOY + f'/internal/cipherclient/testdata/{name}.json' for name in (
+                'github-actions-token', 'machine-identities', 'renewal', 'wire')),
+            *(ENVOY + f'/internal/ciphertoken/testdata/connection-proof-{name}.json' for name in ('go', 'ts'))},
+        'bun_test_device_login': {REFUSAL_DESCRIPTIONS},
+    },
     'packages/contracts': {
         'bun_test': {
+            RELEASE_ONE_FRAMES,
             *(DISPATCH + f'/text/testdata/dispatch-{name}.json' for name in (
                 'block-id-encodings', 'code-ranges', 'text-references')),
             ENVOY + '/internal/contracts/dispatch_issue_status.go', PMDOC + '/block_views_generated.go',
             PMDOC + '/testdata/ask-block-scanner.json', PMDOC + '/testdata/block-pointer-values.json'},
-        'check_go': {ENVOY + '/**/*generated.go', DISPATCH + '/text/dashboard-pages.json'},
+        'check_go': {ENVOY + '/**/*generated.go', DISPATCH + '/text/dashboard-pages.json', RELEASE_ONE_FRAMES},
     },
     PMDOC + '/gen': {'check': {BLOCK_SCHEMA, *(PMDOC + '/testdata/' + name for name in (
         'browser-attributes.json', 'corpus/*.md', 'engine-answers.json', 'fixtures.json', 'plan-with-pull-request.json',
@@ -324,10 +339,11 @@ for package, tests in SERVER_FILES.items():
         for file in files:
             PATH_READERS.setdefault(re.compile(fnmatch.translate(file)), {}).setdefault(package, set()).add(test)
 SERVER_FILE_PACKAGES = (
-    'packages/contracts', 'packages/envoy-client', 'packages/proof-editor',
+    'packages/cipher-client', 'packages/contracts', 'packages/envoy-client', 'packages/proof-editor',
     *(ENVOY + '/' + name for name in (
-        'internal/bus', 'internal/cipherclient', 'internal/contracts', 'internal/contracts/keyshape', 'internal/prtext',
-        'launcherwire', 'listenerwire', 'listenerwire/native', 'natscred', 'rolecaller')),
+        'cmd/cipher', 'cmd/listener', 'internal/bus', 'internal/cipher/api', 'internal/cipher/oauth',
+        'internal/cipherclient', 'internal/ciphertoken', 'internal/contracts', 'internal/contracts/keyshape',
+        'internal/prtext', 'launcherwire', 'listenerwire', 'listenerwire/native', 'natscred', 'rolecaller')),
     *(DISPATCH + '/' + name for name in (
         'api', 'api/apitest', 'asof', 'legion', 'model', 'pmdoc', 'pmdoc/gen', 'refs', 'rolesend', 'text', 'toolspec',
         'webcaps')),

@@ -419,6 +419,7 @@ harness_test(
     data = [
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_selector_server_files_test.py",
+        "//packages/cipher-client:reads_ci_selector",
         "//packages/contracts:reads_ci_selector",
         "//packages/envoy-client:reads_ci_selector",
         "//packages/envoy/internal/dispatch/pmdoc/gen:reads_ci_selector",

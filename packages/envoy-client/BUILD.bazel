@@ -1046,7 +1046,7 @@ filegroup(
 
 filegroup(
     name = "reads_ci_selector",
-    srcs = _SERVER_READS,
+    srcs = _SERVER_READS + ["//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json"],
     visibility = ["//:__pkg__"],
 )
 
