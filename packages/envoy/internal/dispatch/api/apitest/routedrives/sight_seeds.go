@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package testserver
+package routedrives
 
 import (
 	"net/http"
@@ -10,18 +10,19 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func (f *SightFixture) WitnessRunReportRead(t *testing.T, tour *RouteTour, route core.ApiRouteForTest) (matched, witnessed bool) {
+func (f *SightFixture) WitnessRunReportRead(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (matched, witnessed bool) {
 	t.Helper()
 	const run = "/api/v2/issues/{key}/runs/{run}"
 	seed := f.RunReport
 	worker := seed.Worker
-	request := TourRequest{Path: map[string]string{"run": seed.Receipt.Run}}
+	request := testserver.TourRequest{Path: map[string]string{"run": seed.Receipt.Run}}
 	switch route.Pattern {
 	case run + "/launches/{number}":
 		worker = seed.Launch.Worker
@@ -34,7 +35,7 @@ func (f *SightFixture) WitnessRunReportRead(t *testing.T, tour *RouteTour, route
 		return false, false
 	}
 
-	read := func(issue string, caller TourCaller) *httptest.ResponseRecorder {
+	read := func(issue string, caller testserver.TourCaller) *httptest.ResponseRecorder {
 		request.Path["key"], request.As = issue, caller
 		return tour.Send(t, route, request, "")
 	}
@@ -42,7 +43,7 @@ func (f *SightFixture) WitnessRunReportRead(t *testing.T, tour *RouteTour, route
 	empty := read(f.Empty.Issue, worker)
 	hidden := read(f.Hidden.Issue, seed.Outsider)
 	missing := read(apitest.SightHidden+"-1999999999", seed.Outsider)
-	if !RefusedByTheGate(route, hidden) || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+	if !testserver.RefusedByTheGate(route, hidden) || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
 		!apitest.SightSameHeaders(hidden.Header(), apitest.SightCall{}, missing.Header(), apitest.SightCall{}) {
 		t.Errorf("GET %s as the proven outsider: HIDDEN %d %v %s, missing issue %d %v %s; want the same issue 404",
 			route.Pattern, hidden.Code, hidden.Header(), hidden.Body.String(), missing.Code, missing.Header(), missing.Body.String())

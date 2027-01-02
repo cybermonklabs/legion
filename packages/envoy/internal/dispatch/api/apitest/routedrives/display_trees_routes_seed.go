@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package testserver
+package routedrives
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -55,7 +56,7 @@ func (w *DriveWorld) AnswersCursorBeforeAnAnswer(t *testing.T) string {
 	if cursor == "" {
 		t.Fatalf("GET %s answered no cursor: %s", path, apitest.CutBody(read.Body.String()))
 	}
-	ask := OpenAskAs(t, w.Rig.Handler, w.Values["issue"], apitest.DriveSession, "Which ledger does the **page** draw its rows from?")
+	ask := testserver.OpenAskAs(t, w.Rig.Handler, w.Values["issue"], apitest.DriveSession, "Which ledger does the **page** draw its rows from?")
 	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
 		"selected": []string{"Yes"}, "text": "The ledger the **plan** names.", "expected_edited_at": nil,
 	}, http.StatusOK)
@@ -75,15 +76,15 @@ func (w *DriveWorld) AnswersCursorBeforeAnAnswer(t *testing.T) string {
 func (w *DriveWorld) SeedPlanStoredTexts(t *testing.T) {
 	t.Helper()
 	const token = "plan-text-fixture-daemon"
-	daemon := NewBrokerCaller(t)
-	tour := &RouteTour{Handler: w.Rig.Handler, BrokerTokens: w.Rig.Broker}
-	tour.BrokerSays(token, LiveDaemonTokenOf(daemon.Jkt, w.Values["project"]))
-	planned := func(title string) (rig TaskWorkflowRig, task string) {
+	daemon := testserver.NewBrokerCaller(t)
+	tour := &testserver.RouteTour{Handler: w.Rig.Handler, BrokerTokens: w.Rig.Broker}
+	tour.BrokerSays(token, testserver.LiveDaemonTokenOf(daemon.Jkt, w.Values["project"]))
+	planned := func(title string) (rig testserver.TaskWorkflowRig, task string) {
 		issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": w.Values["project"], "title": title, "force": true,
 		}, http.StatusCreated))
-		rig = TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: TourCaller{Token: token, Broker: daemon}}
-		document := CreateIssueDocument(t, w.Rig.Handler, issue.Key, "plan.md",
+		rig = testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.TourCaller{Token: token, Broker: daemon}}
+		document := testserver.CreateIssueDocument(t, w.Rig.Handler, issue.Key, "plan.md",
 			":::plan_role{#prober type=\"testing\" model=\"fixture-unavailable\"}\nProbe the **built** image.\n:::\n\n"+
 				":::plan_task{#audit}\nCheck that the *image* starts `twice`.\n:::\n")
 		apitest.WantStatus(t, "select the plan whose task and role have words", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
@@ -103,17 +104,17 @@ func (w *DriveWorld) SeedPlanStoredTexts(t *testing.T) {
 func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 	t.Helper()
 	issue := apitest.TourIssue{Key: w.Values["workflowIssue"]}
-	tour := &RouteTour{Handler: w.Rig.Handler, Database: w.Raw, BrokerTokens: w.Rig.Broker}
+	tour := &testserver.RouteTour{Handler: w.Rig.Handler, Database: w.Raw, BrokerTokens: w.Rig.Broker}
 	const token = "workflow-text-fixture-daemon"
-	daemon := NewBrokerCaller(t)
-	tour.BrokerSays(token, LiveDaemonTokenOf(daemon.Jkt, apitest.DriveProject))
-	f := PeopleReviewFixture{
+	daemon := testserver.NewBrokerCaller(t)
+	tour.BrokerSays(token, testserver.LiveDaemonTokenOf(daemon.Jkt, apitest.DriveProject))
+	f := testserver.PeopleReviewFixture{
 		Tour: tour, Issue: issue, Path: "/api/v2/issues/" + issue.Key,
-		Architect: PeopleSession(t, tour, issue, apitest.TourSession),
-		Daemon:    TourCaller{Token: token, Broker: daemon},
-		Person:    TourPerson(apitest.DrivePerson),
+		Architect: testserver.PeopleSession(t, tour, issue, apitest.TourSession),
+		Daemon:    testserver.TourCaller{Token: token, Broker: daemon},
+		Person:    testserver.TourPerson(apitest.DrivePerson),
 	}
-	apitest.WantStatus(t, "publish the architect for the workflow text fixtures", PeopleRequest(t, f.Tour, http.MethodPut,
+	apitest.WantStatus(t, "publish the architect for the workflow text fixtures", testserver.PeopleRequest(t, f.Tour, http.MethodPut,
 		f.Path+"/role-holder-session-set", f.Daemon, map[string]any{
 			"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
 			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(f.Issue.Key)},
@@ -123,7 +124,7 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 		mainLabel    = "Use `main`"
 		releaseLabel = "Use the *release* branch"
 	)
-	ask := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "open the workflow ask with options", PeopleRequest(t, f.Tour,
+	ask := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "open the workflow ask with options", testserver.PeopleRequest(t, f.Tour,
 		http.MethodPost, f.Path+"/asks", f.Architect, map[string]any{
 			"question": "Which **branch** should ship?",
 			"options": []map[string]string{
@@ -137,20 +138,20 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 		map[string]any{"deadline": deadline.UTC()}), http.StatusOK)
 	state := "/api/v2/asks/" + ask.ID + "/state"
 	first := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "answer the workflow ask with a chosen label and text",
-		PeopleRequest(t, f.Tour, http.MethodPut, state, f.Person, map[string]any{
+		testserver.PeopleRequest(t, f.Tour, http.MethodPut, state, f.Person, map[string]any{
 			"state": "answered", "selected": []string{mainLabel}, "text": "Ship the **reviewed** commit.", "expected_edited_at": nil,
 		}), http.StatusOK))
 	if first.Answer == nil {
 		t.Fatal("the workflow ask did not return its first answer")
 	}
-	apitest.WantStatus(t, "replace the current answer without changing the timed wait's answer", PeopleRequest(t, f.Tour,
+	apitest.WantStatus(t, "replace the current answer without changing the timed wait's answer", testserver.PeopleRequest(t, f.Tour,
 		http.MethodPut, state, f.Person, map[string]any{
 			"state": "answered", "selected": []string{releaseLabel}, "text": "Ship the **release** branch instead.",
 			"expected_edited_at": nil, "expected_answer_at": first.Answer.At.Format(time.RFC3339Nano),
 		}), http.StatusOK)
 
 	resolved, _ := f.Wait(t)
-	apitest.WantStatus(t, "resolve a separate declared wait", PeopleRequest(t, f.Tour, http.MethodPut,
+	apitest.WantStatus(t, "resolve a separate declared wait", testserver.PeopleRequest(t, f.Tour, http.MethodPut,
 		"/api/v2/asks/"+resolved.ID+"/state", f.Person, map[string]string{
 			"state": "resolved", "reason": "The **release** no longer needs a decision.",
 		}), http.StatusOK)
@@ -191,7 +192,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	write("the answer the guide's ask block carries", http.MethodPost, "/api/v1/asks/"+guideBlockAsk+"/answer",
 		map[string]any{"selected": []string{"This one"}, "text": "This **guide**, first of all.", "expected_edited_at": nil},
 		http.StatusOK)
-	EditSpec(t, w.Rig.Handler, issue, []map[string]any{{"op": "insert", "after": "end", "markdown": "The drive runs as the **guide** at dispatch://" +
+	testserver.EditSpec(t, w.Rig.Handler, issue, []map[string]any{{"op": "insert", "after": "end", "markdown": "The drive runs as the **guide** at dispatch://" +
 		apitest.DriveProject + "/artifact/" + w.Values["guideSlug"] + " says.\n\n" + apitest.SpecAskBlock}})
 	specAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "spec-question")
 	w.seedStoredTextRewrite(t, specAsk)
@@ -266,7 +267,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		map[string]any{"body": `{"summary":"Shipped the **parser**.","proof":["` + "`go test ./...`" + ` passes.","The *second* proof."]}`},
 		http.StatusCreated)
 
-	recorded := RecordResult(t, w.Rig.Handler, issue, apitest.ResultBody("k1", "pass", apitest.HeadCommit,
+	recorded := testserver.RecordResult(t, w.Rig.Handler, issue, apitest.ResultBody("k1", "pass", apitest.HeadCommit,
 		map[string]any{"observed": "The server **recorded** the result."}))
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("seed a check result with an observed text: status=%d body=%s", recorded.Code, apitest.CutBody(recorded.Body.String()))
@@ -560,7 +561,7 @@ func (w *DriveWorld) seedFooterBodies(
 
 func (w *DriveWorld) askBlock(t *testing.T, target, blockID string) string {
 	t.Helper()
-	AwaitSettledDocuments(t, w.Raw)
+	testserver.AwaitSettledDocuments(t, w.Raw)
 	id := ""
 	testwait.UntilPolling(t, 20*time.Millisecond,
 		"the settlement to write the ask of block "+blockID+" (the blocks the asks of "+target+" name)",

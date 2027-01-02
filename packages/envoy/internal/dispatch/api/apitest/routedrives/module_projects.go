@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package testserver
+package routedrives
 
 import (
 	"net/http"
