@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package routes_test
+package requests_test
 
 import (
 	"cmp"
