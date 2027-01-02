@@ -101,7 +101,7 @@ LEVEL_RAISES = {
         level - 1,
         level,
     )
-    for level in range(2, 10)
+    for level in range(2, 11)
 }
 
 # keep

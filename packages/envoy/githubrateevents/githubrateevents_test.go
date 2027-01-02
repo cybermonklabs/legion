@@ -905,8 +905,9 @@ func seqGaps(payloads []Payload) map[string][]int64 {
 // of five minutes of three scopes published to the notification stream, each scope with one call a
 // minute, the App's seq 3 is refused before it reaches the stream, and the none scope's seq 2 is
 // stored but its acknowledgement is lost. Each is sent twice; the stream keeps one copy of the none
-// scope's seq 2 by its Nats-Msg-Id, so its 15 messages have no gap and no copy, and hold the 15
-// calls. The App's seq 3 keeps its own read time, the previous_read_at of its seq 4.
+// scope's seq 2 by its Nats-Msg-Id, the envelope's EventID, so its 15 messages have no gap and no
+// copy, and hold the 15 calls. The App's seq 3 keeps its own read time, the previous_read_at of its
+// seq 4.
 func TestAMessageTheStreamDidNotTakeIsSentAgainUnderItsID(t *testing.T) {
 	conn, legacy := notificationStream(t)
 	js, err := jetstream.New(conn)
@@ -961,6 +962,7 @@ func TestAMessageTheStreamDidNotTakeIsSentAgainUnderItsID(t *testing.T) {
 	}
 	var stored []Payload
 	calls := 0
+	ids := map[string]bool{}
 	for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
 		msg, err := legacy.GetMsg(Stream, seq, testnats.MaxWait(t))
 		if err != nil {
@@ -971,6 +973,11 @@ func TestAMessageTheStreamDidNotTakeIsSentAgainUnderItsID(t *testing.T) {
 		if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 			t.Fatal(err)
 		}
+		id := msg.Header.Get(natsgo.MsgIdHdr)
+		if id == "" || id != envelope.EventID || ids[id] {
+			t.Errorf("message %s has Nats-Msg-Id %q, want its EventID %q, and no other message's", envelope.SourceEventID, id, envelope.EventID)
+		}
+		ids[id] = true
 		if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
 			t.Fatal(err)
 		}
@@ -1110,8 +1117,8 @@ func TestEveryStoredMessageOfTheLargestMinuteTakesAtMost64KiB(t *testing.T) {
 		if stored > storedCap {
 			t.Errorf("message %s takes %d bytes in the stream, past the cap of %d", envelope.SourceEventID, stored, storedCap)
 		}
-		if want := MessageID(identity, scope, payload.Seq); envelope.SourceEventID != want || msg.Header.Get(natsgo.MsgIdHdr) != want {
-			t.Errorf("message seq %d has id %q and Nats-Msg-Id %q, want %q", payload.Seq, envelope.SourceEventID, msg.Header.Get(natsgo.MsgIdHdr), want)
+		if want := MessageID(identity, scope, payload.Seq); envelope.SourceEventID != want || msg.Header.Get(natsgo.MsgIdHdr) != envelope.EventID {
+			t.Errorf("message seq %d has id %q and Nats-Msg-Id %q, want %q and %q", payload.Seq, envelope.SourceEventID, msg.Header.Get(natsgo.MsgIdHdr), want, envelope.EventID)
 		}
 		if !payload.ReadAt.Equal(at) || payload.Leaving {
 			t.Errorf("message seq %d is read at %v, leaving %v; want the minute's %v, not leaving", payload.Seq, payload.ReadAt, payload.Leaving, at)

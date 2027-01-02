@@ -171,7 +171,7 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 
 func sizedSubjects(t *testing.T) []answerSubject {
 	t.Helper()
-	require.ElementsMatch(t, config.NATSServiceKinds(), sizedKinds, "a kind that this test does not measure")
+	require.ElementsMatch(t, kindsOutsideNative(), sizedKinds, "a kind that this test does not measure")
 	var subjects []answerSubject
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
 		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step})

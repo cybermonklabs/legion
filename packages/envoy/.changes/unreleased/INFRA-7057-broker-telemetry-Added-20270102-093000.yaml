@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The secrets broker has a second NATS sign-in, the kind `broker-telemetry`, which publishes its own reports on GitHub calls, on the subjects under `notifications.envoy.github_rate._broker.`, and nothing else. Its CONNECT user has the name of the kind, so one service account can hold it beside `broker-wake`. Its entry in `BROKER_NATS_SERVICES` is `broker-telemetry/-/*=<service account>`.
+  It is admitted only on servers with the layout `native`. That layout has no place for the kind yet, so in this release no server admits it, and a sign-in is refused with `no_account`.
+  The auth service offers login level 10, whose record exempts this grant from the deny of `notifications.envoy.github_rate.>`. It denies the subjects that level 9 denies, and a hub needs no raise to take this release.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-7057

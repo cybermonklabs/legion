@@ -50,6 +50,10 @@ const (
 	AuditDrillControlUser = "audit-drill-control"
 )
 
+// BrokerTelemetryUser selects an account's broker-telemetry entry and its natsgrant.BrokerTelemetry
+// grant, so that one account of a broker can hold it beside its broker-wake entry.
+const BrokerTelemetryUser = "broker-telemetry"
+
 const ClickHouseUser = "clickhouse"
 
 // FanoutUser and FanoutAnswerUser are the two CONNECT users of fan-out, which signs in with one token
@@ -90,14 +94,15 @@ const BackupUserPrefix = "backup-"
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
-// FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix or
-// ReaderUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is no
-// service's, so the auth service reads no platform token beside it. Which entry a user asks for, and
-// whether a step declares the store account such a user names, is the auth service's to decide.
+// FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, BrokerTelemetryUser, or
+// OperatorUserPrefix or ReaderUserPrefix and one account word of lower-case letters, digits and '_'.
+// Every other user is no service's, so the auth service reads no platform token beside it. Which entry
+// a user asks for, and whether a step declares the store account such a user names, is the auth
+// service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
 	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
-		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser:
+		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, BrokerTelemetryUser:
 		return true
 	}
 	word, named := strings.CutPrefix(user, OperatorUserPrefix)

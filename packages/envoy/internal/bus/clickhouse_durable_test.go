@@ -188,8 +188,8 @@ func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	if err != nil || len(messages) != 1 {
 		t.Fatalf("fetch from the durable: %d messages, %v", len(messages), err)
 	}
-	if got := messages[0]; got.Subject != item.Topic || got.Header.Get(nats.MsgIdHdr) != id {
-		t.Fatalf("the durable handed over %s with Nats-Msg-Id %q, want %s with %q", got.Subject, got.Header.Get(nats.MsgIdHdr), item.Topic, id)
+	if got := messages[0]; got.Subject != item.Topic || got.Header.Get(nats.MsgIdHdr) != item.EventID {
+		t.Fatalf("the durable handed over %s with Nats-Msg-Id %q, want %s with %q", got.Subject, got.Header.Get(nats.MsgIdHdr), item.Topic, item.EventID)
 	}
 	stream, err := client.JS().StreamInfo(Stream)
 	if err != nil {

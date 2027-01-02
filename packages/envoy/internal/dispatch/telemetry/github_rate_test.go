@@ -32,30 +32,30 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 	if err := admin.Exec(t.Context(), "SYSTEM STOP MERGES events.github_rate"); err != nil {
 		t.Fatal(err)
 	}
-	build := func(publish telemetrytest.Publish) (subject string, data []byte, id string) {
+	build := func(publish telemetrytest.Publish) (subject string, data []byte, item contracts.Envelope) {
 		t.Helper()
 		messages, err := publish.Messages()
 		if err != nil || len(messages) != 1 {
 			t.Fatalf("%s makes %d messages, %v; want one", publish.Path, len(messages), err)
 		}
-		var item contracts.Envelope
 		if err := json.Unmarshal(messages[0].Data, &item); err != nil {
 			t.Fatal(err)
 		}
-		return messages[0].Subject, messages[0].Data, item.SourceEventID
+		return messages[0].Subject, messages[0].Data, item
 	}
 	info, err := store.JS.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	window := info.Config.Duplicates
-	subject, first, id := build(loaded.Publishes[0])
+	subject, first, report := build(loaded.Publishes[0])
+	id := report.SourceEventID
 	const lane = "notifications.envoy.github_rate."
 	if !strings.HasPrefix(subject, lane) {
 		t.Fatalf("the case's first message is on %s, want the notification stream's lane %s>", subject, lane)
 	}
 	for i, want := range []bool{false, true} {
-		ack, err := store.JS.Publish(subject, first, nats.MsgId(id))
+		ack, err := store.JS.Publish(subject, first, nats.MsgId(report.EventID))
 		if err != nil {
 			t.Fatalf("publish %d of %s: %v", i+1, id, err)
 		}
@@ -65,16 +65,17 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 	}
 	t.Logf("%s: published on %s, and again at once, which the stream's %s duplicate window dropped", id, subject, window)
 	store.Settle(t)
-	againSubject, again, againID := build(loaded.Publishes[0])
-	if againSubject != subject || againID != id || string(again) == string(first) {
-		t.Fatalf("the message built again is on %s under %s, the same bytes %t; want the same subject and id, and a new envelope", againSubject, againID, string(again) == string(first))
+	againSubject, again, rebuilt := build(loaded.Publishes[0])
+	if againSubject != subject || rebuilt.SourceEventID != id || string(again) == string(first) {
+		t.Fatalf("the message built again is on %s under %s, the same bytes %t; want the same subject and id, and a new envelope", againSubject, rebuilt.SourceEventID, string(again) == string(first))
 	}
 	if _, err := store.JS.Publish(subject, again); err != nil {
 		t.Fatal(err)
 	}
 	retiredSubject := "notifications.ci." + strings.TrimPrefix(subject, lane) + ".github_rate"
-	_, retired, retiredID := build(loaded.Publishes[1])
-	ack, err := store.JS.Publish(retiredSubject, retired, nats.MsgId(retiredID))
+	_, retired, retiredReport := build(loaded.Publishes[1])
+	retiredID := retiredReport.SourceEventID
+	ack, err := store.JS.Publish(retiredSubject, retired, nats.MsgId(retiredReport.EventID))
 	if err != nil {
 		t.Fatal(err)
 	}

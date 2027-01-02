@@ -81,7 +81,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"private.*.notifications.legion.wake", "private.*.notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"notifications.legion.*.input.v1.>", "notifications.legion.*.input.v1.>", []string{"WithinProjects(Daemon)"}},
-		{"notifications.envoy.github_rate.>", "notifications.envoy.github_rate.>", []string{"Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"}},
+		{"notifications.envoy.github_rate.>", "notifications.envoy.github_rate.>", []string{"Daemon", "WithinProjects(Daemon)", "Dispatch", "kind:broker-telemetry", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"}},
 		{"notifications.envoy.refused_message_end.*", "notifications.envoy.refused_message_end.>", slices.Concat(edge, sessionListeners)},
 		{"notifications.envoy.mailbox.fence.>", "notifications.envoy.mailbox.fence.>", []string{"kind:fanout"}},
 		{"notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
@@ -175,6 +175,8 @@ func earlyFamilyName(label string) string {
 		return "WithinProjects(Daemon)"
 	case "BrokerWake":
 		return "kind:broker-wake"
+	case "BrokerTelemetry":
+		return "kind:broker-telemetry"
 	case "RoleStorage":
 		return "kind:role-storage"
 	case "CatchupStore":
@@ -335,7 +337,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "OperatorReleasedIn", "Program",
 		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern", "SessionWatch",
 		"StepDown", "Topology", "WakeAdvisories", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:fanout", "kind:role-storage", "kind:session-move",
+		"WithinProjects(Daemon)", "kind:broker-telemetry", "kind:broker-wake", "kind:catchup-store", "kind:fanout", "kind:role-storage", "kind:session-move",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {

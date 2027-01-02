@@ -263,12 +263,13 @@ var rigServices = []rigServiceEntry{
 // edge listener entry, and the session watch's reader.
 var rigWakeReaders = []string{"legion-go-P1-wake", "legion-go-P1-wake-project", natsgrant.SessionWatchDurable}
 
-// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
+// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices, but for
+// broker-telemetry, which no server of the rig admits.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	t.Parallel()
 	var missing []string
 	for _, kind := range config.NATSServiceKinds() {
-		if !slices.ContainsFunc(rigServices, func(s rigServiceEntry) bool { return s.kind == string(kind) }) {
+		if kind != config.NATSBrokerTelemetry && !slices.ContainsFunc(rigServices, func(s rigServiceEntry) bool { return s.kind == string(kind) }) {
 			missing = append(missing, string(kind))
 		}
 	}

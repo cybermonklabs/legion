@@ -11,4 +11,5 @@ const (
 	IntakeBodiesBucket         = topology.IntakeBodiesBucket
 	IntakeReceiverInbox        = "_INBOX_envoy._intake_receiver"
 	BrokerWakeInbox            = "_INBOX_envoy._broker_wake"
+	BrokerTelemetryInbox       = "_INBOX_envoy._broker_telemetry"
 )

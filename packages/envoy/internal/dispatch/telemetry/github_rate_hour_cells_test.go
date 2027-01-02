@@ -84,7 +84,7 @@ func githubRateHourCellsTakeFullMessagesUnder256MiB(t *testing.T, store *telemet
 		if err != nil {
 			t.Fatal(err)
 		}
-		headers := len("NATS/1.0\r\nNats-Msg-Id: \r\nNats-Expected-Stream: ENVOY_NOTIFICATIONS\r\n\r\n") + len(envelope.SourceEventID)
+		headers := len("NATS/1.0\r\nNats-Msg-Id: \r\nNats-Expected-Stream: ENVOY_NOTIFICATIONS\r\n\r\n") + len(envelope.EventID)
 		return string(row), 22 + len(envelope.Topic) + 4 + headers + len(body) + 8
 	}
 	long := strings.Repeat("c", 1024)

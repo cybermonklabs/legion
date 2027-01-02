@@ -119,9 +119,10 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	webhook := "webhook-listener/example-webhook/*=" + webhookListenerAccount
 	broker := "broker-wake/-/*=system:serviceaccount:example-ns:broker"
 	otherBroker := "broker-wake/-/*=system:serviceaccount:example-ns:other-broker"
+	reports := "broker-telemetry/-/*=system:serviceaccount:example-ns:broker"
 	const role = "arn:aws:iam::111122223333:role/envoy/example-listener"
 	task := "listener/example-task/*=" + role
-	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker+" "+task, withRoles(t))
+	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker+" "+reports+" "+task, withRoles(t))
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
 		{Kind: NATSListener, MachineID: "dev-stack", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
@@ -131,8 +132,11 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 		{Kind: NATSWebhookListener, MachineID: "example-webhook", Account: inCluster(webhookListenerAccount), AllProjects: true, Text: webhook},
 		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:broker"), AllProjects: true, Text: broker},
 		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:other-broker"), AllProjects: true, Text: otherBroker},
+		{Kind: "broker-telemetry", Account: inCluster("system:serviceaccount:example-ns:broker"), AllProjects: true, Text: reports},
 		{Kind: NATSListener, MachineID: "example-task", Account: identity.Account{Kind: aws.Kind, Address: role}, AllProjects: true, Text: task},
 	}, services)
+	require.Equal(t, natscred.ServiceUser, services[5].User())
+	require.Equal(t, natscred.BrokerTelemetryUser, services[7].User())
 	none, err := ParseNATSServices("  ", noIssuers)
 	require.NoError(t, err)
 	require.Empty(t, none)
@@ -204,6 +208,10 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 		"a broker wake with empty scope":              "broker-wake/-/=" + daemonAccount,
 		"a broker wake with too few parts":            "broker-wake/-=" + daemonAccount,
 		"a broker wake with too many parts":           "broker-wake/-/*/extra=" + daemonAccount,
+		"broker telemetry with a machine id":          "broker-telemetry/host-a/*=" + daemonAccount,
+		"broker telemetry with an empty machine id":   "broker-telemetry//*=" + daemonAccount,
+		"broker telemetry with exchange scope":        "broker-telemetry/-/-=" + daemonAccount,
+		"broker telemetry with project scope":         "broker-telemetry/-/PROJ=" + daemonAccount,
 		"no account":                                  "daemon/-/-",
 		"too few parts":                               "daemon/-=" + daemonAccount,
 		"an account of neither form":                  "daemon/-/-=example-daemon",

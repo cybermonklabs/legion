@@ -192,7 +192,7 @@ func TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone(t *testing.T) {
 		}
 		refused = append(refused, p.kind)
 		s.requireRefusedOnNewServers(t, p, "no_account")
-		s.requireIn(t, s.hub, p)
+		s.requireAnswerOfTodaysServers(t, p)
 	}
 	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSDaemon, config.NATSJSRead, config.NATSSessionWatch} {
 		if !slices.Contains(refused, kind) {
@@ -213,7 +213,7 @@ func TestANewServerWithoutALayoutLetsNobodyIn(t *testing.T) {
 	})
 	for _, p := range everyProgramAs() {
 		s.requireRefusedOnNewServers(t, p, "layout_unknown")
-		s.requireIn(t, s.hub, p)
+		s.requireAnswerOfTodaysServers(t, p)
 	}
 	s.requireOnlyTheAuthServiceInG(t)
 }
@@ -223,7 +223,7 @@ func TestWithoutTheSettingTheBrokerHasOneSet(t *testing.T) {
 	s := newSetsStand(t)
 	s.start(t, nil)
 	for _, p := range everyProgramAs() {
-		s.requireIn(t, s.hub, p)
+		s.requireAnswerOfTodaysServers(t, p)
 	}
 	services := 0
 	for _, conn := range s.connectionsOfToday(t) {

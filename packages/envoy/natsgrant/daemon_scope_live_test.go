@@ -307,7 +307,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			_, err = stream.GetLastMsgForSubject(ctx, rateSubject)
 			require.ErrorIs(t, err, jetstream.ErrMsgNotFound)
 			require.NoError(t, githubrateevents.DurableReads(ownJS)(ctx))
-			envelope := listenerwire.Envelope{Topic: rateSubject, SourceEventID: "scoped-daemon-rate"}
+			envelope := listenerwire.Envelope{Topic: rateSubject, EventID: "scoped-daemon-rate-event", SourceEventID: "scoped-daemon-rate"}
 			require.NoError(t, githubrateevents.JetStreamPublish(ownJS)(ctx, envelope))
 			stored, err := stream.GetLastMsgForSubject(ctx, rateSubject)
 			require.NoError(t, err)

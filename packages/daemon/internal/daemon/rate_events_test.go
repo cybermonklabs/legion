@@ -209,11 +209,11 @@ func TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant(t *testing.T) {
 		for i, stored := range onSubject(held, subject) {
 			seq := int64(i + 1)
 			want := githubrateevents.MessageID(events.identity, scope, seq)
-			if stored.msgID != want || stored.envelope.SourceEventID != want || stored.envelope.Source != githubrateevents.ProgramDaemon ||
+			if stored.msgID == "" || stored.msgID != stored.envelope.EventID || stored.envelope.SourceEventID != want || stored.envelope.Source != githubrateevents.ProgramDaemon ||
 				stored.payload.Seq != seq || stored.payload.ScopeKind != scope.Kind || stored.payload.ScopeID != scope.ID {
-				t.Errorf("message %d on %s = id %q, source %q, seq %d, scope %s/%s; want id %q, source %s, seq %d, scope %s/%s",
-					seq, subject, stored.msgID, stored.envelope.Source, stored.payload.Seq, stored.payload.ScopeKind, stored.payload.ScopeID,
-					want, githubrateevents.ProgramDaemon, seq, scope.Kind, scope.ID)
+				t.Errorf("message %d on %s = Nats-Msg-Id %q, id %q, source %q, seq %d, scope %s/%s; want the event id %q, id %q, source %s, seq %d, scope %s/%s",
+					seq, subject, stored.msgID, stored.envelope.SourceEventID, stored.envelope.Source, stored.payload.Seq, stored.payload.ScopeKind, stored.payload.ScopeID,
+					stored.envelope.EventID, want, githubrateevents.ProgramDaemon, seq, scope.Kind, scope.ID)
 			}
 		}
 	}

@@ -14,7 +14,7 @@ import (
 const githubRatePublishBound = 2 * time.Second
 
 func (c *Client) PublishGithubRate(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
-	return c.publishOnOwnID(ctx, item, Stream, githubRatePublishBound)
+	return c.publishOnOwnID(ctx, item, physicalMessageID(item.EventID), Stream, githubRatePublishBound)
 }
 
 var ErrClickHouseDurableUnread = errors.New("ClickHouse's durable does not read " + contracts.GithubRateTopicPrefix + ">")

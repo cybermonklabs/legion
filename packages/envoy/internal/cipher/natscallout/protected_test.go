@@ -77,7 +77,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			}
 		}
 	}
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range kindsOutsideNative() {
 		if kind == config.NATSOperator {
 			continue
 		}

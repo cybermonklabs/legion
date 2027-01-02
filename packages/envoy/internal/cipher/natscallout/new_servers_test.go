@@ -7,18 +7,28 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
 const nativeTag = "envoy-layout-native"
+
+const brokerAccount = "system:serviceaccount:example-ns:broker"
 
 func everyOccupant() []natslayout.Occupant {
 	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
@@ -63,6 +73,57 @@ func TestTheReaderOfOneStoreAccountIsOnNewServersAlone(t *testing.T) {
 		for _, user := range natslayout.JSReadUsers() {
 			r.refusedAs(t, "no_account", natslayout.Occupant{Kind: natsgrant.KindJSRead, User: user}, tags...)
 		}
+	}
+}
+
+func TestBrokerTelemetryIsRefusedOnEachServer(t *testing.T) {
+	t.Parallel()
+	const wake = "broker-wake/-/*=" + brokerAccount
+	const both = wake + " broker-telemetry/-/*=" + brokerAccount
+	for _, row := range []struct {
+		name, entries, tag, label, wakesIn string
+	}{
+		{"without its entry", wake, "", "service_not_listed", config.GlobalNATSAccount},
+		{"no layout", both, "", "no_account", config.GlobalNATSAccount},
+		{"first-hold", both, firstHoldTag, "no_account", "BROKER_WAKE"},
+		{"containment", both, containmentTag, "no_account", "BROKER_WAKE"},
+		{"native", both, nativeTag, "no_account", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			services, err := config.ParseNATSServices(row.entries, boot.Settings{})
+			require.NoError(t, err)
+			keys := testnats.NewCalloutKeys(t)
+			hub := testnats.CalloutConfig(keys)
+			if row.tag != "" {
+				hub = "server_tags: [\"" + row.tag + "\"]\n" + testnats.CalloutAccountsConfig(keys, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "BROKER_WAKE"})
+			}
+			_, url := testnats.StartConfig(t, hub, []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+			settings := serviceSettings(t, url, keys)
+			settings.Services, settings.Account = services, config.GlobalNATSAccount
+			now, registry := time.Now(), metrics.New()
+			startServiceWith(t, settings, Deps{NeedsLayout: row.tag == nativeTag, Metrics: NewMetrics(registry), ServiceToken: serviceTokens(map[string]platformToken{
+				"broker-token": {account: brokerAccount, issued: now, expiry: now.Add(time.Hour)},
+			})}, Decide)
+			signIn := func(user, inbox string) (*nats.Conn, error) {
+				conn, err := nats.Connect(url, nats.UserInfo(user, "broker-token"), nats.CustomInboxPrefix(inbox), nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))
+				if err == nil {
+					t.Cleanup(conn.Close)
+				}
+				return conn, err
+			}
+
+			_, err = signIn(natscred.BrokerTelemetryUser, bus.BrokerTelemetryInbox)
+			require.ErrorIs(t, err, nats.ErrAuthorization)
+			testwait.Eventually(t, "the refusal counted "+row.label, func() bool { return refusedFor(t, registry, row.label) == 1 })
+			wakes, err := signIn(natscred.ServiceUser, bus.BrokerWakeInbox)
+			if row.wakesIn == "" {
+				require.ErrorIs(t, err, nats.ErrAuthorization)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, row.wakesIn, testnats.ConnAccount(t, wakes))
+		})
 	}
 }
 

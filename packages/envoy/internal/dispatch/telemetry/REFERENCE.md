@@ -385,17 +385,19 @@ The CI stream's markers: a `workflow_job` or `workflow_run` delivery too large f
 
 ### events.github_rate
 
-GitHub API use: one row for each `github_rate` message a program publishes on the notification stream `ENVOY_NOTIFICATIONS`, keyed by its message id, with each field as published.
+GitHub API use: one row for each `github_rate` message a program publishes on the notification stream `ENVOY_NOTIFICATIONS`, keyed by its `message_id`, with each field as published.
 Dispatch, each Legion daemon and the broker publish one message every minute for each scope they call GitHub under (an installation, an App's own key, or the program's `none` scope), quiet minutes included, on `notifications.envoy.github_rate.<account>._`, `notifications.envoy.github_rate._app.<app id>` and `notifications.envoy.github_rate._none.<program>`, each part a subject token. A message on another stream or subject, the retired `notifications.ci.<scope>.<id>.github_rate` among them, is no row.
 A message takes at most 65,536 bytes in the stream's file store, its subject, headers and checksum included. Dispatch and the daemon send a minute whose one message would take more as parts, each a message of its own under the next `seq`: the first part carries the windows, each caller's calls are in one part unless they fill no part alone, then each hold is in one part, and every part carries the minute's `read_at` and `leaving`, its place among the parts as `part` (from 1) and their count as `parts`, which a whole minute's message does not carry. A string of a call or a hold longer than 1,024 bytes is cut to 1,024 bytes. Every view sums the parts as it sums the messages of other minutes, and only a minute's last part says its process left (`events.github_rate_stream_days`), so a leaving minute whose last part was lost reads `incomplete`.
-The message id, `github-rate.<program>.<deployment>.<process>.<process_started_at, unix ns>.<scope_kind>.<scope_id>.<seq>`, is the envelope's `source_event_id` and `dedupe_key` and the publish's Nats-Msg-Id. The stream's duplicate window covers every message it keeps, so it drops a publish again under the same id; a copy the store takes anyway, delivered again or published under a new `event_id`, is one row.
+A report's own id, `github-rate.<program>.<deployment>.<process>.<process_started_at, unix ns>.<scope_kind>.<scope_id>.<seq>`, is the envelope's `source_event_id` and `dedupe_key`.
+Its Nats-Msg-Id is the envelope's `event_id`, and a report that is sent again keeps it.
+The stream's duplicate window covers every message it keeps, so it drops a publish again under the same Nats-Msg-Id; a copy the store takes anyway, delivered again or published under a new `event_id`, is one row.
 A message lost from its sequence is no row: its `seq` is missing from its (`program`, `deployment`, `process`, `process_started_at`, `scope_kind`, `scope_id`), and no row of zero calls stands in for it.
 A row whose message breaks the contract names each field it breaks in `malformed`: a time that is not RFC 3339 in UTC with `Z` and 0 to 9 fraction digits (another offset, `+00:00` among them, a unix time as a string or a number, an empty string) holds null; `previous_read_at` set on seq 1 or null on a later seq; `leaving` absent; a value outside its closed set; a value of another JSON type than the lane's example of the kind gives it (`seq`, the ids, a window's numbers, a call's count are numbers; a hold's `detail` is a string); a source that is not the program; a message id that is not the one built from the payload. `events.github_rate_malformed` counts them, and the table's skip index `has_malformed` lets it read only the granules that hold a malformed row.
 `legion_reader` does not read it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
-| `message_id` | `String` | The message id, the envelope's `source_event_id`: the row's key. |
+| `message_id` | `String` | The report's own id, the envelope's `source_event_id`: the row's key. |
 | `scope_kind` | `LowCardinality(String)` | The message's scope: `installation`, `app` (the calls under the App's own key, which GitHub charges to no installation) or `none` (the calls with a person's token, and each hold of scope `user`). |
 | `scope_id` | `String` | The installation id, the App id, or the program's name for `none`. |
 | `app_id` | `UInt64` | The App the scope belongs to; 0 where the message names none. |

@@ -130,7 +130,7 @@ func JetStreamPublish(js jetstream.JetStream) Publish {
 		if err != nil {
 			return err
 		}
-		_, err = js.Publish(ctx, envelope.Topic, data, jetstream.WithMsgID(envelope.SourceEventID), jetstream.WithExpectStream(Stream))
+		_, err = js.Publish(ctx, envelope.Topic, data, jetstream.WithMsgID(envelope.EventID), jetstream.WithExpectStream(Stream))
 		return err
 	}
 }
@@ -626,7 +626,7 @@ func StoredBytes(envelope listenerwire.Envelope) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return 22 + len(envelope.Topic) + 4 + storedHeaderBytes + len(envelope.SourceEventID) + len(data) + 8, nil
+	return 22 + len(envelope.Topic) + 4 + storedHeaderBytes + len(envelope.EventID) + len(data) + 8, nil
 }
 
 func Envelopes(identity Identity, scope Scope, seq int64, at time.Time, previous *time.Time, leaving bool,
