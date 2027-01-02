@@ -203,7 +203,11 @@ func ServeDispatchRedelivery(ctx context.Context, client *Client, handle func(co
 		mu.Lock()
 		cancel()
 		mu.Unlock()
-		_ = client.UnsubscribeCore(sub)
+		// Main #20599 removed Client.UnsubscribeCore; this is its body: the registration is retired so
+		// that no recovery binds it again, and the subscription it holds is unsubscribed at once.
+		if active, _ := client.retire(sub); active != nil {
+			_ = active.Unsubscribe()
+		}
 		running.Wait()
 	}), nil
 }

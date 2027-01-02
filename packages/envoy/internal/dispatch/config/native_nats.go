@@ -17,7 +17,7 @@ func NativeNATSURLs(lookup func(string) (string, bool)) ([]string, error) {
 	if !set {
 		return nil, nil
 	}
-	urls, err := natsURLs(raw)
+	urls, err := NATSURLs(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s %w (expected a comma-separated list of NATS URLs)", NativeNATSURLsVariable, err)
 	}
