@@ -132,7 +132,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.WebBuildRequired, "a signed-in page must name its build in web_build")
 		return
 	}
-	live, retired, err := (&platform.Server{Server: s.Server}).RetiredBuild(r.Context(), build)
+	verdict, err := (&platform.Server{Server: s.Server}).RetiredBuild(r.Context(), build)
 	if s.RefusedBySocketCheck(w, r) {
 		return
 	}
@@ -156,8 +156,8 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket.Shut.AfterAgeStarts(aged)
 	socket.RelayClock, socket.RelayLatency = s.Clock(), s.AgentFrameRelayLatency
 	socket.Delivery = s.Deps.Events.Delivery()
-	if retired {
-		s.Log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.ClipShown(build))
+	if verdict.Retired {
+		s.Log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", verdict.Entry, "web_build", accesslog.ClipShown(build))
 		socket.CloseUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
 	}

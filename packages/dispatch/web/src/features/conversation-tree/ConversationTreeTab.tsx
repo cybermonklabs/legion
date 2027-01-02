@@ -1,4 +1,4 @@
-import { Collapsible } from "@legion/design/ui";
+import { Collapsible, innermostModal } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -271,7 +271,7 @@ function ReadersTree({
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
     const element = document.getElementById(rowDomId(id));
-    if (element === null) return;
+    if (element === null || innermostModal()?.contains(element) === false) return;
     element.focus({ preventScroll: true });
     if (!scroll) return;
     element.scrollIntoView({ block: "nearest" });

@@ -16,10 +16,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
+
+const searchRoutePatchText = " `search_route` assigns the configured Search session. " +
+	"Send it without `route`. A changed destination, a controller claim, or a claim change in progress returns " +
+	"409 PRECONDITION_FAILED. An unavailable controller claim authority returns 503 ENVOY_UNAVAILABLE."
 
 func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueAdmissionRecovery]) {
 	var input core.UpdateIssueInput
@@ -35,6 +40,18 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if session := call.Fields.SearchRoute; session != nil {
+		if call.Fields.Route != nil {
+			core.WriteError(w, r, apicode.RouteInvalid, "route and search_route cannot both be set")
+			return
+		}
+		route := "session:" + *session
+		if _, err := model.ParseRoute(route); err != nil {
+			core.WriteError(w, r, apicode.RouteInvalid, "search_route needs a session id")
+			return
+		}
+		call.Fields.Route = &route
 	}
 	if call.Fields.Labels != nil {
 		apiform.WarnLoneCR(r.Context(), "labels", (*call.Fields.Labels)...)

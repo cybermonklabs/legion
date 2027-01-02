@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
-import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
+import { keptTab, keyMinted, MemoryReplayLedger } from "../../__tests__/kept-sends-harness";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { ApiError, type SentRequest, type WriteMethod } from "../../api/client";
 import {
@@ -53,6 +53,80 @@ const kept = (key: string, fields: Partial<KeptWrite> = {}): KeptWrite => ({
   sent: true,
   target: null,
   ...fields,
+});
+
+test("a refused row still warns on leaving if storage cannot keep it", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  const write = kept(KEY, {
+    state: { status: "refused", refusal: { kind: "stopped" } },
+  });
+  const lackOfSpace = spyOn(tab.storage, "setItem").mockImplementation(() => {
+    throw new DOMException("Storage is full", "QuotaExceededError");
+  });
+  try {
+    expect(page.keep(write)).toBe(false);
+    expect(page.load("alice")).toEqual([]);
+    expect(page.holdsUnconfirmed()).toBe(true);
+    lackOfSpace.mockRestore();
+    expect(page.keep(write)).toBe(true);
+    expect(page.holdsUnconfirmed()).toBe(false);
+  } finally {
+    lackOfSpace.mockRestore();
+    tab.close();
+  }
+});
+
+test("Discard removes the refused request even when storage cannot remove its canceled replacement", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  const canceled = `dispatch.write-retry:${KEY}`;
+  const remove = tab.storage.removeItem;
+  const deletes = spyOn(tab.storage, "removeItem").mockImplementation((name) => {
+    if (name === canceled)
+      throw new DOMException("Cannot delete the canceled retry", "UnknownError");
+    remove(name);
+  });
+  try {
+    expect(
+      page.keep(kept(KEY, { state: { status: "refused", refusal: { kind: "stopped" } } }))
+    ).toBe(true);
+    tab.storage.setItem(canceled, "null");
+    page.forget(KEY);
+    expect(tab.page().load("alice")).toEqual([]);
+  } finally {
+    deletes.mockRestore();
+    tab.close();
+  }
+});
+
+test("forgetting a settled write retries a refused removal of its saved request, so nothing is left to replay while every save is refused", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  const name = `dispatch.write:${KEY}`;
+  const remove = tab.storage.removeItem;
+  let refused = 0;
+  const deletes = spyOn(tab.storage, "removeItem").mockImplementation((item) => {
+    if (item === name && refused === 0) {
+      refused += 1;
+      throw new DOMException("Cannot delete the saved request", "UnknownError");
+    }
+    remove(item);
+  });
+  try {
+    expect(page.keep(kept(KEY))).toBe(true);
+    const saves = spyOn(tab.storage, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    });
+    page.forget(KEY);
+    saves.mockRestore();
+    expect(refused).toBe(1);
+    expect(tab.storage.getItem(name)).toBeNull();
+    expect(tab.page().load("alice")).toEqual([]);
+  } finally {
+    deletes.mockRestore();
+    tab.close();
+  }
 });
 
 test("one versioned format, every write method kept, and an entry that does not parse dropped", () => {
@@ -614,7 +688,7 @@ test("a write resumes on its own only within five minutes of its press", () => {
 test("clearing drops every kept write and the leave prompt with it", () => {
   const tab = keptTab();
   const unload = new EventTarget();
-  const page = new WriteStorage(tab.storage, unload);
+  const page = new WriteStorage(tab.storage, unload, tab.ledger);
   const asks = () => {
     const leaving = new Event("beforeunload", { cancelable: true });
     unload.dispatchEvent(leaving);
@@ -634,7 +708,7 @@ test("clearing drops every kept write and the leave prompt with it", () => {
 test("a quiet write is kept and never raises the leave prompt", () => {
   const tab = keptTab();
   const unload = new EventTarget();
-  const page = new WriteStorage(tab.storage, unload);
+  const page = new WriteStorage(tab.storage, unload, tab.ledger);
   const asks = () => {
     const leaving = new Event("beforeunload", { cancelable: true });
     unload.dispatchEvent(leaving);
@@ -656,7 +730,7 @@ test("a quiet write is kept and never raises the leave prompt", () => {
 
 test("the storage says it holds an unconfirmed write exactly while leaving would ask", () => {
   const tab = keptTab();
-  const page = new WriteStorage(tab.storage, new EventTarget());
+  const page = new WriteStorage(tab.storage, new EventTarget(), tab.ledger);
   try {
     page.keep(kept("mark", { presentation: "quiet" }));
     const quiet = page.holdsUnconfirmed();
@@ -677,8 +751,9 @@ test("the storage says it holds an unconfirmed write exactly while leaving would
   }
 });
 
-test("a write the storage refuses removes what was kept under that key", () => {
+test("a failed Stop update keeps the body in a state that needs an explicit retry", () => {
   const tab = keptTab();
+  let rejectNext = false;
   const refusing: Storage = {
     clear: () => tab.storage.clear(),
     getItem: (name) => tab.storage.getItem(name),
@@ -688,24 +763,57 @@ test("a write the storage refuses removes what was kept under that key", () => {
     },
     removeItem: (name) => tab.storage.removeItem(name),
     setItem: (name, value) => {
-      if (value.includes('"stopping":true')) throw new Error("QuotaExceededError");
+      if (rejectNext) {
+        rejectNext = false;
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      }
       tab.storage.setItem(name, value);
     },
   };
-  const page = new WriteStorage(refusing, new EventTarget());
+  const page = new WriteStorage(refusing, new EventTarget(), tab.ledger);
   try {
     page.keep(kept("out", { state: { status: "late", stopping: false } }));
     expect(tab.kept("out")).toMatchObject({ state: { status: "late" } });
-    page.keep(kept("out", { state: { status: "late", stopping: true } }));
-    expect(tab.kept("out")).toBeUndefined();
+    rejectNext = true;
+    expect(page.keep(kept("out", { state: { status: "late", stopping: true } }))).toBe(true);
+    expect(tab.page().load("alice")).toMatchObject([
+      {
+        key: "out",
+        state: { status: "refused", refusal: { kind: "stopped" } },
+        request: kept("out").request,
+      },
+    ]);
   } finally {
+    tab.close();
+  }
+});
+
+test("a failed pending update keeps the prior request and its text", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  const request = {
+    method: "POST" as const,
+    path: "/api/v1/issues/CORE-1/messages",
+    body: { body: "Keep these words" },
+  };
+  page.keep(kept("out", { request }));
+  const refuse = spyOn(tab.storage, "setItem").mockImplementation(() => {
+    throw new DOMException("Storage is full", "QuotaExceededError");
+  });
+  try {
+    expect(page.keep(kept("out", { request, state: { status: "late", stopping: false } }))).toBe(
+      false
+    );
+    expect(tab.page().load("alice")).toMatchObject([{ key: "out", request }]);
+  } finally {
+    refuse.mockRestore();
     tab.close();
   }
 });
 
 test("a page with no storage keeps nothing and still asks before the tab is closed", () => {
   const unload = new EventTarget();
-  const page = new WriteStorage(undefined, unload);
+  const page = new WriteStorage(undefined, unload, new MemoryReplayLedger());
   const asks = () => {
     const leaving = new Event("beforeunload", { cancelable: true });
     unload.dispatchEvent(leaving);
@@ -716,6 +824,40 @@ test("a page with no storage keeps nothing and still asks before the tab is clos
   expect(page.load("alice")).toEqual([]);
   page.forget("out");
   expect(asks()).toBe(false);
+});
+
+test("a page with no storage reports a close as kept, since no copy can hold what it never saved, and a retired page reports it unkept", () => {
+  const ledger = new MemoryReplayLedger();
+  ledger.refuseCloses = true;
+  expect(new WriteStorage(undefined, new EventTarget(), ledger).closeReplays("k1")).toBe(true);
+  const tab = keptTab();
+  const page = tab.page();
+  expect(page.closeReplays("k1")).toBe(true);
+  tab.close();
+  expect(page.closeReplays("k2")).toBe(false);
+});
+
+test("two copies of a tab's storage, as Duplicate Tab makes, take one replay permission once between them", async () => {
+  const permit = PRESSED_AT + 0.5;
+  const original = keptTab();
+  const copy = keptTab(original.ledger);
+  try {
+    for (const tab of [original, copy]) {
+      tab.storage.setItem(
+        `dispatch.write-replay:${KEY}`,
+        JSON.stringify({ at: permit, login: "alice" })
+      );
+    }
+    const taken = [
+      await original.page().takeReplayPermit(KEY, "alice", permit, PRESSED_AT),
+      await copy.page().takeReplayPermit(KEY, "alice", permit, PRESSED_AT),
+    ];
+    expect(taken).toEqual([true, false]);
+    expect(copy.storage.getItem(`dispatch.write-replay:${KEY}`)).toBeNull();
+  } finally {
+    original.close();
+    copy.close();
+  }
 });
 
 test("what a write was about and what was done for it are kept, and an entry without them loads", () => {

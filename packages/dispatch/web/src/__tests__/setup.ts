@@ -25,6 +25,7 @@ import { resetOpenedHits } from "../features/search/opened-hits";
 import { loadDialogParts } from "../features/shell/dialog-parts-store";
 import { resetQuotes } from "../features/threads/quote-reply";
 import { resetDraftStorage } from "../features/writes/draft-store";
+import { resetReplayLedger } from "../features/writes/replay-ledger";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { resetFirstLoads } from "../lib/first-load";
@@ -178,6 +179,7 @@ afterEach(() => {
 });
 
 afterEach(restoreQuietConsoleError);
+afterEach(resetReplayLedger);
 
 installActMessageRecorder();
 beforeEach(restoreQuietConsoleError);

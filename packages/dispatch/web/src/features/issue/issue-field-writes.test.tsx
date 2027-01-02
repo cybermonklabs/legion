@@ -63,6 +63,7 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { replayLedgerIdle } from "../writes/replay-ledger";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
@@ -896,7 +897,7 @@ test("an older pick's refusal reported with no Retry offers Retry once the newer
   }
 });
 
-async function pickAndReload(picks: readonly string[], pressedAgo: number) {
+async function picksKeptAcrossAReload(picks: readonly string[], pressedAgo: number) {
   const client = signedIn();
   const view = renderIn(client, <CachedPriority reads={dispatchReads()} />);
   const user = userEvent.setup();
@@ -904,9 +905,57 @@ async function pickAndReload(picks: readonly string[], pressedAgo: number) {
     await pickPriority(user, `P${pick}`);
   }
   reloadKeepingWrites(view.unmount, pressedAgo);
-  const after = signedInHolding();
+  return signedInHolding();
+}
+
+async function pickAndReload(picks: readonly string[], pressedAgo: number) {
+  const after = await picksKeptAcrossAReload(picks, pressedAgo);
   writesOf(after).resume("alice");
+  await act(() => replayLedgerIdle());
   return after;
+}
+
+function holdReplayLedger() {
+  const kept = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+  const factory = globalThis.indexedDB;
+  const answer = Promise.withResolvers<void>();
+  let asked = 0;
+  let held = 0;
+  const holding: IDBFactory = {
+    cmp: (first, second) => factory.cmp(first, second),
+    databases: () => factory.databases(),
+    deleteDatabase: (name) => factory.deleteDatabase(name),
+    open: (name, version) => {
+      const opening = factory.open(name, version);
+      if (name !== "dispatch-write-replays") return opening;
+      asked += 1;
+      let opened: IDBOpenDBRequest["onsuccess"] = null;
+      Object.defineProperty(opening, "onsuccess", {
+        configurable: true,
+        get: () => (event: Event) => {
+          held += 1;
+          void answer.promise.then(() => {
+            held -= 1;
+            opened?.call(opening, event);
+          });
+        },
+        set: (handler: IDBOpenDBRequest["onsuccess"]) => {
+          opened = handler;
+        },
+      });
+      return opening;
+    },
+  };
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: holding });
+  return {
+    answer: () => answer.resolve(),
+    asked: () => asked,
+    held: () => held,
+    restore: () => {
+      answer.resolve();
+      if (kept !== undefined) Object.defineProperty(globalThis, "indexedDB", kept);
+    },
+  };
 }
 
 test("picks kept across a reload are sent again within five minutes, in the order they were made, and show from the first answer after it", async () => {
@@ -929,6 +978,38 @@ test("picks kept across a reload are sent again within five minutes, in the orde
     const keys = patchIssue.mock.calls.map((call) => call[2].key);
     expect(keys[1]).toBe(keys[0] as string);
     expect(keys[2]).not.toBe(keys[0] as string);
+  } finally {
+    patchIssue.mockRestore();
+  }
+});
+
+test("picks kept across a reload show the priority Dispatch confirmed while the replay ledger has not answered, and the newest pick once it answers", async () => {
+  const patchIssue = answerIssuePatches().mockImplementation(
+    () => Promise.withResolvers<Issue>().promise
+  );
+  try {
+    const after = await picksKeptAcrossAReload(["0", "3"], 0);
+    const ledger = holdReplayLedger();
+    try {
+      writesOf(after).resume("alice");
+      const reads = dispatchReads();
+      await act(() => after.fetchQuery({ ...issueQuery(issue.key), queryFn: reads.detail }));
+      expect(ledger.asked(), "the reload asked the replay ledger").toBeGreaterThan(0);
+      await waitFor(() =>
+        expect(ledger.held(), "the replay ledger's open succeeded and is held").toBeGreaterThan(0)
+      );
+      expect(writesOf(after).rows(), "no pick resumed before the ledger answers").toEqual([]);
+      expect(cachedPriorities(after).detail, "Dispatch's confirmed priority, P1").toBe(1);
+      expect(ledger.held(), "P1 was read while the ledger's answer was held").toBeGreaterThan(0);
+
+      ledger.answer();
+      await act(() => replayLedgerIdle());
+      expect(ledger.held(), "every held answer was let through").toBe(0);
+      expect(cachedPriorities(after).detail, "the newest kept pick, P3").toBe(3);
+      expect(bodies(patchIssue)).toEqual([{ priority: 0 }, { priority: 0 }]);
+    } finally {
+      ledger.restore();
+    }
   } finally {
     patchIssue.mockRestore();
   }
@@ -2707,6 +2788,7 @@ test("a due-date pick kept across a reload is sent again", async () => {
     reloadKeepingWrites(dueDate.unmount);
     const after = signedInHolding();
     writesOf(after).resume("alice");
+    await act(() => replayLedgerIdle());
     await act(() => after.fetchQuery({ ...issueQuery(issue.key), queryFn: async () => details }));
     expect(after.getQueryData<IssueDetails>(detailKey)?.due_date).toBe("2026-12-10");
 
@@ -2715,6 +2797,59 @@ test("a due-date pick kept across a reload is sent again", async () => {
     expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }, { due_date: "2026-12-10" }]);
     const keys = patchIssue.mock.calls.map((call) => call[2].key);
     expect(keys[1]).toBe(keys[0] as string);
+  } finally {
+    patchIssue.mockRestore();
+  }
+});
+
+test("a due-date pick kept across a reload shows no due date, as Dispatch confirmed, while the replay ledger has not answered, and the kept pick once it answers", async () => {
+  const patchIssue = answerIssuePatches().mockImplementation(
+    () => Promise.withResolvers<Issue>().promise
+  );
+  try {
+    const before = signedIn();
+    const dueDate = renderDueDate(before, dueDateReads(null).detail);
+    await act(async () => {
+      dueDate.result.current.submit("2026-12-10");
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }]));
+    reloadKeepingWrites(dueDate.unmount);
+    const after = signedInHolding();
+    const ledger = holdReplayLedger();
+    try {
+      writesOf(after).resume("alice");
+      const dispatch = dueDateReads(null);
+      await act(() => after.fetchQuery({ ...issueQuery(issue.key), queryFn: dispatch.detail }));
+      const field = renderDueDate(after, dispatch.detail);
+      try {
+        expect(ledger.asked(), "the reload asked the replay ledger").toBeGreaterThan(0);
+        await waitFor(() =>
+          expect(ledger.held(), "the replay ledger's open succeeded and is held").toBeGreaterThan(0)
+        );
+        expect(writesOf(after).rows(), "no pick resumed before the ledger answers").toEqual([]);
+        expect(field.result.current.shown, "no due date, as Dispatch confirmed").toBeNull();
+        expect(cachedDueDates(after).detail).toBeNull();
+        expect(
+          ledger.held(),
+          "no due date was read while the ledger's answer was held"
+        ).toBeGreaterThan(0);
+
+        ledger.answer();
+        await act(() => replayLedgerIdle());
+        expect(ledger.held(), "every held answer was let through").toBe(0);
+        await waitFor(() => expect(field.result.current.shown, "the kept pick").toBe("2026-12-10"));
+        expect(cachedDueDates(after).detail).toBe("2026-12-10");
+        expect(bodies(patchIssue)).toEqual([
+          { due_date: "2026-12-10" },
+          { due_date: "2026-12-10" },
+        ]);
+      } finally {
+        field.unmount();
+      }
+    } finally {
+      ledger.restore();
+    }
   } finally {
     patchIssue.mockRestore();
   }
