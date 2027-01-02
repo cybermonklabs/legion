@@ -13,7 +13,7 @@ import (
 var commentCopyTables = []string{"comment_block_texts_owed", "comment_parties_cursor", "moved_posts_copy"}
 
 func beforeCommentActs(classes RowSecurityList) RowSecurityList {
-	earlier := cloneRowSecurityClasses(classes)
+	earlier := beforeMessageRules(classes)
 	events := earlier["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(judgedBeforeCommentActs(), slices.Concat(ownerlessEventTypes, directPostEventTypes))
 	for index, target := range events.Targets {
@@ -46,7 +46,7 @@ const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what 
 // RowSecurityCommentActTablesSQL renders the columns and the stamps of commentActTables, the stamp of events with
 // commentActTypes in it, and the policies of commentActTables and commentCopyTables.
 func RowSecurityCommentActTablesSQL() (string, error) {
-	classes := contentNewestRegistry()
+	classes := contentBeforeMessageRules()
 	changed, err := changedStatements(contentBeforeCommentActs(), classes)
 	if err != nil {
 		return "", err

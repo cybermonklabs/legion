@@ -302,6 +302,7 @@ func init() {
 	closeUnplacedRows(RowSecurityClasses)
 	judgeReplyPreviews(RowSecurityClasses)
 	placeCommentActs(RowSecurityClasses)
+	placeMessageRules(RowSecurityClasses)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed

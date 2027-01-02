@@ -52,6 +52,13 @@ A source that names an agent has to be written before the one of the issue, and 
 
 **The event of a reply holds the first words of the message that it answers (`reply_body`), so it takes that message's keys beside those of the reply.**
 The step `messages_reply_previews` of the key fill adds them to the events from before, because the step of `events` passes over an event that has keys.
+In a conversation whose posts are comments, the event of an answer names the post that it answers and the first post of the thread, whose writer stands in `thread_logins`, so it takes the keys of both (`answeredComments`).
+The last step of the direct posts adds them to the events from before.
+
+**A comment that replaces a message keeps the rule of that message, and `TestACommentHasEveryRuleOfAMessage` compares both entries of the registry field by field.**
+The outbox writes two kinds of comments: a notice about undelivered events, whose id is made from those events, is for readers of every project, and an ordinary one has a random id (`markCommentNotices`).
+Give a new comment of the outbox an id of the kind that its readers need.
+A row that copied the keys of such a comment before the comment had the mark gets it from the key fill alone (`copiesThatLackAMark`), because a copy keeps what it took.
 
 **A message reaches the agent that it is addressed to, also where its writer may not see that agent.**
 A message that names no project takes the project of the agent only where its writer may see the agent.
@@ -1416,6 +1423,10 @@ That file pauses each fill of which it begins a step again.
 It leaves a fill that has not begun as it is, and what follows is not for that one: the same update would start it.
 The server of the release before goes on with a fill until the release has replaced it, and past the comments it does not come back to them in that round.
 So let the fill go on with `update key_fill_control set paused = false;` once no such server runs.
+
+A row can also have keys that look whole and lack what only the new release looks for.
+The release before passes by such a row and ends the step, so a migration that finds one pauses the fill even where it has not come to the step (`comments_keep_message_rules`).
+It leaves a pause that stands already as it is: a fill that a migration paused can go on by itself, and one that a person paused must not.
 One that comes to `comments` stops the fill by itself, because it does not know the stamp of direct posts.
 Nothing of that batch is written, `stopped_because` names the trigger, and `envoy-dispatch key-fill clear-stop --stop <that text> --repair <what was repaired>` comes before the update.
 

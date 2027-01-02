@@ -120,7 +120,7 @@ func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent str
 				if err != nil {
 					return err
 				}
-				statement := l.keyStatementOf(child, children, keys, l.storesOtherKeys(child), "", "count(*) from stale")
+				statement := l.keyStatementOf(child, children, keys, l.storesOtherKeys(child), "", "", "count(*) from stale")
 				changed, err := copyStaleKeys(ctx, tx, statement, identity)
 				if err != nil {
 					return fmt.Errorf("copy the key of a row of %s to %s: %w", parent, child, err)

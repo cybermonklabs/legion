@@ -78,34 +78,72 @@ func (l RowSecurityList) directPostsStep() keyFill {
 	return keyFill{table: "events", over: "comments", progress: directPostsStep, render: RowSecurityList.eventsOfDirectPostsSQL, waitsFor: (*Store).directPostsWaitFor}
 }
 
+// eventsWithAComment are the types whose event holds a comment, with the post that it answers and the first of its thread.
+const eventsWithAComment = `('comment.created', 'comment.answered', 'comment.edited', 'comment.deleted', 'comment.resolved', 'comment.reopened', 'comment.anchor_refreshed', 'suggestion.accepted', 'suggestion.rejected')`
+
 // eventsOfDirectPostsSQL stamps the events again that a direct post wrote while no rule said who reads them: they are marked
-// for readers of every project.
+// for readers of every project. It also finds those without the mark of a comment that is for such readers, and those without
+// the keys of the post that they answer. Both stand in this step because it walks the comments once every other step has ended,
+// so the keys of each post stand by then.
+//
+// An event of the last two kinds keeps what it took when it was written, which its sources may no longer name, and the keys of
+// its comments come beside that: every project of both, and of the persons only those that each of them admits. Without copied
+// keys the stamp reads every source itself.
 func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
 	keys, stale, err := l.staleKeys("events")
 	if err != nil {
 		return "", err
 	}
+	comments := l.commentsOfAnEvent()
+	kept := `select guard.parties from (` + comments + `) p cross join lateral (values (p.project_key is null and p.owner is not null, p.parties),
+			(p.target_owner_required, p.target_parties)) guard(required, parties) where guard.required
+			union all select t.copied_parties where t.copied_owner_required`
 	return `
 	with posts as materialized (
 		select post.id::text as id from public.comments post
-		where post.ctid >= $1::tid and post.ctid < $2::tid and ` + l.finishedDirectPost("post") + `
+		where post.ctid >= $1::tid and post.ctid < $2::tid and (` + l.finishedDirectPost("post") + ` or '` + EveryProjectTarget + `' = any(post.target_project_keys))
 	), named as materialized (
-		select event.id from posts join public.events event on event.type in ('comment.answered', 'comment.created', 'comment.deleted', 'comment.edited') and event.payload ->> 'id' = posts.id
+		select event.id from posts join public.events event on event.type in ` + eventsWithAComment + ` and event.payload ->> 'id' = posts.id
 		union
 		select event.id from posts join public.events event on event.type = 'comment.delivery' and event.payload ->> 'comment_id' = posts.id
 		union
 		select event.id from posts join public.events event on event.type in ('comment.accepted', 'comment.withdrawn') and event.payload ->> 'comment_id' = posts.id
 	), owed as materialized (
-		select t.id from named join public.events t on t.id = named.id
-		where exists (select from (` + keys + `) k where ` + stale + `) and ` + plannedAsFewRows("t") + `
+		select t.id, lacks.source from named join public.events t on t.id = named.id
+		cross join lateral (select not coalesce('` + EveryProjectTarget + `' = any(t.target_project_keys), false)
+			and exists (select from (` + comments + `) p where '` + EveryProjectTarget + `' = any(p.target_project_keys)) or ` + l.lacksAnsweredCommentSQL(false) + ` as source) lacks
+		where (lacks.source or exists (select from (` + keys + `) k where ` + stale + `)) and ` + plannedAsFewRows("t") + `
+	), joined as materialized (
+		select t.id,
+			array(select distinct held from (select unnest(t.copied_project_keys) union all
+				select project from (` + comments + `) p cross join lateral unnest(p.project_key || p.target_project_keys) project where project <> '` + NobodyTarget + `' and project is distinct from t.subject_project) known(held) order by held)
+				|| case when exists (select from (` + comments + `) p where (` + l.unfilledRow("comments", "p") + `) or '` + NobodyTarget + `' = any(p.target_project_keys)) then array[null::text] else '{}' end as projects,
+			exists (` + kept + `) as owner_required, ` + ownerIntersection(kept) + ` as parties
+		from owed join public.events t on t.id = owed.id
+		where owed.source and t.copied_project_keys is not null
 	), changed as (
-		update public.events event set subject_project = event.subject_project
-		from owed
+		update public.events event set subject_project = event.subject_project,
+			copied_project_keys = case when owed.source then joined.projects else event.copied_project_keys end,
+			copied_owner_required = case when owed.source then joined.owner_required else event.copied_owner_required end,
+			copied_parties = coalesce(joined.parties, event.copied_parties)
+		from owed left join joined on joined.id = owed.id
 		where event.id = owed.id
 		returning 1
 	)
 	select (select count(*) from owed), (select count(*) from changed), 0
 `, nil
+}
+
+// commentsOfAnEvent reads the comments whose keys an event t copies: its own, and those that it answers.
+func (l RowSecurityList) commentsOfAnEvent() string {
+	var on []string
+	for _, edge := range edgesThatCopy(l["events"].edges(), true) {
+		if edge.Table == "comments" && !slices.Contains(on, edge.On) {
+			on = append(on, edge.On)
+		}
+	}
+	return "select p.project_key, p.owner, p.parties, p.target_project_keys, p.target_owner_required, p.target_parties from public.comments p where " +
+		strings.Join(on, "\n\t\t\tunion all select p.project_key, p.owner, p.parties, p.target_project_keys, p.target_owner_required, p.target_parties from public.comments p where ")
 }
 
 // stepsBeforeDirectPosts are the steps that end before the last one of the direct posts begins: comments, and each table
