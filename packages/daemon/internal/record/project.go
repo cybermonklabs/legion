@@ -1000,6 +1000,34 @@ func OperatorHoldsTree(ctx context.Context, store Store, tx pgx.Tx, issue Issue)
 	return found && lifecycle.HeldByOperator(), nil
 }
 
+// LocalStopTargets finds daemon-owned work among the issues Dispatch named.
+// The source may record its own stop even when the operator holds the runtime.
+func LocalStopTargets(ctx context.Context, store Store, tx pgx.Tx, project, source string, targets []string) ([]Issue, error) {
+	rows, err := store.IssuesOf(ctx, tx, project, targets)
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]bool{}
+	local := rows[:0]
+	for _, row := range rows {
+		if row.Key != source {
+			operator, read := held[row.Tree]
+			if !read {
+				operator, err = OperatorHoldsTree(ctx, store, tx, row)
+				if err != nil {
+					return nil, err
+				}
+				held[row.Tree] = operator
+			}
+			if operator {
+				continue
+			}
+		}
+		local = append(local, row)
+	}
+	return local, nil
+}
+
 func RunningRoots(issues []Issue, facts LineFacts) map[string]struct{} {
 	running := make(map[string]struct{}, len(issues))
 	for _, issue := range issues {

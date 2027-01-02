@@ -50,6 +50,22 @@ var acceptedMigrations = []acceptedMigration{{
 		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
 		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270102072155,
+	path:       daemon + "/internal/store/migrations/20270102072155_legacy_tree_columns.up.sql",
+	fileSHA256: "7342b159cf66f5b818a0130e0deed2f1aee1acf175ce6b144b7ce2171da34fd5",
+	previous: []string{
+		"3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab",
+		"05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc", "0ac561cff8aa31918c8ae65d0e8c7f904b31683f",
+		"1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424",
+		"8cb167e785c52954d9a8638c13e8686293668d9c", "c6949d6b015932c3c6a7d9e18ba8b613a96d874f",
+		"a8446718f29aca8c88675b47cda82103f4bad78b", "92a549c0021ce526f36df2d8d13949eaa24618f4",
+		"3dcf7b911259ab95b87217c097ade9f32ad3ad36", "8fc2950b6ac6f1d1c6c47404d0f3ef057d7fedd6",
+	},
+	findings: []string{"DO sha256:35eb4441e476772cd0b5c42d052cb6ce09e8757cbd7bad950648b306f34856fd"},
+	reason: "The block reads issues and experiment_assignments and changes no row, object or setting. " +
+		"It rejects a carried memory mark without a matching assignment on the same issue before either column can be dropped. " +
+		"The listed predecessors use refilled_at and the memory assignment's carried field, not either removed column.",
 }}
 
 type recordMatch struct {
