@@ -560,6 +560,50 @@ func (s *issueCreateStandin) results(token claim.Token) map[string]issueCreateSt
 	return results
 }
 
+func TestIssueCreateStandinRoutesOwnRole(t *testing.T) {
+	t.Parallel()
+
+	const architect = "legion-icprobe-icprobe-1-architect"
+	const controller = "legion-icprobe-controller"
+	s := &issueCreateStandin{scripts: map[string]*issueCreateScript{}}
+	s.script(architect, "architect", "", []issueCreateStep{{id: "icp-architect-whoami"}})
+	s.script(controller, "controller", "", nil)
+
+	for _, test := range []struct {
+		name string
+		msg  roleProfileMessages
+		want string
+	}{
+		{
+			name: "unregistered placement",
+			msg: roleProfileMessages{System: json.RawMessage(
+				"\"Legion addressing: your role topic is `notifications.role.legion-icprobe-icprobe-1-place-1`; " +
+					"the architect that owns your issue is `notifications.role." + architect + "`.\"",
+			)},
+		},
+		{
+			name: "architect",
+			msg: roleProfileMessages{System: json.RawMessage(
+				"\"Legion addressing: your role topic is `notifications.role." + architect + "`.\"",
+			)},
+			want: architect,
+		},
+		{
+			name: "controller start",
+			msg: roleProfileMessages{Messages: []json.RawMessage{
+				json.RawMessage(fmt.Sprintf(`{"role":"user","content":%q}`, ControllerStartMessage)),
+			}},
+			want: controller,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := s.launch(test.msg); got != test.want {
+				t.Errorf("routed to script %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodPost {
 		w.Header().Set("Content-Type", "application/json")

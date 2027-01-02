@@ -464,6 +464,22 @@ go_tagged_test(
 
 # keep
 go_test_part(
+    name = "issue_create_standin_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    args = ["-test.run", "^TestIssueCreateStandinRoutesOwnRole$"],
+    data = [],
+    deadline = 60,
+    env = {},
+    gotags = ["e2e"],
+    images = [],
+    race = "off",
+    services = [],
+)
+
+# keep
+go_test_part(
     name = "step_records_writer_live_test",
     size = "small",
     timeout = "short",
