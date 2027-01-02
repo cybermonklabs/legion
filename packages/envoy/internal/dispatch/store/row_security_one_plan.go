@@ -178,7 +178,15 @@ var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlan
 	return function == "answer_agreements_row_security_stamp()"
 }), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
 	"comment_acceptances_row_security_stamp()", "comment_send_request_keys_row_security_stamp()", "comments_direct_row_security_stamp()",
-	"user_agent_comment_thread_dismissed_row_security_stamp()"})
+	"user_agent_comment_thread_dismissed_row_security_stamp()"}, stampFunctions(joinedOnePlanTables))
+
+func stampFunctions(tables []string) []string {
+	var functions []string
+	for _, table := range tables {
+		functions = append(functions, table+"_row_security_stamp()")
+	}
+	return functions
+}
 
 // tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.
 func tableOfStamp(function string) (name string, found bool) {
@@ -316,7 +324,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes, installedClasses := beforeAgreements(beforeUnseenReaders(beforeDirectPosts(RowSecurityClasses))), contentInstalledRegistry()
+	classes, installedClasses := beforeAgreements(beforeUnseenReaders(beforeDirectPosts(releasedRegistry))), contentInstalledRegistry()
 	for _, name := range tables {
 		installed, found := installedClasses[name]
 		if !found {

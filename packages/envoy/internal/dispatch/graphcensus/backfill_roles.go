@@ -81,7 +81,7 @@ func writeRoleBatch(ctx context.Context, database *store.Store, batch []roleRow)
 		})
 		nodes = nodes[:stated+len(owed)]
 	}
-	arms, params, err := graphstore.WriteArms(1, nodes, nil, claims)
+	arms, params, err := graphstore.WriteArms(ctx, 1, nodes, nil, claims)
 	if err != nil {
 		return 0, 0, err
 	}

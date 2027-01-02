@@ -30,11 +30,13 @@ var itemCopies = map[string]itemCopy{
 				1, 1, now(), 'a word', 'event', to_tsvector('english', 'a word'))`},
 }
 
-// markedElsewhere names the test that stores rows without an item in a table that itemCopies cannot fill by kind.
+// markedElsewhere names the test of the marked rows of a table that itemCopies cannot fill by kind.
 var markedElsewhere = map[string]string{
 	"going_request_sources": "TestAnAnswerAboutAHeldIssueIsClosedWithoutItsAgent",
 	"issue_facts":           "TestContentOptionalIssueParentsMayBeAbsent",
 	"issue_filings":         "TestContentOptionalIssueParentsMayBeAbsent",
+	"pull_request_heads":    "TestItemClaimsReachARowAboutAPullRequestAndOutliveItsHead",
+	"pull_request_items":    "TestItemClaimsReachARowAboutAPullRequestAndOutliveItsHead",
 	"word_questions":        "TestAWordQuestionWithoutItsSourceIsReadByNobody",
 }
 

@@ -121,6 +121,9 @@ const formRun = "0a000000-0000-4000-8000-000000000001"
 // formSearch is a search that the session of a reader made for a person, which the rule of an opened hit reads.
 const formSearch = "0a000000-0000-4000-8000-000000000002"
 
+// formClosed is a repository that project OTHER alone names.
+const formClosed = "acme/closed"
+
 // protectionValues are the values of one column that a rule names, as SQL literals. SEEN and OTHER are projects, and GONE
 // and the two markers are names that no project has.
 func protectionValues(t *testing.T, column RowSecurityColumn) []string {
@@ -148,6 +151,12 @@ func protectionValues(t *testing.T, column RowSecurityColumn) []string {
 		return []string{"'" + formSearch + "'", "'0a000000-0000-4000-8000-0000000000ff'"}
 	case column.Name == "acting_session":
 		return []string{"null", "'reader-session'", "'writer-session'"}
+	case column.Name == "repo":
+		return []string{"'acme/open'", "'" + formClosed + "'", "'Acme/Closed.git'"}
+	case column.Name == "type":
+		return []string{"'issue.created'", "'issue.deployed'"}
+	case column.Name == "payload":
+		return []string{`'{"repo":"acme/open"}'`, `'{"repo":"` + formClosed + `"}'`}
 	}
 	t.Fatalf("no values for the protection column %s %s", column.Name, column.Type)
 	return nil
@@ -252,6 +261,7 @@ func openPolicyFormStore(t *testing.T) *Store {
 	database := openTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('SEEN', 'Seen', 'alice@example.com'), ('OTHER', 'Other', 'alice@example.com')`)
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"writer"}', 'SEEN', 'words', now())`, formRun)
+	changeRow(t, database, `insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ('OTHER', $1, 'main', 1, '{"kind":"user","id":"alice"}')`, formClosed)
 	changeRow(t, database, insertSessionSearch, formSearch)
 	changeRow(t, database, `update search_records set caller_kind = 'user', caller_id = 'writer', filters = '{"projects":["SEEN"],"project_count":1}', acting_session = 'reader-session' where id = $1`, formSearch)
 	return database

@@ -20,7 +20,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	fields := core.RecoverableWrite[core.IssueAdmissionRecovery]{Write: (&Server{Server: s}).patchIssueFieldsV2, Replay: (&Server{Server: s}).replayIssueAdmission}.On(s)
 	write, keyedFor := (&Server{Server: s}).patchIssueV2(statusChange, fields)
 	return core.RouteRow{
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks, store.OwnerJudgesSpecForm, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRefreshesLinkedPullRequests, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+=======
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesChecks, store.OwnerJudgesSpecForm, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRefreshesLinkedPullRequests, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+>>>>>>> 7d74987e09d8
 		Method:     http.MethodPatch, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+

@@ -23,6 +23,8 @@ type WriteBatch struct {
 	ownerRules []ownerrule.Rule
 	switches   []ownerSwitches
 	asOwner    bool
+
+	graphSourceLocksOmitted bool
 }
 
 type lastStatement struct {
@@ -57,7 +59,7 @@ func RunOf(ctx context.Context) string {
 }
 
 func NewWriteBatch(ctx context.Context) WriteBatch {
-	return WriteBatch{run: RunOf(ctx)}
+	return WriteBatch{run: RunOf(ctx), graphSourceLocksOmitted: GraphSourceLocksOmitted(ctx)}
 }
 
 func (b *WriteBatch) Run() string { return b.run }

@@ -181,7 +181,11 @@ func ListObservedUnreadPullRequests(ctx context.Context, pool *store.Pool, limit
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[PullRequestKey])
 }
 
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 const itemRepositoryNames = `repository_identities as materialized (` + github.RepositoryIdentitiesSQLForNobody + `
+=======
+const itemRepositoryNames = `repository_identities as materialized (` + store.RepositoryIdentitiesSQLForNobody + `
+>>>>>>> 7d74987e09d8
 	), names as materialized (
 		select $1::text as name
 		union
@@ -254,7 +258,11 @@ func readItemUses(ctx context.Context, q store.Queryer, pulls []PullRequestKey, 
 	openParam := fmt.Sprintf("$%d::boolean", len(args)+3)
 	args = append(args, projects, everyProject, open)
 	decision := pullRequestItemDecisionQuery(observed, projectParam, everyParam, openParam, "true")
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	rows, err := q.Query(ctx, `with recursive repository_identities as materialized (`+github.RepositoryIdentitiesSQLForNobody+`
+=======
+	rows, err := q.Query(ctx, `with recursive repository_identities as materialized (`+store.RepositoryIdentitiesSQLForNobody+`
+>>>>>>> 7d74987e09d8
 		), repository_names as materialized (
 			select asked.name as asked, other.name,
 				coalesce(other.name = (select lower(last.repository) from (`+github.RepositoryNameNowSQLForNobody+`) last), true) as present

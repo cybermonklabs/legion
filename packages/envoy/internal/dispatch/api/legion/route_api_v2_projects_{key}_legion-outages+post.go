@@ -17,7 +17,11 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks, store.OwnerJudgesSpecForm, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+=======
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesChecks, store.OwnerJudgesSpecForm, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+>>>>>>> 7d74987e09d8
 		Method:     http.MethodPost, Pattern: "/projects/{key}/legion-outages", Caller: routing.Caller{Kind: routing.CallerProjectDaemon}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/projects/{key}/outages"},
 		Sight:    routing.SightPath, FullMembersOnly: true,

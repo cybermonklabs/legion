@@ -1159,7 +1159,7 @@ var graphTupleReadIndexes = []string{
 type requiredGraphIndex struct {
 	name, table, keys, predicate string
 	unique                       bool
-	method                       string
+	method, with                 string
 }
 
 // requiredGraphIndexes are the four read indexes of graph_tuples, its two partial repeat keys, which
@@ -1236,7 +1236,7 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 		keys: "kind, id", predicate: "(state <> 'live' or visibility <> 'project') and kind <> 'block'",
 	},
 	{
-		name: "graph_nodes_plan_attributes", table: "graph_nodes", method: "gin",
+		name: "graph_nodes_plan_attributes", table: "graph_nodes", method: "gin", with: " with (fastupdate = off)",
 		keys: "attributes jsonb_path_ops", predicate: "kind = 'plan'",
 	},
 }
@@ -1475,7 +1475,7 @@ func deparsedIndex(t *testing.T, ctx context.Context, pool *store.Pool, index re
 	defer tx.Rollback(ctx)
 	for _, statement := range []string{
 		`create temporary table index_probe (like ` + index.table + `) on commit drop`,
-		`create index index_probe_index on index_probe using ` + cmp.Or(index.method, "btree") + ` (` + strings.ReplaceAll(index.keys, `collate "c"`, `collate "C"`) + `) where ` + index.predicate,
+		`create index index_probe_index on index_probe using ` + cmp.Or(index.method, "btree") + ` (` + strings.ReplaceAll(index.keys, `collate "c"`, `collate "C"`) + `)` + index.with + ` where ` + index.predicate,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

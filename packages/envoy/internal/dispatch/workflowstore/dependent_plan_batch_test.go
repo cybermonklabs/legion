@@ -152,7 +152,8 @@ func TestDependentPlanBatchReadsCandidatesAndPlansFromOneSnapshot(t *testing.T) 
 func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool := storetest.Open(t).Pool
+	database := storetest.Open(t)
+	pool := database.Pool
 	const sourceCount, otherPlans, factsOfPlan = 50, 2000, 20
 	sources := make([]string, sourceCount)
 	want := map[string][]string{}
@@ -164,7 +165,7 @@ func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 		putPlan(t, pool, qualifiedNeedPlan(waiter, 1, needingTask("work", "", need)), minute(i))
 		want[sources[i]] = []string{waiter}
 	}
-	if _, err := pool.Exec(ctx, `
+	storetest.PastTheTriggersWithoutTimeout(t, database, `
 		with other as materialized (
 			select gen_random_uuid()::text as id, 'LEG-' || 1000 + n as issue, 'LEG-' || 100000 + n as needed
 			from generate_series(1, $1::int) n
@@ -179,9 +180,7 @@ func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 		union all
 		select $2, id, $9, $10, fact::text, $5, '{}', $6 from other, generate_series(1, $11::int) fact
 	`, otherPlans, KindPlan, VisibilityProject, StateLive, minute(0), NoEvent, RelationPartOf, KindIssue,
-		AttributeTasks, KindValue, factsOfPlan); err != nil {
-		t.Fatalf("seed plans that name none of the sources: %v", err)
-	}
+		AttributeTasks, KindValue, factsOfPlan)
 	if _, err := pool.Exec(ctx, `analyze workflow_nodes, workflow_tuples`); err != nil {
 		t.Fatal(err)
 	}

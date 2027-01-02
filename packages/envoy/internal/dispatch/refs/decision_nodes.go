@@ -56,7 +56,7 @@ type TypedFacts struct {
 	ties          []Pointer
 	foreign       map[tieKey]struct{}
 	serverDecided bool
-	decidedBy     map[string]Target
+	decidedBy     map[string]decider
 	authored      map[string]model.Actor
 	held          map[string]map[string]heldTie
 	heldNodes     map[string]heldNode
@@ -89,7 +89,13 @@ type tieKey struct {
 
 type heldTie struct {
 	toKind, toID string
+	who          *model.Actor
 	asserted     bool
+}
+
+type decider struct {
+	target Target
+	actor  *model.Actor
 }
 
 func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, record IndexedVersion, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, pointers []Pointer, sources TypedSources) (TypedFacts, error) {

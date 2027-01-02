@@ -90,7 +90,13 @@ func (s *Store) settleItemClaim(ctx context.Context, item markedPullRequest) err
 		return err
 	}
 	defer RollbackDetached(ctx, tx)
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	if _, err := tx.Exec(ctx, `select public.settle_pull_request_item_claim_marks($1, $2)`, item.repo, item.number); err != nil {
+=======
+	batch := &LockBatch{}
+	QueueItemSettlement(batch, item.repo, item.number)
+	if err := SendBatch(ctx, tx, batch); err != nil {
+>>>>>>> 7d74987e09d8
 		return fmt.Errorf("settle pull request item %s#%d: %w", item.repo, item.number, err)
 	}
 	return tx.Commit(ctx)

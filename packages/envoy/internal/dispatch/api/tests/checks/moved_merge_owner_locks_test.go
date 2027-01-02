@@ -116,7 +116,11 @@ func TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter(t *testing.T) {
 			return apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/issues/"+rig.blocker, map[string]any{"status": "done"}, "alice")
 		}},
 		{name: "a checked admission of the issue that waits for it", blockerStatus: "done", what: "the admission", refused: "ISSUE_CHANGED", request: func(t *testing.T, rig movedMergeRig) *http.Request {
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 			return rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v2/issues/" + rig.waiter}}),
+=======
+			return rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + rig.waiter}}),
+>>>>>>> 7d74987e09d8
 				testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"expected_sequence": apitest.IssueLastSeq(t, rig.Database, rig.waiter), "check_admission": true}}, "")
 		}},
 	} {

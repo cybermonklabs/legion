@@ -209,11 +209,21 @@ func (e *Evaluator) storeStackLending(lease *pgxpool.Conn, repo string, lending 
 	if e.lendingTold == nil {
 		e.lendingTold = map[string]bool{}
 	}
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	e.lendingTold[repo] = true
 	return nil
 }
 
 func stackLendingEdges(lending []deliveryrank.StackLending) []model.StackLendingEdge {
+=======
+	numbers := make([]int, 0, 2*len(lending))
+	for _, l := range lending {
+		numbers = append(numbers, l.PullRequest.Number, l.LenderPullRequest.Number)
+	}
+	if err := store.LockItemsOfRows(ctx, tx, repo, numbers); err != nil {
+		return nil, err
+	}
+>>>>>>> 7d74987e09d8
 	edges := make([]model.StackLendingEdge, len(lending))
 	for i, l := range lending {
 		edges[i] = model.StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}

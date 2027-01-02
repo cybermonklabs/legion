@@ -24,7 +24,7 @@ func beforeReplyPreviews(source RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeReplyPreviews() RowSecurityList {
-	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeReplyPreviews(RowSecurityClasses)))))
+	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeReplyPreviews(releasedRegistry)))))
 }
 
 // RowSecurityReplyPreviewsSQL renders the stamp that gives the event of a reply the keys of the message whose first words it

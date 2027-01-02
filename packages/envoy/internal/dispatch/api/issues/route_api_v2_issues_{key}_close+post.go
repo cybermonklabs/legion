@@ -20,6 +20,7 @@ const closeVerificationDescription = "Dispatch uses the live Verification checks
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
@@ -28,6 +29,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the current proven architect session of the issue or of an issue above it in its Legion tree. " +
 			"A verified close may carry a comment: Dispatch posts it as the closer's comment in the transaction that closes the issue. " +
 			"A refused close, an already closed issue and a repeat post nothing. " +
+=======
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks},
+		Method:     http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
+			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
+>>>>>>> 7d74987e09d8
 			"A reason asks to cancel unfinished work. It takes a person, or the proven architect session of the current managing parent or, when the issue " +
 			"has no other proven architect, of the nearest issue above it in its Legion tree that has one. The tree of the issue, and of each ancestor, " +
 			"is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. The walk stops at the " +

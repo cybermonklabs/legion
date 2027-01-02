@@ -1,6 +1,7 @@
 package graphstore
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -66,7 +67,7 @@ func TestAWriteNamesWhatItAssertsByADeclaration(t *testing.T) {
 }
 
 func armsError(nodes []Node, tuples []Tuple, claims []Claim) error {
-	_, _, err := WriteArms(1, nodes, tuples, claims)
+	_, _, err := WriteArms(context.Background(), 1, nodes, tuples, claims)
 	return err
 }
 

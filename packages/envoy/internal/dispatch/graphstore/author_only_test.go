@@ -48,7 +48,7 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 			return Caused(ctx, tx, write, NoEvent)
 		}},
 		{"WriteArms", func(ctx context.Context, tx pgx.Tx, node Node) error {
-			arms, params, err := WriteArms(1, []Node{node}, nil, nil)
+			arms, params, err := WriteArms(ctx, 1, []Node{node}, nil, nil)
 			if err != nil {
 				return err
 			}

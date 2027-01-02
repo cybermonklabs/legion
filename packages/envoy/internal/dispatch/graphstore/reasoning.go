@@ -282,6 +282,18 @@ func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID st
 	if pointer.Name() == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")
 	}
+	retraction := pointer
+	retraction.Seq, retraction.LegacySourceSeq, retraction.Asserted = 0, nil, false
+	assertion := retraction
+	assertion.ToKind, assertion.ToID, assertion.Asserted = toKind, toID, true
+	var inputs store.GraphSourceLockInputs
+	moved := []Tuple{retraction, assertion}
+	if err := appendSourceLocks(&inputs, nil, len(moved), func(index int) Tuple { return moved[index] }, store.RunOf(ctx), nil); err != nil {
+		return nil, err
+	}
+	if err := store.LockGraphSources(ctx, tx, inputs); err != nil {
+		return nil, err
+	}
 	if err := store.ExecLockWait(ctx, tx, NodeRowLockSQL, pointer.FromKind, pointer.FromID); err != nil {
 		return nil, fmt.Errorf("lock the node whose %s tuple moves: %w", pointer.Name(), err)
 	}
@@ -295,9 +307,5 @@ func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID st
 	if pointer.ToKind == toKind && pointer.ToID == toID {
 		return nil, nil
 	}
-	retraction := pointer
-	retraction.Seq, retraction.LegacySourceSeq, retraction.Asserted = 0, nil, false
-	assertion := retraction
-	assertion.ToKind, assertion.ToID, assertion.Asserted = toKind, toID, true
-	return []Tuple{retraction, assertion}, nil
+	return moved, nil
 }

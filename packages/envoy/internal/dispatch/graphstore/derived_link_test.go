@@ -20,7 +20,7 @@ import (
 func TestAWriterStatesALinkToWhatTheyDoNotSeeOnlyWhereTheServerDerivedIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	storetest.CloseTables(t, database, "issues", "graph_nodes", "graph_tuples")
+	storetest.CloseTables(t, database, "issues")
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('OWN', 'Own', 'alice'), ('HID', 'Hidden', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values

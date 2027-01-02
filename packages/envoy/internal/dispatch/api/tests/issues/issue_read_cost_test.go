@@ -130,7 +130,11 @@ const costSeedActor = `{"kind":"user","id":"alice"}`
 
 var costSeedBase = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 func seedCostIssues(ctx context.Context, pool *store.Pool, shape issueReadCostShape) error {
+=======
+func seedCostParents(ctx context.Context, pool *store.Pool, shape issueReadCostShape) error {
+>>>>>>> 7d74987e09d8
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			insert into projects (key, name, default_assignee, created_at)
@@ -147,6 +151,21 @@ func seedCostIssues(ctx context.Context, pool *store.Pool, shape issueReadCostSh
 		`, shape.project, shape.name, shape.children, costSeedActor, costSeedBase.Add(-time.Minute)); err != nil {
 			return fmt.Errorf("seed %s (issues and children): %w", shape.name, err)
 		}
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
+=======
+		if _, err := tx.Exec(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+			select $1 || '-1', $1,
+			       case when n = 1 then 'spec' else 'doc-' || n end,
+			       case when n = 1 then 'spec.md' else 'doc-' || n || '.md' end,
+			       'doc', n = 1, $2::jsonb, $3::timestamptz
+			from generate_series(1, $4) n
+			union all
+			select $1 || '-2', $1, 'citer', 'citer.md', 'doc', false, $2::jsonb, $3
+		`, shape.project, costSeedActor, costSeedBase, shape.docs); err != nil {
+			return fmt.Errorf("seed %s (documents): %w", shape.name, err)
+		}
+>>>>>>> 7d74987e09d8
 		return nil
 	})
 }
@@ -175,6 +194,7 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 		}
 	}
 
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	exec("documents", `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 		select $1, $2,
@@ -184,6 +204,8 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 		from generate_series(1, $5) n
 	`, issueKey, shape.project, actor, base, shape.docs)
 
+=======
+>>>>>>> 7d74987e09d8
 	var deepestID string
 	scan("deepest doc id", `
 		select id::text from artifacts where issue_key = $1 and is_primary
@@ -257,11 +279,9 @@ func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, spe
 		select 'comment', id::text, 'issue', $3 from citing
 	`, hostKey, actor, issueKey, base, shape.backlinks)
 	var citerID string
-	scan("citer document", `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
-		values ($1, $2, 'citer', 'citer.md', 'doc', false, $3::jsonb, $4)
-		returning id::text
-	`, &citerID, hostKey, shape.project, actor, base)
+	scan("citer document id", `
+		select id::text from artifacts where issue_key = $1 and slug = 'citer'
+	`, &citerID, hostKey)
 	exec("citer version", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
 		values ($1::uuid, 1, $2, 'text/markdown', jsonb_build_array($3::jsonb), 'Version 1', true, $4)
@@ -382,7 +402,11 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 	seededAll := make([]seededCostIssue, len(shapes))
 	seedErrors := make([]error, len(shapes))
 	for _, shape := range shapes {
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 		if err := seedCostIssues(ctx, database.Pool, shape); err != nil {
+=======
+		if err := seedCostParents(ctx, database.Pool, shape); err != nil {
+>>>>>>> 7d74987e09d8
 			t.Fatal(err)
 		}
 	}

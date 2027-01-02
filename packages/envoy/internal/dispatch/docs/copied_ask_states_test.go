@@ -172,7 +172,7 @@ func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 	if err := service.store.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, elsewhere).Scan(&elsewhereKey); err != nil {
 		t.Fatalf("read the other document's address: %v", err)
 	}
-	arms, params, err := graphstore.WriteArms(1, nil, nil, []graphstore.Claim{{
+	arms, params, err := graphstore.WriteArms(ctx, 1, nil, nil, []graphstore.Claim{{
 		FromKind: graphstore.KindAsk, FromID: source, Kind: graphstore.LinkPartOf,
 		ToKind: graphstore.KindArtifact, ToID: elsewhereKey,
 		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,

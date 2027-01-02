@@ -15,13 +15,22 @@ import (
 )
 
 // TestANewIssueAndANewLinkSearchTheItemsByAnIndex stores issues and links on one connection while the planner reads all items,
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 // as it can on a table of few, and again beside many. A function that keeps its first plan then still reads all of them.
+=======
+// as it can on a table of few, and again beside many. A function that keeps its first plan then still reads all of them. That
+// round comes first: the rows that a round rolls back call the autovacuum to the table, which drops each kept plan of it.
+>>>>>>> 7d74987e09d8
 func TestANewIssueAndANewLinkSearchTheItemsByAnIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
 	const before, items = 8, 5000
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	for _, kept := range []bool{false, true} {
+=======
+	for _, kept := range []bool{true, false} {
+>>>>>>> 7d74987e09d8
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)

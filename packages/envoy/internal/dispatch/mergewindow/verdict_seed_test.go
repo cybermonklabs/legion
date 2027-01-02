@@ -220,7 +220,11 @@ func (s *verdictSeed) requireTable(t *testing.T, table string, before, after map
 			owner = strings.TrimPrefix(fmt.Sprint(row["issue_key"]), "ACME-")
 		case "public.pull_request_heads", "public.pull_request_items", "public.pull_request_item_heads",
 			"public.pull_request_window_facts", "public.merge_window_events",
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 			"public.pull_request_event_window_checks", "public.pull_request_reviews":
+=======
+			"public.pull_request_event_window_checks", "public.pull_request_window_check_first_reads", "public.pull_request_reviews":
+>>>>>>> 7d74987e09d8
 			owner = fmt.Sprint(row["number"])
 		default:
 			t.Fatalf("verdict seed: new row in unaccounted catalog table %s: %s", table, encoded)

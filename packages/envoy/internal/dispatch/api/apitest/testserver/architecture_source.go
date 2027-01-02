@@ -34,7 +34,7 @@ type ArchitectureSourceWrite struct {
 	core.WriteRecipientFieldsForTest
 }
 
-type architectureSyncWrite struct {
+type ArchitectureSyncWrite struct {
 	core.Page[apitest.ArchitectureSourceResponse]
 	core.WriteRecipientFieldsForTest
 }
@@ -54,6 +54,7 @@ func SyncSource(t *testing.T, handler http.Handler, project, repo string) apites
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync %s source %s: status=%d body=%s", project, repo, synced.Code, synced.Body.String())
 	}
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	return SyncedSource(t, synced)
 }
 
@@ -65,6 +66,9 @@ func SyncedSources(t *testing.T, synced *httptest.ResponseRecorder) []apitest.Ar
 func SyncedSource(t *testing.T, synced *httptest.ResponseRecorder) apitest.ArchitectureSourceResponse {
 	t.Helper()
 	sources := SyncedSources(t, synced)
+=======
+	sources := apitest.DecodeStrict[ArchitectureSyncWrite](t, synced).Items
+>>>>>>> 7d74987e09d8
 	if len(sources) != 1 {
 		t.Fatalf("the sync answered %q, want one source alone", apitest.SourceStrings(sources))
 	}

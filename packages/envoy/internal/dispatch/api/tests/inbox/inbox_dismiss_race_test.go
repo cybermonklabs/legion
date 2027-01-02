@@ -320,7 +320,11 @@ func TestDismissLeavesAnAgentThreadWhoseReplyCommitsAsItWrites(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.PatchMarksV2(t, handler, "alice", body) }()
 	dismissing := storetest.WaitForStatementBehind(t, database, held.Tx, store.OwnersLockShared)
-	replying := holdSessionReply(t, database, seed.AgentReply)
+	replying := apitest.BeginGateHold(t, database, "the reply this test holds")
+	if err := core.LockDirectPost(context.Background(), replying.Tx, seed.Agent); err != nil {
+		t.Fatal(err)
+	}
+	testserver.WriteAgentReply(t, replying.Tx, seed.AgentReply, "session", "s1", testserver.DatabaseNow(t, replying.Tx))
 	held.Release()
 	apitest.AwaitInboxRowAttempt(t, seed.Trace, apiinbox.InboxDismissLockAgentRootsForTest)
 	if queued, err := storetest.QueuedBehind(context.Background(), replying.Tx, dismissing); err != nil || queued {
@@ -432,7 +436,7 @@ func TestDismissLeavesAnAgentThreadWhoseOlderReplyCommitsAtItsRoot(t *testing.T)
 	replying := holdSessionReply(t, database, seed.AgentReply)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.PatchMarksV2(t, handler, "alice", body) }()
-	apitest.AwaitInboxRowAttempt(t, seed.Trace, apiinbox.InboxDismissLockAgentRootsForTest)
+	apitest.AwaitDismissalAtRoot(t, database, replying.Tx)
 	replying.Commit(t)
 
 	dismissChangedNothingAndLeftTheThread(t, handler, testwait.Receive(t, "the dismiss to answer", answered), seed.Agent,
@@ -522,7 +526,7 @@ func TestDismissLeavesAnAgentThreadWhoseInterleavedRepliesInvertTheirStamps(t *t
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.PatchMarksV2(t, handler, "alice", body) }()
-	apitest.AwaitInboxRowAttempt(t, seed.Trace, apiinbox.InboxDismissLockAgentRootsForTest)
+	apitest.AwaitDismissalAtRoot(t, database, replying.Tx)
 	replying.Commit(t)
 
 	dismissChangedNothingAndLeftTheThread(t, handler, testwait.Receive(t, "the dismiss to answer", answered), seed.Agent,

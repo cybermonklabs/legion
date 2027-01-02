@@ -8,8 +8,12 @@ import (
 
 var secondsOfItsOwn = map[string]string{
 	"agent_sessions":          "they are the projects that the session has written to, which its own writer keeps and its policy does not read",
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	"pull_request_item_heads": "they are the projects of the issues that claim its pull request, and no table takes its project from it",
 	"pull_request_items":      "they are the projects of the issues that claim the pull request, and no table takes its project from it",
+=======
+	"pull_request_item_heads": "no server fills them, and no table takes its project from it",
+>>>>>>> 7d74987e09d8
 }
 
 // TestTheRegistryKnowsEveryTableThatStoresSecondProjects compares the registry with the columns of a migrated database.

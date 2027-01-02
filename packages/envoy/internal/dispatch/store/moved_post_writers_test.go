@@ -636,6 +636,7 @@ func TestTheFillRepairsTheDirectPostsFromBeforeWhereItHadNotBegun(t *testing.T) 
 func requireDirectPostsRepaired(t *testing.T, ended bool, lacks map[string][]string) {
 	t.Helper()
 	before := versionBeforeDirectPosts(t)
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	prepared := openMigratedTestStore(t, before)
 	changeRow(t, prepared, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
 	changeRow(t, prepared, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
@@ -666,6 +667,31 @@ func requireDirectPostsRepaired(t *testing.T, ended bool, lacks map[string][]str
 				if err := database.Pool.QueryRow(t.Context(), `select coalesce(to_jsonb(t) ->> 'subject_project', to_jsonb(t) ->> 'project_key', '') = 'DIRPRIV' or coalesce(to_jsonb(t) -> 'target_project_keys', '[]') ? 'DIRPRIV'
 				from public.`+row.table+` t where `+row.where).Scan(&held); err != nil {
 					t.Fatalf("read %s: %v", row.name, err)
+=======
+	for _, state := range []struct {
+		name  string
+		ended bool
+		lacks map[string][]string
+	}{
+		{"after the fill had ended", true, map[string][]string{
+			directPostBroadcastsStep:  {"its event", "the event of its edit", "the event of its taking"},
+			directPostRequestKeysStep: {"the answer kept for the broadcast", "its event", "the event of its edit", "the event of its taking"},
+			directPostsStep:           {"its event", "the event of its edit", "the event of its taking"},
+		}},
+		{"before the fill had begun", false, map[string][]string{
+			directPostBroadcastsStep:  {"its broadcast", "the answer kept for the broadcast"},
+			directPostRequestKeysStep: {"the answer kept for the broadcast"},
+		}},
+	} {
+		for _, without := range []string{"no step", directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep} {
+			t.Run(state.name+"/without "+without, func(t *testing.T) {
+				t.Parallel()
+				database := openMigratedTestStore(t, before)
+				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
+				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
+				if state.ended {
+					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' and step <> all($2) on conflict (table_name) do nothing`, keyFillSteps(), keyFillStepsOver(joinedOnePlanTables))
+>>>>>>> 7d74987e09d8
 				}
 				if lacking := slices.Contains(lacks[without], row.name); held == lacking {
 					t.Errorf("%s has the private project %t, want %t", row.name, held, !lacking)

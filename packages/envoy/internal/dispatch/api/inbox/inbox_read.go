@@ -278,10 +278,11 @@ func (s *Server) markInboxReadUnder(
 //  2. the project of every thread it marks, exclusively, in one call that takes each once in
 //     ascending lock-key order, and then the rows of these projects, which its events number, in
 //     ascending key order (lockInboxProjects);
-//  3. the root comment of every Agent thread a dismissal writes a mark for, `for update`, in
-//     ascending id order (inboxDismissLockAgentRoots, inbox_dismiss.go), which the version
-//     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
-//     writes any mark;
+//  3. the root comment of every Agent thread a dismissal writes a mark for, `for no key update`, in
+//     the order in which row security takes comments too, created_at and then id, and after them
+//     the advisory lock of each root in ascending key order (lockInboxAgentRoots,
+//     inbox_dismiss.go), under which the version check that follows reads each thread
+//     (inboxDismissCheckAgentRoots) before the insert writes any mark;
 //  4. the caller's user_threads rows, `for no key update`, in ascending thread_id order
 //     (inboxReadLockThreads), which the update that follows re-locks;
 //  5. the caller's own user_agent_comment_thread_dismissed rows, `for no key update`, in ascending
@@ -304,8 +305,8 @@ func (s *Server) markInboxReadUnder(
 // user_threads_comment (0095) on a comment, and on an Agent thread's reply it is the only one of
 // the two that does anything at all: that other trigger records no row for a comment with no
 // issue and no document, and an Agent thread's posts carry neither. So a session's reply takes the
-// thread's root - the row the clear trigger locks before its delete - before any row of this
-// caller's it reaches. A dismiss that took the caller's rows first and the root second would be
+// thread's root - the advisory lock the clear trigger takes before its delete - before any row
+// of this caller's it reaches. A dismiss that took the caller's rows first and the root second would be
 // the opposite order, and the two would meet each holding what the other waits for.
 //
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively

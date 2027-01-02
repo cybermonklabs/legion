@@ -60,8 +60,14 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	if moved := attributionEvents(t, ctx, traced, reached); len(moved) != 1 || moved[0].Payload.From == nil || *moved[0].Payload.From != left {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, moved)
 	}
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(7,
 		"the row's locked read of the issue it held, the locks on the keys and addresses by which its item is settled, the row's upsert, "+
+=======
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(9,
+		"the row's locked read of the issue it held, the locks on the keys and addresses by which its item is settled, "+
+			"the lock on its number, the locks on the head's rows, the row's upsert, "+
+>>>>>>> 7d74987e09d8
 			"the write phase's two parts: the write of the row's read inputs, "+
 			"split before the owner retake is prepared, then one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
@@ -100,11 +106,20 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
 	}
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(16,
 		"the delivery's claim, the repository's shared lock, the row's advisory lock, the lock on GitHub's ids of it, the mark of the row's writer, "+
 			"the read of the commit's holds, their delete, "+
 			"the read of the row's stored spelling, the try of both issues' owner locks, "+
 			"the row's locked read of the issue it held, the locks on the keys and addresses by which its item is settled, the row's upsert, "+
+=======
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(18,
+		"the delivery's claim, the repository's shared lock, the row's advisory lock, the lock on GitHub's ids of it, the mark of the row's writer, "+
+			"the read of the commit's holds, their delete, "+
+			"the read of the row's stored spelling, the try of both issues' owner locks, "+
+			"the row's locked read of the issue it held, the locks on the keys and addresses by which its item is settled, "+
+			"the lock on its number, the locks on the head's rows, the row's upsert, "+
+>>>>>>> 7d74987e09d8
 			"the write phase's two parts: the write of the row's read inputs and the attribution's claim, "+
 			"split before the owner retake is prepared, then one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+

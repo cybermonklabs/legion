@@ -4,6 +4,7 @@ package store
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -52,7 +53,12 @@ func TestRetainedRepositoryMappingMetadataKeepsItsStoredProject(t *testing.T) {
 	if !slices.Equal(projects, []string{"ALPHA"}) {
 		t.Fatalf("stored-project predicate admits %v, want ALPHA without BETA", projects)
 	}
-	if _, err := RowSecurityMetadataFor(RowSecurityClasses, "pull_request_heads"); err == nil {
-		t.Fatal("retained mapping metadata authorized unresolved repository-derived ownership")
+	metadata, err = RowSecurityMetadataFor(RowSecurityClasses, "pull_request_heads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadata.Placement.RowProject != "null::text" || strings.Contains(metadata.ExpectedKeys, "repo_projects") ||
+		slices.ContainsFunc(metadata.Columns, func(column RowSecurityColumn) bool { return column.Name == "project_key" || column.Name == "owner" }) {
+		t.Fatalf("retained mapping metadata authorized repository-derived ownership: %+v", metadata)
 	}
 }

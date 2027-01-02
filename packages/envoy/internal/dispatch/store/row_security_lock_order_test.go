@@ -38,7 +38,7 @@ func propagationEvents(t *testing.T, classes RowSecurityList, name string, insta
 // that named it before it stood. The control takes the reason away, and an update then passes them on too.
 func TestEveryFixedKeyTableHasNoMutableProtectionSource(t *testing.T) {
 	t.Parallel()
-	classes := graphPropagationClasses()
+	classes := RowSecurityClasses
 	active := slices.DeleteFunc(slices.Sorted(maps.Keys(classes)), func(name string) bool { return !classes[name].installed() })
 	for _, name := range []string{"issues", "projects"} {
 		if RowSecurityClasses[name].FixedKeys == "" {
@@ -156,6 +156,7 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 
 var laterRankExceptions = map[[2]string]string{
 	{"artifacts", "artifact_versions"}: "only a project document passes keys to its versions, and its project never changes",
+	{"pull_request_items", "events"}:   "only an event that names a pull request takes its keys, and no row that a write takes earlier passes that event a change",
 }
 
 var stampedSourceLock = regexp.MustCompile(`(?s)\bfrom public\.([a-z_]+) p\b[^;]*?\bfor key share\b`)
@@ -201,20 +202,7 @@ func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList
 
 func openLockOrderStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
-	database, classes := openTestStore(t), graphPropagationClasses()
-	installPropagation(t, database, classes, graphRowSecurityTables...)
-	for _, name := range contentSQLTables() {
-		table := classes[name]
-		if !table.installed() || len(table.Parents) == 0 && table.Owner == "" && !table.Writer && !table.HasTargets() {
-			continue
-		}
-		stamp, err := classes.stampSQL(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		changeRow(t, database, stamp)
-	}
-	return database, classes
+	return openTestStore(t), RowSecurityClasses
 }
 
 func TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey(t *testing.T) {

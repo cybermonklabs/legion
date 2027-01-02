@@ -451,12 +451,17 @@ type goingRunGone struct {
 	stated, removed bool
 }
 
+var goingRunEnds = `select 1 from going_requests where id = ` + store.CanonicalUUID("$1::text") + ` for update`
+
 func goRunGone(ctx context.Context, pool *store.Pool, id string) (goingRunGone, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return goingRunGone{}, fmt.Errorf("begin the end of run %s: %w", id, err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.ExecLockWait(ctx, tx, goingRunEnds, id); err != nil {
+		return goingRunGone{}, fmt.Errorf("lock the question of run %s: %w", id, err)
+	}
 	err = lockGoingRun(ctx, tx, id)
 	if errors.Is(err, errGoingRunGone) || errors.Is(err, errGoingRunNodeHeld) {
 		return goingRunGone{}, nil

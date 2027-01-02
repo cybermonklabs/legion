@@ -24,7 +24,7 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 	if len(addresses) > 0 {
 		kinds := append([]string{graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy}, decisionValues[:]...)
 		rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `
-			select typed.address, n.supertag, n.state, t.kind, t.to_kind, t.to_id, t.asserted
+			select typed.address, n.supertag, n.state, t.kind, t.to_kind, t.to_id, t.asserted, decided.who
 			from unnest($2::text[]) as typed (address)
 			left join graph_nodes n on n.kind = $1 and n.id = typed.address
 			left join lateral (
@@ -33,6 +33,13 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 				where h.from_kind = $1 and h.from_id = typed.address and h.kind = any($3::text[])
 				order by h.kind, h.seq desc
 			) t on true
+			left join lateral (
+				select d.who from graph_tuples d
+				where t.kind = '`+graphstore.TupleDecidedBy+`' and d.from_kind = $1 and d.from_id = typed.address
+					and d.kind = '`+graphstore.TupleDecidedBy+`' and d.to_kind <> '`+graphstore.KindValue+`'
+					and d.to_kind = t.to_kind and d.to_id = t.to_id and d.asserted
+				order by d.seq desc limit 1
+			) decided on true
 		`, BlockNodeKind, addresses, kinds)
 		if err != nil {
 			return fmt.Errorf("read what the store holds of the decisions and readings of %s: %w", refKey, err)
@@ -42,7 +49,8 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 			var address string
 			var supertag, state, kind, toKind, toID *string
 			var asserted *bool
-			if err := rows.Scan(&address, &supertag, &state, &kind, &toKind, &toID, &asserted); err != nil {
+			var who *model.Actor
+			if err := rows.Scan(&address, &supertag, &state, &kind, &toKind, &toID, &asserted, &who); err != nil {
 				return fmt.Errorf("scan what the store holds of a decision or a reading of %s: %w", refKey, err)
 			}
 			if supertag != nil && state != nil {
@@ -54,7 +62,7 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 			if f.held[address] == nil {
 				f.held[address] = map[string]heldTie{}
 			}
-			f.held[address][*kind] = heldTie{toKind: *toKind, toID: *toID, asserted: *asserted}
+			f.held[address][*kind] = heldTie{toKind: *toKind, toID: *toID, who: who, asserted: *asserted}
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("read what the store holds of the decisions and readings of %s: %w", refKey, err)
@@ -66,7 +74,7 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 			continue
 		}
 		if held, stated := f.held[blockNodeAddress(refKey, decision.id)][graphstore.TupleDecidedBy]; stated {
-			f.setDecidedBy(decision.id, Target{Kind: held.toKind, ID: held.toID})
+			f.decide(decision.id, Target{Kind: held.toKind, ID: held.toID}, held.who)
 		} else {
 			unauthored = append(unauthored, decision.id)
 		}
@@ -97,17 +105,22 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 		}
 		f.authored[id] = actor
 		if f.types[id] == graphstore.TypeDecision {
-			f.setDecidedBy(id, Target{Kind: kind, ID: authorID})
+			f.decide(id, Target{Kind: kind, ID: authorID}, &actor)
 		}
 	}
 	return nil
 }
 
-func (f *TypedFacts) setDecidedBy(id string, author Target) {
-	if f.decidedBy == nil {
-		f.decidedBy = map[string]Target{}
+func (f *TypedFacts) decide(id string, by Target, actor *model.Actor) {
+	if actor != nil {
+		if kind, author, _ := graphstore.AuthorOf(*actor); by != (Target{Kind: kind, ID: author}) {
+			actor = nil
+		}
 	}
-	f.decidedBy[id] = author
+	if f.decidedBy == nil {
+		f.decidedBy = map[string]decider{}
+	}
+	f.decidedBy[id] = decider{target: by, actor: actor}
 }
 
 func (f TypedFacts) nodeType(id, typ string) graphstore.NodeType {
@@ -153,8 +166,8 @@ func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
 		kept = append(kept, pair)
 	}
 	for _, decision := range f.decisions {
-		if author, decided := f.decidedBy[decision.id]; decided {
-			kept = append(kept, blockPair{blockID: decision.id, kind: graphstore.LinkDecidedBy, target: author})
+		if by, decided := f.decidedBy[decision.id]; decided {
+			kept = append(kept, blockPair{blockID: decision.id, kind: graphstore.LinkDecidedBy, target: by.target, writer: by.actor})
 		}
 	}
 	return kept

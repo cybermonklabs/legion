@@ -71,6 +71,12 @@ A PATCH that moves an issue's rank takes `issue-rank` after its last owner lock 
 Only SQL takes it: an insert of an issue or of a link in its triggers, and a write of a pull request in `lock_unfound_item_sources`, before its first write of a head or a delivery row.
 A write that takes values of several tables takes the keys of issues first and then the addresses, each in the ascending order of its keys.
 
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
+=======
+`agent-thread-root` comes after the owner locks.
+A dismissal takes it for each root in the ascending order of the keys, after `person-marks` and the rows of the roots, and a session's reply takes it in the trigger of its insert, under the owner lock of the issue that holds the thread.
+
+>>>>>>> 7d74987e09d8
 `document-room` comes before `spec-terms`.
 A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.
 With `spec-terms` first, a version write under a spec root would take its root's terms before its room, and one that carries no approval would wait for terms it never reads.
@@ -83,7 +89,100 @@ No trigger asks for another lock after them, and PostgreSQL's own lock for the n
 So a save that holds a row or another key while it waits for a person never waits in a circle.
 `person_nodes_lock` takes the keys of one name in ascending order, for all the sessions or people of the commit at once.
 
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 The published order is `Order` in `order.go`.
+=======
+The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
+
+<!-- advisory lock order -->
+- `duty-lease`
+- `migration`
+- `key-fill-batch-turn`
+- `workflow-task-attempt-keys-fill`
+- `event-ids-raise`
+- `lens-kind`
+- `going-agent`
+- `going-runs`
+- `going-plan-writes`
+- `deploy-program-set`
+- `deploy-program`
+- `proven-sessions`
+- `issue-create-external`
+- `external-link`
+- `project-issue-dependencies`
+- `deployment-issue-dependencies`
+- `dependency-tree`
+- `person-marks`
+- `machine-login-approvals`
+- `access-group-name`
+- `group-owner`
+- `project-artifacts`
+- `agent-artifacts`
+- `repository-default-branch`
+- `pull-request-link-read`
+- `pull-request-head-identity`
+- `owner-lock/artifact`
+- `owner-lock/issue`
+- `owner-lock/project`
+- `issue-rank`
+- `source-value`
+- `agent-thread-root`
+- `project-copies`
+- `document-room`
+- `spec-terms`
+- `priority-rank`
+- `slack-channels`
+- `session-owner`
+- `session-tie`
+- `session-first-use`
+- `test-hook`
+- `storetest-template-hold`
+- `storetest-template-build`
+- `storetest-run`
+- `dashboard-assets`
+- `delivery-session-groups`
+- `delivery-change-log`
+- `legion-observations`
+- `search-items`
+- `recipients-catch-up`
+- `github-snippet-cache`
+- `search-index-build`
+- `meaning-vector-index-build`
+- `meaning-graph-builds`
+- `index-retirement`
+- `owed-index-build`
+- `meaning-vector-partition`
+- `text-tree-partition`
+- `merge-window-post-budget`
+- `merge-bot-staging-start`
+- `session-moves`
+- `ci-lane-controls`
+- `ci-loss`
+- `github-send-allowances`
+- `merge-window-base`
+- `merge-window-readiness-check`
+- `push-waits`
+- `backlink-counts-expansion`
+- `backlink-counts-ask`
+- `search-upkeep-recount`
+- `search-coverage-counts`
+- `files-backfill`
+- `hnsw-freeze-work`
+- `process-registry`
+- `build-announce`
+- `meaning-vectors-owner`
+- `search-coverage-issue`
+- `legion-fence-activation`
+- `legion-fence-gate`
+- `priority-members`
+- `command-bar-item`
+- `person-nodes-session`
+- `person-nodes-person`
+- `clickhouse-migration`
+- `migration-run`
+- `github-graphql-slot`
+<!-- end of advisory lock order -->
+>>>>>>> 7d74987e09d8
 
 ## How callers take their rows
 

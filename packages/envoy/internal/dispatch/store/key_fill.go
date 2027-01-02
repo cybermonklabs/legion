@@ -34,6 +34,7 @@ type keyFill struct {
 	around     aroundBatch
 	rowLimit   time.Duration
 	afterMarks bool
+	settles    bool
 	turn       string
 	writes     []string
 	render     func(RowSecurityList) (string, error)
@@ -51,6 +52,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_projects", places: sessionsToPlace})
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_keys"})
 	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents, writes: []string{"writer_actor"}})
+	if l["pull_request_items"].installed() {
+		fills = append(fills, itemClaimFill())
+	}
 	seen := map[string]bool{"agent_sessions": true}
 	var add func(string)
 	add = func(name string) {
@@ -104,6 +108,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 			add(name)
 		}
 	}
+	fills = append(fills, l.copiedRuleFills()...)
 	if l.holdDirectPosts() {
 		fills = append(fills, l.directPostsStep())
 	}
@@ -121,7 +126,7 @@ func (l RowSecurityList) countAfterTheLastSource(fills []keyFill) {
 	}
 	for index := range fills {
 		name := fills[index].table
-		if fills[index].unsourced == "" || place[name] != index {
+		if fills[index].unsourced == "" || fills[index].progress != "" {
 			continue
 		}
 		last := index
@@ -664,6 +669,9 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	}
 	guard := classes.guardKeyFill(fill.table, ownStatement, fill.writes...)
 	guard.turn = fill.turn
+	if fill.settles {
+		guard.allowItemClaims(classes)
+	}
 	var changed []string
 	var passed string
 	placing := sessionPlacing{looked: map[string]bool{}}

@@ -1422,17 +1422,21 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched, closing,
 		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt, accounted}
-	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
+	stored, err := graphstore.WriteArmsAfterLocks(ctx, len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
+	arms := stored.Arms
 	if arms != "" {
 		arms = ",\n" + arms
 	}
-	args = append(args, stored...)
+	args = append(args, stored.Params...)
 	var recordedWarnings, leftOpen []int64
 	batch := &pgx.Batch{}
+	if stored.Locks != "" {
+		batch.Queue(stored.Locks, stored.LockParams...)
+	}
 	batch.Queue(`select from events where id = any($1::bigint[]) order by id for no key update`, ids)
 	batch.Queue(`
 		with event_record_hold as (

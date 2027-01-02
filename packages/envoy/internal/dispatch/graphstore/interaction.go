@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -158,28 +159,37 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // NodeRowLockSQL takes one node's graph_nodes row `for no key update`, $1 its kind and $2 its id:
 // the lock a writer takes of the one node whose own facts it reads and then appends to, so two
 // such writes of one node queue at its row and the second reads what the first appended. The
-// frame path, the sweep and the backfill's passes over frames and runs whose rows are gone try
-// to take the interaction row first (LockInteraction). Retarget takes the row of the node
-// whose pointer it moves.
+// frame path, the sweep and the backfill's passes over frames and runs whose rows are gone take
+// it behind the run's question (LockInteraction). Retarget takes the row of the node whose
+// pointer it moves.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
 
 // TryNodeRowLockSQL is NodeRowLockSQL that answers no row where another transaction holds it.
 const TryNodeRowLockSQL = NodeRowLockSQL + ` skip locked`
 
-// LockInteraction takes the interaction node row of the run whose id is run (NodeRowLockSQL), and
-// answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
-// and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames
-// and writeGoneRun) try to take that row first. The backfill of a run that has no node
-// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun). The wait
-// lifts the session's default statement_timeout for that statement alone and keeps any bound the
-// transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
-// row through its whole transaction.
+// QuestionRowLockSQL shares the going_requests row of the run $1. Whoever changes the keys of a question holds its row and
+// then takes its node through a trigger, so every other writer takes the question first, too.
+var QuestionRowLockSQL = `select 1 from going_requests where id = ` + store.CanonicalUUID("$1::text") + ` for key share`
+
+// LockInteraction takes the question of the run whose id is run (QuestionRowLockSQL) and then its
+// interaction node row (NodeRowLockSQL), in one batch, and answers whether the store held
+// that node to take. Frames and the sweep (api's lockGoingRun) and the backfill's passes over
+// frames and runs whose rows are gone (graphcensus' writeRunFrames and writeGoneRun) begin with
+// it. Each wait lifts the session's default statement_timeout for its statement alone and keeps
+// any bound the transaction set of its own (store.QueueLockWait), since a
+// writer of the run ahead holds the rows through its whole transaction.
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	tag, err := store.ExecLockWaitTag(ctx, tx, NodeRowLockSQL, KindInteraction, run)
-	if err != nil {
-		return false, fmt.Errorf("lock the interaction node of run %s: %w", run, err)
+	batch := &store.LockBatch{}
+	store.QueueLockWait(batch, "", QuestionRowLockSQL, run)
+	held := false
+	store.QueueLockWait(batch, "", NodeRowLockSQL, KindInteraction, run).Exec(func(taken pgconn.CommandTag) error {
+		held = taken.RowsAffected() == 1
+		return nil
+	})
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
+		return false, fmt.Errorf("lock the question and the interaction node of run %s: %w", run, err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return held, nil
 }
 
 // FrameValueSQL is the value of one frame tuple as SQL over the frame's sequence, name and data,
@@ -318,6 +328,13 @@ type RunWritten struct {
 	Nodes, Tuples int64
 }
 
+// RunNamesProjectSQL is true of a going_requests row whose node names the project that the row names: the project
+// protects the row, or an older build wrote the row with no protection. A project that does not exist protects no row.
+// row is the row's alias with its dot, or nothing where the statement reads that table alone.
+func RunNamesProjectSQL(row string) string {
+	return row + `project_key = ` + row + `project or (` + row + `project_key is null and ` + row + `owner is null)`
+}
+
 // WriteRun is the one writer of a run's node from its row: it states in the store, in the caller's
 // transaction, the run a going_requests row holds where the store holds no interaction node of it,
 // which a pod of the release before writes during a roll, recording a run with no node and
@@ -329,6 +346,7 @@ type RunWritten struct {
 // where the row's author names somebody, and one frame value for each going_events row of the run,
 // in sequence, in one Write. A row whose author names nobody gets a node reserved for an author
 // nobody proves, which nobody reads, as the stream reads that row.
+// The node names the run's project only where RunNamesProjectSQL is true of the row.
 //
 // id names the run as going_requests.id reads it; the node is keyed by the row's own id::text, the
 // lowercase form the POST writes. It answers what it wrote (RunWritten): Held is false where the
@@ -355,7 +373,10 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	var run Interaction
 	var author []byte
 	err := tx.QueryRow(ctx, `
-		select id::text, author, project, words, created_at, ends_at
+		select id::text, author,
+		       case when `+RunNamesProjectSQL("")+`
+		            then project else '' end,
+		       words, created_at, ends_at
 		from going_requests
 		where id = $1::uuid
 		for no key update

@@ -29,6 +29,7 @@ var propagatedKeyRuns = map[string]string{
 	"backlink_mark_comment_blocks":          comparesItsColumns,
 	"backlink_mark_document_blocks":         comparesItsColumns,
 	"backlink_mark_links":                   getsNoRow,
+	"backlink_mark_message_block_refs":      comparesItsColumns,
 	"backlink_mark_message_blocks":          comparesItsColumns,
 	"backlink_mark_pending":                 getsNoRow,
 	"comment_list_marks_guard":              keepsTheMark,
@@ -36,6 +37,8 @@ var propagatedKeyRuns = map[string]string{
 	"comment_watermarks_guard":              keepsTheMark,
 	"comments_scope_marks":                  comparesItsColumns,
 	"comments_watermark":                    comparesItsColumns,
+	"issue_facts_changed":                   comparesItsColumns,
+	"issue_filings_changed":                 comparesItsColumns,
 	"meaning_vectors_embedding_clear_stmt":  comparesItsColumns,
 	"messages_scope_marks":                  comparesItsColumns,
 	"note_search_items_unwritten":           "asks PostgreSQL whether the change gave an index an entry, finds that it gave none, and writes nothing",
@@ -151,7 +154,11 @@ func workOfFirstKeys(t *testing.T, database *Store, columns map[string]string) k
 	var work keyWork
 	work.ran = functionsRunBy(t, database, func(counted *Store) error {
 		for _, table := range slices.Sorted(maps.Keys(columns)) {
-			_, keys := rowSecurityStoredProtection(t, database, table)
+			class := RowSecurityClasses[table]
+			keys := []string{class.TargetColumn()}
+			if !class.TargetOnly || class.sourceRuled() {
+				_, keys = rowSecurityStoredProtection(t, database, table)
+			}
 			unkeyed := make([]string, len(keys))
 			for i, key := range keys {
 				unkeyed[i] = pgx.Identifier{key}.Sanitize() + " = null"

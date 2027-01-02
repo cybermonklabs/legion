@@ -164,7 +164,7 @@ func seedLockWrites(t *testing.T, database *store.Store, pid uint32) []string {
 	rows, err := database.Pool.Query(context.Background(), `
 		select distinct c.relname::text from pg_locks l
 		join pg_class c on c.oid = l.relation
-		where l.pid = $1 and l.granted and c.relkind in ('r', 'p') and l.mode <> 'AccessShareLock'
+		where l.pid = $1 and l.granted and c.relkind in ('r', 'p') and l.mode not in ('AccessShareLock', 'RowShareLock')
 		order by 1`, pid)
 	if err != nil {
 		t.Fatalf("read the tables backend %d has written: %v", pid, err)

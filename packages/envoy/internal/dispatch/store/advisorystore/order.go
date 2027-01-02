@@ -141,6 +141,10 @@ var Order = []string{
 	OwnerProject.Name,
 	IssueRank.Name,
 	SourceValue.Name,
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
+=======
+	AgentThreadRoot.Name,
+>>>>>>> 7d74987e09d8
 	ProjectCopies.Name,
 	DocumentRoom.Name,
 	SpecTerms.Name,

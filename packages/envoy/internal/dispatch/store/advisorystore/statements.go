@@ -31,7 +31,14 @@ const (
 	SessionFirstUseNamespace       int32 = 0x53455353
 	// SourceValueNamespace, "SEST" in ASCII, is the first key of the lock on a value by which rows find
 	// a parent (SourceValue).
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	SourceValueNamespace     int32 = 0x53455354
+=======
+	SourceValueNamespace int32 = 0x53455354
+	// AgentThreadRootNamespace, "DSMS" in ASCII, is the first key of the lock on the root of an Agent
+	// thread (AgentThreadRoot).
+	AgentThreadRootNamespace int32 = 0x44534D53
+>>>>>>> 7d74987e09d8
 	FenceGateNamespace       int32 = 0x46454E43
 	FenceActivationNamespace int32 = 0x46454E41
 	FenceActivationKey       int32 = 0
@@ -41,6 +48,7 @@ const (
 )
 
 const (
+	agentThreadRootSQL = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	ownerLockStatement = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
 	ownersLockShared   = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
 	ownersTryLock      = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`

@@ -85,7 +85,7 @@ func TestTheNodeWritesAppendReadsThePreviousCauseOfEachNodeOnce(t *testing.T) {
 		},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
-			queued := slices.DeleteFunc(queuedBy(t, writer.write), boundsTheAppend)
+			queued := slices.DeleteFunc(withoutSourceLockWaits(t, queuedBy(t, writer.write)), boundsTheAppend)
 			if len(queued) != 4 {
 				t.Fatalf("the writer queued %d statements besides the append's bound, want the supertag check, the node write's two and the append", len(queued))
 			}
@@ -222,7 +222,7 @@ func requireTheClaimArmsProbeEachClaimOnce(t *testing.T, ctx context.Context, da
 		return nil
 	})
 	const first = 1
-	arms, params, err := WriteArms(first, nil, nil, claims)
+	arms, params, err := WriteArms(ctx, first, nil, nil, claims)
 	if err != nil {
 		t.Fatalf("build the claim arms: %v", err)
 	}
@@ -230,7 +230,7 @@ func requireTheClaimArmsProbeEachClaimOnce(t *testing.T, ctx context.Context, da
 	explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the claim arms", prior, claimArms)
 	requireRepeatProbedThrough(t, ctx, database, repeatIndexes, prior, claimArms)
 	explaintest.RequireTheCheckFails(t, ctx, pool, keys, storeKeys, "the claim arms as they stood",
-		explaintest.PlanCacheModes, prior, explaintest.Statement{SQL: "with " + claimArmsBefore(first) + "\nselect 1", Args: params})
+		explaintest.PlanCacheModes, prior, explaintest.Statement{SQL: "with " + claimArmsBefore(first) + "\nselect 1", Args: params[8:]})
 }
 
 func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {

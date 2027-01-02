@@ -29,7 +29,11 @@ func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeCommentActs() RowSecurityList {
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentActs(leftThrough(RowSecurityClasses, "")))))
+=======
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentActs(releasedRegistry))))
+>>>>>>> 7d74987e09d8
 }
 
 const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what became of a comment is for who reads the comment.

@@ -952,4 +952,21 @@ begin;
 select pg_advisory_xact_lock_shared(1397052244, (hashtext('issues') & -1024) | (hashtext(:'issue') & 1023)) \g /dev/null
 select 'source-value', 'shared', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
 rollback;
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
+=======
+
+-- 49ba8b481bed, the lock of an Agent thread's root, which a dismissal takes alone (internal/dispatch/store/turn_locks.go) and
+-- user_agent_comment_thread_dismissed_clear shared
+-- (internal/dispatch/store/migrations/20270102010013_agent_reply_waits_for_dismissal.up.sql)
+\set thread_root 40000000-0000-4000-8000-000000000001
+begin;
+select pg_advisory_xact_lock(1146309971, hashtext(:'thread_root')) \g /dev/null
+\echo '# captured at 49ba8b481bed (standalone SQL capture on an isolated database)'
+select 'agent-thread-root', 'exclusive', 'transaction', 'root=' || :'thread_root', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock_shared(1146309971, hashtext(:'thread_root')) \g /dev/null
+select 'agent-thread-root', 'shared', 'transaction', 'root=' || :'thread_root', * from fixture_advisory_locks;
+rollback;
+>>>>>>> 7d74987e09d8
 \endif

@@ -55,7 +55,11 @@ func TestARemovalLocksTheKeysThatItLeavesBeforeAnAddress(t *testing.T) {
 		})
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	if early := sharedValueLocksHeld(t, database.Pool); early != 0 {
+=======
+	if early := sharedValueLocksHeld(t, database.Pool, fmt.Sprintf("%s#%d", repo, number)); early != 0 {
+>>>>>>> 7d74987e09d8
 		t.Errorf("the removal waits for the key that it leaves and holds %d locks on addresses, want none", early)
 	}
 	if err := holder.Rollback(ctx); err != nil {
@@ -66,10 +70,19 @@ func TestARemovalLocksTheKeysThatItLeavesBeforeAnAddress(t *testing.T) {
 	}
 }
 
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 func sharedValueLocksHeld(t *testing.T, q store.Queryer) (held int) {
 	t.Helper()
 	if err := q.QueryRow(t.Context(), `select count(*) from pg_locks where locktype = 'advisory' and granted and mode = 'ShareLock'
 		and classid = $1 and database = (select oid from pg_database where datname = current_database())`, store.ValueLockNamespace).Scan(&held); err != nil {
+=======
+func sharedValueLocksHeld(t *testing.T, q store.Queryer, items ...string) (held int) {
+	t.Helper()
+	if err := q.QueryRow(t.Context(), `select count(*) from pg_locks where locktype = 'advisory' and granted and mode = 'ShareLock'
+		and classid = $1 and database = (select oid from pg_database where datname = current_database())
+		and objid::bigint not in (select `+store.ValueLockKey("pull_request_items", "item")+`::bigint & 4294967295 from unnest($2::text[]) item)`,
+		store.ValueLockNamespace, items).Scan(&held); err != nil {
+>>>>>>> 7d74987e09d8
 		t.Fatal(err)
 	}
 	return held
@@ -183,7 +196,11 @@ func TestAMoveLocksTheKeysOfBothItemsBeforeAnAddress(t *testing.T) {
 			moved := make(chan error, 1)
 			go func() { moved <- moveForkHead(ctx, pool, number) }()
 			storetest.WaitForLockWaiters(t, holder, 1)
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 			if early := sharedValueLocksHeld(t, pool); early != 0 {
+=======
+			if early := sharedValueLocksHeld(t, pool, fmt.Sprintf("%s#%d", forkRepo, number), fmt.Sprintf("%s#%d", parentRepo, number)); early != 0 {
+>>>>>>> 7d74987e09d8
 				t.Errorf("the move waits for the key of the title and holds %d locks on addresses, want none", early)
 			}
 			if err := holder.Rollback(ctx); err != nil {
@@ -221,7 +238,11 @@ func TestTheWordsOfOnePullRequestTakeABoundedNumberOfLocks(t *testing.T) {
 	if keys != named || addresses != named {
 		t.Fatalf("the item holds %d keys and %d addresses, want %d of each", keys, addresses, named)
 	}
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	if held := sharedValueLocksHeld(t, tx); held != 2*store.ValueLocks {
+=======
+	if held := sharedValueLocksHeld(t, tx, fmt.Sprintf("%s#%d", gadgetsRepo, number)); held != 2*store.ValueLocks {
+>>>>>>> 7d74987e09d8
 		t.Errorf("a pull request with %d keys and %d addresses holds %d locks on them, want %d for each kind", named, named, held, store.ValueLocks)
 	}
 }

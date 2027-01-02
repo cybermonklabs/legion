@@ -562,7 +562,7 @@ func seedIndexedReads(t *testing.T, w world) {
 		select md5('notes-' || n)::uuid, 'IDX-' || n, 'IDX', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}',
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 1)
 		from generate_series(1, 400) n`)
-	w.exec(`
+	w.exec(`set local statement_timeout = 0;
 		insert into comments (id, issue_key, author, body, created_at)
 		select md5('comment-' || n || '-' || s)::uuid, 'IDX-' || n, '{"kind":"user","id":"alice"}', 'Looks right',
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)

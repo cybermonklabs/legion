@@ -11,7 +11,11 @@ import (
 )
 
 var RoutePostV1IssuesKeyStatusChange = core.DeclareRoute(core.RouteDecl{
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks, store.OwnerJudgesSpecForm, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+=======
+	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesChecks, store.OwnerJudgesSpecForm, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+>>>>>>> 7d74987e09d8
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues/{key}/status-change",
 	Caller:     routing.Caller{Kind: routing.CallerSignedIn},

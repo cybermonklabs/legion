@@ -70,7 +70,7 @@ type StoreWriterRun struct {
 
 const (
 	NodeWriteStatement          = "insert into graph_nodes ("
-	ArmsStatement               = "with graph_nodes_written as ("
+	ArmsStatement               = "with graph_sources_locked as materialized ("
 	CommentInsertStatement      = "insert into comments ("
 	EventAppendStatement        = "with appended as ( insert into events ("
 	TupleAppendStatement        = "with written as ("
@@ -80,7 +80,6 @@ const (
 	FrameValueStatement         = "insert into graph_tuples ("
 	GoingRequestInsertStatement = "insert into going_requests ("
 	GoingEventInsertStatement   = "insert into going_events ("
-	RunRowReadStatement         = "select id::text, author, project, words, created_at, ends_at from going_requests"
 	GoingRunDeleteStatement     = "delete from going_requests where id = "
 	PatchRowStatement           = "update issues set "
 	AskWordsStatement           = "update asks set question = $2"

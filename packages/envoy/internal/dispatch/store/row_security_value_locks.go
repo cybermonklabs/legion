@@ -5,6 +5,7 @@ package store
 import (
 	"fmt"
 	"strings"
+<<<<<<< 4ed2100ed8ec8c0fc1821a65c70630d6beea8f14
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -21,6 +22,9 @@ const ValueLocks = 1024
 func ValueLockKey(parent, value string) string {
 	return fmt.Sprintf("((hashtext('%s') & %d) | (hashtext(nullif(%s, '')) & %d))", parent, -ValueLocks, value, ValueLocks-1)
 }
+=======
+)
+>>>>>>> 7d74987e09d8
 
 func sharedValueLocks(keys string) string {
 	return fmt.Sprintf("perform pg_advisory_xact_lock_shared(%d, named.key) from (%s) named;", ValueLockNamespace, keys)
