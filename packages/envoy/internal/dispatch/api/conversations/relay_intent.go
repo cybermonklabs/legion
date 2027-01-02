@@ -595,7 +595,7 @@ const settleIntentSQL = `
 		    last_error = $3,
 		    settled_at = now(),
 		    next_attempt_at = null,
-		    receipt_event_id = $4
+		    receipt_event_id = coalesce($4, receipt_event_id)
 		where id = $1 and state = 'pending'`
 
 type stampedTry struct {
@@ -669,6 +669,14 @@ func (s *Server) undoStamp(ctx context.Context, intentID string, try stampedTry,
 
 const markCommentListSQL = `
 		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`
+
+func queueIntentReceipt(b *store.WriteBatch, postKind, postID, target string, attempt int) {
+	b.Queue("name the receipt on the attempt's pending intent", `
+		update delivery_intents set receipt_event_id = `+store.LatestEventID+`
+		where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4
+		  and state = 'pending' and receipt_event_id is null`,
+		postKind, postID, target, attempt)
+}
 
 func attemptStateToIntentState(state string) string {
 	switch state {
@@ -870,7 +878,8 @@ func intentClaimHeldHere(intentParam string) string {
 func pendingIntentHoldsClaim(attemptTable, intentParam string) string {
 	return `exists (
 		select 1 from delivery_intents i
-		where i.id = ` + intentParam + ` and i.state = 'pending' and i.claimed_at = ` + attemptTable + `.claimed_at
+		where i.id = ` + intentParam + ` and i.state = 'pending' and i.receipt_event_id is null
+		  and i.claimed_at = ` + attemptTable + `.claimed_at
 	)`
 }
 

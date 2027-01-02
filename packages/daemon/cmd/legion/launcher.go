@@ -13,7 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -70,7 +73,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
 			StreamCAFile: os.Getenv(transport.CAFileEnv),
 			Stdout:       stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace, Pool: *pool,
-			TestPostgresDisk: *testPostgresDisk,
+			TestPostgresDisk: *testPostgresDisk, DispatchContract: api.DaemonAPIVersion(),
 			SessionDatabase: ompsessions.Database{
 				Instance: *sessionInstance, Name: *sessionDatabase, User: *sessionUser, ImpersonateServiceAccount: *sessionAccount,
 				WriterAudience: *sessionWriterAudience,
@@ -106,6 +109,9 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 				return 1
 			}
 			cfg.Token, cfg.PrivateDir, cfg.ReapOrphans = strings.TrimSpace(string(token)), *privateDir, *reapOrphans
+			if *reapOrphans {
+				cfg.PaneDispatch = paneDispatch
+			}
 			if *reapOrphans && *privateDir == "" {
 				own, err := os.MkdirTemp("", "legion-launcher-")
 				if err != nil {
@@ -124,6 +130,15 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	})
 	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
 	return cmd
+}
+
+// paneDispatch is Dispatch with the one login that the environment of a tmux pane has for Claude Code.
+func paneDispatch() (*dispatch.HTTPClient, error) {
+	token, err := config.ReadSecretPointer("DISPATCH_TOKEN_FILE", os.Getenv("DISPATCH_TOKEN_FILE"))
+	if err != nil {
+		return nil, err
+	}
+	return dispatch.New(os.Getenv("DISPATCH_URL"), api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), nil
 }
 
 const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] --status-fd <n> -- <shim argv…>"

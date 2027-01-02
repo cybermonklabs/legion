@@ -108,6 +108,8 @@ type windowTestGitHub struct {
 	readinessQueryTime   func(repo, query string)
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
+	readinessRulesFail   bool
+	readinessPageRefused bool
 	readinessReviewNode  map[string]any
 	readinessClassic     bool
 	readinessClassicGone bool
@@ -167,7 +169,7 @@ func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ..
 		path = append(path, field)
 	}
 	refusal := g.refusal(path...)
-	if field != "latestOpinionatedReviews" {
+	if field != "latestOpinionatedReviews" && field != "stack" {
 		return nil, refusal
 	}
 	refused := maps.Clone(pull)
@@ -403,6 +405,10 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				maps.Copy(data, selection.projectObject(map[string]any{"node": node}, nil))
 			}
 		case strings.Contains(body.Query, "object(oid:$oid)"):
+			if state.readinessPageRefused {
+				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
+				return
+			}
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
 			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
@@ -470,8 +476,13 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
 		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
-		rules := state.readinessBranchRules
+		rules, fail := state.readinessBranchRules, state.readinessRulesFail
 		state.mu.Unlock()
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			mustEncode(t, w, map[string]any{"message": "Server Error " + readinessRepairCanary})
+			return
+		}
 		if branch != "main" && ruleTime == nil {
 			http.NotFound(w, req)
 			return

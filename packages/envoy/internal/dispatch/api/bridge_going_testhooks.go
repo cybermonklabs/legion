@@ -41,7 +41,7 @@ var ServerCreateGoingRequestV2ForTest = func(apiMoveServer *server, arg0 apiMove
 	(&apigoing.Server{Server: apiMoveServer.Server}).CreateGoingRequestV2(arg0, arg1)
 }
 
-var ServerGoingCandidateReadForTest = func(apiMoveServer *server, arg0 context.Context, arg1 apigoing.GoingDoer, arg2 model.Actor, arg3 string, arg4 json.RawMessage) (agentwire.CallAnswer, error) {
+var ServerGoingCandidateReadForTest = func(apiMoveServer *server, arg0 context.Context, arg1 apiMoveCore.GoingDoer, arg2 model.Actor, arg3 string, arg4 json.RawMessage) (agentwire.CallAnswer, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).GoingCandidateRead(arg0, arg1, arg2, arg3, arg4)
 }
 
@@ -49,7 +49,7 @@ var ServerGoingGrantCallerOnForTest = func(s *server, ctx context.Context, q cor
 	return apigoing.Of(s.Server).GoingGrantCallerOn(ctx, q, run, budgetEnds, hold)
 }
 
-var ServerGoingPeopleCandidatesForTest = func(apiMoveServer *server, arg0 context.Context, arg1 apigoing.GoingDoer, arg2 string, arg3 int) (agentwire.CallAnswer, error) {
+var ServerGoingPeopleCandidatesForTest = func(apiMoveServer *server, arg0 context.Context, arg1 apiMoveCore.GoingDoer, arg2 string, arg3 int) (agentwire.CallAnswer, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).GoingPeopleCandidates(arg0, arg1, arg2, arg3)
 }
 
@@ -57,7 +57,7 @@ var ServerGoingPlanReaderForTest = func(s *server, ctx context.Context, q core.Q
 	return apigoing.Of(s.Server).GoingPlanReader(ctx, q, person)
 }
 
-var ServerGoingReadCandidatesForTest = func(apiMoveServer *server, arg0 context.Context, arg1 apigoing.GoingDoer, arg2 string, arg3 json.RawMessage, arg4 func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+var ServerGoingReadCandidatesForTest = func(apiMoveServer *server, arg0 context.Context, arg1 apiMoveCore.GoingDoer, arg2 string, arg3 json.RawMessage, arg4 func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).GoingReadCandidates(arg0, arg1, arg2, arg3, arg4)
 }
 

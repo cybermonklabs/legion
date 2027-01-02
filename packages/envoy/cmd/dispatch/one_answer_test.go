@@ -230,6 +230,12 @@ func approvalState(a documentApproval) string {
 	return fmt.Sprintf("%s at version %s of %d", a.State, version, a.LatestVersion)
 }
 
+func holdSettlementCommit(t *testing.T, p *dispatchProcess, artifactID string) {
+	t.Helper()
+	p.call(t, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
+		encodeJSON(t, map[string]string{"settlement_commit_pause": artifactID}), http.StatusNoContent)
+}
+
 func answerAsk(t *testing.T, p *dispatchProcess, askID, selected, text string) []byte {
 	t.Helper()
 	return p.call(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
@@ -781,11 +787,13 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 		t.Errorf("%s: the source ask's part_of reaches %q, want the spec %q", c.what, sourceDocument, specKey)
 	}
 
+	holdSettlementCommit(t, current, copyDocument)
 	answerAsk(t, current, c.source, "East", "East first.")
 	var owed bool
 	if err := database.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, copyDocument).Scan(&owed); err != nil || !owed {
 		t.Errorf("%s: the answer to the source left the copy's document owing no settlement (%v), want it settled again", c.what, err)
 	}
+	holdSettlementCommit(t, current, "")
 	settledDocument(t, ctx, current, database, copyDocument)
 	var copiedState, copiedAnswer string
 	if err := database.QueryRow(ctx, `

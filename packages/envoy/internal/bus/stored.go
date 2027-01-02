@@ -1318,31 +1318,35 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 		if err != nil {
 			return nil, err
 		}
-		answer, err := c.requestCoreOn(ctx, watch, subject, reply, header)
+		answer, err := c.requestCoreOn(ctx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header},
+			func(requestCtx context.Context, request *nats.Msg) error {
+				return c.publishConfirmedOn(ctx, requestCtx, watch, request)
+			})
 		if !sentNothingWhileDown(ctx, err) {
 			return answer, err
 		}
 	}
 }
 
-func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, reply string, header nats.Header) (*nats.Msg, error) {
-	conn, life := watch.conn, watch.life
+func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *nats.Msg, publish func(context.Context, *nats.Msg) error) (*nats.Msg, error) {
+	conn, life, subject := watch.conn, watch.life, request.Subject
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, subject)
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	subscription, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.ChanSubscribe(reply, replies) })
+	subscription, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.ChanSubscribe(request.Reply, replies) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, subject)
 	}
 	if err != nil {
 		return nil, c.refusedAtSend(subject, err)
 	}
-	replied := false
-	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+	// The unsubscribe needs nats.go's connection lock, which another write can hold for seconds, and an
+	// answer that has arrived does not wait for it.
+	defer endReplies(subscription, false)
+	err = publish(requestCtx, request)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			select {
@@ -1382,7 +1386,6 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 			return nil, requestCtx.Err()
 		}
 	}
-	replied = true
 	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 		return nil, nats.ErrNoResponders
 	}

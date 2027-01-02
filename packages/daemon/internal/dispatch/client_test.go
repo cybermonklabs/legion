@@ -1492,6 +1492,8 @@ func TestClientReturnsDispatchErrorFor5xx(t *testing.T) {
 }
 
 func TestClientBoundsEveryCall(t *testing.T) {
+	t.Parallel()
+	const want = 10 * time.Second
 	started := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(started)
@@ -1499,17 +1501,30 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	client.timeout = 20 * time.Millisecond
-	_, err := client.IssueRow(context.Background(), "LEGION-11")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("read issue error = %v, want context deadline exceeded", err)
+	var requestDeadline, sentAt time.Time
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requestDeadline, _ = request.Context().Deadline()
+		sentAt = time.Now()
+		return http.DefaultTransport.RoundTrip(request)
+	})
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, transport))
+	ctx, cancel := context.WithTimeout(t.Context(), want+2*time.Second)
+	defer cancel()
+	callerDeadline, _ := ctx.Deadline()
+	began := time.Now()
+	_, err := client.IssueRow(ctx, "LEGION-11")
+	elapsed := time.Since(began)
+	if !errors.Is(err, context.DeadlineExceeded) || elapsed < want || !requestDeadline.Before(callerDeadline) ||
+		requestDeadline.Before(began.Add(want)) || requestDeadline.After(sentAt.Add(want)) {
+		t.Fatalf("held Dispatch call returned %v after %s (request deadline offset %s, sent at offset %s, caller deadline offset %s), want the client's own %s deadline",
+			err, elapsed, requestDeadline.Sub(began), sentAt.Sub(began), callerDeadline.Sub(began), want)
 	}
 	select {
 	case <-started:
 	default:
 		t.Fatal("server never received the bounded request")
 	}
+	t.Logf("The client's own %s deadline ended the held HTTP call after %s.", want, elapsed)
 }
 
 func TestSelectedRequestClockBoundsTheRealHTTPCall(t *testing.T) {

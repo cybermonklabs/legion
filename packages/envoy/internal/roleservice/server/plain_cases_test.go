@@ -1124,7 +1124,7 @@ func (p *programs) besideDispatch(t *testing.T) {
 		for _, topic := range []string{"notifications.dispatch.issue.INFRA-1.comment", "notifications.github.acme.widgets.ci.repair", "notifications.ci.acme.widgets"} {
 			status, body := beside.post(t, nil, "/v1/messages/publish", listenerwire.PublishRequest{Topic: topic, MessageBody: listenerwire.MessageBody{Message: "words"}})
 			require.Equal(t, http.StatusBadRequest, status, "%s", body)
-			require.Contains(t, string(body), "this route writes none of it", topic)
+			require.Contains(t, string(body), "this route takes no caller's message for it", topic)
 		}
 	})
 	beside.listener.Terminate(t)

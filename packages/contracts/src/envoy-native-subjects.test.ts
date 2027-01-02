@@ -2,13 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
-import {
-  legacyPositionKeySubject,
-  nativePositionDirectGetSubject,
-  nativePositionKeySubject,
-  predecessorProgressKeySubject,
-  presenceKeySubject,
-} from "./envoy-native-records";
+import { presenceKeySubject } from "./envoy-native-records";
 import {
   AGENT_INPUT_CUT_SUBJECT,
   agentInputSubject,
@@ -27,7 +21,6 @@ import {
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
-  ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_ROLE_CHAIN_CALLERS,
   ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES,
@@ -36,7 +29,6 @@ import {
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_TRANSFERS_BUCKET,
   envoyNativeFamilies,
-  isLegacySessionId,
   isNativeSessionId,
   mailboxFenceSubject,
   mergeStateSubject,
@@ -92,7 +84,7 @@ const subjects = vectors<{
   builders: { fn: string; args: Args; want: string }[];
   refused: { fn: string; args: Args }[];
   parsers: { fn: string; subject: string; want: string[] | null }[];
-  sessionIds: { sid: string; native: boolean; legacy: boolean }[];
+  sessionIds: { sid: string; native: boolean }[];
   merge_state_bound: { fill: string; repeat: number; bytes: number; valid: boolean }[];
   wakes: { project: string; private: boolean; want?: string; refused?: boolean }[];
   session_id_bound: {
@@ -104,7 +96,6 @@ const subjects = vectors<{
     subscription_id_max_digits: number;
     fill: string;
     native: BoundCase[];
-    legacy: BoundCase[];
     parsers: { fn: string; subject: string; want: string[] }[];
   };
   role_chain: {
@@ -168,11 +159,6 @@ const builders: Record<string, (args: Args) => string> = {
   brokerWakeSubject: (a) => brokerWakeSubject(text(a, 0)),
   noticeSubject: (a) => noticeSubject(text(a, 0), text(a, 1)),
   presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
-  legacyPositionKeySubject: (a) => legacyPositionKeySubject(text(a, 0)),
-  nativePositionKeySubject: (a) => nativePositionKeySubject(text(a, 0), text(a, 1)),
-  nativePositionDirectGetSubject: (a) => nativePositionDirectGetSubject(text(a, 0), text(a, 1)),
-  predecessorProgressKeySubject: (a) =>
-    predecessorProgressKeySubject(text(a, 0), text(a, 1), text(a, 2)),
   agentInputSubject: (a) => agentInputSubject(text(a, 0), text(a, 1), text(a, 2)),
   mergeStateSubject: (a) => mergeStateSubject(text(a, 0), text(a, 1), text(a, 2), text(a, 3)),
   dispatchAgentSubject: (a) => dispatchAgentSubject(text(a, 0), text(a, 1)),
@@ -184,7 +170,7 @@ test("the shared vectors hold every section", () => {
   expect(subjects.parsers.length).toBeGreaterThanOrEqual(48);
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
   expect(subjects.merge_state_bound.length).toBeGreaterThanOrEqual(4);
-  expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(20);
+  expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(17);
   expect(subjects.wakes.length).toBeGreaterThanOrEqual(8);
   expect(agentInput.build.length).toBeGreaterThanOrEqual(10);
   expect(agentInput.parse.length).toBeGreaterThanOrEqual(22);
@@ -236,10 +222,7 @@ test("each native family has a row of subjectProject, and each native subject na
         project: NO_PROJECT,
         ok: true,
       });
-    } else if (
-      want.startsWith(`$KV.${ENVOY_PRESENCE_BUCKET}.`) ||
-      want.startsWith(`$KV.${ENVOY_POSITIONS_BUCKET}.`)
-    ) {
+    } else if (want.startsWith(`$KV.${ENVOY_PRESENCE_BUCKET}.`)) {
       expect({ want, read }).toEqual({ want, read: { project: "", repo: "", ok: false } });
     } else if (want.startsWith("$KV.")) {
       throw new Error(
@@ -351,13 +334,9 @@ describe("TestAuthorityIndexSubjectVectors", () => {
   });
 });
 
-test(`a session id is one subject token of at most ${ENVOY_NATIVE_SESSION_ID_MAX_BYTES} bytes on the native path and ${ENVOY_SESSION_ID_MAX_BYTES} on the legacy path`, () => {
-  for (const { sid, native, legacy } of subjects.sessionIds) {
-    expect({ sid, native: isNativeSessionId(sid), legacy: isLegacySessionId(sid) }).toEqual({
-      sid,
-      native,
-      legacy,
-    });
+test(`a session id is one subject token of at most ${ENVOY_NATIVE_SESSION_ID_MAX_BYTES} bytes on the native path`, () => {
+  for (const { sid, native } of subjects.sessionIds) {
+    expect({ sid, native: isNativeSessionId(sid) }).toEqual({ sid, native });
   }
 });
 
@@ -372,12 +351,8 @@ const SESSION_ID_BUILDERS = [
   "sessionServiceReplyPrefix",
   "transferKeySubject",
   "presenceKeySubject",
-  "nativePositionKeySubject",
-  "nativePositionDirectGetSubject",
-  "predecessorProgressKeySubject",
   "agentInputSubject",
   "agentSubject",
-  "legacyPositionKeySubject",
   "brokerWakeSubject",
   "noticeSubject",
   "mergeStateSubject",
@@ -416,7 +391,7 @@ test("the session-id bound vectors name every builder that takes a session id, w
     controlLine: 4096,
     replySuffix: 66,
   });
-  expect([...new Set([...bound.native, ...bound.legacy].map((row) => row.fn))].sort()).toEqual(
+  expect([...new Set(bound.native.map((row) => row.fn))].sort()).toEqual(
     [...SESSION_ID_BUILDERS].sort()
   );
 });
@@ -564,12 +539,6 @@ test("each native builder takes a session id up to the native bound and refuses 
         `${row.fn} one byte past the native bound`
       ).toThrow();
     }
-  }
-  for (const row of bound.legacy) {
-    expect(buildAt(row, ENVOY_SESSION_ID_MAX_BYTES)).toBe(
-      (row.want ?? "").replaceAll("{sid}", bound.fill.repeat(ENVOY_SESSION_ID_MAX_BYTES))
-    );
-    expect(() => buildAt(row, ENVOY_SESSION_ID_MAX_BYTES + 1), row.fn).toThrow();
   }
 });
 

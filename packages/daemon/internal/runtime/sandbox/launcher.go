@@ -507,6 +507,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if l.spec.AgentProgram != "" {
 		command.Argv = agentArgv
 		command.Agent = agentOrder(l, r)
+		if l.spec.Role != claim.RoleController {
+			command.Env = append(command.Env, shimwire.WarmCodegraphEnv+"=1")
+		}
 		return command
 	}
 	if !l.runsCodex() {

@@ -134,7 +134,6 @@ type accessCaseWorld struct {
 	*testserver.PrivateDocumentRig
 	hidden, shown, absent       accessCasePlace
 	saved                       []accessCaseSaved
-	identities                  *strings.Replacer
 	reads                       *apitest.AccessCaseReads
 	privateXIssue, publicXIssue string
 	live                        func(header http.Header) *testserver.SocketClient
@@ -145,9 +144,10 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	reads := &apitest.AccessCaseReads{}
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
-		Register:      apptest.RegisterModules,
-		Store:         storetest.TracedStore(t, storetest.Open(t), reads),
-		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		Register:           apptest.RegisterModules,
+		RecipientsAtCommit: true,
+		Store:              storetest.TracedStore(t, storetest.Open(t), reads),
+		RewriteDefine:      requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	world := &accessCaseWorld{PrivateDocumentRig: rig, reads: reads}
 	world.absent = accessCasePlace{
@@ -177,55 +177,7 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	world.seedCase12(t)
 	testserver.AwaitSettled(t, rig.Database, world.hidden.document, world.shown.document)
 	world.live = accessCaseLiveSockets(t, rig.Handler, rig.Database)
-	world.identities = world.identityNames()
 	return world
-}
-
-func (world *accessCaseWorld) identityNames() *strings.Replacer {
-	pairs := []string{}
-	seen := map[string]bool{}
-	add := func(id, name string) {
-		for _, spelled := range []struct{ id, name string }{{id, name}, {strings.ToUpper(id), strings.TrimSuffix(name, ">") + "-upper>"}} {
-			if spelled.id == "" || seen[spelled.id] {
-				continue
-			}
-			seen[spelled.id] = true
-			pairs = append(pairs, spelled.id, spelled.name)
-		}
-	}
-	for _, saved := range world.saved {
-		tag := "pub"
-		if saved.project == world.hidden.project {
-			tag = "priv"
-		}
-		add(saved.ofAsk, "<"+tag+"-def-ask-"+saved.person+">")
-		add(saved.ofDocument, "<"+tag+"-def-doc-"+saved.person+">")
-	}
-	for _, place := range []struct {
-		tag string
-		at  accessCasePlace
-	}{{"priv", world.hidden}, {"pub", world.shown}, {"twin", world.absent}} {
-		for _, row := range []struct{ id, kind string }{
-			{place.at.ask, "ask"}, {place.at.comment, "comment"}, {place.at.message, "message"},
-			{place.at.document, "document"}, {place.at.documentComment, "document-comment"},
-			{place.at.thread, "thread"}, {place.at.documentThread, "document-thread"},
-			{place.at.listAsk, "list-ask"}, {place.at.ownerAsk, "owner-ask"}, {place.at.documentAsk, "document-ask"},
-			{place.at.definitionOfAsk, "def-ask"}, {place.at.definitionOfDocument, "def-doc"},
-		} {
-			add(row.id, "<"+place.tag+"-"+row.kind+">")
-		}
-	}
-	for _, short := range accessCaseShortKinds {
-		add(apitest.ChosenID(short.shared, 1), "<pub-short-"+short.kind+">")
-		add(apitest.ChosenID(short.shared, 2), "<priv-short-"+short.kind+">")
-		add(apitest.ChosenID(short.hidden, 1), "<priv-short-"+short.kind+"-alone>")
-	}
-	add(apitest.ChosenID(accessCaseDocumentCommentPrefix.shared, 1), "<pub-short-document-comment>")
-	add(apitest.ChosenID(accessCaseDocumentCommentPrefix.shared, 2), "<priv-short-document-comment>")
-	add(apitest.ChosenID(accessCaseDocumentCommentPrefix.hidden, 1), "<priv-short-document-comment-alone>")
-	add(accessCasePrivateLens, "<priv-lens>")
-	add(accessCaseMissingLens, "<twin-lens>")
-	return strings.NewReplacer(pairs...)
 }
 
 func (world *accessCaseWorld) seedItems(t *testing.T, place testserver.DocumentPlace) accessCasePlace {

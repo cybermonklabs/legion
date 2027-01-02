@@ -38,6 +38,23 @@ It is generated from `envoy-dispatch settings`, whose rows are declared in
 `packages/envoy/cmd/dispatch/settings_<feature>.go`.
 For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations](#migrations).
 
+To enable reranking for full searches of the present, set `DISPATCH_RERANKER=azure` with
+`DISPATCH_AZURE_RERANK_ENDPOINT` and `DISPATCH_AZURE_RERANK_DEPLOYMENT` for the separate reranking
+account. Use the existing federated Azure sign-in; the embedding key cannot authenticate the
+reranker. Set `DISPATCH_RERANK_TIMEOUT` to the measured latency budget. The server then reranks only
+a full search whose request asks for it ([Search](/legion/dispatch/server/search/#ranking-and-paging)),
+and every full search with `DISPATCH_RERANK_EVERY_SEARCH=on`, but never a search whose every word is
+a key such as `SAIL-1` of a project its caller can read, or a search of a bare run ID, one number of
+10 or more digits with no kind named. It can reorder the first 50 hits, but keeps
+the fused order if the reranker fails or misses the deadline. Each page makes its own reranker call,
+so when one call fails or orders the hits otherwise, an item can appear on two pages or on none.
+
+To turn reranking off, remove all of its settings: `DISPATCH_RERANKER`,
+`DISPATCH_AZURE_RERANK_ENDPOINT`, `DISPATCH_AZURE_RERANK_DEPLOYMENT`, `DISPATCH_RERANK_TIMEOUT` and
+`DISPATCH_RERANK_EVERY_SEARCH`.
+Dispatch refuses to start with a part of the set. Remove the Azure sign-in too when nothing else
+reads it, because Dispatch also refuses a sign-in that has no reader.
+
 To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT_TOKEN` to the
 new value followed by the old one, separated by a space, until every agent has moved, then set
 the new value alone.
@@ -968,11 +985,11 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
-`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the Legion facts, the search worker, the file text extractor, the keyword fill, the suggestion outcomes and the private-projects list. The first failure logs at WARN and the read that ends them at INFO.
+`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
 `envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
 
-`envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest change of the Legion facts has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#legion-facts), 0 when none waits. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages and the Legion facts do not wait for that move.
+`envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
@@ -1458,8 +1475,9 @@ for reading where the event log is safe to stream from (the event horizon) and h
 and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
-The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for the live socket's event-feed relay, publishing notifications,
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for publishing notifications,
 and one that the server shares for everything else, including the waking of background work when its rows change and awareness during a room bus outage.
+Their limit counts one more, which only a server of the previous release opens, for the live socket's event-feed relay.
 While its NATS connection for open documents is down, or while it answers another server's marked outage, a server sends cursors and presence through Postgres, one message at a time through its shared pool.
 Each server, whatever its roles, also holds a NATS connection for open documents, beside its main one.
 A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
@@ -1609,6 +1627,8 @@ At boot, `dispatch: roles` logs the selected roles, the setting of each configur
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
 The legacy CI reconcile and verify count as started in a process that watches the CI serving mode, also while the event-fed CI record serves and neither loop runs.
 
+The recipients' catch-up runs in `api`, once before the process serves and then on its tick, because the agents' answers view alone needs the rows it writes, and `api` serves that view, also while no `worker` of the same build runs.
+
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 In a process whose roles include `worker`, the background index builds have a pool of six connections of their own: the owed and search index builds take their sessions and lock watches from it, and the meaning graph pass takes its one session from it, while the graph builds that the pass starts run on the shared pool and leave two of its connections to all other callers.
@@ -1639,6 +1659,9 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
+No process of this release opens the event relay listener.
+Its row stays in the count for a process of the previous release, which can hold one during a rolling update.
+
 The shared pool starts with the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
 The shared listener hub always uses `dispatch-listener <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
@@ -1667,10 +1690,10 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 77 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 142 | 52 |
-| `api,worker` or `all` | 143 | 52 |
+| `worker` or `rooms,worker` | 141 | 51 |
+| `api,worker` or `all` | 142 | 51 |
 
-All 52 lease callers run in `worker`.
+All 51 lease callers run in `worker`.
 They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
@@ -1753,7 +1776,9 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+`lock_timeout` is the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering: `30s` in a deployment.
+It is empty only where the pass failed before or at the statement that sets that timeout.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
 `reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
 A successful unchanged freeze under an old snapshot can omit that report.
@@ -1769,8 +1794,9 @@ Below-threshold heaps get no run line.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
+`DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT` sets the VACUUM's `lock_timeout` in whole milliseconds, at most `30s`, in place of the 30 seconds above.
 Only `dispatchd-test`, the build with `-tags testhooks`, takes them; the production build refuses each by name.
-Neither belongs in a deployment.
+None belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
 
 ## Embedding write counts
@@ -1865,8 +1891,8 @@ files and configuration that its servers will use:
    server of the earlier list closed over an open one before that run; one closed after it, such as
    by an `api` server that stops after the workers rolled, waits for the next start of a server
    whose roles include `worker` or the next `migrate` run.
-   It waits for every prerequisite before it builds the application or starts the Legion facts
-   consumer. To check the database prerequisites without starting a server, run
+   It waits for every prerequisite before it builds the application.
+   To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
    prerequisites every two seconds without running them, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
@@ -1916,7 +1942,7 @@ select (select count(*) from session_titles_backfill)
      + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
 ```
 
-Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
+Otherwise searches, issue lists, priorities, session names and the Legion board leave out or misreport the rows a fill had not reached.
 `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
 With `priority=` it leaves that issue out.
 
@@ -2605,6 +2631,9 @@ with the Go tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 `GET /api/v2` lists every route with its method, who may call it, what it serves and a
 description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
 the same list.
+
+`/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon's.
+`GET /api/v2` and the references leave them out, and `GET /api/internal/openapi` describes them.
 
 `/api/v1` is deprecated. `GET /api/v1` and the
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes. An answer of theirs

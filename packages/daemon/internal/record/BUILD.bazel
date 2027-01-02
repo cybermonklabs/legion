@@ -322,6 +322,7 @@ go_test(
         "release_stopped_start_test.go",
         "released_held_test.go",
         "rename_test.go",
+        "retired_notice_test.go",
         "retry_outbox_nul_test.go",
         "role_entries_test.go",
         "role_run_owner_step_test.go",

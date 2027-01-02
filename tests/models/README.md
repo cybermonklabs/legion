@@ -533,7 +533,7 @@ For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
 See the [role epoch replay](../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go) for a Go comparison.
-[`modelreplay/waya`](../../packages/envoy/modelreplay/waya/trace.go) gives each variable of the module `wayA` of the [way-a](way-a/) model a Go type, and can share the steps of one trace between several parts of the code; none is attached yet.
+[`modelreplay/waya`](../../packages/envoy/modelreplay/waya/trace.go) gives each variable of the module `wayA` of the [way-a](way-a/) model a Go type, and can share the steps of one trace between several parts of the code; [the read service's call `list`](../../packages/envoy/internal/catchup/calls/way_a_replay_live_test.go) is attached.
 Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
 The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
 A file of the root package needs neither: the root `BUILD.bazel` exports every file of its own to every package.

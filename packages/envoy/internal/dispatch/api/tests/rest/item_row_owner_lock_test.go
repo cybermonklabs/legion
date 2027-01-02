@@ -285,13 +285,13 @@ func TestCurrentResolveAndLabelWritesTakeNoReadPhaseIssueRowLock(t *testing.T) {
 							where id = $2::uuid and xmax::text = a.backend_xid::text
 						)
 					from pg_stat_activity a where a.pid = $1
-				`, write.Pid, comment.ID).Scan(&statement, &state, &waitType, &waitEvent, &xid,
+				`, write.Pid(), comment.ID).Scan(&statement, &state, &waitType, &waitEvent, &xid,
 					&direct, &rowWait, &commentWritten); err != nil {
 					t.Fatalf("read %s's active wait before releasing its blocker: %v", name, err)
 				}
 				rig := testserver.StoreWriterRig{Database: fixture.Database}
-				held := rig.LocksHeld(t, t.Context(), write.Pid)
-				waits, err := storetest.LockWaitsOf(t.Context(), holder, write.Pid)
+				held := rig.LocksHeld(t, t.Context(), write.Pid())
+				waits, err := storetest.LockWaitsOf(t.Context(), holder, write.Pid())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -847,7 +847,7 @@ func decodeApprovalAskID(t *testing.T, answer *httptest.ResponseRecorder) string
 	}](t, answer).Ask.ID
 }
 
-func oneConnectionDocs(t *testing.T, deps core.Deps) (*docs.Service, uint32) {
+func oneConnectionDocs(t *testing.T, deps core.Deps) (*docs.Service, storetest.CurrentPID) {
 	t.Helper()
 	callStore, pid := testserver.OneConnectionStore(t, deps)
 	service := docs.New(docs.Deps{

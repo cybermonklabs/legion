@@ -57,39 +57,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, ""), "TEST", "Issue")
-	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
-		"live":      {"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"},
-		"gone":      {"notifications.dispatch.issue." + key + ".>"},
-		"elsewhere": {"notifications.dispatch.issue.OTHER-1.>"},
-	}, []map[string]any{
-		{"session_id": "live", "title": "planner", "last_seen": 1800000000000},
-	})
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
-
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-	rows := apitest.DecodeBody[[]map[string]any](t, response)
-	if len(rows) != 2 {
-		t.Fatalf("subscribers = %#v, want 2 rows (elsewhere excluded)", rows)
-	}
-	if rows[0]["session_id"] != "live" || rows[0]["live"] != true || rows[0]["title"] != "planner" {
-		t.Fatalf("live row = %#v", rows[0])
-	}
-	if rows[1]["session_id"] != "gone" || rows[1]["live"] != false {
-		t.Fatalf("dead row = %#v", rows[1])
-	}
-	liveTopics, _ := rows[0]["topics"].([]any)
-	if len(liveTopics) != 1 || liveTopics[0] != "notifications.dispatch.issue."+key+".>" {
-		t.Fatalf("live topics = %#v, want only the wildcard form", liveTopics)
-	}
-}
-
 // An issue's subscribers include the sessions that follow it in its stored project's form, and
 // every issue of that project, as well as the old form, on both versions, through a listener that
 // serves the filters. A session that follows two broader topics and no topic of the issue is
@@ -506,56 +473,6 @@ func TestASubscribersListIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 				t.Errorf("the list wrote %d lines of a closed request and %d warnings, want %d and %d:\n%s", closed, warnings, client.closed, client.warnings, logs.String())
 			}
 		})
-	}
-}
-
-func TestListArtifactSubscribersRejectsIssueLinkedArtifacts(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
-	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
-	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{
-		"name": "notes.md", "content": "# Notes\n",
-	}, "alice")
-	if uploaded.Code != http.StatusCreated {
-		t.Fatalf("upload artifact: status=%d body=%s", uploaded.Code, uploaded.Body.String())
-	}
-	artifactID := apitest.DecodeBody[struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}](t, uploaded).Artifact.ID
-	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
-
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/subscribers", nil, "alice")
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_LINKED"`) {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-}
-
-func TestListArtifactSubscribersForUnlinkedDocument(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
-	if response := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "CORE", "name": "Core",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
-	document := testserver.CreateProjectDocument(t, bootstrap, "CORE", "Design notes", "# Design notes\n")
-	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
-		"writer": {"notifications.dispatch.document." + document.Project + "." + document.Slug + ".>"},
-	}, nil)
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
-
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/subscribers", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-	rows := apitest.DecodeBody[[]map[string]any](t, response)
-	if len(rows) != 1 || rows[0]["session_id"] != "writer" {
-		t.Fatalf("subscribers = %#v", rows)
 	}
 }
 

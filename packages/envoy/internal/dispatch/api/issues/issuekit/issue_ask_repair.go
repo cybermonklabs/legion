@@ -35,7 +35,7 @@ func (r *IssueAskRepair) Add(other IssueAskRepair) {
 	r.LeftResolved += other.LeftResolved
 }
 
-func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
+func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (repair IssueAskRepair, err error) {
 		var fenced pgx.Tx
 		var lock store.OwnerLock
@@ -54,7 +54,7 @@ func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string, opened 
 			},
 			Work: func(ctx context.Context, _ pgx.Tx) (err error) {
 				defer fenced.Rollback(ctx)
-				repair, err = s.repairIssueAsksTx(ctx, fenced, lock, issueKey, closed, opened)
+				repair, err = s.repairIssueAsksTx(ctx, fenced, lock, issueKey, closed)
 				return err
 			},
 		})
@@ -62,7 +62,7 @@ func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	})
 }
 
-func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.OwnerLock, issueKey string, closed bool, opened *[]string) (IssueAskRepair, error) {
+func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.OwnerLock, issueKey string, closed bool) (IssueAskRepair, error) {
 	var repair IssueAskRepair
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
@@ -136,9 +136,7 @@ func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.Ow
 		return IssueAskRepair{}, err
 	}
 	s.Publish(ctx, core.AppendedEvents(events...)...)
-	if opened != nil {
-		*opened = restored
-	}
+	s.Hooks.AfterAskRepair(ctx, restored)
 	if repair.Changed() {
 		s.Log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}

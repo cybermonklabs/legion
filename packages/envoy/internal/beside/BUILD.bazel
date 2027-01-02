@@ -1,0 +1,67 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "beside",
+    srcs = [
+        "conversation.go",
+        "mail.go",
+        "names.go",
+        "pictures.go",
+        "program.go",
+        "text.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/beside",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/acpclient",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/listenerwire",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "beside_test",
+    size = "small",
+    srcs = [
+        "conversation_test.go",
+        "hub_test.go",
+        "mail_test.go",
+        "program_test.go",
+    ],
+    args = ["-test.parallel=12"],  # keep: the tests spend most of their time waiting
+    data = [
+        "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
+    ],
+    embed = [":beside"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        }),
+    },  # keep
+    race = "on",  # keep: the launcher's and the listener's goroutines share one list of messages
+    deps = [
+        "//packages/envoy/acpclient",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/listenerservertest",
+        "//packages/envoy/listenerwire",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)

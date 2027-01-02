@@ -260,7 +260,6 @@ go_library(
         "routes_table.go",
         "routes_versions.go",
         "safe_delete_test_hooks.go",
-        "seed_events.go",
         "server.go",
         "server_embedding.go",
         "server_issue_maps_state.go",
@@ -368,7 +367,12 @@ go_test(
     size = "small",  # keep
     srcs = ["server_stand_ins_test.go"],
     embed = [":issues"],
-    deps = ["//packages/envoy/internal/dispatch/api/core"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/graph/graphkit",
+        "//packages/envoy/internal/dispatch/reviewer",
+    ],
 )
 
 # issues_test compiles with testhooks, so only this target runs what api/core compiles without it

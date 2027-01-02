@@ -12,7 +12,8 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { storeAgentState } from "../agents/unread";
 import type { ThreadHeadProps } from "../threads/ThreadHead";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ASK_CARD_FRAME } from "./AskCard";
 import { rowApprovalGate } from "./list-row";
 import { ApprovalLines } from "./ReadingPaneHead";
@@ -44,6 +45,10 @@ function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
       return queryClient.invalidateQueries({ queryKey: myRepliesKey });
     },
   });
+  const failure =
+    markRead.error === null
+      ? undefined
+      : writeFailure(markRead, "this thread's read mark", "saved", markRead.error.message);
   return (
     <>
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
@@ -57,17 +62,15 @@ function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
           </button>
         )}
       </div>
-      {markRead.isError ? (
+      {failure === undefined ? null : (
         <div className="mt-2">
           {}
           <QueryError
-            message={
-              stoppedNote(markRead, "this thread's read mark", "saved") ?? markRead.error.message
-            }
-            onRetry={markRead.retry}
+            message={failure.message}
+            onRetry={failure.retryable ? markRead.retry : undefined}
           />
         </div>
-      ) : null}
+      )}
     </>
   );
 }

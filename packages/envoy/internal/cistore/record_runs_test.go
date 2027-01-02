@@ -36,7 +36,7 @@ func recordRunsCheck(name string, id uint64, status, conclusion, observedAt stri
 		SHA:        recordRunsSHA,
 		CheckName:  name,
 		CheckRunID: id,
-		URL:        fmt.Sprintf("https://github.com/example-org/example-repo/runs/%d", id),
+		URL:        fmt.Sprintf("https://github.com/example-org/example-repo/actions/runs/1/job/%d", id),
 		Status:     status,
 		Conclusion: conclusion,
 		ObservedAt: observedAt,
@@ -352,8 +352,8 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 			before, _ := recordRunsStored(t, s)
 			recordAll(t, s, order.second)
 			st, _ := recordRunsStored(t, s)
-			if order.lateFailure && (st.Hash() != before.Hash() || st.Generation != before.Generation || len(st.Runs["go-tests"]) != 1) {
-				t.Fatalf("the failed run under the neutral run moved the snapshot or the generation, or was not kept: before %+v, after %+v", before, st)
+			if order.lateFailure && (st.Hash() == before.Hash() || st.Generation <= before.Generation || len(st.Runs["go-tests"]) != 1) {
+				t.Fatalf("the unresolved failed run did not move reporting identity or was not kept: before %+v, after %+v", before, st)
 			}
 			want := Check{Name: "go-tests", CheckRunID: 300, URL: neutral.URL, Status: "completed", Conclusion: "neutral", ObservedAt: neutral.ObservedAt}
 			if got := st.Checks["go-tests"]; got != want {
@@ -362,6 +362,10 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 			if sum := SummaryOf(st); sum.ConcludedRuns != nil || !slices.Equal(sum.Skipped.Checks, []string{"go-tests"}) || sum.Failed.Count != 0 {
 				t.Fatalf("the settlement names skipped %v, failed %v and concluded runs %+v; want go-tests skipped alone",
 					sum.Skipped.Checks, sum.Failed.Checks, sum.ConcludedRuns)
+			}
+			if sum := SummaryOf(st); sum.RunCounts == nil || sum.RunCounts.Unresolved != 2 ||
+				len(sum.CheckRunDetails) != 2 || sum.CheckRunDetails[0].Conclusion != "failure" {
+				t.Fatalf("the unknown-App failure was lost from reporting: %+v", sum.CheckRunDetails)
 			}
 		})
 	}
@@ -386,15 +390,20 @@ func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 			before, _ := recordRunsStored(t, s)
 			recordAll(t, s, tc.run)
 			st, _ := recordRunsStored(t, s)
-			if st.Checks["go-tests"] != before.Checks["go-tests"] || st.Hash() != before.Hash() || st.Generation != before.Generation {
-				t.Fatalf("the %s run 200 changed go-tests from %+v to %+v; want no change of what the settlement reads",
-					tc.name, before.Checks["go-tests"], st.Checks["go-tests"])
+			if st.Checks["go-tests"] != before.Checks["go-tests"] || st.Hash() == before.Hash() || st.Generation <= before.Generation {
+				t.Fatalf("the %s run 200 changed the name-level check or did not rearm reporting: before %+v, after %+v",
+					tc.name, before, st)
 			}
 			if kept := st.Runs["go-tests"]; len(kept) != 1 || kept[0].CheckRunID != 200 {
 				t.Fatalf("the %s run 200 is kept as %+v, want it among the name's other runs", tc.name, kept)
 			}
 			if sum := SummaryOf(st); sum.ConcludedRuns != nil {
 				t.Fatalf("the settlement names concluded runs %+v, want none", sum.ConcludedRuns)
+			}
+			sum := SummaryOf(st)
+			if sum.RunCounts == nil || sum.RunCounts.Unresolved != 2 || len(sum.CheckRunDetails) != 2 ||
+				sum.CheckRunDetails[0].ID != 200 || sum.CheckRunDetails[0].Status != tc.run.Status {
+				t.Fatalf("the %s run was lost from the unresolved report: %+v", tc.name, sum.CheckRunDetails)
 			}
 		})
 	}
@@ -426,7 +435,7 @@ func TestAnOlderRunReplayedWithNoAppKeepsItsAppAndTheHeadSettles(t *testing.T) {
 		t.Errorf("run 100 replayed with no App is kept as %+v, want App %s", kept, app)
 	}
 	if !SettlementReady(st) {
-		t.Fatalf("after run 100 is replayed with no App the record is held for suite gaps %+v, want it ready", suiteGaps(st, ""))
+		t.Fatalf("after run 100 is replayed with no App the record is held for suite gaps %+v, want it ready", suiteGaps(st))
 	}
 }
 
@@ -475,7 +484,7 @@ func TestAnOlderCopyThatNamesTheAppFillsARunStoredWithNone(t *testing.T) {
 				t.Errorf("run %d after an older copy that names App %s is %+v, want the stored copy with App %s", row.withNone, app, got, app)
 			}
 			if !SettlementReady(st) {
-				t.Errorf("run %d's older copy names App %s and the record is still held for suite gaps %+v, want it ready", row.withNone, app, suiteGaps(st, ""))
+				t.Errorf("run %d's older copy names App %s and the record is still held for suite gaps %+v, want it ready", row.withNone, app, suiteGaps(st))
 			}
 		})
 	}

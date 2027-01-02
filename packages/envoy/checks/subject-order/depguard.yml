@@ -105,8 +105,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi/", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth$", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "platform stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority$", desc: "platform stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority/", desc: "platform stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "platform stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals$", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals/", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "platform stands below search"}
@@ -145,8 +145,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "platform stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "platform stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "platform stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "platform stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "platform stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "platform stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "platform stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "platform stands below legion"}
@@ -276,8 +274,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi/", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth$", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "access stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority$", desc: "access stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority/", desc: "access stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "access stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals$", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals/", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "access stands below search"}
@@ -316,8 +314,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "access stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "access stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "access stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "access stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "access stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "access stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "access stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "access stands below legion"}
@@ -417,6 +413,7 @@ linters:
         github:
           list-mode: lax
           files:
+            - "**/internal/dispatch/github/**"
             - "**/internal/dispatch/githubapi/**"
             - "**/internal/dispatch/githubapp/**"
             - "**/internal/dispatch/githuboauth/**"
@@ -464,8 +461,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "github stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "github stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "github stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "github stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "github stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "github stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "github stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "github stands below legion"}
@@ -595,8 +590,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "search stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "search stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "search stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "search stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "search stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "search stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "search stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "search stands below legion"}
@@ -715,8 +708,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "inbox stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "inbox stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "inbox stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "inbox stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "inbox stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "inbox stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "inbox stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "inbox stands below legion"}
@@ -834,8 +825,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "graph stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "graph stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "graph stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "graph stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "graph stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "graph stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "graph stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "graph stands below legion"}
@@ -933,8 +922,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "issues stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "issues stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "issues stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "issues stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "issues stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "issues stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "issues stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "issues stands below legion"}
@@ -1048,8 +1035,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "asks stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "asks stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "asks stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "asks stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "asks stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "asks stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "asks stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "asks stands below legion"}
@@ -1142,6 +1127,9 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/asks/rows/**"
+          # asks/followrows holds one select, imports nothing, and stands below asks/rows.
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/asks/followrows$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapp$", desc: "asks/rows stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapp/", desc: "asks/rows stands below github"}
@@ -1151,8 +1139,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi/", desc: "asks/rows stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth$", desc: "asks/rows stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "asks/rows stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority$", desc: "asks/rows stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority/", desc: "asks/rows stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "asks/rows stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "asks/rows stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "asks/rows stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "asks/rows stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "asks/rows stands below search"}
@@ -1186,8 +1174,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "asks/rows stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "asks/rows stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "asks/rows stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "asks/rows stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "asks/rows stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "asks/rows stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "asks/rows stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "asks/rows stands below legion"}
@@ -1324,8 +1310,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "conversations stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "conversations stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "conversations stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "conversations stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "conversations stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "conversations stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "conversations stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "conversations stands below legion"}
@@ -1432,8 +1416,6 @@ linters:
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "documents stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "documents stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "documents stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "documents stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "documents stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "documents stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "documents stands below legion"}
@@ -1532,7 +1514,6 @@ linters:
           files:
             - "**/internal/dispatch/issuerecords/**_test.go"
             - "**/internal/dispatch/legion/**_test.go"
-            - "**/internal/dispatch/legionfacts/**_test.go"
             - "**/internal/dispatch/podview/**_test.go"
             - "**/internal/dispatch/workflowstore/**_test.go"
           deny:
@@ -2245,7 +2226,6 @@ linters:
             - "!**/internal/dispatch/issuetree/**_test.go"
             - "!**/internal/dispatch/lanerepair/**_test.go"
             - "!**/internal/dispatch/legion/**_test.go"
-            - "!**/internal/dispatch/legionfacts/**_test.go"
             - "!**/internal/dispatch/pmdoc/schemanodes/**_test.go"
             - "!**/internal/dispatch/podview/**_test.go"
             - "!**/internal/dispatch/privateprojects/**_test.go"
@@ -2283,6 +2263,7 @@ linters:
             - "!**/internal/dispatch/identity/**"
             - "!**/internal/dispatch/auth/**"
             - "!**/internal/dispatch/store/peoplestore/**"
+            - "!**/internal/dispatch/github/**"
             - "!**/internal/dispatch/githubapi/**"
             - "!**/internal/dispatch/githubapp/**"
             - "!**/internal/dispatch/githuboauth/**"
@@ -2375,9 +2356,6 @@ linters:
             - "!**/internal/dispatch/legion/legionbench/cmd/*.go"
             - "!**/internal/dispatch/legion/legiontest/*.go"
             - "!**/internal/dispatch/legion/metrics/*.go"
-            - "!**/internal/dispatch/legionfacts/*.go"
-            - "!**/internal/dispatch/legionfacts/independent/*.go"
-            - "!**/internal/dispatch/legionfacts/independent/cmd/*.go"
             - "!**/internal/dispatch/pmdoc/schemanodes/*.go"
             - "!**/internal/dispatch/privateprojects/*.go"
             - "!**/internal/dispatch/processes/*.go"
@@ -2449,8 +2427,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth$", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "a package of no subject stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority$", desc: "a package of no subject stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority/", desc: "a package of no subject stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "a package of no subject stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals$", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "a package of no subject stands below search"}
@@ -2489,8 +2467,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "a package of no subject stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "a package of no subject stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "a package of no subject stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "a package of no subject stands below legion"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "a package of no subject stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "a package of no subject stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "a package of no subject stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "a package of no subject stands below legion"}
@@ -2619,7 +2595,6 @@ linters:
             - "**/internal/dispatch/itemblocks/**"
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
-            - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/processor/**"
@@ -2680,7 +2655,6 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
-            - "github.com/sjawhar/envoy/internal/dispatch/githubauthority$"
             - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
             - "github.com/sjawhar/envoy/internal/dispatch/memorybudget$"
@@ -2714,7 +2688,6 @@ linters:
             - "**/internal/dispatch/itemblocks/**"
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
-            - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/processor/**"
@@ -2762,7 +2735,6 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
-            - "github.com/sjawhar/envoy/internal/dispatch/githubauthority$"
             - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
             - "github.com/sjawhar/envoy/internal/dispatch/memorybudget$"
@@ -2826,13 +2798,13 @@ linters:
         - name: imports-blocklist
           arguments:
             - 'github.com/sjawhar/envoy/([^"]*/)?(test[^/"]*|[^/"]*test)(/[^"]*)?'
-            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|benchtime|delivery/deliveryseed|delivery/linearhistory|docs/docspeer|legion/legionbench|legionfacts/independent|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|store/dbcompare|store/internal/sqlparse|store/kepttriggers|text/fencecases|text/units16cases)(/[^"]*)?'
+            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|benchtime|delivery/deliveryseed|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|store/dbcompare|store/internal/sqlparse|store/kepttriggers|text/fencecases|text/units16cases)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/(fixtureenv|going/eval|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|wirecheck))(/[^"]*)?'
             - 'github.com/sjawhar/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)(/[^"]*)?'
           exclude:
             - '~/packages/envoy/(.*/)?(test[^/]*|[^/]*test)/'
-            - '~/packages/envoy/internal/dispatch/(answerswindow|benchtime|delivery/deliveryseed|delivery/linearhistory|docs/docspeer|legion/legionbench|legionfacts/independent|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|store/dbcompare|store/internal/sqlparse|store/kepttriggers|text/fencecases|text/units16cases)/'
+            - '~/packages/envoy/internal/dispatch/(answerswindow|benchtime|delivery/deliveryseed|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|store/dbcompare|store/internal/sqlparse|store/kepttriggers|text/fencecases|text/units16cases)/'
             - '~/packages/envoy/(fixtureenv|going/eval|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|wirecheck))/'
             - '~/packages/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed)/'
             - '~/packages/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)/'
@@ -2899,7 +2871,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/issuelist/issuelist_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
       - {linters: [depguard], path: "internal/dispatch/legion/intake_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legion/legionbench/change_lock_holds_farm_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/legion/metrics/closing_property_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
       - {linters: [depguard], path: "internal/dispatch/legion/metrics/compute_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
       - {linters: [depguard], path: "internal/dispatch/legion/metrics/day_folds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
@@ -2907,21 +2878,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/legion/metrics/golden_folds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
       - {linters: [depguard], path: "internal/dispatch/legion/metrics/projection_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/measures' is"}
       - {linters: [depguard], path: "internal/dispatch/legion/whole_read_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/catch_up_prune_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/changes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/consumer_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/consumer_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/consumer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/kept_farm_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/later_page_loss_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/measurement_farm_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/measurement_farm_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/pass_reads_bound_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/pruned_cursor_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/roll_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/scope_plan_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/settled_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legionfacts/touched_scope_farm_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/mergebot/bot_scope_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
       - {linters: [depguard], path: "internal/dispatch/mergebot/bot_scope_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/mergebot/staging_gate_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
@@ -2987,22 +2943,10 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
       - {linters: [depguard], path: "internal/dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}
       - {linters: [depguard], path: "internal/dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_authority_events_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubauthority' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_connection_refresh_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_connection_refresh_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_link_flow_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_link_flow_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_owner_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubauthority' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubauthority' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_token_seal_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/access' is"}
       - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubreads' is"}
       - {linters: [depguard], path: "internal/dispatch/store/listener_triggers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/lock_waits_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/moved_helpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/store/pool_one_trip_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
       - {linters: [depguard], path: "internal/dispatch/store/qualified_need_reader_floor_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
       - {linters: [depguard], path: "internal/dispatch/store/question_map_revisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}

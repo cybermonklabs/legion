@@ -19,13 +19,13 @@ import (
 // TestTheDirectSchemaRouteCensusHalvesHoldEveryRow checks that the halves together hold every row.
 //
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMovesPart1(t *testing.T) {
+func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart1(t *testing.T) {
 	first, _ := directSchemaHalves(directSchemaSteps())
 	runDirectSchemaSteps(t, first)
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMovesPart2(t *testing.T) {
+func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart2(t *testing.T) {
 	_, second := directSchemaHalves(directSchemaSteps())
 	runDirectSchemaSteps(t, second)
 }
@@ -152,23 +152,24 @@ func runDirectSchemaSteps(t *testing.T, steps []testserver.TourStep) {
 			checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 			response := tour.Serve(sending)
 			docs.OnTransactionSchemaCheckForTest(nil)
-			wantStatus, wantCode, wantChecks := http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", 2
-			if step.Status >= http.StatusBadRequest {
-				var held bool
-				wantStatus = step.Status
-				if wantCode, held = directSchemaRefusals[step.NameMethod()]; !held {
-					t.Fatalf("no exact base refusal recorded for %s", step.NameMethod())
+			if step.Status < http.StatusBadRequest {
+				if response.Code != step.Status {
+					t.Fatalf("the write two installs overtook answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
-				wantChecks = 0
+				if got := checks.Load(); got < 3 {
+					t.Fatalf("the write reached %d commit checks, want a third attempt after its second install", got)
+				}
+				return
 			}
-			if code, _ := testserver.RefusalOf(t, response); response.Code != wantStatus || code != wantCode {
-				t.Fatalf("schema refusal=%d %s, want %d %s", response.Code, response.Body.String(), wantStatus, wantCode)
+			wantCode, held := directSchemaRefusals[step.NameMethod()]
+			if !held {
+				t.Fatalf("no refusal is recorded for %s", step.NameMethod())
 			}
-			if *checks != wantChecks {
-				t.Fatalf("the write reached %d commit checks, want %d", *checks, wantChecks)
+			if code, _ := testserver.RefusalOf(t, response); response.Code != step.Status || code != wantCode {
+				t.Fatalf("refusal=%d %s, want %d %s", response.Code, response.Body.String(), step.Status, wantCode)
 			}
-			if wantChecks == 0 && pmdoc.ServedSchema() != schema {
-				t.Fatal("the existing input refusal installed a schema despite reaching no commit")
+			if got := checks.Load(); got != 0 || pmdoc.ServedSchema() != schema {
+				t.Fatalf("the refused input reached %d commit checks, schema moved=%t; want no commit", got, pmdoc.ServedSchema() != schema)
 			}
 			testserver.AwaitBackgroundWrites(t, tour.Served)
 			testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
@@ -179,5 +180,43 @@ func runDirectSchemaSteps(t *testing.T, steps []testserver.TourStep) {
 				t.Error(problem)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestDocumentStepRoutesAnswerAfterFourInstallsAsWithNone(t *testing.T) {
+	reached := map[string]bool{
+		"POST /api/v2/issues":                           false,
+		"POST /api/v2/issues/{key}/parent-approvals":    false,
+		"POST /api/v2/artifacts/{id}/approval-requests": false,
+	}
+	for _, step := range testserver.TourSteps() {
+		if _, held := reached[step.Route()]; !held || step.Status != http.StatusCreated {
+			continue
+		}
+		t.Run(step.NameMethod(), func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			tour := testserver.NewRouteTour(t)
+			route := tour.StepRoute(t, step)
+			tour, request := step.SetupMethod(t, tour)
+			testserver.AwaitBackgroundWrites(t, tour.Served)
+			testserver.AwaitSettledDocuments(t, tour.Database)
+			first, second := pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2)
+			checks := apitest.InstallAtDocumentCheck(t, tour.Docs, first, second, first, second)
+			response := tour.Serve(tour.Request(t, route, request, ""))
+			tour.Docs.OnWriteSchemaCheckForTest(nil)
+			if response.Code != step.Status {
+				t.Fatalf("the write four installs overtook answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+			}
+			if got := checks.Load(); got < 5 {
+				t.Fatalf("the write's document steps made %d schema checks, want one after the fourth install", got)
+			}
+			reached[step.Route()] = true
+		})
+	}
+	for route, held := range reached {
+		if !held {
+			t.Errorf("no route-tour step reached a document step of %s", route)
+		}
 	}
 }

@@ -597,7 +597,7 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route core.ApiRoute
 }
 
 func unversionedRoute(route core.ApiRouteForTest) string {
-	return route.Method + " " + strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))
+	return route.RowAddress().Method + " " + route.RowAddress().Pattern
 }
 
 func olderBuildReadsTheGraph(t *testing.T) {

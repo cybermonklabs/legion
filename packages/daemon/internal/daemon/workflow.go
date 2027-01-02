@@ -87,6 +87,7 @@ type workflowRuntime struct {
 	custodyRefusals                                         taskCustodyRefusals
 	taskEnds                                                *taskEnds
 	unprovedEnds                                            sync.Map
+	formerWaits                                             sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs

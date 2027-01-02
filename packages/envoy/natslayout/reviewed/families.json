@@ -380,14 +380,6 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "PRESENCE" }
   },
   {
-    "pattern": "$KV.envoy_waiting_items.>",
-    "writers": ["listener", "webhook-listener", "held-operator"],
-    "except": [],
-    "class": "may-join",
-    "writer_accounts": { "first-hold": ["CLIENTS", "JETSTREAM"], "containment": ["CLIENTS", "STORE"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
-  },
-  {
     "pattern": "$KV.envoy_session_records.>",
     "writers": ["catchup-store", "held-operator"],
     "except": [],

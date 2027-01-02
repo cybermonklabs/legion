@@ -2444,12 +2444,15 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)), whose entry
   says the limit this deployment runs with and where the daemon prints it. A consumer that
   stops is not a stall: it stops the daemon (`workflow intake stopped: …`).
-- **`unavailable`** names what NATS did not answer in time, or refused, or says that the oldest
-  waiting message is not known; the rest of the state is
+- **`unavailable`** names what NATS did not answer in time, or refused, or says that the number or
+  the oldest of the waiting messages is not known; the rest of the state is
   served all the same. Every consumer is read at the same time, each within two seconds,
   so one consumer's read that does not answer leaves the others' as they are. `read the consumer's
   info: …` leaves `waiting` 0 and `stalled` false, since neither is known: check that the daemon
   reaches NATS and that the consumer exists (`nats consumer info ENVOY_NOTIFICATIONS <name>`).
+  `the number of waiting messages is not known yet: …` leaves `waiting` 0 and `stalled` false too:
+  NATS still counts the messages for that consumer, for example after its leader changed. Read
+  again later.
   `the age of the oldest waiting message is not known: …` is no failure of NATS: `waiting` and
   `stalled` are right, and the daemon is still to receive the oldest of those messages. After a
   restart it ends once JetStream delivers again what the daemon before had put back: within five
@@ -2836,19 +2839,19 @@ A person can end the repeated line with an edit or move that writes the issue's 
   logged it.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
-    names each check run that has not finished, `suites` names each check suite that holds it,
+    names each check run that has not finished and holds the record, which a job of an earlier
+    attempt whose end was lost does not, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
     know, or a GitHub Actions suite of a workflow run waiting for a person to approve it (a fork's
     pull request from a first-time contributor), which GitHub reports completed with
     `conclusion=action_required` and no pull request listed, and which the record holds as
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
-    repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
-    and `claimed` name the other holds. It is a warning when every recorded check run has
-    finished. The listener reads the record from the bucket's
-    stream leader for this line; when that read fails, the line is a warning with
-    `record_unread`, the read's error, and names the head and its holds without `running`,
-    `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
+    repository, holds nothing. `overflowed`, `event_refused` (the head's event was past its size
+    limit, or NATS refused it), `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning when the record holds a check run and
+    `running` is empty. The listener reads the record from the bucket's stream leader for this
+    line; when that read fails, the line is a warning with `record_unread`, the read's error, and
+    names the head and its holds without `running`, `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
   - Such a head waits for a webhook of the run that holds it: the listener's record takes the
     run's end only from a webhook of that run, so the head stays held until GitHub delivers one,

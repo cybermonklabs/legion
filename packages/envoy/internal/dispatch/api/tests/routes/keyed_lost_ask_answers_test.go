@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 func withoutSuggestions(t *testing.T, response *httptest.ResponseRecorder) (answer map[string]any, suggestions map[string]any) {
@@ -101,9 +101,9 @@ func TestAnAskWhoseAnswerWasLostReplaysTheAskItOpened(t *testing.T) {
 				t.FailNow()
 			}
 			if related, made := suggestions["related"].([]any); !made || len(related) != 0 ||
-				suggestions["outcome"] != core.RelatedNotMade || suggestions["missing"] != core.ReplayedSuggestions().Missing {
+				suggestions["outcome"] != searchkit.RelatedNotMade || suggestions["missing"] != searchkit.ReplayedSuggestions().Missing {
 				t.Fatalf("the repeat's suggestions = %v, want no related item, %s, and why none was made: %q",
-					suggestions, core.RelatedNotMade, core.ReplayedSuggestions().Missing)
+					suggestions, searchkit.RelatedNotMade, searchkit.ReplayedSuggestions().Missing)
 			}
 			for _, item := range listed {
 				if id, _ := item.(map[string]any)["id"].(string); id == "" || strings.Contains(again.Body.String(), id) {

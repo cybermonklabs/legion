@@ -4,10 +4,12 @@ package legion_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMerge cancels named, a
@@ -94,6 +97,74 @@ func TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMer
 			require("after the cancellation", c.failed)
 		})
 	}
+}
+
+func TestArchitectCanCancelTheOnlyRunningTesterAndStillNeedsAnIndependentPass(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t)
+	apitest.SeedExec(t, f.Database, "attribute the tested pull to this issue", `
+		update pull_request_heads set attribution_complete = true, head_ref = 'legion/' || issue_key
+		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
+	const work = ":::plan_task{#work}\nBuild the widget.\n:::\n"
+	const test = "\n:::plan_task{#test}\nTest the widget.\n:::\n"
+	artifact := apitest.UploadVersionsTo(t, f.Handler, f.Issue.Key, "plan.md", work+test, work)
+	testserver.ActivateTaskTeamRun(t, f.TaskWorkflowRig, f.Team)
+	architect := f.Worker(t, "session-architect")
+	path := "/plans/" + uuid.NewString()
+	build := map[string]any{"id": "work", "role": "implementer", "type": "implementation", "merges": true}
+	check := map[string]any{"id": "test", "role": "tester", "type": "testing", "attests": []string{"work"}}
+	first := map[string]any{"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1, "tasks": []map[string]any{build, check}}
+	apitest.WantStatus(t, "select the checked version", f.Call(t, http.MethodPut, path, architect, first), http.StatusOK)
+	take := func(id string) string {
+		t.Helper()
+		return testserver.TakeDispositionTask(t, f.TaskWorkflowRig, apitest.TaskSlotIn(t, f.Workflow(t), id), f.Team)
+	}
+	producer := take("work")
+	worker := f.Worker(t, "session-widget-implementer")
+	delivered := f.ReportFor(t, producer, f.ConfirmAt(t, producer, worker, apitest.TaskWorkflowHead), worker, report.Facts{
+		Summary: "The widget is ready to test", Commit: apitest.TaskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
+	})
+	checking := take("test")
+	f.ConfirmAt(t, checking, f.Worker(t, "session-widget-tester"), apitest.TaskWorkflowHead)
+	gate := delivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	requireGate := func(failing ...string) {
+		t.Helper()
+		results, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
+		if err != nil || !results.Read || !sameIDs(results.Failing, failing...) {
+			t.Fatalf("merge gate = %+v, %v, want the failures %q", results, err, failing)
+		}
+		if readiness := cancelledCheckerReadiness(f.Issue.Key, results); readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
+			t.Fatalf("the merge is not held for the missing check pass: %+v", readiness)
+		}
+	}
+	requireGate("task_check:test", "independent_pass:work")
+	amendment := apitest.WithFields(first, map[string]any{"version": 2, "tasks": []map[string]any{build}})
+	refused := f.Call(t, http.MethodPut, path, architect, amendment)
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "PLAN_INPUT")
+	if !strings.Contains(refused.Body.String(), "no task checks work. Add a task whose attests names work.") ||
+		apitest.TaskSlotIn(t, f.Workflow(t), "test").Attempt != checking {
+		t.Fatalf("unchecked amendment did not leave the tester running: %s", refused.Body)
+	}
+	const why = "Stop this running test."
+	cancel := apitest.WithFields(amendment, map[string]any{"cancellations": []map[string]string{{"task": "test", "reason": why}}})
+	for range 2 {
+		answer := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select or replay the explicit cancellation",
+			f.Call(t, http.MethodPut, path, architect, cancel), http.StatusOK))
+		if answer.Version == nil || *answer.Version != 2 {
+			t.Fatalf("Dispatch selected %+v, want version 2", answer)
+		}
+	}
+	after := f.Workflow(t)
+	testSlot, workSlot := apitest.TaskSlotIn(t, after, "test"), apitest.TaskSlotIn(t, after, "work")
+	saved := apitest.TaskAttemptIn(t, after, producer)
+	if !testSlot.Cancelled || testSlot.CancelReason == nil || *testSlot.CancelReason != why ||
+		saved.Report == nil || saved.Report.ID != delivered.ID || saved.Delivered || workSlot.DeliveryReady == nil || *workSlot.DeliveryReady {
+		t.Fatalf("cancellation did not preserve the implementation's undelivered report: tester %+v, work %+v, attempt %+v",
+			testSlot, workSlot, saved)
+	}
+	settleRounds(t, f.Settler, f.Issue.Key)
+	requireGate("independent_pass:work")
 }
 
 // cancelledCheckerReadiness is the merge bot's decision on the fixture's pull request at its head

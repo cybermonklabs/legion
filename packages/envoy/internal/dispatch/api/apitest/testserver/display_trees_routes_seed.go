@@ -206,6 +206,10 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	write("the placed ask's answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+placed.ID+"/answer", map[string]any{
 		"selected": []string{"The *stored* one"}, "text": "The order the **tree** keeps.", "expected_edited_at": nil,
 	}, http.StatusOK)
+	write("a mark on the placed ask's answer, whose words and label the conversation view answers as a superseded answer", http.MethodPost,
+		"/api/v2/issues/"+issue+"/node-operations", map[string]any{"ops": []map[string]any{{
+			"op": "create", "kind": "supersession", "under": "dispatch://" + issue + "/ask/" + placed.ID, "of": "answer",
+		}}}, http.StatusOK)
 
 	described := apitest.DecodeBody[model.Ask](t, write("an open ask with two described options", http.MethodPost,
 		"/api/v1/issues/"+issue+"/asks", map[string]any{

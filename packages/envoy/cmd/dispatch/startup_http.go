@@ -191,7 +191,7 @@ func (state *startupState) prepareServer() {
 		}
 	}
 	if moved, refused, err := background.DeliveryChanges.Move(ctx); err != nil {
-		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's moves take them", "error", err)
+		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's moves take them", "error", err)
 	} else if moved > 0 || refused {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved, "rest_waits_for_the_lock", refused)
 	}
@@ -403,6 +403,7 @@ func (state *startupState) serve() {
 
 func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregister func()) shutdownPlan {
 	background := state.background
+	grace := shutdownGrace(state.boot)
 	return shutdownPlan{
 		progress: &state.stopping, server: state.server, documents: state.documentService, pool: state.database.Pool,
 		background: slices.Concat([]stopStep{
@@ -421,7 +422,8 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 			{jobs[jobPushSender].name, state.waitPush},
 		}),
 		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
-		deregister: deregister, outboxStopped: state.outboxStopped, httpDrain: cmp.Or(state.boot.HTTPDrain, httpDrainBeforeDocuments),
+		deregister: deregister, outboxStopped: state.outboxStopped,
+		grace: grace, httpDrain: cmp.Or(state.boot.HTTPDrain, httpDrainWithin(grace)),
 		probes: shutdownProbes(state.boot.ShutdownProbe), lines: state.accessLines,
 	}
 }

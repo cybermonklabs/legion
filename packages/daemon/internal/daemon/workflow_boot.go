@@ -160,7 +160,6 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 	for _, c := range claims {
 		switch {
 		case stopsChildArchitect(c):
-			// The task observation tells nobody of a stopped architect, so its fact is owed in task custody too.
 			owed, ids = append(owed, c), append(ids, terminalEventID(c, architectStopped))
 		case (c.State == supervise.StateReady || supervise.IsGone(c.State)) && c.Role != claim.RoleController:
 			terminal = append(terminal, c)

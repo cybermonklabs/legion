@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-var errNoGroupRecord = errors.New("a group of roles has no record")
+var errNoGroupRecord = errors.New("a group of roles has no record that counts")
 
 // Holders lists the held roles that by may see, of the groups that this service serves and of one that moves
 // away from it, as far as their holder has a presence record. It reads a copy of the leases, so no act may

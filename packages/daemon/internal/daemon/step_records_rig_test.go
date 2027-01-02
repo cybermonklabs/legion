@@ -140,12 +140,20 @@ type createdIssue struct {
 
 func (r *stepRecordsRig) approvedIssue(title string) (createdIssue, string) {
 	r.t.Helper()
+	return r.approvedIssueIn(title, "")
+}
+
+func (r *stepRecordsRig) approvedIssueIn(title, parent string) (createdIssue, string) {
+	r.t.Helper()
 	var created struct {
 		createdIssue
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
-		"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &created)
+	body := map[string]string{"project": r.cfg.Project, "title": title, "spec": "The issue's change, as its owner states it.\n"}
+	if parent != "" {
+		body["parent"] = parent
+	}
+	r.person(http.MethodPost, "/api/v1/issues", body, http.StatusCreated, &created)
 	if created.PrimaryArtifactID == "" {
 		r.t.Fatalf("Dispatch created %s with no primary document", created.Key)
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 )
 
@@ -61,13 +62,13 @@ func OpenRecord(path, replay string) (*Record, error) {
 		now = now.Cut(rec.Result.Arrangement.Span)
 	}
 	loadOf := func(a fanouttest.Arrangement) fanouttest.Arrangement {
-		a.Bars, a.ReadBar, a.JudgeQuiet = "", 0, false
+		a.Bars, a.ReadBar, a.JudgeQuiet, a.OldBlocks = "", 0, false, false
 		return a
 	}
 	if then := rec.Result.Arrangement; loadOf(then) != loadOf(now) {
 		return nil, fmt.Errorf("the record %s is of %+v, and this build's %s is %+v", path, then, now.Name, now)
 	}
-	now.JudgeQuiet = rec.Result.Arrangement.JudgeQuiet
+	now.JudgeQuiet = now.JudgeQuiet || rec.Result.Arrangement.JudgeQuiet
 	rec.Result.Arrangement = now
 	rec.window, err = readWindow(replay, now)
 	return rec, err
@@ -94,6 +95,10 @@ func (rec *Record) Clocks() string {
 // the summary. The error is Settle's, or that of a file.
 func (rec *Record) Judge(processes []string, dir string) (string, error) {
 	r := rec.Result
+	if r.LogServers != nil {
+		own := *r.LogServers
+		r.LogServers = &own
+	}
 	var copies []fanouttest.JudgedCopy
 	apart := r.Servers.clocksApart()
 	r.Servers.ClocksApart = apart.Seconds()
@@ -113,7 +118,12 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 			from = rec.Loaded.Began.Add(r.Arrangement.Lead)
 			to = from.Add(r.Arrangement.Span)
 		}
-		r.Servers.over(from, to, r.Arrangement.Paced)
+		for _, s := range r.sets() {
+			s.over(from, to, r.Arrangement.Paced)
+			if err := s.writeSeconds(dir, from); err != nil {
+				return "", err
+			}
+		}
 		if r.Limits.Use != nil {
 			ran := to
 			if until := r.Limits.Use.Until(); until.Before(to) {
@@ -122,14 +132,13 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 			r.Limits.Minutes = r.Limits.Use.Minutes(from, ran)
 			r.Limits.WindowCores, _ = r.Limits.Use.CoresOver(from, ran)
 		}
-		if err := r.Servers.writeSeconds(dir, from); err != nil {
-			return "", err
-		}
 	}
-	if l := r.Servers.Leads; l != nil && l.Play != nil {
-		leads := *l
-		leads.ReadersAtEnd = fanouttest.ReadersAtEnd(*l.Play, r.Run, r.Servers.restarted)
-		r.Servers.Leads = &leads
+	for _, s := range r.sets() {
+		if l := s.Leads; l != nil && l.Play != nil && l.Play.Has(bus.Stream) {
+			leads := *l
+			leads.ReadersAtEnd = fanouttest.ReadersAtEnd(*l.Play, r.Run, s.restarted)
+			s.Leads = &leads
+		}
 	}
 	if r.Filling != nil {
 		r.Filling = r.Filling.CountOldBlocks(rec.window, r.Servers.Leads.mailboxLeader())
@@ -151,9 +160,11 @@ func (s Servers) restarted(server string) bool {
 
 func (r *Result) withoutRaw() {
 	r.Run.LogTimes, r.Run.Writes, r.Run.RowWrites, r.Run.Slices = nil, nil, nil, slices.Clone(r.Run.Slices)
-	r.Servers.Use, r.Servers.DiskUse = slices.Clone(r.Servers.Use), nil
-	for i := range r.Servers.Use {
-		r.Servers.Use[i].Machine.Marks, r.Servers.Use[i].Process.Reads = nil, nil
+	for _, s := range r.sets() {
+		s.Use, s.DiskUse = slices.Clone(s.Use), nil
+		for i := range s.Use {
+			s.Use[i].Machine.Marks, s.Use[i].Process.Reads = nil, nil
+		}
 	}
 	for i := range r.Run.Slices {
 		r.Run.Slices[i].Reads, r.Run.Slices[i].Passed = nil, nil
@@ -213,11 +224,15 @@ func (s *Servers) ownDisks() []fanouttest.DiskUse {
 }
 
 func (s *Servers) writeSeconds(dir string, from time.Time) error {
-	return writePacked(filepath.Join(dir, "disks.tsv.gz"), func(out io.Writer) {
+	name := "disks.tsv.gz"
+	if s.OfLog {
+		name = "log-disks.tsv.gz"
+	}
+	return writePacked(filepath.Join(dir, name), func(out io.Writer) {
 		fmt.Fprint(out, "until\tseconds_after_the_windows_start\twrites_of_all")
 		for i := range s.DiskUse {
 			for _, column := range []string{"writes", "flushes", "reads", "written_bytes", "write_ms", "sync_median_ms", "sync_most_ms"} {
-				fmt.Fprintf(out, "\tn%d_%s", i+1, column)
+				fmt.Fprintf(out, "\t%s_%s", s.name(i), column)
 			}
 		}
 		fmt.Fprintln(out)

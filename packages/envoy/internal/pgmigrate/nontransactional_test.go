@@ -1106,7 +1106,7 @@ func TestExecNonTransactionalWithRunsBeforeOnTheBuildsSessionJustBeforeTheBuild(
 		var pgErr *pgconn.PgError
 		canceled := errors.As(err, &pgErr) && pgErr.Code == pgerrcode.QueryCanceled
 		if canceled != run.canceled || (!run.canceled && err != nil) {
-			t.Fatalf("%s: ExecNonTransactionalWith = %v, want SQLSTATE 57014 %t", run.name, err, run.canceled)
+			t.Fatalf("%s: ExecNonTransactionalWith = %v, want SQLSTATE %s %t", run.name, err, pgerrcode.QueryCanceled, run.canceled)
 		}
 		if got := indexState(t, ctx, conn, "things_kind"); !got.Index || got.Valid == run.canceled {
 			t.Errorf("after %s things_kind is %+v, want an index, valid %t", run.name, got, !run.canceled)

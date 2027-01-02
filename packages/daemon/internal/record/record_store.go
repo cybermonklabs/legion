@@ -650,6 +650,7 @@ type Store interface {
 	RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error)
 	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	VisibleBlockers(ctx context.Context, tx pgx.Tx, project string) (map[string]VisibleBlockers, error)
+	VisibleBlockersForIssue(ctx context.Context, tx pgx.Tx, project, issue string) (VisibleBlockers, error)
 	PutVisibleBlockers(ctx context.Context, tx pgx.Tx, project string, seen map[string]VisibleBlockers) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 

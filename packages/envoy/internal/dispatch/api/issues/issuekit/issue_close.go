@@ -39,6 +39,7 @@ type IssueCloseBlocker struct {
 func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model.Issue, c *core.IssueCloseRequest,
 	read *verifiedCloseCheckRead, writer core.IssueWriter,
 ) (bool, error) {
+	c.Cancelled = false
 	held, found, err := c.Admit(ctx, tx, writer, before.Key, before.Project, before.Parent)
 	if err != nil {
 		return false, err

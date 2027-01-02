@@ -286,6 +286,21 @@ func missingGINCountsFusedHitsOnce(t *testing.T, lists core.SearchKeywordListsFo
 		answer.Total != 1 || answer.Reachable != 1 || answer.TotalCapped {
 		t.Fatalf("named issue with excluded word: %+v; want one reachable hit counted once", answer)
 	}
+
+	since, until := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	for name, fields := range map[string]searchkit.SearchParametersFieldsForTest{
+		"several projects":            {Projects: []string{"RIDXC", "ELSE"}},
+		"an author and a date window": {Project: "RIDXC", Author: "alice", Since: &since, Until: &until},
+	} {
+		fields.Text, fields.Limit, fields.Viewer, fields.MissingIndexes = "orrery", 20, apitest.EveryProjectViewer, missing
+		answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *searchkit.NewSearchParametersForTest(fields), searchkit.SearchStatementBoundForTest)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(answer.Results) == 0 || answer.Total != len(answer.Results) || answer.Reachable != len(answer.Results) {
+			t.Errorf("%s: %+v; want each reachable hit counted once", name, answer)
+		}
+	}
 }
 
 // The persisted search record identifies partial results while an index is missing.

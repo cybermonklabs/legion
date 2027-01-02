@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -216,7 +217,7 @@ func requireRestorePending(t *testing.T, restore context.Context, done <-chan er
 func requireUndefinedTable(t *testing.T, err error) {
 	t.Helper()
 	var statementErr *pgconn.PgError
-	if !errors.As(err, &statementErr) || statementErr.Code != "42P01" {
+	if !errors.As(err, &statementErr) || statementErr.Code != pgerrcode.UndefinedTable {
 		t.Fatalf("ExecNonTransactional returned %v, want the original undefined_table (42P01) error", err)
 	}
 }

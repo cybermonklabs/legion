@@ -4,6 +4,7 @@ import type {
   CursorReturn,
   DocumentJSON,
   EditorInsertHost,
+  EditorLineHosts,
   EditorReferencePicker,
   EditorReferences,
   PendingPicture,
@@ -48,6 +49,7 @@ export interface FakeEditor {
   cursorReturns: CursorReturn;
   returnedCursors: { readonly place: CursorPlace; readonly reveal: boolean }[];
   removedPictures: string[];
+  lineHosts: EditorLineHosts | null | undefined;
   removePictureResult: RetryPlace | undefined;
   resolvedPictures: [string, string][];
   resolvePictureResult: boolean;
@@ -162,6 +164,7 @@ export function fakeDocumentRuntime(
       insertedPictures: [],
       cursorReturns: seed.cursorReturns ?? "back",
       insertPictureResult: false,
+      lineHosts: undefined,
       insertions: [],
       returnedCursors: [],
       markdown: undefined,
@@ -247,6 +250,9 @@ export function fakeDocumentRuntime(
       setDocumentJSON(tree: DocumentJSON) {
         editor.documentJSON = tree;
         root.textContent = textOf(tree);
+      },
+      setLineHosts(hosts: EditorLineHosts | null) {
+        editor.lineHosts = hosts;
       },
       setMarkdown(markdown: string) {
         editor.markdown = markdown;

@@ -492,7 +492,7 @@ func TestMigrateAttachesThisBuildsTextTreePartition(t *testing.T) {
 
 func startReleaseCommand(t *testing.T, env map[string]string, args ...string) *cmdtest.Process {
 	t.Helper()
-	return cmdtest.Start(t, strings.Join(args, " "), releaseCommand(t, env, args...))
+	return startCommand(t, strings.Join(args, " "), releaseCommand(t, env, args...))
 }
 
 func releaseProcessExit(t *testing.T, p *cmdtest.Process, want int) {

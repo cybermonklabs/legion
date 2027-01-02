@@ -224,3 +224,14 @@ Its label `outcome` says what became of the part: `kept` (the database holds wha
 [The rule of the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) decides between `kept` and `gave_up`.
 Each `gave_up` is a lost fact, and an ERROR line `dispatch delivery: gave up a part of a GitHub event` names its event and its error.
 Each `too_old` is a lost fact too, and the ERROR line `dispatch delivery: owed envelope expired with its work still owed` names it.
+
+### Comments indexed again after a new document version
+
+A comment, an ask or a message can name a question of its document by its id, such as `#q2`.
+So after each new version of a document, and after each new question, the block index looks whether one of these names now leads elsewhere.
+`envoy_dispatch_question_scope_passes_total` counts these looks.
+Its label `outcome` says what a look needed: `unchanged` (the questions stayed, so no comment was read), `changed` (only the texts that name a changed question were indexed) or `whole` (each text that names any question was).
+`envoy_dispatch_question_scope_sources_indexed_total` counts the comments, asks and messages that these looks indexed.
+A document that this check has not seen before counts as `whole` once, so `whole` is high after the first release that has these counters, and later it counts each new document.
+The INFO line `dispatch: block index reads a document's whole scope` names each such document and the reason.
+Only a process with the `worker` role counts here.

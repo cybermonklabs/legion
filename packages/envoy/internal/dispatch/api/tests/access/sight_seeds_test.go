@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -375,9 +375,9 @@ func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *testserver.S
 	apitest.SeedExec(t, tour.Database, "keep the snippet's file in the shared cache", `
 		insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
 		values ($1, $2, $3, $4, $5, false, $6)`,
-		store.GitHubCacheKey(sightSnippetRepository, apitest.SightSnippetCommit, apitest.SightSnippetPath), sightSnippetRepository,
+		github.CacheKey(sightSnippetRepository, apitest.SightSnippetCommit, apitest.SightSnippetPath), sightSnippetRepository,
 		apitest.SightSnippetCommit, apitest.SightSnippetPath, content,
-		len(sightSnippetRepository)+len(apitest.SightSnippetCommit)+len(apitest.SightSnippetPath)+len(content)+store.GitHubSnippetEntryBytes)
+		len(sightSnippetRepository)+len(apitest.SightSnippetCommit)+len(apitest.SightSnippetPath)+len(content)+github.SnippetEntryBytes)
 	owner, repo, _ := strings.Cut(sightSnippetRepository, "/")
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		route := http.MethodGet + " " + version + "/repositories/{owner}/{repo}/snippet"

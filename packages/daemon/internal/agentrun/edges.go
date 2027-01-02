@@ -24,6 +24,12 @@ var (
 	ErrNoFurtherTurn = errors.New("it can run no further turn")
 	// ErrWaitNotTaken is the error of Daemon.DeclareWait when this daemon takes no waits.
 	ErrWaitNotTaken = errors.New("the daemon takes no waits")
+	// ErrNotYet says that Dispatch or its login service answered a report, and that a later try can get another
+	// answer. The next run of the agent does not wait for that.
+	ErrNotYet = errors.New("the answer is not final yet")
+	// ErrNoLogin says that the login of the run that saved a report is not there. Once that run has ended, it
+	// never comes back.
+	ErrNoLogin = errors.New("the login of the run that saved it is not there")
 )
 
 // Agent says which agent the runner runs. Issue is empty for the controller. The ID of the agent's
@@ -46,6 +52,9 @@ type Agent struct {
 //
 // NewTries is how many times in a row the runner tries again after a model error.
 //
+// LoginMade is when the login of this run was made. A request that was saved before is of an earlier run.
+// Nobody sends it any more: it counts only for the launch that made it, and only that run could send it.
+//
 // Socket is the path of the agent's socket, of at most 107 bytes, in a directory that exists. Clients is
 // that of the socket on which more ACP clients join (package acphub), with the same limits. A process
 // that can open it can act for any person, so the caller puts it where the agent cannot see it. When it is
@@ -61,6 +70,7 @@ type Settings struct {
 	SkillInstaller string
 	RoleType       string
 	NewTries       int
+	LoginMade      time.Time
 	Socket         string
 	Clients        string
 	Journal        string
@@ -130,17 +140,13 @@ type State struct {
 //
 // TurnEnded returns nil when the daemon has saved the end and what follows from it. The runner sends
 // the oldest end first, and the next one only after that. An end comes only when each report and wait
-// that its turn saved has its final answer. Two kinds of them hold no end back: a wait for which
-// DeclareWait returned ErrWaitNotTaken, and a file that cannot be read. Their keys stand in the end.
+// that its turn saved has its final answer. Three kinds of them hold no end back: a report for which Send
+// returned ErrNotYet, a wait for which DeclareWait returned ErrWaitNotTaken, and a file that cannot be read.
+// Their keys stand in the end.
 // An end has the keys that are there when its turn is over, without those of the turns that were over
 // before. When such a file is gone later, its key stays in the end and holds nothing back.
 // A report or a wait that came while no turn ran counts for the next turn, and when that turn fails, it
 // gets no new try.
-//
-// SendReport passes a saved report on, as its file has it, or a shimwire.UnreadableReport when the file
-// cannot be read. It returns the final answer, of Dispatch or of the daemon itself, and an error while
-// there is none. The runner passes the report on again until there is one, and asks for no task before
-// that. A shimwire.RefusedReport tells the daemon of an answer that only the dispatch command got.
 //
 // DeclareWait passes a saved wait on. It returns Dispatch's final answer, and an error while there
 // is none. The error is ErrWaitNotTaken when this daemon takes no waits. The wait then stays saved,
@@ -153,10 +159,20 @@ type State struct {
 type Daemon interface {
 	StartTask(ctx context.Context) (StartAnswer, error)
 	TurnEnded(ctx context.Context, end journal.End) error
-	SendReport(ctx context.Context, key string, report json.RawMessage) (status int, body string, err error)
 	DeclareWait(ctx context.Context, wait launcherwire.SavedWait) (status int, body string, err error)
 	Opened(orders Orders)
 	Changed(state State)
+}
+
+// Dispatch takes the reports that the agent saved, with the login of the run that saved them. The daemon has no
+// part in it.
+//
+// Send makes the request of the file with this key. It returns the final answer, and an error while there is
+// none. The error is ErrNotYet when a later try can get another answer, and ErrNoLogin when there is no login
+// to send it with. After each other error nobody has decided on the report. The runner sends the report again
+// until there is a final answer, and asks for no task before that.
+type Dispatch interface {
+	Send(ctx context.Context, key string, report launcherwire.SavedReport) (status int, body string, err error)
 }
 
 // Program is an agent program: how it starts, and what its messages mean. Nothing else in this

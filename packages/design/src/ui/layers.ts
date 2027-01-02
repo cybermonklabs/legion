@@ -10,6 +10,7 @@ import {
 export type PortalContainer = HTMLElement | ShadowRoot | RefObject<HTMLElement | ShadowRoot | null>;
 
 export const ModalPortal = createContext<{ container: PortalContainer | undefined } | null>(null);
+export const PopupContainer = createContext<HTMLElement | undefined>(undefined);
 export const MODAL_LAYER = "z-(--layer-modal)";
 export const NOTICE_CLASS = "z-(--layer-notice)";
 export const NOTICE_LAYER = `${NOTICE_CLASS} in-[body:has([data-anchored-panel]:not([aria-modal])):not(:has([data-anchored-panel][aria-modal]:not([data-closed])))]:z-(--layer-notice-under-list)`;
@@ -20,8 +21,10 @@ export const POPUP_IN_MODAL = `[class~="${POPUP_IN_MODAL_LAYER}"],[style*="--lay
 
 export function usePopupLayer(container?: PortalContainer | null) {
   const modal = useContext(ModalPortal);
+  const outsideModal = useContext(PopupContainer);
+  const inherited = modal ? modal.container : outsideModal;
   return {
-    container: container === undefined ? modal?.container : container,
+    container: container === undefined ? inherited : container,
     layer: modal ? POPUP_IN_MODAL_LAYER : "z-(--layer-popup)",
     zIndex: modal ? "var(--layer-popup-in-modal)" : "var(--layer-popup)",
   };

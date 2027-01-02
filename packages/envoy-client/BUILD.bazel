@@ -762,7 +762,7 @@ filegroup(
 )
 
 filegroup(
-    name = "test_support",
+    name = "test_sources",
     srcs = glob(
         [
             "src/native/**",
@@ -771,8 +771,16 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/contracts:api_documents",
         "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "test_support",
+    srcs = [
+        ":test_sources",
+        "//packages/contracts:api_documents",
     ],
     visibility = ["//visibility:public"],
 )

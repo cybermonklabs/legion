@@ -170,6 +170,13 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	c.target, c.recorded, c.renewed = target, recorded, renewed
 
+	if comment.EditedAt != nil {
+		column, owner := commentEventOwner(comment)
+		created.Actor, err = editor(ctx, c.S.Deps.Store.Pool, created.Actor, model.CommentEdited.Type(), column, owner, comment.ID, *comment.EditedAt)
+		if err != nil {
+			return resolvedDelivery{}, nil, err
+		}
+	}
 	event, err := mentionFrameEvent(created, comment)
 	if err != nil {
 		return resolvedDelivery{}, nil, err

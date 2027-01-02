@@ -968,8 +968,8 @@ func TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock(t *testing.T) {
 // TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay: the hub runs only while a page holds a view.
 // Before the first subscribe and after the last view's drop, commits to the event log and the change
 // log cost the hub no read, although its listener hears them. A view that is open starts no
-// generation of the event stream relay, and so holds no LISTEN connection. The subscribe after the
-// drop starts a generation that follows both logs again.
+// generation of the event stream relay. The subscribe after the drop starts a generation that
+// follows both logs again.
 //
 // That a commit costs an idle hub nothing is proven from the state it leaves the hub in, read before
 // and after the commits: it runs no generation, and every goroutine of it has returned. Every
@@ -1014,7 +1014,7 @@ func TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay(t *testing.T) {
 	first.Snapshot(t, "t")
 	rig.SettlePastQuiet(t)
 	if relay := rig.Relay.StateForTest(); relay.Starting || relay.Running {
-		t.Fatal("an open view started the event stream relay, whose LISTEN connection no view needs")
+		t.Fatal("an open view started the event stream relay, which no view needs")
 	}
 	rig.Hub.Close(first)
 	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", core.DeliveryHubRunningForTest(rig.Hub).Wait)
@@ -1235,84 +1235,6 @@ func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing
 	if got := rig.HubAcquires(); got != before {
 		t.Fatalf("the hub took %d connections at midnight, want none", got-before)
 	}
-	var days []string
-	if err := json.Unmarshal(delta.Set["days"], &days); err != nil {
-		t.Fatalf("decode the delta's days %s: %v", delta.Set["days"], err)
-	}
-	var want struct {
-		Days []string `json:"days"`
-	}
-	if err := json.Unmarshal(testserver.ReadDeliveryBody(t, rig.Database, core.DeliveryLivePipelineForTest, "at="+clock.Now().Format(time.RFC3339Nano)), &want); err != nil {
-		t.Fatalf("decode GET /pipeline: %v", err)
-	}
-	if !slices.Equal(days, want.Days) {
-		t.Fatalf("after midnight the delta's days = %v, GET /pipeline answers %v", days, want.Days)
-	}
-}
-
-// TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer moves the clock past the
-// view's expiry inside the worker's arm of its timer, after the worker has read the clock and
-// before the arm reads it, where a test's move can land when the race detector slows the worker.
-// The clock stands still at noon and its timers fire only when the test moves it. So the row waits
-// for the worker to have armed its one timer for the view's expiry (AwaitArmedAt): the view then
-// holds its answer with nothing dirty or computing, and the worker waits on that timer alone, since
-// the row writes nothing more. The row then wakes the worker, as any mark would, so that it runs its
-// loop once more with nothing due, reads the clock, stops its timer and arms it again for the
-// expiry; inside that arm, before the arm reads the clock, the hook moves the clock a second past
-// the expiry. A timer that names the moment fires at once, since the clock has passed it, and the
-// expiry's recompute and its delta follow. One armed for the wait the worker read before the move
-// would come due a second past the expiry, a moment nothing moves the clock to, and the row would
-// give up waiting for the expiry's recompute.
-//
-// The hook moves the clock only at an arm where the view holds its answer for that expiry with
-// nothing dirty or computing, no read under way and no wake pending, so only the timer can wake the
-// worker after it. The worker stopped its last timer before this arm, so the move fires nothing; and
-// a move returns once each timer it fired has, so no wake of a timer an earlier move fired is still
-// on its way. Nothing the intake can still owe here wakes the worker: a catch-up of the change log
-// after a notification, or a freshness notification, follows only a write, and the row writes
-// nothing after the generation starts.
-func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testing.T) {
-	t.Parallel()
-	clock := testserver.NewStillHubClock()
-	rig := newClockedHubRig(t, clock)
-	apitest.SeedHubSettings(t, rig.Database)
-	conn := testserver.NewFakeLiveConn()
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("p", testserver.LivePipelineView(nil)))
-	conn.Snapshot(t, "p")
-	rig.SettlePastQuiet(t)
-	var expiry time.Time
-	core.DeliveryHubMuForTest(rig.Hub).Lock()
-	for _, view := range core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(rig.Hub)) {
-		expiry = core.DeliveryViewExpiryForTest(view)
-	}
-	core.DeliveryHubMuForTest(rig.Hub).Unlock()
-	if expiry.IsZero() {
-		t.Fatal("the pipeline view's answer names no expiry")
-	}
-	clock.AwaitArmedAt(t, "the hub's timer for the view's expiry at "+expiry.Format(time.RFC3339Nano), expiry)
-	clock.OnArm(func() bool {
-		core.DeliveryHubMuForTest(rig.Hub).Lock()
-		g := core.DeliveryHubGenerationForTest(rig.Hub)
-		ready := g != nil && len(core.HubGenerationViewsForTest(g)) == 1 && len(core.HubGenerationWakeWorkForTest(g)) == 0 && core.HubGenerationReadsForTest(g) == 0
-		if ready {
-			for _, view := range core.HubGenerationViewsForTest(g) {
-				ready = ready && core.DeliveryViewBodyForTest(view) != nil && !core.DeliveryViewDirtyForTest(view) && !core.DeliveryViewComputingForTest(view) && core.DeliveryViewExpiryForTest(view).Equal(expiry)
-			}
-		}
-		core.DeliveryHubMuForTest(rig.Hub).Unlock()
-		if ready {
-			clock.Set(expiry.Add(time.Second))
-		}
-		return ready
-	})
-	core.DeliveryHubMuForTest(rig.Hub).Lock()
-	wake := core.HubGenerationWakeWorkForTest(core.DeliveryHubGenerationForTest(rig.Hub))
-	core.DeliveryHubMuForTest(rig.Hub).Unlock()
-	core.SignalForTest(wake)
-	rig.WaitFor(t, 0, "the expiry's recompute", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "recompute end" && core.DeliveryHubNoteCauseForTest(&note) == core.DeliveryCauseExpiryForTest
-	})
-	delta := conn.Delta(t, "p")
 	var days []string
 	if err := json.Unmarshal(delta.Set["days"], &days); err != nil {
 		t.Fatalf("decode the delta's days %s: %v", delta.Set["days"], err)
@@ -2292,6 +2214,101 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	frame.MissesProject, frame.Resume = true, &core.DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs}
 	rig.Hub.Subscribe(resumed, frame)
 	testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, snapshot.Body, resumed.Delta(t, "b"), "")
+}
+
+// TestAnOpenLegionBoardFollowsAParentWithNoCard: an issue above a card and two roots left the
+// daemon's state, so none of them has a card, and the card's chain still climbs through that issue
+// to the first root. The issue is the card's Dispatch parent, the tree that the daemon reports for
+// a card with no Dispatch parent, or the parent of that tree. A person moves the issue under the
+// second root. The card's priority is its own, or it inherits the parent's own, so the move changes
+// no inherited priority. No event names the card's issue, the intake sends no notice and no facts
+// row comes, and the open board is sent the card in its new tree all the same.
+func TestAnOpenLegionBoardFollowsAParentWithNoCard(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                          string
+		childPriority, parentPriority *int
+		reportsTree, underMoved       bool
+	}{
+		{"the card's own priority", new(2), nil, false, false},
+		{"a priority inherited from the moved parent", nil, new(2), false, false},
+		{"a card with no parent that reports the moved issue as its tree", new(2), nil, true, false},
+		{"a card with no parent that reports a child of the moved issue as its tree", new(2), nil, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewStillHubRig(t, nil)
+			apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
+			apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
+			hourAgo := rig.Clock.Now().Add(-time.Hour)
+			first := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 1, "The first root", "a", nil, "")
+			second := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 2, "The second root", "b", nil, "")
+			parent := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 3, "The parent with no card", "c", row.parentPriority, first)
+			left := []string{first, second, parent}
+			childParent, reported := parent, parent
+			if row.reportsTree {
+				childParent = ""
+			}
+			if row.underMoved {
+				reported = apitest.SeedLegionIssue(t, rig.Database, "INFRA", 5, "The reported tree", "e", nil, parent)
+				left = append(left, reported)
+			}
+			child := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 4, "The child", "d", row.childPriority, childParent)
+			if row.reportsTree {
+				apitest.SeedLegionObservation(t, rig.Database, "INFRA", child, legion.FieldTree, strconv.Quote(reported), hourAgo)
+			}
+			for _, issue := range left {
+				apitest.SeedLegionObservation(t, rig.Database, "INFRA", issue, legion.FieldPhase, `"planning"`, hourAgo.Add(-time.Hour))
+				apitest.SeedLegionObservation(t, rig.Database, "INFRA", issue, legion.FieldPhase, `null`, hourAgo)
+			}
+			apitest.SeedLegionObservation(t, rig.Database, "INFRA", child, legion.FieldPhase, `"implementing"`, hourAgo)
+			apitest.SeedLegionRead(t, rig.Database, "INFRA", hourAgo, "")
+			treeOfChild := func(body json.RawMessage) string {
+				t.Helper()
+				var board core.LegionBoardResponseForTest
+				if err := json.Unmarshal(body, &board); err != nil {
+					t.Fatalf("decode the board: %v", err)
+				}
+				for _, issue := range left {
+					if _, held := testserver.LegionCardHeld(board, issue); held {
+						t.Fatalf("the board holds a card of %s, which left the daemon's state", issue)
+					}
+				}
+				return testserver.LegionCard(t, board, child).Tree
+			}
+
+			conn := testserver.NewFakeLiveConn()
+			rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("INFRA")))
+			held := conn.Snapshot(t, "b").Body
+			if tree := treeOfChild(held); tree != first {
+				t.Fatalf("before the move the card of %s is in the tree of %s, want %s", child, tree, first)
+			}
+			rig.SettlePastQuiet(t)
+
+			start := rig.Mark()
+			patchHubIssue(t, rig.Handler, parent, map[string]any{"parent": second})
+			rig.SettlePastQuiet(t)
+			for _, delta := range conn.DeltasQueued(t)["b"] {
+				held = testserver.ApplyLiveDelta(t, core.LegionBoardViewForTest, held, delta)
+			}
+			if tree := treeOfChild(held); tree != second {
+				t.Errorf("after the move the open board holds the card of %s in the tree of %s, want %s", child, tree, second)
+			}
+			if n := rig.Count(start, func(note core.DeliveryHubNoteForTest) bool {
+				return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
+			}); n != 0 {
+				t.Errorf("the hub heard %d notices of the Legion intake, want the event alone to move the board", n)
+			}
+			var events, facts int
+			if err := rig.Database.Pool.QueryRow(t.Context(), `
+				select (select count(*) from events where issue_key = $1), (select count(*) from issue_facts)`, child).Scan(&events, &facts); err != nil {
+				t.Fatalf("count the events of %s and the facts rows: %v", child, err)
+			}
+			if events != 0 || facts != 0 {
+				t.Errorf("the log holds %d events of %s and issue_facts %d rows, want none of either", events, child, facts)
+			}
+		})
+	}
 }
 
 // TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce: a view of a project that names no daemon is

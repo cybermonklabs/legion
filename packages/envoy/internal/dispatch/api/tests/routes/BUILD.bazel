@@ -14,7 +14,10 @@ go_test(
     data = glob(
         ["testdata/**"],
         allow_empty = True,
-    ) + API_DATA,  # keep
+    ) + API_DATA + [
+        "//packages/envoy/cmd/dispatch:files_all_any_go_but_all_any_test_go_all_testdata_all",
+        "//packages/envoy/internal/dispatch/routes:v2_routes",
+    ],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
@@ -31,6 +34,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/github",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",
@@ -99,6 +103,8 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/github",
+        "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
@@ -153,8 +159,8 @@ go_test(
         "//packages/envoy/topicmatch",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",

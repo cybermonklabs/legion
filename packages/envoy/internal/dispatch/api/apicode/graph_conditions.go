@@ -53,6 +53,7 @@ var (
 	NodeOperationInvalid      = Condition{"node operation input invalid"}
 	NodeSourceIneligible      = Condition{"node source ineligible"}
 	NodeRevisionMoved         = Condition{"node revision moved"}
+	NodeHeadSuperseded        = Condition{"second supersession of a head"}
 	NodeMissing               = Condition{"requirement or check missing"}
 	NodeHeldGone              = Condition{"requirement or check gone"}
 	NodeHeldNotProposed       = Condition{"requirement or check not proposed"}

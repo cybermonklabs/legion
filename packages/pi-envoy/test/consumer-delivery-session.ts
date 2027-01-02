@@ -54,6 +54,7 @@ export function removal(issue: string, topic: string): string {
     payload: JSON.stringify({
       issue_key: issue,
       type: "subscription.removed",
+      created_at: new Date().toISOString(),
       actor: by,
       notify: true,
       payload: { session_id: SESSION, by, topics: [topic] },

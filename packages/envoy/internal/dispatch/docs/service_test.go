@@ -501,9 +501,14 @@ func respellLatestVersion(t *testing.T, database *store.Store, artifactID, markd
 	t.Helper()
 	var number int
 	if err := database.Pool.QueryRow(context.Background(), `
-		update artifact_versions set markdown = $2, renderer_version = $3
-		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
-		returning number
+		with respelled as (
+			update artifact_versions set markdown = $2, renderer_version = $3
+			where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+			returning id, number
+		), unnamed as (
+			update artifact_version_forms form set schema_digest = '' from respelled where form.version_id = respelled.id
+		)
+		select number from respelled
 	`, artifactID, markdown, renderer).Scan(&number); err != nil {
 		t.Fatalf("store renderer version %d's spelling as the latest version: %v", renderer, err)
 	}

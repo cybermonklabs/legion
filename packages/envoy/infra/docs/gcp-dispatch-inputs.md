@@ -582,11 +582,11 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (143), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (142), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (51), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
 An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 9 there.
 An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 3.
-The event stream relay opens its listener only while subscribed.
+The event stream relay opens no listener: its row counts the one that a pod of the previous release can hold during a rolling update.
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
 Use the fixed replica count or the autoscaler's maximum as the pod count for each entry.
@@ -1545,7 +1545,7 @@ service-account token for the audience `azureFederationAudience` (plain; unset,
 `api://AzureADTokenExchange`), valid for an hour and rotated before it runs out, into the volume
 `azure-federation` at `/var/run/secrets/azure-federation/token`, which
 `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` names, and Dispatch exchanges it with Microsoft Entra for an
-access token on renewal. Either `azureEmbedEndpoint` or `azureChatEndpoint` can use that sign-in.
+access token on renewal. `azureEmbedEndpoint`, `azureChatEndpoint` and `azureRerankEndpoint` can each use that sign-in.
 Without `azureEmbedEndpoint`, the embedder stays on Bedrock. The endpoint, deployment name,
 key secret path and Azure IDs can come from other resources. Use a new `azureEmbedDeployment`
 when changing the embedding model, because the vectors identify the deployment, not the model
@@ -1576,6 +1576,18 @@ deployment, and the app's pod renders as it did before the three existed. Turnin
 the second deployment on or off is one change of the inputs a stack gives the component, which
 rolls the app's pods as any change of their environment does, and a stack's program passes the
 component only the inputs it reads.
+
+`azureRerankEndpoint` turns on the reranker of full searches. The app's `envoy-dispatch` container
+alone then gets `DISPATCH_RERANKER=azure` and `DISPATCH_AZURE_RERANK_ENDPOINT`, the base URL of the
+Azure account that holds the reranking deployment. It needs `azureRerankDeployment`, the
+deployment's name (`DISPATCH_AZURE_RERANK_DEPLOYMENT`), `rerankTimeout`, a positive Go duration such
+as `500ms` (`DISPATCH_RERANK_TIMEOUT`, which Dispatch refuses at boot from `15s` up), and the
+keyless sign-in. Dispatch then reranks only a full search whose request asks for it. The optional
+boolean `rerankEverySearch` renders `DISPATCH_RERANK_EVERY_SEARCH`: `true` renders `on`, which
+reranks every full search, and `false` renders `off`; unset, nothing renders and Dispatch takes
+`off`. After the timeout a search keeps the order it had. The endpoint and the deployment can come
+from other resources; `rerankTimeout` and `rerankEverySearch` are plain. The reranker needs no Azure
+embedder. To turn it off, unset the four inputs, and the sign-in too where nothing else uses it.
 
 For a Dispatch image that supports the older answerer, set one form: Azure's `azureChatEndpoint`,
 `azureChatDeployment` and `azureChatTokensPerMinute` with the keyless sign-in (and optional
@@ -1742,7 +1754,10 @@ of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoin
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither, an
 `azureEmbedKeepWarmInterval` that is empty, no Go duration as written, negative, or above 0 and
 below `1s`, `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience`
-without them or empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
+without them or empty, and any of the three without `azureEmbedEndpoint`, `azureChatEndpoint` or
+`azureRerankEndpoint`; and, of the reranker's inputs, `azureRerankDeployment`, `rerankTimeout` or
+`rerankEverySearch` without `azureRerankEndpoint`, that endpoint without either of them or without the keyless sign-in,
+and a `rerankTimeout` that is not a positive Go duration below `15s`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:
@@ -1770,8 +1785,8 @@ unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
 `tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
 `azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedHedgeDeployment`,
-`azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureTenantId`, `azureClientId` and
-`existingDatabaseInstance`; a blank or
+`azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureRerankEndpoint`,
+`azureRerankDeployment`, `azureTenantId`, `azureClientId` and `existingDatabaseInstance`; a blank or
 whitespace-only `tailnetAuthKey`, `signInClientSecret` or `databasePassword`, none of which can work
 blank (the front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot, and
 no login takes a blank password) — each a
@@ -1852,12 +1867,12 @@ the subject never names): the cluster's own issuer,
 and `system:serviceaccount:<namespace>:<hostname>`. For the component's own cluster, `<location>`
 is `region` and `<cluster name>` is `hostname`. With `existingCluster` they are the location that
 the lookup reports and the name that `existingCluster` gives. The keyless Azure form rests on
-them, for the embedder: the
+them, for the embedder and the reranker: the
 managed identity `azureClientId` names holds a federated identity credential whose issuer is
 `serviceAccountIssuer`, whose subject is `serviceAccountSubject` and whose audience is
 `api://AzureADTokenExchange` (or the `azureFederationAudience` set), which admits the app pods'
-projected tokens and no other, and the identity needs a role on the Azure AI Foundry resource that
-lets it call each deployment it is given, the embedding deployment's and the chat deployment's.
+projected tokens and no other, and the identity needs a role on each Azure AI Foundry resource that
+lets it call each deployment it is given: the embedding, the chat and the reranking deployment's.
 The component writes nothing in Azure: the consumer's Azure program
 declares the credential and the role from these two outputs.
 

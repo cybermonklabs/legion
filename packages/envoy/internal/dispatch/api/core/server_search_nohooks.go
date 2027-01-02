@@ -18,3 +18,5 @@ func (*searchTestHooks) BeforeCrossProjectReadForAPI(context.Context) error { re
 func (*searchTestHooks) BeforeHedgedKeywordRead(ctx context.Context) context.Context { return ctx }
 
 func (*searchTestHooks) KeepsLosingKeywordRead() bool { return false }
+
+func (*searchTestHooks) AfterQueryEmbedding() {}

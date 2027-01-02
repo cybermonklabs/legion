@@ -47,14 +47,11 @@ type Agents struct {
 
 // turnEnds are the turns of one run whose end the launcher has not sent. Its state says at once that a
 // turn is over, but it sends the turn's end only after Dispatch answered each report that the turn
-// saved, so the state and the end come in either order. Undelivered says that a report of the run
-// that the launcher sent got no final answer; the launcher sends the end of that report's turn only
-// once it has one.
+// saved, so the state and the end come in either order.
 type turnEnds struct {
-	generation  uint64
-	owed        map[string]bool
-	early       map[string]bool
-	undelivered bool
+	generation uint64
+	owed       map[string]bool
+	early      map[string]bool
 }
 
 func NewAgents() *Agents {
@@ -116,8 +113,7 @@ func (a *Agents) endsOf(token claim.Token, generation uint64) turnEnds {
 	return ends
 }
 
-// Ended takes the end of a turn that the launcher sent. Each report of the turn has its final answer
-// by then, and the launcher sends the ends in their order, so no report it sent before is undelivered.
+// Ended takes the end of a turn that the launcher sent.
 func (a *Agents) Ended(token claim.Token, generation uint64, turn string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -128,8 +124,6 @@ func (a *Agents) Ended(token claim.Token, generation uint64, turn string) {
 		return
 	}
 	ends := a.endsOf(token, generation)
-	ends.undelivered = false
-	a.ends[token] = ends
 	if ends.owed[turn] {
 		delete(ends.owed, turn)
 		return
@@ -137,24 +131,9 @@ func (a *Agents) Ended(token claim.Token, generation uint64, turn string) {
 	ends.early[turn] = true
 }
 
-// Undelivered takes a report of the run of that generation that the launcher sent and that got no
-// final answer. The launcher keeps it and sends it again, and the end of its turn waits for it. A
-// daemon that restarted after the turn ended has no record of that owed end, and learns it here.
-func (a *Agents) Undelivered(token claim.Token, generation uint64) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if held, taken := a.ends[token]; taken && held.generation > generation {
-		return
-	}
-	ends := a.endsOf(token, generation)
-	ends.undelivered = true
-	a.ends[token] = ends
-}
-
 // OwesTurnEnd says whether the run of that generation has ended a turn whose end the launcher has
-// not sent yet, because a report that the turn saved has no final answer from Dispatch, or whether a
-// report the launcher sent has no final answer yet, or whether the launcher's last state says that it
-// holds the end of a turn that this daemon has not confirmed.
+// not sent yet, because a report that the turn saved has no answer from Dispatch, or whether the
+// launcher's last state says that it holds the end of a turn that this daemon has not confirmed.
 func (a *Agents) OwesTurnEnd(token claim.Token, generation uint64) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -162,7 +141,7 @@ func (a *Agents) OwesTurnEnd(token claim.Token, generation uint64) bool {
 		return true
 	}
 	ends, held := a.ends[token]
-	return held && ends.generation == generation && (len(ends.owed) > 0 || ends.undelivered)
+	return held && ends.generation == generation && len(ends.owed) > 0
 }
 
 // StateTold says whether the launcher has said the state of the run of that generation to this daemon

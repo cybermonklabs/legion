@@ -14,16 +14,20 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) error {
@@ -398,6 +402,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		worker = claim.Token(queued.Claim)
 	}
 	newAttempt := !found && queued.ID == ""
+	if !outsideTask {
+		free, err := w.endFormerTaskAgents(ctx, snapshot, slot.Key, worker)
+		if errors.Is(err, wait.ErrWaiting) && w.taskIssues != nil {
+			// As an error it would bring each notification of the issue back every second.
+			w.log.Warn("a task waits for its former agent", "error", err)
+			w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			return nil
+		}
+		if err != nil || !free {
+			return err
+		}
+	}
 	m, unpin, exists, err := sup.MachineOf(ctx, worker)
 	if err != nil {
 		return err
@@ -501,6 +517,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				if err := w.noticeUnprovedTaskEnd(ctx, launch, fmt.Errorf("its process is %s: %s", observed.Kind, observed.Detail)); err != nil {
 					return err
 				}
+			}
+		}
+		if c.State == supervise.StateFailed && found && !outsideTask {
+			resumed, err := m.ResumeImportedFailedTaskClaim(ctx, c.Generation, func(ctx context.Context) (bool, error) {
+				return w.bootStore.ImportedLaunchOfAFailedClaim(ctx, launch)
+			})
+			if err != nil {
+				return err
+			}
+			if resumed {
+				c = m.View().Claim
 			}
 		}
 		if supervise.IsGone(c.State) && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
@@ -1047,7 +1074,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if noDelivery {
 			return nil
 		}
-		return m.Handle(ctx, delivery)
+		if err := m.Handle(ctx, delivery); err != nil || issue != snapshot.Issue {
+			return err
+		}
+		return w.giveEntryOfTaskLaunch(ctx, m)
 	}
 	if awaitingProcessSession {
 		return nil
@@ -1159,11 +1189,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil
 	}
+	if errors.Is(err, errOwnProcessStays) && w.taskIssues != nil {
+		// As an error it would bring each notification of the issue back every second.
+		w.log.Warn("a task waits for what its agent's last process left", "error", err)
+		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		return nil
+	}
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
-	if errors.Is(err, runtime.ErrTaskPodHeld) || errors.Is(err, runtime.ErrAwaitingPodRound) {
-		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound)) && w.taskIssues != nil {
+	awaits := errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait)
+	if errors.Is(err, runtime.ErrTaskPodHeld) || awaits {
+		if (productionInPod && !outsideTask || awaits) && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
 		return nil
@@ -1188,6 +1225,32 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	retirement, err := w.endTaskCheckoutMismatch(ctx, launch)
 	w.reportStands(snapshot.Issue, retirement)
 	return err
+}
+
+// giveEntryOfTaskLaunch records, once a task launch's delivery reaches a live worker, the latest entry of the
+// worker's step on its issue as given to it, as the outbox's start of that entry records it. The launch's
+// delivery names no entry. Where a re-admission took back the untaken task of the entry, the claim keeps the
+// entry it served last, and the design news is never told to a claim whose given entry is behind its step's
+// (record.ReadOwedHolders takes the same latest entry, record.NewsClaimTakes compares them), so a worker
+// whose step runs on through its tree's re-admission would hear no news while its step runs.
+func (w *workflowRuntime) giveEntryOfTaskLaunch(ctx context.Context, m *supervise.Machine) error {
+	if w.records == nil {
+		return nil
+	}
+	c := m.View().Claim
+	var latest record.Run
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := w.records.EntryRuns(ctx, tx, []string{c.Issue})
+		for _, run := range runs {
+			if run.Claim == c.Token && run.Entry.Entry > latest.Entry.Entry {
+				latest = run
+			}
+		}
+		return err
+	}); err != nil || latest.Entry.Entry == 0 {
+		return err
+	}
+	return m.EntryGiven(ctx, latest.Role, latest.Entry.Entry)
 }
 
 // takeTaskReadmission has a task launch that reaches the worker take its issue's re-admission, a person's move
@@ -2360,6 +2423,222 @@ func (w *workflowRuntime) recordObservedTaskLaunchExit(ctx context.Context, laun
 		return w.endOutsideTaskScope(ctx, launch, &observed)
 	}
 	return w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
+}
+
+// formerAgentNoticeAfter is how long a task waits for the end of its former agent before the architect
+// hears of it.
+const formerAgentNoticeAfter = 10 * time.Minute
+
+// formerAgentRetry is how long a waiting task leaves its former agent before it asks again.
+const formerAgentRetry = 5 * time.Second
+
+// endFormerTaskAgents ends what an earlier agent of the task still runs, and says whether worker may
+// have the task now. A former agent at work on another task, and the architect in its turn on this
+// one, end that first, and the issue is read again. A person's word for the end of a launch is taken
+// where the daemon has recorded none. A recorded exit is the end of the program alone: what the
+// program left in the pod has to be gone too.
+func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot dispatch.WorkflowSnapshot, task string, worker claim.Token) (free bool, err error) {
+	launches, err := w.bootStore.TaskLaunches(ctx, snapshot.Issue, task)
+	if err != nil {
+		return false, err
+	}
+	for _, former := range launches {
+		if former.Claim == worker || isOutsideTaskLaunch(former) || former.EndedAt != nil || taskLaunchEndSaid(snapshot, former) {
+			continue
+		}
+		busy, spared, err := w.formerTaskAgentUse(ctx, snapshot, former)
+		if err != nil {
+			return false, err
+		}
+		if busy {
+			if w.taskIssues != nil {
+				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			}
+			return false, nil
+		}
+		if spared {
+			continue
+		}
+		if err := w.endReleasedTaskLaunch(ctx, former); err != nil {
+			return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
+		}
+	}
+	reader, inPods := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
+	// Read again: an end can have found the process of a launch that named none.
+	if launches, err = w.bootStore.TaskLaunches(ctx, snapshot.Issue, task); err != nil {
+		return false, err
+	}
+	for _, former := range launches {
+		if former.Claim == worker || isOutsideTaskLaunch(former) || former.EndedAt == nil {
+			continue
+		}
+		if loc := former.ProcessLocator; inPods && loc != nil && loc.Sandbox != nil {
+			if err := w.formerPodScopeEnded(ctx, reader, *loc); err != nil {
+				return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
+			}
+		}
+	}
+	// The wait of worker's own start has a key of its own, which only the check before that start clears.
+	for _, former := range launches {
+		w.formerWaits.Delete(former.TaskLaunch)
+	}
+	return true, nil
+}
+
+// errOwnProcessStays holds the start of a claim's process while what its last process left still runs.
+var errOwnProcessStays = wait.New("what the agent's last process left still runs")
+
+// ownStartWait keys, in formerWaits, the wait of a claim's own start for what its launch left. A pass of
+// the task clears the waits of other agents for the end of that launch, which start anew when the task
+// was the launch's own again, and leaves this one, or the architect would never hear of it.
+type ownStartWait struct{ claim.TaskLaunch }
+
+// checkProcessStart is the daemon's check before a claim starts a task process. The machine makes it
+// under its lock, after it has written the end of the last process and before it lets that process go,
+// so no end can come between the check and the start.
+func (w *workflowRuntime) checkProcessStart(ctx context.Context, c supervise.Claim) error {
+	if err := w.checkArchitectProcessStart(ctx, c); err != nil {
+		return err
+	}
+	return w.ownProcessScopeEnded(ctx, c)
+}
+
+// ownProcessScopeEnded asks for the end of what the claim's last process left, in the pod where that
+// process ran. The launcher of a pod starts no process of its claim while what the last one left still
+// runs there. But the next process can start in another pod: the issue's pod of today, when the
+// Sandbox of the warm pod that the issue adopted is gone while its pod still ends.
+func (w *workflowRuntime) ownProcessScopeEnded(ctx context.Context, c supervise.Claim) error {
+	loc := c.Locator
+	if loc == nil || loc.Sandbox == nil || c.ProcessEndedAt().IsZero() || w.outbox == nil || w.outbox.supervisor == nil {
+		return nil
+	}
+	reader, inPods := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
+	if !inPods {
+		return nil
+	}
+	launches, err := w.bootStore.TaskProcessLaunches(ctx, c.Token, c.Generation)
+	if err != nil {
+		return err
+	}
+	if err := w.formerPodScopeEnded(ctx, reader, *loc); err != nil {
+		for _, launch := range launches {
+			if launch.ProcessLocator != nil && launch.ProcessLocator.Incarnation == loc.Incarnation {
+				err = w.formerAgentStays(ctx, launch, ownStartWait{launch.TaskLaunch}, err)
+				break
+			}
+		}
+		return fmt.Errorf("%w: %w: %w", errOwnProcessStays, supervise.ErrLaunchWaits, err)
+	}
+	for _, launch := range launches {
+		w.formerWaits.Delete(ownStartWait{launch.TaskLaunch})
+	}
+	return nil
+}
+
+// formerPodScopeEnded asks for the pod that the launch itself names, which can have another name than
+// the issue's pod of today. A pod that the cluster no longer knows has ended, as for every stop of the
+// pod runtime: its node has confirmed the end of its containers, or is gone itself. When a person takes
+// the pod off by force while its node is cut off, nobody has confirmed anything, and this cannot tell.
+func (w *workflowRuntime) formerPodScopeEnded(ctx context.Context, reader runtime.NativeTaskScopeEndReader, loc runtime.Locator) error {
+	// The launch itself keeps no generation when its checkout failed.
+	generation := loc.Sandbox.Generation
+	recorded, err := w.bootStore.LaunchRecordedAt(ctx, loc.Claim, generation)
+	if err != nil {
+		return err
+	}
+	ended, err := reader.NativeTaskScopeEnd(ctx, loc, generation, recorded)
+	switch {
+	case errors.Is(err, runtime.ErrPodGone):
+		return nil
+	case err != nil:
+		return err
+	case !ended:
+		return wait.Errorf("the pod %s/%s does not say that what the agent left has ended", loc.Sandbox.Namespace, loc.Sandbox.Name)
+	}
+	return nil
+}
+
+// formerAgentStays says why the task waits for the former agent. After formerAgentNoticeAfter it tells
+// the architect too, once for each launch. key says which wait of formerWaits this is.
+func (w *workflowRuntime) formerAgentStays(ctx context.Context, former store.SavedTaskLaunch, key any, cause error) error {
+	stays := wait.Errorf("task %s of %s waits for the end of its former agent %s: %w", former.Task, former.Issue, former.Claim, cause)
+	now := w.clockNow()
+	first, _ := w.formerWaits.LoadOrStore(key, now)
+	since := first.(time.Time)
+	if now.Sub(since) < formerAgentNoticeAfter {
+		return stays
+	}
+	var wayOut string
+	if loc := former.ProcessLocator; loc != nil && loc.Sandbox != nil {
+		wayOut = fmt.Sprintf(" If the task still waits, and the pod %s/%s still has the UID %s, delete that pod to go on. "+
+			"A pod with another UID is a later one: leave it. The delete ends every agent in the pod. "+
+			"Do not force it while the node of the pod runs, because then the work can go on unseen.", loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)
+	}
+	slot, _ := former.Claim.Slot()
+	if err := noticeKeeper(w.bootStore)(ctx, former.Issue, fmt.Sprintf("former-agent/%s/%d", former.Attempt, former.Launch),
+		fmt.Sprintf("The task %s of %s has waited since %s for the end of its former agent %s (attempt %s, launch %d). "+
+			"Legion starts nobody else on the task before that end, and goes on asking. This was so at %s.%s The last try: %s",
+			former.Task, former.Issue, since.UTC().Format(time.RFC3339), slot, former.Attempt, former.Launch, now.UTC().Format(time.RFC3339), wayOut,
+			storetext.FarSideError(cause.Error()))); err != nil {
+		return errors.Join(stays, fmt.Errorf("save the notice about a former agent: %w", err))
+	}
+	return stays
+}
+
+// taskLaunchEndSaid says whether Dispatch has a person's word that nothing of the launch is left.
+// That word retires the launch and records no end. A task that is removed and added again retires
+// its launches too, but only with their ends recorded.
+func taskLaunchEndSaid(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) bool {
+	a, _ := taskAttemptOf(snapshot, launch.Attempt)
+	return slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
+		return l.Number == launch.Launch && l.Retired && l.EndedAt == nil
+	})
+}
+
+// formerTaskAgentUse says whether the process of a former launch is busy with work that must end
+// first, and whether it is the architect's, which serves the whole issue and is not ended for a task.
+// An agent with no process is not busy, whatever tasks still wait for it.
+func (w *workflowRuntime) formerTaskAgentUse(ctx context.Context, snapshot dispatch.WorkflowSnapshot, former store.SavedTaskLaunch) (busy, spared bool, err error) {
+	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, former.Claim)
+	if err != nil {
+		return false, false, err
+	}
+	var runs, working bool
+	var delivered *claim.TaskLaunch
+	if exists {
+		defer unpin()
+		c := m.View().Claim
+		runs, working = !c.RunsNothing(), c.State == supervise.StateWorking
+		if c.Pending != nil {
+			delivered = c.Pending.TaskLaunch
+		}
+		if c.Role == claim.RoleArchitect {
+			return working && delivered != nil && *delivered == former.TaskLaunch, true, nil
+		}
+	}
+	if !runs {
+		return false, false, nil
+	}
+	// The turn of an agent that reads its tasks from Dispatch names no task. It is on the former
+	// launch while that one has no report. After that it can be on any other.
+	attempt, _ := taskAttemptOf(snapshot, former.Attempt)
+	inTurnOn := func(other store.SavedTaskLaunch) bool {
+		if delivered != nil {
+			return working && *delivered == other.TaskLaunch
+		}
+		return working && taskReportReceipted(attempt, former)
+	}
+	held, err := w.bootStore.TaskClaimLaunches(ctx, former.Claim)
+	if err != nil {
+		return false, false, err
+	}
+	return slices.ContainsFunc(held, func(other store.SavedTaskLaunch) bool {
+		if other.EndedAt != nil || other.Issue == snapshot.Issue && other.Task == former.Task {
+			return false
+		}
+		a, recorded := taskAttemptOf(snapshot, other.Attempt)
+		return other.Issue != snapshot.Issue || recorded && a.Current && (!taskReportReceipted(a, other) || inTurnOn(other))
+	}), false, nil
 }
 
 func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {

@@ -47,6 +47,16 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.AzureEmbedKeepWarmDeployment = pulumi.String("example-embed-deployment")
 			a.AzureFederationAudience = pulumi.StringRef("api://AzureADTokenExchange")
 		}), []string{"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT", "DISPATCH_EMBED_KEEP_WARM_INTERVAL", "DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"}},
+		{"Azure reranker", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+			setAzureSignIn(a)
+			a.AzureRerankEndpoint = pulumi.String("https://rerank.example.com")
+			a.AzureRerankDeployment = pulumi.String("example-rerank")
+			a.RerankTimeout = pulumi.StringRef("650ms")
+			a.RerankEverySearch = pulumi.BoolRef(true)
+		}), []string{
+			"DISPATCH_RERANKER", "DISPATCH_AZURE_RERANK_ENDPOINT", "DISPATCH_AZURE_RERANK_DEPLOYMENT", "DISPATCH_RERANK_TIMEOUT",
+			"DISPATCH_RERANK_EVERY_SEARCH",
+		}},
 		{"public origin", dispatchPublicOriginArgs, nil},
 		{"load balancer", dispatchEntranceArgs, nil},
 		{"existing network, cluster and database", func() *gcp.DispatchArgs {

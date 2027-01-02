@@ -36,8 +36,9 @@ import { useProjectHere } from "../conversation-tree/tree-here";
 import { buildIssuePath } from "../refs/page-routes";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
+import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { RelatedItems } from "./RelatedItems";
 
 const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issue> =>
@@ -92,6 +93,17 @@ export function CreateIssueDialog({
   });
   const sending = useHeldThroughAnswer(mutation.isPending);
   const held = sending || owed;
+  const duplicate =
+    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
+      ? mutation.error
+      : undefined;
+  const failure = writeFailure(
+    mutation,
+    "the new issue",
+    "made",
+    mutation.error instanceof ApiError ? mutation.error.message : "Could not create the issue.",
+    duplicate?.message
+  );
 
   const available = projects.data ?? [];
   const projectLabels = new Map(
@@ -106,23 +118,22 @@ export function CreateIssueDialog({
   const refusal =
     selectedProject === "" || trimmedTitle === "" ? "Pick a project and write a title." : null;
   const refused = refusal === null ? undefined : { id: refusalId, words: refusal };
-  const duplicate =
-    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
-      ? mutation.error
-      : undefined;
   const forcing = held && mutation.variables?.force === true;
-  const duplicateMessage =
-    forcing && !mutation.isError ? forcedDuplicateMessage : duplicate?.message;
+  const noticedDuplicate = duplicate === undefined ? undefined : failure.message;
+  const duplicateMessage = forcing && !mutation.isError ? forcedDuplicateMessage : noticedDuplicate;
   const showCreateAnyway = duplicateMessage !== undefined;
   const send = (force: boolean) => {
     submitGuard.guard(() => {
-      setForcedDuplicateMessage(force ? duplicate?.message : undefined);
-      mutation.mutate({
-        project: selectedProject,
-        title: trimmedTitle,
-        ...(spec.trim() === "" ? {} : { spec }),
-        ...(force ? { force } : {}),
-      });
+      setForcedDuplicateMessage(force ? noticedDuplicate : undefined);
+      mutation.anew(
+        {
+          project: selectedProject,
+          title: trimmedTitle,
+          ...(spec.trim() === "" ? {} : { spec }),
+          ...(force ? { force } : {}),
+        },
+        force ? mutation.error : undefined
+      );
     });
   };
   const submit = (force: boolean) => {
@@ -233,15 +244,15 @@ export function CreateIssueDialog({
             </p>
           ) : mutation.isError ? (
             <QueryError
-              message={
-                stoppedNote(mutation, "the new issue", "made") ??
-                (mutation.error instanceof ApiError
-                  ? mutation.error.message
-                  : "Could not create the issue.")
+              message={failure.message}
+              onRetry={
+                failure.retryable
+                  ? () => {
+                      if (!held && submitGuard.retryLast(mutation))
+                        setForcedDuplicateMessage(undefined);
+                    }
+                  : undefined
               }
-              onRetry={() => {
-                if (!held && submitGuard.retryLast(mutation)) setForcedDuplicateMessage(undefined);
-              }}
               retrying={mutation.isPending}
             />
           ) : null}

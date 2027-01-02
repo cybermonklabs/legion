@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -164,12 +163,12 @@ func resolutionText(t *testing.T, resolution model.AskResolution) string {
 func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	closedWithOpen, openWithWithdrawn, err := usecases.IssueAsksOwed(ctx, database)
+	closedWithOpen, openWithWithdrawn, err := issueAsksOwed(ctx, database)
 	if err != nil {
-		t.Fatalf("ask usecases.IssueAsksOwed over the seeded database: %v", err)
+		t.Fatalf("ask issueAsksOwed over the seeded database: %v", err)
 	}
 	if closedWithOpen != 0 || openWithWithdrawn != 0 {
-		t.Errorf("usecases.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (usecases.RunIssueAskRepair) acts on them",
+		t.Errorf("issueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (usecases.RunIssueAskRepair) acts on them",
 			closedWithOpen, openWithWithdrawn)
 	}
 
@@ -275,8 +274,8 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 			t.Errorf("the settle step passed a data set holding %s", made)
 			return
 		}
-		if !strings.Contains(err.Error(), "usecases.IssueAsksOwed") {
-			t.Errorf("the settle step refused the data set holding %s without naming usecases.IssueAsksOwed: %v", made, err)
+		if !strings.Contains(err.Error(), "issueAsksOwed") {
+			t.Errorf("the settle step refused the data set holding %s without naming issueAsksOwed: %v", made, err)
 		}
 	}
 

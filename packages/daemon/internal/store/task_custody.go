@@ -446,14 +446,6 @@ func (s *Store) LatestTaskLaunch(ctx context.Context, issue, task, attempt strin
 	return launch, launch.BindingID != "", err
 }
 
-// AttemptLaunch reads one launch of an attempt, and false where the daemon never recorded it.
-func (s *Store) AttemptLaunch(ctx context.Context, issue, attempt string, launch uint64) (SavedTaskLaunch, bool, error) {
-	saved, err := ReadOnly(ctx, s.pool, "read the launch of an attempt", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
-		return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.attempt::text = $2 and l.launch = $3`, issue, attempt, launch))
-	})
-	return saved, saved.BindingID != "", err
-}
-
 func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTaskLaunch, error) {
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = $2`, issue, task)
 }
@@ -483,6 +475,16 @@ func (s *Store) NativeIssueTaskScopes(ctx context.Context, project, issue string
 			return nil, err
 		}
 		return pgx.CollectRows(rows, pgx.RowToStructByPos[NativeTaskScope])
+	})
+}
+
+// LaunchRecordedAt is the time of the record that a process of the claim started, and nil without one.
+func (s *Store) LaunchRecordedAt(ctx context.Context, token claim.Token, generation uint64) (*time.Time, error) {
+	return ReadOnly(ctx, s.pool, "read when a launch was recorded", func(ctx context.Context, tx pgx.Tx) (*time.Time, error) {
+		var at *time.Time
+		err := tx.QueryRow(ctx, `select max(processed_at) from processed_events
+			where source = 'supervise' and event_id = 'launch-started:' || $1::text || ':' || $2::bigint::text`, token, generation).Scan(&at)
+		return at, err
 	})
 }
 
@@ -878,6 +880,35 @@ func bindTaskProcess(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, gene
 		return ErrTaskCustodyChanged
 	}
 	return err
+}
+
+// ImportedLaunchOfAFailedClaim reports whether saved is the launch the task workflow import wrote
+// for a claim the release before failed at its held step, untouched since: the claim is still
+// failed at the generation the import recorded, failed before the import completed, and holds no
+// process. A launch the import wrote without a process can have generation zero, so its generation
+// comes from the failed claim in the retained import source. The launch must still be in its session.
+func (s *Store) ImportedLaunchOfAFailedClaim(ctx context.Context, saved SavedTaskLaunch) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read whether the import's launch is of a claim the release before failed", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var imported bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches l
+			join claims c on c.token = l.claim_token and c.issue = l.issue
+			join task_workflow_imports m on m.issue = l.issue
+			where l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
+			  and l.task_key = $5 and l.team_run = $6::uuid and l.claim_token = $7
+			  and l.ended_at is null and l.process_locator is null and l.session <> '' and l.session = c.session
+			  and c.state = 'failed' and c.locator is null and c.generation > 0
+			  and (l.process_generation = c.generation or (l.process_generation = 0 and l.launch = c.generation
+			    and m.legacy->'claims' @> jsonb_build_array(jsonb_build_object('token', c.token, 'session', c.session,
+			      'generation', c.generation, 'state', 'failed', 'failure_cause', c.failure_cause))))
+			  and c.failure_cause = any($8::text[])
+			  and m.imported_at is not null and (c.failed_at is null or c.failed_at < m.imported_at)
+			  and m.payload->'attempts' @> jsonb_build_array(jsonb_build_object('id', l.attempt::text, 'team_run', l.team_run::text,
+			    'current', true, 'launches', jsonb_build_array(jsonb_build_object('number', l.launch, 'session', l.session,
+			      'binding_id', l.binding_id::text, 'agent_key', l.claim_token, 'retired', false)))))`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Task, saved.TeamRun, saved.Claim,
+			supervise.ImportedFailedLaunchCauses()).Scan(&imported)
+		return imported, err
+	})
 }
 
 // MarkTaskRecoveryNotice binds a reservation to the claim's pending standalone notice.

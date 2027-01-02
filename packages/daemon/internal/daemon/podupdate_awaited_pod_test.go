@@ -108,11 +108,18 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	rig.drifts(podUpdateExchangeDrift)
 	rig.refuseUntilReplaced(claim.RoleImplementer)
 	rig.diesRefused(claim.RoleImplementer)
+	before := len(rig.rt.CallsOf("Resume"))
 	rig.retryLaunch()
+	resumes := rig.rt.CallsOf("Resume")
+	if len(resumes) != before+1 {
+		t.Fatalf("the retry of the refused launch asked the runtime to resume %d times, want once", len(resumes)-before)
+	}
 	if c := rig.claimOf(claim.RoleImplementer); c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
 		t.Fatalf("after a refused retry the claim is at %+v waiting on %+v, want no process and the same pod", c.Locator, c.AwaitsPod)
 	}
-	resumes := rig.rt.CallsOf("Resume")
+	if live := rig.clock.liveOfKind(supervise.TimerRelaunch); live != 1 {
+		t.Fatalf("after a refused retry %d relaunch timers are armed, want the one retry of the refused launch", live)
+	}
 	refused := resumes[len(resumes)-1].Spec.Generation
 
 	// The end of the round makes the waiting launch at once, so its answer stands before the round opens.
@@ -141,8 +148,12 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 		t.Fatalf("the launch after the round is at %+v waiting on %+v, want it in the pod %s and waiting on none",
 			c.Locator, c.AwaitsPod, podUpdateReplacementPod)
 	}
+	if live := rig.clock.liveOfKind(supervise.TimerRelaunch); live != 0 {
+		t.Fatalf("after the round's end started the claim %d relaunch timers are still armed, want the refused launch's retry disarmed", live)
+	}
 	rig.registerInto(claim.RoleImplementer, podUpdateReplacementPod)
 	rig.tick()
+	rig.settleAll()
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
 		t.Errorf("a sweep over the pod that replaced the round's own opened round %q, want none: that pod has drifted from nothing", c.UpdateRound)
 	}

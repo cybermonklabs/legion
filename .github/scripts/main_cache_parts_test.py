@@ -6,7 +6,9 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -336,10 +338,17 @@ class MainCachePartsTest(unittest.TestCase):
                 self.divide("//c:x", line)
 
     def test_a_package_with_a_target_named_all_is_refused(self):
-        for text, refused in (('sh_library(name = "all")\n', True), ('sh_library(name = "all_files")\n', False)):
+        cases = (('sh_library(name = "all")\n', True), ('exports_files(["all"])\n', True),
+                 ('genrule(name = "g", outs = ["all"], cmd = "")\n', True),
+                 ('sh_library(name = "all_files")\n', False), ('filegroup(name = "d", tags = ["all"])\n', False))
+        for number, (text, refused) in enumerate(cases):
             Path("a/b/BUILD.bazel").write_text(text)
             with self.subTest(text=text), self.assertRaisesRegex(SystemExit, "a/b/BUILD.bazel") if refused else contextlib.nullcontext():
-                self.divide("//...")
+                self.divide("//...", into=f"parts-{number}")
+        Path("a/b/BUILD.bazel").write_text('genrule(\n    name = "g",\n    outs = [\n        "all",\n    ],\n)\n')
+        for selection in ("//...", "//a/b:all", "@//a/b:all", "@@//a/b:all"):
+            with self.subTest(selection=selection), self.assertRaisesRegex(SystemExit, "a/b/BUILD.bazel"):
+                self.divide(selection)
 
     def test_the_check_names_a_target_that_the_division_leaves_out_or_repeats(self):
         for into, selected in (("all", ["//..."]), ("some", [f"//{package}:x" for package in PACKAGES])):
@@ -584,11 +593,178 @@ class MainCacheWorkflowTest(unittest.TestCase):
                     self.assertNotEqual(ran.returncode, 0)
                     self.assertNotIn("reviewed", ran.stdout.splitlines())
 
+    def test_a_failed_run_starts_the_next_range_and_its_parts_that_did_not_pass_run_again(self):
+        origin = self.work / "origin"
+        self.git(self.work, "init", "-q", "-b", "main", origin)
+        self.git(origin, "config", "uploadpack.allowFilter", "true")
+        for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel", "gone/BUILD.bazel",
+                     "bazel/bazel_patterns.py", "bazel/test-inventory.sh"):
+            (origin / path).parent.mkdir(parents=True, exist_ok=True)
+            (origin / path).touch()
+        commits = {}
+
+        def commit(name):
+            self.git(origin, "add", "-A")
+            self.git(origin, "commit", "-q", "--allow-empty", "-m", name)
+            commits[name] = self.git(origin, "rev-parse", "HEAD")
+
+        commit("floor")
+        (origin / ".github/scripts").mkdir(parents=True)
+        for source in (*SCRIPT.parent.glob("main-cache-*.sh"), SCRIPT, SCRIPT.with_name("ci-larger-parts.py")):
+            text = source.read_text().replace("4983f3b8afa02f827d8f8e5d740484727ecad1d3", commits["floor"])
+            (origin / ".github/scripts" / source.name).write_text(text)
+        for name in ("passed", "failed", "dropped", "unpublished", "before"):
+            commit(name)
+        (origin / "gone/BUILD.bazel").unlink()
+        commit("head")
+
+        github = self.work / "github"
+        (github / "bin").mkdir(parents=True)
+        (github / "artifacts").mkdir()
+        (github / "bin/gh").write_text(
+            "#!/usr/bin/env bash\nset -euo pipefail\n"
+            'endpoint=$2 filter=.\n[[ ${3:-} != --jq ]] || filter=$4\n'
+            'path=${endpoint%%\\?*} query=${endpoint#*\\?}\npath=${path#repos/owner/repository/actions/}\n'
+            "status=$(sed -nE 's/(^|.*&)status=([a-z]+).*/\\2/p' <<< \"$query\")\n"
+            "head=$(sed -nE 's/(^|.*&)head_sha=([a-f0-9]+).*/\\2/p' <<< \"$query\")\n"
+            "page=$(sed -nE 's/(^|.*&)page=([0-9]+).*/\\2/p' <<< \"$query\")\n"
+            "case $path in\n"
+            '  workflows/main-cache.yaml/runs) jq -r --arg status "$status" --arg head "$head" --arg page "${page:-1}"'
+            ' "(.workflow_runs |= if \\$page == \\"1\\" then map(select((\\$status == \\"\\" or .status == \\$status'
+            ' or .conclusion == \\$status) and (\\$head == \\"\\" or .head_sha == \\$head))) else [] end) | $filter"'
+            ' "$GITHUB_STUB/runs.json" ;;\n'
+            '  runs/*/jobs) file=$GITHUB_STUB/$path.json\n'
+            '    [[ $query != *filter=all* || ! -f $GITHUB_STUB/$path-all.json ]] || file=$GITHUB_STUB/$path-all.json\n'
+            '    jq -r "$filter" "$file" ;;\n'
+            '  artifacts) jq -r --arg page "${page:-1}" "(.artifacts |= if \\$page == \\"1\\" then . else [] end) | $filter"'
+            ' "$GITHUB_STUB/artifacts.json" ;;\n'
+            '  artifacts/*/zip) exec cat -- "$GITHUB_STUB/${path%/zip}.zip" ;;\n'
+            '  runs/*) jq -r "$filter" "$GITHUB_STUB/$path.json" ;;\n'
+            '  *) echo "gh stand-in: no answer for $endpoint" >&2; exit 1 ;;\n'
+            "esac\n"
+        )
+        (github / "bin/gh").chmod(0o755)
+        inventory = "Check test inventory against the comparison base"
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        listing = {}
+
+        def jobs_of(jobs):
+            return json.dumps({"total_count": len(jobs), "jobs": [
+                {"name": name, "conclusion": conclusion, "run_attempt": tried,
+                 "steps": [{"name": inventory, "conclusion": step}] if step else []}
+                for name, conclusion, step, tried in jobs]})
+
+        def publish(run, at, artifacts, jobs, attempt=1, every_attempt=None, **fields):
+            (github / f"runs/{run}/attempts/1").mkdir(parents=True, exist_ok=True)
+            (github / f"runs/{run}.json").write_text(json.dumps({
+                "path": ".github/workflows/main-cache.yaml", "event": "push", "status": "completed",
+                "head_sha": commits[at], "run_attempt": attempt}))
+            (github / f"runs/{run}/jobs.json").write_text(jobs_of(jobs))
+            (github / f"runs/{run}/attempts/1/jobs.json").write_text(jobs_of(jobs))
+            (github / f"runs/{run}/jobs-all.json").unlink(missing_ok=True)
+            if every_attempt is not None:
+                (github / f"runs/{run}/jobs-all.json").write_text(jobs_of(every_attempt))
+            listing[run] = [{"id": number, "expired": expired, "created_at": now,
+                             "workflow_run": {"id": run, "head_sha": commits[at], "head_branch": "main"}}
+                            for number, expired in artifacts]
+            (github / "artifacts.json").write_text(json.dumps({"artifacts": sum(listing.values(), [])}))
+            record = {"LEGION_BASE_SHA": commits["passed"], "TESTED_SHA": commits[at], "LEGION_SELECTION_COMPLETE": commits[at],
+                      "LEGION_SELECTION_ATTEMPT": "1", "LEGION_PARTS": '["daemon","lint"]'} | fields
+            for number, _ in artifacts:
+                with zipfile.ZipFile(github / f"artifacts/{number}.zip", "w") as selection:
+                    selection.writestr("run.env", "".join(f"{key}={value}\n" for key, value in record.items() if value is not None))
+                    selection.writestr("parts/lint.txt", "//lint:check\n")
+                    selection.writestr("parts/daemon.txt", "//packages/daemon:daemon_test\n@@//gone:old_test\n@ext//pkg:test\n")
+
+        failed_jobs = [("select", "failure", "failure", 1), ("main-cache (lint)", "success", None, 1),
+                       ("main-cache (daemon)", "failure", None, 1)]
+
+        def find(name, runs, *changes):
+            publish(6, "unpublished", [], [("select", "failure", "skipped", 1)])
+            publish(5, "dropped", [], [])
+            publish(4, "failed", [(41, False), (40, True)], failed_jobs)
+            for change in changes:
+                *positional, fields = change if isinstance(change[-1], dict) else (*change, {})
+                publish(*positional, **fields)
+            self.tree = self.work / f"{name}-checkout"
+            self.git(self.work, "clone", "-q", "--depth=1", origin.as_uri(), self.tree)
+            if runs is None:
+                (github / "runs.json").unlink(missing_ok=True)
+            else:
+                (github / "runs.json").write_text(json.dumps({"workflow_runs": [
+                    {"id": run, "head_sha": commits[at], "status": "queued" if conclusion == "queued" else "completed",
+                     "conclusion": None if conclusion == "queued" else conclusion, "run_attempt": 1, "created_at": now}
+                    for run, at, conclusion in runs]}))
+            machine = self.machine(name, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main", PUSH_HEAD=commits["head"],
+                                   PUSH_BEFORE=commits["before"], REF_PROTECTED="false", GH_TOKEN="token", GITHUB_STUB=str(github))
+            machine.update(GITHUB_SHA=commits["head"], PATH=f"{github / 'bin'}:{machine['PATH']}")
+            ran = self.step("select", "Find the comparison base", machine)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            carried = Path(machine["RUNNER_TEMP"]) / "carried-targets.txt"
+            names = {sha: name for name, sha in commits.items()}
+            found = (names.get(machine["LEGION_BASE_SHA"]), names.get(machine.get("LEGION_PASSED_SHA")),
+                     names.get(machine["LEGION_INVENTORY_BASE_SHA"]), machine["LEGION_SELECT_ALL"],
+                     carried.read_text() if carried.exists() else None)
+            return found, machine
+
+        history = [(6, "unpublished", "failure"), (5, "dropped", "cancelled"), (4, "failed", "failure"),
+                   (3, "passed", "success"), (2, "floor", "success")]
+        found, machine = find("after-failure", history)
+        self.assertEqual(found, ("failed", "passed", "passed", "", "//packages/daemon:all\n"))
+        temp = Path(machine["RUNNER_TEMP"])
+        (temp / "affected-targets.txt").write_text("//lint:check\n")
+        machine["LEGION_SELECTION_COMPLETE"] = commits["head"]
+        ran = self.step("select", "Divide the selection into parts", machine)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        divided = sorted(label for part in (temp / "selection/parts").glob("*.txt") for label in part.read_text().split())
+        self.assertEqual(divided, ["//lint:check", "//packages/daemon:all"])
+        recorded = dict(line.split("=", 1) for line in (temp / "selection/run.env").read_text().splitlines())
+        self.assertEqual({key: recorded[key] for key in ("LEGION_BASE_SHA", "REGISTRY_BASE_SHA", "LEGION_SELECTION_BASE_SHA",
+                                                          "LEGION_SELECTION_ATTEMPT", "LEGION_PARTS")},
+                         {"LEGION_BASE_SHA": commits["passed"], "REGISTRY_BASE_SHA": commits["passed"],
+                          "LEGION_SELECTION_BASE_SHA": commits["failed"], "LEGION_SELECTION_ATTEMPT": "1",
+                          "LEGION_PARTS": json.dumps(sorted(path.stem for path in (temp / "selection/parts").glob("*.txt")))})
+
+        both = "//lint:all\n//packages/daemon:all\n"
+        rerun = [("select", "failure", "failure", 2), *failed_jobs[1:]]
+        cancelled = [("select", "success", "success", 1), ("main-cache (lint)", "failure", None, 1),
+                     ("main-cache (daemon)", "cancelled", None, 1)]
+        tested = [("select", "failure", "failure", 1), ("main-cache (lint)", "success", None, 1)]
+        lost = [("select", "failure", "failure", 2), ("main-cache", "skipped", None, 2)]
+        for name, runs, changes, want in (
+            ("after-pass", [(7, "before", "success"), *history], (), ("before", "before", "before", "", "")),
+            ("unread", None, (), ("before", "before", "floor", "page 1 of this workflow's runs on main could not be read", None)),
+            ("incomplete", history, ((4, "failed", [(41, False)], failed_jobs, 1, {"LEGION_SELECTION_COMPLETE": None}),),
+             ("passed", "passed", "passed", "the selection of run 4 could not be read or is incomplete", "")),
+            ("matrix", history, ((4, "failed", [(41, False)], failed_jobs, 1, {"LEGION_PARTS": '["daemon","lint","web"]'}),),
+             ("passed", "passed", "passed", "the selection of run 4 does not name its attempt and the parts it holds", "")),
+            ("expired", history, ((4, "failed", [(41, True)], failed_jobs),),
+             ("passed", "passed", "passed", "the selection of run 4 has expired", "")),
+            ("rerun", history, ((4, "failed", [(42, False), (41, False)], rerun, 2, {"LEGION_SELECTION_ATTEMPT": "2"}),),
+             ("failed", "passed", "passed", "", both)),
+            ("stale-jobs", history, ((4, "failed", [(41, False)], failed_jobs, 2),),
+             ("passed", "passed", "passed",
+              "the jobs of run 4 are not those of attempt 2 and of the select job that published its selection", "")),
+            ("cancelled", history, ((5, "dropped", [(51, False)], cancelled),), ("dropped", "passed", "passed", "", both)),
+            ("deleted", history, ((6, "unpublished", [], tested),),
+             ("passed", "passed", "passed",
+              f"run 6 of {commits['unpublished']} published a selection that the artifact list does not show", "")),
+            ("deleted-attempt", history, ((6, "unpublished", [], lost, 2, [*tested, *lost]),),
+             ("passed", "passed", "passed",
+              f"run 6 of {commits['unpublished']} published a selection that the artifact list does not show", "")),
+            ("queued-rerun", [(6, "unpublished", "queued"), *history[1:]], ((6, "unpublished", [], lost, 2, [*tested, *lost]),),
+             ("passed", "passed", "passed",
+              f"run 6 of {commits['unpublished']} published a selection that the artifact list does not show", "")),
+        ):
+            with self.subTest(name):
+                self.assertEqual(find(name, runs, *changes)[0], want)
+
     def select(self, *labels):
         base, head = self.commits
         machine = self.machine(
             "select",
             LEGION_BASE_SHA=base,
+            LEGION_PASSED_SHA=base,
             LEGION_BASE_KIND="merged-range",
             REGISTRY_MODE="merged-range",
             REGISTRY_BASE_SHA=base,

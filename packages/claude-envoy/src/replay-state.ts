@@ -37,6 +37,7 @@ export async function writeReplayState(file: string, state: ReplayStateFile): Pr
 
 export interface ReplayStateWriter {
   ledger(snapshot: LedgerSnapshot): Promise<LedgerState | undefined>
+  followAgain?(topics: readonly string[], named: readonly string[]): Promise<readonly string[]>
   consumer(snapshot: ConsumerDeliverySnapshot): Promise<void>
   idle(): Promise<void>
   state(): ReplayStateFile

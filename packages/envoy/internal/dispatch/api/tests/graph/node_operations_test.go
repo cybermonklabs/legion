@@ -789,8 +789,8 @@ func TestACheckNodeIsJudgedUnderTheBlockSchemaItsWriteCommitsWith(t *testing.T) 
 				"op": "create", "kind": "check", "text": "Runs before merge.", "serves": []string{requirement.Address},
 				"fields": map[string]string{"surface": step.surface, "negative_control": "Reverse the order and watch it fail."},
 			})
-			if *commits != step.commits {
-				t.Fatalf("the write reached %d commits, want %d: status=%d body=%s", *commits, step.commits, response.Code, response.Body.String())
+			if got := int(commits.Load()); got != step.commits {
+				t.Fatalf("the write reached %d commits, want %d: status=%d body=%s", got, step.commits, response.Code, response.Body.String())
 			}
 			afterNodes, afterTuples := rig.storedNodes()
 			if step.surface == "api" {

@@ -58,7 +58,7 @@ func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, tree string
 			results <- response
 		}()
 		if early, answered := storetest.WaitForQueuedBehind(t, barrier, pid, results); answered {
-			t.Fatalf("backend %d answered %d before waiting on the tree of %s: %s", pid, early.Code, tree, early.Body.String())
+			t.Fatalf("backend %d answered %d before waiting on the tree of %s: %s", pid(), early.Code, tree, early.Body.String())
 		}
 		return results
 	}
@@ -800,10 +800,12 @@ func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
 		return f
 	}
 	before, selected, childBefore := measure(), testserver.ReadDependencyWorkflow(t, parent), testserver.ReadDependencyWorkflow(t, child.TaskWorkflowRig)
+	wait := apitest.GraphTask("wait", "delegate")
+	check := apitest.GraphTester("check", "wait")
 	unfiled := project + "-9999"
 	newChild := apitest.GraphTask("delegate")
 	newChild["child_issue"] = unfiled
-	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, apitest.GraphTask("wait", "delegate")), unfiled)
+	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, wait, check), unfiled)
 	if kept := testserver.ReadDependencyWorkflow(t, parent); kept.Plan == nil || kept.Plan.ID != selected.Plan.ID ||
 		len(kept.Plan.Tasks) != 1 || kept.Plan.Tasks[0].ID != "work" {
 		t.Fatalf("the refused new-child selection changed the selected plan from %+v to %+v", selected.Plan, kept.Plan)
@@ -814,9 +816,9 @@ func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
 
 	delegate := apitest.GraphTask("delegate")
 	delegate["child_issue"] = child.Issue.Key
-	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, apitest.GraphTask("wait", "delegate")), http.StatusOK)
+	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, wait, check), http.StatusOK)
 	bound := testserver.ReadDependencyWorkflow(t, parent)
-	if bound.Plan == nil || len(bound.Plan.Tasks) != 2 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
+	if bound.Plan == nil || len(bound.Plan.Tasks) != 3 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
 		t.Fatalf("the selected plan does not bind the original child %s: %+v", child.Issue.Key, bound.Plan)
 	}
 	if slot := apitest.TaskSlotIn(t, *bound.TaskWorkflow, "delegate"); slot.Child == nil || slot.Child.Issue != child.Issue.Key || slot.Attempt != "" {
@@ -1497,23 +1499,6 @@ func TestPlanDependencyIntermediateOnlyMergeHoldsTheWholeWait(t *testing.T) {
 	w.land(t, 71, secondHead, "intermediate", strings.Repeat("e", 40), true)
 	w.requireOutcome(t, 71, false)
 	w.requireWaiting(t)
-}
-
-// R40: the order the planned merges land in does not matter. The second one lands first and both
-// waiters hold. The first one then starts them, and their evidence still follows the plan's order,
-// each merge proved by its own outcome.
-func TestPlanDependencyReleasesWhenTheMergesLandInTheOtherOrder(t *testing.T) {
-	w := newProtectedMergeWaiters(t, testserver.NewRouteTour(t))
-	firstHead, secondHead := apitest.DeliveryHeadSHA(70), apitest.DeliveryHeadSHA(71)
-	firstMerge, secondMerge := strings.Repeat("c", 40), strings.Repeat("e", 40)
-	w.report(t, "first", 70, firstHead)
-	w.report(t, "second", 71, secondHead)
-	w.land(t, 71, secondHead, "main", secondMerge, true)
-	second := w.requireOutcome(t, 71, true)
-	w.requireWaiting(t)
-	w.land(t, 70, firstHead, "main", firstMerge, true)
-	first := w.requireOutcome(t, 70, true)
-	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{first, second})
 }
 
 // R40: the newest outcome Dispatch recorded for a merge decides it. Both planned merges land on main

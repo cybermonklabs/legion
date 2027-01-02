@@ -186,6 +186,11 @@ func TestALauncherStartRefusalCarriesItsSessionVerdict(t *testing.T) {
 			want:   runtime.ErrSessionStore,
 			other:  runtime.ErrSessionFileMissing,
 		},
+		"a report of the run before": {
+			result: shimwire.LauncherStartResult{Error: "generation 4 waits: the report r1", WaitsFor: "the report r1"},
+			want:   runtime.ErrReportsWait,
+			other:  runtime.ErrSessionFileMissing,
+		},
 		"any other refusal": {
 			result: shimwire.LauncherStartResult{Error: "generation 3 is still running"},
 			other:  runtime.ErrSessionFileMissing,
@@ -193,7 +198,7 @@ func TestALauncherStartRefusalCarriesItsSessionVerdict(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			refused := StartRefusal{token: claim.Token("legion-legion-209-tester"), generation: 4, reason: tc.result.Error,
-				session: tc.result.Session}
+				session: tc.result.Session, waitsFor: tc.result.WaitsFor}
 
 			if tc.want != nil && !errors.Is(refused, tc.want) {
 				t.Errorf("the refusal %v is not %v, so the supervisor cannot act on it", refused, tc.want)
@@ -201,8 +206,8 @@ func TestALauncherStartRefusalCarriesItsSessionVerdict(t *testing.T) {
 			if errors.Is(refused, tc.other) {
 				t.Errorf("the refusal %v reads as %v, which is the other verdict", refused, tc.other)
 			}
-			if tc.want == nil && errors.Is(refused, runtime.ErrSessionStore) {
-				t.Errorf("the refusal %v reads as a session fault, want a refusal about no session at all", refused)
+			if tc.want == nil && (errors.Is(refused, runtime.ErrSessionStore) || errors.Is(refused, runtime.ErrReportsWait)) {
+				t.Errorf("the refusal %v reads as a session fault or a wait, want a plain refusal", refused)
 			}
 			if got := refused.Error(); !strings.Contains(got, tc.result.Error) {
 				t.Errorf("the refusal reads %q, want it to carry the launcher's own sentence %q", got, tc.result.Error)

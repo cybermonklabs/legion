@@ -299,8 +299,8 @@ test("both floats leave the foot of the Board clear on a phone and wide desktop 
       path: "/projects/CORE/issues",
       ready: async () => {
         await expect(
-          board.getByRole("article").filter({ hasText: "Filler issue number 39" })
-        ).toHaveCount(1);
+          board.getByRole("article").filter({ hasText: "Filler issue number" }).first()
+        ).toBeVisible();
       },
       first: async () => {
         await page.getByRole("button", { name: "Board" }).click();

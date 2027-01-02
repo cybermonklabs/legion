@@ -499,6 +499,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		-- short word, which PostgreSQL stores inline, so the same role sent again is the same datum.
 		project = case when claims.project = excluded.project then claims.project else excluded.project end,
 		tree = case when claims.tree = excluded.tree then claims.tree else excluded.tree end,
+		-- The mark says that the claim's own tree was opened again, so it does not follow the claim into another.
+		tree_left = case when claims.tree = excluded.tree then claims.tree_left else false end,
 		issue = case when claims.issue = excluded.issue then claims.issue else excluded.issue end,
 		role = excluded.role, generation = excluded.generation, operator_tree = excluded.operator_tree,
 		session = case when claims.session = excluded.session then claims.session else excluded.session end,

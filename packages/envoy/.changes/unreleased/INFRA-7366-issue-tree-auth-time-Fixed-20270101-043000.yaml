@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The authentication time of `GET /api/v2/issues/{key}/tree` in the metrics counts the two
+  statements that decide which branches the reader may see.
+time: 2027-01-01T04:30:00Z
+custom:
+  Issue: INFRA-7366

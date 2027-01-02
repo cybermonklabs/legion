@@ -87,11 +87,13 @@ var ordinaryGradeStoreCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,63}$`)
 // AWS store passes AWS's answer on as AWS sends it, and that message can quote a request, a signed
 // query or a token, which the line of an admission's 503 or of a roster must not carry. The class
 // still tells the outages apart: a secret the store does not hold, the service's refusal with its
-// error code and HTTP status, the class of a transport failure (secrets.TransportFailure), or
-// another failure, whose message is not printed.
+// error code and HTTP status, the Google store's answer by its gRPC code (its StoreCode), the class
+// of a transport failure (secrets.TransportFailure), or another failure, whose message is not
+// printed.
 func ordinaryGradeSecretStoreFailure(ctx context.Context, err error) error {
 	var refusal smithy.APIError
 	var answered interface{ HTTPStatusCode() int }
+	var coded interface{ StoreCode() string }
 	var network net.Error
 	switch {
 	case errors.Is(err, secretstore.ErrNotFound):
@@ -107,6 +109,8 @@ func ordinaryGradeSecretStoreFailure(ctx context.Context, err error) error {
 		return errors.New(class)
 	case ctx.Err() != nil, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.As(err, &network):
 		return errors.New("the store " + secrets.TransportFailure(ctx, err))
+	case errors.As(err, &coded):
+		return errors.New("the store answered " + coded.StoreCode())
 	}
 	return errors.New("the store failed; its message is not printed")
 }

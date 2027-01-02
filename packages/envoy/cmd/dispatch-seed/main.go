@@ -33,9 +33,8 @@
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
 // facts row of each issue Legion worked with the project's whole-read record, and the filings
 // Legion's sessions made, whose sessions write their events, titled, in the event log. Those
-// figures are production's own, per issue Legion worked: they are sized so that the Legion facts
-// consumer's admission page of the project at --scale 1 is at least production INFRA's
-// (sizes.admissionPage).
+// figures are production's own, per issue Legion worked: they are sized so that the admission page
+// of the project at --scale 1 is at least production INFRA's (sizes.admissionPage).
 //
 // The seed opens every connection with statement_timeout=0: openSeedStore opens its store with
 // store.WithNoStatementTimeout, which sends that startup parameter in place of the role's

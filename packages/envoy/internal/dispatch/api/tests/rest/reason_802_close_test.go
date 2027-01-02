@@ -47,9 +47,9 @@ type reason802Import struct {
 	planner  map[string]any
 }
 
-// reason802Payload reads one producer payload and makes the two adaptations the Dispatch side owns:
-// the team run becomes this test's own UUID, and the delivered attempt of the earlier generation is
-// selected as the slot's result. The planner keeps custody, so its history is retained.
+// reason802Payload reads one producer payload and makes the three adaptations the Dispatch side owns:
+// the team run becomes this test's own UUID, each launch stands on the branch of this test's issue, and the
+// delivered attempt of the earlier generation is selected as the slot's result. The planner keeps custody, so its history is retained.
 func reason802Payload(t *testing.T, dir, variant, issue string, stamp bool) reason802Import {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("../../testdata", dir, variant+".json"))
@@ -78,6 +78,13 @@ func reason802Payload(t *testing.T, dir, variant, issue string, stamp bool) reas
 	for _, entry := range attempts {
 		attempt, _ := entry.(map[string]any)
 		attempt["team_run"] = team
+		launches, _ := attempt["launches"].([]any)
+		for _, launched := range launches {
+			launch, _ := launched.(map[string]any)
+			if placement, held := launch["placement"].(map[string]any); held {
+				placement["place_key"] = "legion/" + issue
+			}
+		}
 		switch attempt["id"] {
 		case reason802Delivered:
 			if stamp {

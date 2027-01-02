@@ -5,18 +5,25 @@ import {
   type TableAddressGrammar,
   useTableAddress,
 } from "../../lib/page-address";
-import { defaultView, readUrl, type View, writeUrl } from "./issues-table-model";
+import {
+  defaultView,
+  type IssueQueryStart,
+  readUrl,
+  type View,
+  writeUrl,
+} from "./issues-table-model";
 
 export function useTableView(
   stateKey?: string,
-  defaultSorting: SortingState = defaultView.sorting
+  defaultSorting: SortingState = defaultView.sorting,
+  start?: IssueQueryStart
 ): TableAddress<View> {
   const grammar = useMemo<TableAddressGrammar<View>>(
     () => ({
-      read: (params) => readUrl(params, stateKey, defaultSorting),
-      write: (params, view) => writeUrl(params, view, stateKey, defaultSorting),
+      read: (params) => readUrl(params, stateKey, defaultSorting, start),
+      write: (params, view) => writeUrl(params, view, stateKey, defaultSorting, start),
     }),
-    [stateKey, defaultSorting]
+    [stateKey, defaultSorting, start]
   );
   return useTableAddress(grammar);
 }

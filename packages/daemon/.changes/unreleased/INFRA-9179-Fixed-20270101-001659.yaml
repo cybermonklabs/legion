@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A child that a finished tree hands over no longer keeps the admission slot it held in that tree.
+    Before, when the hand-over came before the pass that gives back the finished tree's slots, the child
+    kept its old slot as a root of its own, and the daemon started its architect while it waited on an
+    open blocker. Now the hand-over gives back that slot, and the child waits in the line for a new one.
+    A member that leaves a tree that still runs keeps its slot, as before.
+time: 2027-01-01T00:16:59Z
+custom:
+    Issue: INFRA-9179

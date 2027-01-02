@@ -188,8 +188,9 @@ func hiddenRowsKeyedWrites() []hiddenRowsKeyedWrite {
 	}
 }
 
-func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
+func hiddenRowsBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
+	requireEagerUser(t, hiddenRowsBaseUsers)
 	return storetest.Filled{
 		Key: "the readable rows every hidden-rows fixture and its twin copy (writeHiddenRowsBase)",
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -203,9 +204,9 @@ func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
 	}
 }
 
-func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
+func hiddenRowsVectorBaseFilled(t testing.TB, base storetest.Filled) storetest.Filled {
 	t.Helper()
-	base := hiddenRowsBaseFilled(t)
+	requireEagerUser(t, hiddenRowsVectorUsers)
 	return storetest.Filled{
 		Key:  "the hidden-rows base with its meaning vector fill done and graphs built",
 		From: &base,
@@ -218,7 +219,7 @@ func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
 	}
 }
 
-func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest) {
+func writeHiddenRowsBase(t testing.TB, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest) {
 	t.Helper()
 	host := apitest.CreateInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
 	apitest.CreateSearchIssue(t, handler, "HOME", hiddenRowsIssueTitle, "")
@@ -352,7 +353,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	t.Helper()
 	filled := hiddenRowsBaseFilled(t)
 	if meaning != hiddenRowsArmsOff {
-		filled = hiddenRowsVectorBaseFilled(t)
+		filled = hiddenRowsVectorBaseFilled(t, filled)
 	}
 	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled), lists)
 }
@@ -1186,41 +1187,53 @@ func (w *hiddenTwinWorld) deleteReadablePosts(t *testing.T) {
 	w.hideFromBoth("hidden: deleted", "comment "+w.base.deletedComment, "message "+w.base.deletedMessage)
 }
 
-func currentXid(t *testing.T, database *store.Store) string {
+// rewriteDropsDeletes rewrites search_items (VACUUM, then VACUUM FULL) until the rewrite takes as
+// many row versions into the table and its indexes as there are live rows. A snapshot taken in its
+// database, by an automatic ANALYZE or any other backend, can reach back to a transaction that
+// another database holds, and both vacuums then keep the deleted versions while it lasts
+// (docs/testing/a-vacuum-keeps-the-rows-that-an-older-snapshot-may-read.md): so the rewrite is
+// tried again, and a snapshot of its database that never ends fails the wait at its bound. The
+// count reads reltuples, which an autovacuum pass would write again from the live rows alone, so
+// it holds only while autovacuum is off for the table (storetest's searchItemsStatistics).
+func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T) {
 	t.Helper()
-	var xid string
-	if err := database.Pool.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
-		t.Fatalf("take a transaction id: %v", err)
+	var autovacuumOff bool
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		select coalesce(reloptions @> array['autovacuum_enabled=false'], false) or current_setting('autovacuum') = 'off'
+		  from pg_class where oid = 'search_items'::regclass`).Scan(&autovacuumOff); err != nil {
+		t.Fatalf("%s: read whether autovacuum may run on search_items: %v", w.side, err)
 	}
-	return xid
-}
-
-func (w *hiddenTwinWorld) awaitRewriteDropsDeletes(t *testing.T, drained string) {
-	t.Helper()
-	began, first := time.Now(), ""
-	testwait.Until(t, w.side+": no transaction older than id "+drained+" running on the server, and no older snapshot in its database",
-		func() (string, bool) {
-			var running bool
-			var holders []string
-			if err := w.database.Pool.QueryRow(t.Context(), `
-				select pg_snapshot_xmin(pg_current_snapshot()) <= $1::xid8,
-				       coalesce((select array_agg(format('pid %s (%s) of %s at %s', pid, coalesce(backend_type, 'type not visible'), coalesce(datname, 'no database'),
-				                                         case when age(backend_xid) > age($1::xid8::xid) then 'xid ' || backend_xid else 'xmin ' || backend_xmin end) order by pid)
-				                   from pg_stat_activity
-				                  where pid <> pg_backend_pid()
-				                    and (age(backend_xid) > age($1::xid8::xid) or datname = current_database() and age(backend_xmin) > age($1::xid8::xid))), '{}')`,
-				drained).Scan(&running, &holders); err != nil {
-				t.Fatalf("%s: read the transactions older than id %s: %v", w.side, drained, err)
+	if !autovacuumOff {
+		t.Fatalf("%s: autovacuum may run on search_items, and its pass writes reltuples from the live rows alone, so the count of the row versions the rewrite takes cannot see a kept one", w.side)
+	}
+	began, tries, first := time.Now(), 0, ""
+	testwait.Until(t, w.side+": a rewrite of search_items that keeps no deleted version", func() (string, bool) {
+		tries++
+		for _, statement := range []string{`vacuum search_items`, `vacuum full search_items`} {
+			if _, err := w.database.Pool.Exec(t.Context(), statement); err != nil {
+				t.Fatalf("%s: %s: %v", w.side, statement, err)
 			}
-			reading := fmt.Sprintf("an older transaction running: %t; the backends holding one or an older snapshot: %v", running, holders)
-			done := !running && len(holders) == 0
-			if !done && first == "" {
-				first = reading
-			}
-			return reading, done
-		})
+		}
+		var taken float64
+		var live int64
+		var holders []string
+		if err := w.database.Pool.QueryRow(t.Context(), `
+			select c.reltuples, (select count(*) from search_items),
+			       coalesce((select array_agg(format('pid %s (%s) at xmin %s', a.pid, coalesce(a.backend_type, 'type not visible'), a.backend_xmin) order by a.pid)
+			                   from pg_stat_activity a
+			                  where a.pid <> pg_backend_pid() and a.datname = current_database() and a.backend_xmin is not null), '{}')
+			  from pg_class c where c.oid = 'search_items'::regclass`).Scan(&taken, &live, &holders); err != nil {
+			t.Fatalf("%s: read the row versions the rewrite of search_items took: %v", w.side, err)
+		}
+		reading := fmt.Sprintf("the rewrite took %.0f row versions into the table and its indexes, and %d rows are live; the backends of its database holding a snapshot: %v", taken, live, holders)
+		done := taken == float64(live)
+		if !done && first == "" {
+			first = reading
+		}
+		return reading, done
+	})
 	if first != "" {
-		t.Logf("%s: the rewrite of search_items waited %v, first for %s", w.side, time.Since(began).Round(time.Millisecond), first)
+		t.Logf("%s: the rewrite of search_items kept a deleted version until try %d, %v in; first: %s", w.side, tries, time.Since(began).Round(time.Millisecond), first)
 	}
 }
 
@@ -1240,7 +1253,6 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 	if !stopped {
 		walk.pastReads = routes.of(hiddenRowsPastReads(func(w *hiddenTwinWorld) asof.Cut { return w.cut }, family))
 	}
-	var drained string
 	vacuum := func(step hiddenRowsStep) {
 		if !step.vacuumed || family != hiddenRowsMeaningReaders || routes != hiddenRowsResultsRoute {
 			return
@@ -1275,7 +1287,6 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 		walk.onBoth(t, step.name+", the search items worker takes it", func(t *testing.T, w *hiddenTwinWorld) {
 			apitest.DrainSearchItems(t, t.Context(), w.database)
 		})
-		drained = currentXid(t, walk.fixture.database)
 		walk.read(t, step.name+", after the search items worker takes it", walk.reads, false)
 		if index == 0 {
 			walk.onBoth(t, "take the cut", func(t *testing.T, w *hiddenTwinWorld) {
@@ -1298,10 +1309,7 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 		return
 	}
 	walk.onBoth(t, "both sides rewrite search_items", func(t *testing.T, w *hiddenTwinWorld) {
-		w.awaitRewriteDropsDeletes(t, drained)
-		if _, err := w.database.Pool.Exec(t.Context(), `vacuum full search_items`); err != nil {
-			t.Fatalf("%s: rewrite search_items: %v", w.side, err)
-		}
+		w.rewriteDropsDeletes(t)
 	})
 	walk.read(t, "after both sides rewrite search_items", walk.reads, true)
 }

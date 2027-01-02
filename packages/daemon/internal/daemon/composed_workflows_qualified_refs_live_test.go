@@ -916,8 +916,9 @@ func (q *qrefsRun) requireRegistered(label string, team composedTeam, artifact, 
 	}
 }
 
-func qrefsPlanDocument(needs string) string {
-	return fmt.Sprintf(":::plan_task{#dependent role=\"implementer\" merges=\"false\" needs=%q}\nContinue after the other issue.\n:::\n", needs)
+func qrefsPlanDocument(issue, needs string) string {
+	return fmt.Sprintf(":::plan_task{#dependent role=\"implementer\" merges=\"false\" needs=%q}\nContinue after the other issue.\n:::\n\n", needs) +
+		composedCheckMarkdown(issue, "dependent-check", "dependent")
 }
 
 // 3(c): with Dispatch's creation policy off (both custody processes without
@@ -931,7 +932,7 @@ func (q *qrefsRun) creationOffThroughDaemon() {
 	q.team = q.f.team(q.f.home, "3(c) team whose plan needs another issue")
 	q.keys = append(q.keys, q.team.issue)
 	q.waited = q.issue("3(c) issue the team's plan needs", "backlog")
-	q.teamDoc = q.f.publishPlan("3c-plan-document", q.team, q.team.issue, qrefsPlanDocument("dispatch://"+q.waited.Key))
+	q.teamDoc = q.f.publishPlan("3c-plan-document", q.team, q.team.issue, qrefsPlanDocument(q.team.issue, "dispatch://"+q.waited.Key))
 	q.restart("custody-1", q.f.board, qrefsWithout(q.f.board.env, qrefsCreateStaged))
 	q.restart("custody-2", q.replica, qrefsWithout(q.replica.env, qrefsCreateStaged))
 	q.f.proxy.forward(q.f.board.base)
@@ -958,7 +959,7 @@ func (q *qrefsRun) commitThroughDaemon() {
 	q.committed = q.f.team(q.f.home, "4(i) team whose registered plan needs another issue")
 	q.keys = append(q.keys, q.committed.issue)
 	q.target = q.issue("4(i) issue the registered plan needs", q.f.home.issue(q.committed.issue).Status)
-	q.committedDoc = q.f.publishPlan("4i-plan-document", q.committed, q.committed.issue, qrefsPlanDocument("dispatch://"+q.target.Key))
+	q.committedDoc = q.f.publishPlan("4i-plan-document", q.committed, q.committed.issue, qrefsPlanDocument(q.committed.issue, "dispatch://"+q.target.Key))
 	q.f.proxy.forward(q.replica.base)
 	q.requireRegistered("4i-registered-through-replica-2", q.committed, q.committedDoc, q.target.Key)
 	q.f.proxy.forward(q.f.board.base)

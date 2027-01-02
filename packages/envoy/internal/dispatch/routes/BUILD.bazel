@@ -2,6 +2,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags testhooks
 
+# keep
+filegroup(
+    name = "v2_routes",
+    srcs = glob(["v2/**"]),
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/routes:__pkg__"],
+)
+
 go_library(
     name = "routes",
     srcs = [
@@ -53,6 +60,7 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githuboauth",
@@ -153,6 +161,8 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/github",
+        "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githuboauth",

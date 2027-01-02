@@ -392,8 +392,9 @@ public API routes.
 
 Legion's `.github/workflows/ci.yaml` reports one required `ci` result on ready pull requests
 and on the bot's pushes to `automation/merge-bot/**`. On a pull request from a fork or from
-Dependabot, `prepare-packages` can divide the tests among `package-part` jobs; on any other pull
-request, both helpers skip. On a staging push, both helpers must be skipped.
+Dependabot, and on any pull request while the repository variable `LEGION_BUILD_SERVICE` is `off`,
+`prepare-packages` can divide the tests among `package-part` jobs; on any other pull request, both
+helpers skip. On a staging push, both helpers must be skipped.
 Only `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
 `.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`: its `select` job

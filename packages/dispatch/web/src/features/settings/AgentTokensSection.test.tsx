@@ -23,6 +23,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
@@ -37,7 +38,7 @@ import { textMutedOnSurface } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { NewTokenDialog } from "./AgentTokenDialogs";
 import { TokenList } from "./AgentTokenList";
@@ -1929,11 +1930,46 @@ test("a press on a project in New token's list, drawn outside the dialog, picks 
   }
 });
 
-test("a mint project refusal leaves the dialog open without offering to retry the same input", async () => {
+test.each([
+  { said: "This project is no longer visible.", unseen: undefined },
+  {
+    said: "Dispatch has not confirmed the new agent token: it may have been made. This project is no longer visible.",
+    unseen: "elsewhere",
+  },
+] as const)(
+  "a mint project refusal leaves the dialog open without offering to retry the same input, and says: $said",
+  async ({ said, unseen }) => {
+    const user = userEvent.setup();
+    const refusal = new ApiError(400, {
+      code: "TOKEN_PROJECTS_INPUT",
+      error: "This project is no longer visible.",
+    });
+    const create = spyOn(api, "createAgentToken").mockRejectedValue(
+      unseen === undefined ? refusal : leftOpenBy(refusal, unseen)
+    );
+    const restore = renderSection();
+    try {
+      await openNewToken(user);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Create token" })).not.toHaveAttribute(
+          "aria-disabled"
+        )
+      );
+      await pressNewToken(user, "reviewer");
+      const error = await screen.findByRole("alert");
+      expect(error.textContent).toBe(said);
+      expect(within(error).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      restore();
+      create.mockRestore();
+    }
+  }
+);
+
+test("a mint in doubt that Dispatch then refused keeps the doubt and the refusal once the form shows something else", async () => {
   const user = userEvent.setup();
-  const create = spyOn(api, "createAgentToken").mockRejectedValue(
-    new ApiError(400, { code: "TOKEN_PROJECTS_INPUT", error: "This project is no longer visible." })
-  );
+  const refusal = leftOpenBy(refusedBeforeKey(), "under-key");
+  const create = spyOn(api, "createAgentToken").mockRejectedValue(refusal);
   const restore = renderSection();
   try {
     await openNewToken(user);
@@ -1943,9 +1979,21 @@ test("a mint project refusal leaves the dialog open without offering to retry th
       )
     );
     await pressNewToken(user, "reviewer");
-    const error = await screen.findByRole("alert");
-    expect(error).toHaveTextContent("This project is no longer visible.");
-    expect(within(error).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    const alert = await screen.findByRole("alert");
+    const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
+    expect(said()).toBe(
+      stoppedWriteNote("the new agent token", "made", { method: "POST", stopped: refusal })
+    );
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeVisible();
+
+    await writeLabel(user, " two");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(said()).toBe(
+      stoppedWriteNote("the new agent token", "made", {
+        anew: "Create token sends what the form shows now.",
+        stopped: refusal,
+      })
+    );
   } finally {
     restore();
     create.mockRestore();

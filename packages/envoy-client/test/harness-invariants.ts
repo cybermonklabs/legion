@@ -1,9 +1,10 @@
 import { legacyTwin, normalizeSubscriptionTopic } from "@legion/contracts";
 import type { ConsumerDeliverySnapshot } from "../src/consumer-delivery";
 import type { LedgerState } from "../src/delivery-ledger";
-import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../src/host/follows";
+import type { HostRecord } from "../src/host/records";
+import { followsAfter } from "../src/host/saved-follows";
 import { seededDraw } from "./harness-scheduler";
-import type { Arrival, ListenerRow } from "./listener-model";
+import type { Arrival, ListenerOp, ListenerRow } from "./listener-model";
 
 export type Invariant =
   | "followed-survives"
@@ -13,15 +14,28 @@ export type Invariant =
   | "restart-follows-user"
   | "acts-settle"
   | "steps-succeed"
+  | "follow-counts"
   | "drain-ends";
 
-export type ActOutcome = "followed" | "removed" | "owed" | "failed" | "pending";
+export type ActOutcome = "followed" | "removed" | "owed" | "left-out" | "failed" | "pending";
 
 export type StepOutcome = "done" | "pending" | { readonly threw: string };
 
 export type ScheduleEntry =
   | {
-      readonly kind: "start" | "visit" | "claim";
+      readonly kind: "start";
+      readonly process: string;
+      readonly outcome: StepOutcome;
+      readonly saved: LedgerState | undefined;
+    }
+  | {
+      readonly kind: "visit";
+      readonly process: string;
+      readonly outcome: StepOutcome;
+      readonly saved?: LedgerState | undefined;
+    }
+  | {
+      readonly kind: "claim";
       readonly process: string;
       readonly outcome: StepOutcome;
     }
@@ -39,15 +53,30 @@ export type ScheduleEntry =
   | {
       readonly kind: "follow" | "unfollow";
       readonly process: string;
+      readonly taken?: readonly string[];
+      readonly session?: string;
+      readonly saves?: number;
       readonly topics: readonly string[];
+      readonly named?: readonly string[];
       readonly at: number;
       readonly calls: number;
       readonly outcome: ActOutcome;
+      readonly entriesAtEnd?: number;
     }
   | {
       readonly kind: "removal";
       readonly process: string;
+      readonly message?:
+        | {
+            readonly eventId: string;
+            readonly topics: readonly string[];
+            readonly storedAt: number;
+          }
+        | undefined;
+      readonly session?: string;
+      readonly saves?: number;
       readonly topics: readonly string[];
+      readonly named?: readonly string[];
       readonly at: number;
       readonly calls: number;
     };
@@ -59,6 +88,7 @@ export interface HostView {
 
 export interface DurableView {
   readonly state?: LedgerState | undefined;
+  readonly saves?: readonly LedgerState[];
   readonly consumer?: Pick<ConsumerDeliverySnapshot, "follows"> | undefined;
 }
 
@@ -97,9 +127,25 @@ export interface ExploreRun {
   readonly close: () => Promise<void>;
 }
 
+export interface TakingCall {
+  readonly op: ListenerOp;
+  readonly hasTopic: boolean | undefined;
+}
+
+export interface Taking {
+  readonly process: string;
+  readonly follower: string;
+  readonly ranAtFollow: boolean;
+  readonly runsAtEnd: boolean;
+  readonly standing: Settled;
+  readonly followerNamesIt: boolean | undefined;
+  readonly calls: readonly TakingCall[];
+}
+
 export interface Kept extends Finding {
   readonly sequence: readonly string[];
   readonly drained: boolean;
+  readonly takings: readonly Taking[];
 }
 
 export interface Exploration {
@@ -113,6 +159,7 @@ export interface ExploreOptions {
   readonly length: number;
   readonly seed: number;
   readonly stopAt?: (finding: Finding) => boolean;
+  readonly isKnown?: (kept: Kept) => boolean;
   readonly open: () => Promise<ExploreRun>;
 }
 
@@ -122,15 +169,26 @@ type Removal = Extract<ScheduleEntry, { readonly kind: "removal" }>;
 
 type Placed = (Act | Removal) & { readonly position: number; readonly owed: boolean };
 
-type Intent = { readonly intent: "followed" | "removed" | "pending"; readonly by: Placed };
+type Settled = "followed" | "removed" | "pending" | undefined;
+
+type Intent = { readonly intent: Exclude<Settled, undefined>; readonly by: Placed };
 
 type Ending = Extract<ScheduleEntry, { readonly kind: "crash" | "stop" }>;
 
-type Life = { readonly from: number; until: number; end?: Ending };
+type Life = {
+  readonly from: number;
+  until: number;
+  end?: Ending;
+  savedAtNextStart?: LedgerState | undefined;
+};
 
 type Report = (finding: Finding) => void;
 
 const KEPT = 5;
+
+const TAKING_CALLS = 3;
+
+const CLOCK_ALLOWANCE_MS = 2_000;
 
 export function topicIdentity(topic: string): string {
   const normalized = normalizeSubscriptionTopic(topic);
@@ -143,6 +201,10 @@ function holds(topics: readonly string[] | undefined, topic: string): boolean {
 
 function isAct(entry: ScheduleEntry): entry is Act | Removal {
   return entry.kind === "follow" || entry.kind === "unfollow" || entry.kind === "removal";
+}
+
+function changedNothing(act: Act): boolean {
+  return act.outcome === "failed" || act.outcome === "left-out";
 }
 
 function isPending(entry: ScheduleEntry): boolean {
@@ -176,17 +238,31 @@ export async function recordStep(
   schedule[at] = entryOf(outcome);
 }
 
+export function savedLists(records: readonly HostRecord[]): readonly LedgerState[] {
+  const lists: LedgerState[] = [];
+  for (const { kind, payload } of records) {
+    if (kind === "follow-change") lists.push(followsAfter(lists.at(-1), payload));
+  }
+  return lists;
+}
+
+export function takenRemovals(records: readonly HostRecord[]): readonly string[] {
+  return records.flatMap((record) => (record.kind === "removal" ? [record.payload.eventId] : []));
+}
+
 export function removable(
   schedule: readonly ScheduleEntry[],
   topics: readonly string[],
-  storedAt: number
+  storedAt: number,
+  session?: string
 ): string[] {
   const acts = schedule
     .filter(isAct)
-    .filter((act) => act.kind === "removal" || act.outcome !== "failed");
+    .filter((act) => act.session === session)
+    .filter((act) => act.kind === "removal" || !changedNothing(act));
   return topics.filter((topic) => {
     const last = acts.filter((act) => holds(act.topics, topicIdentity(topic))).at(-1);
-    return last?.kind === "follow" && last.at <= storedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
+    return last?.kind === "follow" && last.at <= storedAt + CLOCK_ALLOWANCE_MS;
   });
 }
 
@@ -204,8 +280,48 @@ function opOf(act: Act | Removal): "subscribe" | "unsubscribe" {
   return act.kind === "follow" ? "subscribe" : "unsubscribe";
 }
 
-function placedActs(schedule: readonly ScheduleEntry[], log: readonly Arrival[]): Placed[] {
-  const acts = schedule.flatMap((entry, position) => (isAct(entry) ? [{ entry, position }] : []));
+function endedTopics(
+  acts: readonly (Act | Removal)[],
+  lives: ReadonlyMap<string, Life>
+): readonly (readonly string[])[] {
+  const asked = new Set<string>();
+  return acts.map((act) => {
+    if (act.kind !== "removal" && changedNothing(act)) return act.topics;
+    const isNamed = (topic: string) => holds(act.named, topicIdentity(topic));
+    const isFollow = act.kind === "follow";
+    const topics = act.topics.filter(
+      (topic) =>
+        isFollow || act.named === undefined || isNamed(topic) || !asked.has(topicIdentity(topic))
+    );
+    const life = isPending(act) ? lives.get(act.process) : undefined;
+    const cutOff = life?.end === undefined || isPending(life.end) ? undefined : life;
+    const saved = cutOff === undefined ? undefined : (cutOff.savedAtNextStart ?? cutOff.end?.saved);
+    for (const topic of isFollow ? topics.filter(isNamed) : topics) {
+      const identity = topicIdentity(topic);
+      const isAsked = cutOff === undefined ? isFollow : holds(saved?.asked, identity);
+      if (isAsked) asked.add(identity);
+      else asked.delete(identity);
+    }
+    return topics;
+  });
+}
+
+function placedActs(
+  schedule: readonly ScheduleEntry[],
+  log: readonly Arrival[],
+  lives: ReadonlyMap<string, Life>
+): Placed[] {
+  const entries = schedule.flatMap((entry, position) =>
+    isAct(entry) ? [{ entry, position }] : []
+  );
+  const ended = endedTopics(
+    entries.map(({ entry }) => entry),
+    lives
+  );
+  const acts = entries.map(({ entry, position }, at) => ({
+    entry: { ...entry, topics: ended[at] ?? [] },
+    position,
+  }));
   return acts.map(({ entry, position }, at): Placed => {
     if (entry.kind !== "removal") {
       return { ...entry, position, owed: entry.kind === "unfollow" && entry.outcome === "owed" };
@@ -230,6 +346,16 @@ function placedActs(schedule: readonly ScheduleEntry[], log: readonly Arrival[])
   });
 }
 
+function canOutlast(act: Act | Removal, follow: Act, topic: string): boolean {
+  return (
+    act.kind === "removal" &&
+    act.message !== undefined &&
+    follow.taken?.includes(act.message.eventId) !== true &&
+    holds(act.message.topics, topic) &&
+    follow.at <= act.message.storedAt + CLOCK_ALLOWANCE_MS
+  );
+}
+
 function isRemoving(act: Placed): boolean {
   return (
     act.kind === "removal" ||
@@ -241,6 +367,9 @@ function livesOf(schedule: readonly ScheduleEntry[]): Map<string, Life> {
   const lives = new Map<string, Life>();
   schedule.forEach((entry, position) => {
     if (entry.kind === "start" && !lives.has(entry.process)) {
+      for (const life of lives.values()) {
+        if (life.until < position) life.savedAtNextStart ??= entry.saved;
+      }
       lives.set(entry.process, { from: position, until: Number.POSITIVE_INFINITY });
     }
     if (entry.kind === "crash" || entry.kind === "stop") {
@@ -254,18 +383,40 @@ function livesOf(schedule: readonly ScheduleEntry[]): Map<string, Life> {
 }
 
 function reading({ schedule, log }: Observation) {
-  const acts = placedActs(schedule, log);
   const lives = livesOf(schedule);
+  const acts = placedActs(schedule, log, lives);
   const forever: Life = { from: 0, until: Number.POSITIVE_INFINITY };
   const concurrent = (one: string, other: string): boolean => {
     const first = lives.get(one) ?? forever;
     const second = lives.get(other) ?? forever;
     return one !== other && first.from < second.until && second.from < first.until;
   };
+  const mayBeEnded = (kept: Placed & Act, topic: string): boolean =>
+    acts.some(
+      (act) =>
+        canOutlast(act, kept, topic) &&
+        log.some(
+          (arrival) =>
+            appliedRemoval(arrival) && arrival.index >= kept.calls && names(arrival, topic)
+        )
+    );
+  const settledAs = (act: Placed, topic: string): Settled => {
+    if (act.kind === "removal") return "removed";
+    if (changedNothing(act)) return undefined;
+    if (act.outcome === "pending") {
+      const life = lives.get(act.process);
+      if (life?.end === undefined || isPending(life.end)) return "pending";
+      if (!holds((life.savedAtNextStart ?? life.end.saved)?.topics, topic)) {
+        return act.kind === "unfollow" ? "removed" : undefined;
+      }
+    } else if (act.kind !== "follow") return "removed";
+    return mayBeEnded(act, topic) ? "pending" : "followed";
+  };
   return {
     acts,
     lives,
     concurrent,
+    settledAs,
     topics: new Set(acts.flatMap((act) => act.topics.map(topicIdentity))),
     alive: (process: string): boolean =>
       (lives.get(process) ?? forever).until === Number.POSITIVE_INFINITY,
@@ -284,25 +435,27 @@ function reading({ schedule, log }: Observation) {
         (arrival) =>
           concurrent(arrival.process, process) && appliedRemoval(arrival) && names(arrival, topic)
       ),
+    askedOffSince: (follow: Placed, topic: string): boolean =>
+      acts.some(
+        (act) =>
+          act.kind === "unfollow" &&
+          act.process !== follow.process &&
+          holds(act.topics, topic) &&
+          (act.entriesAtEnd === undefined || act.entriesAtEnd > follow.position)
+      ),
   };
 }
 
 function intentOf(
   acts: readonly Placed[],
   topic: string,
-  resolve: (act: Placed) => Intent["intent"] | undefined = () => "pending"
+  settledAs: (act: Placed, topic: string) => Settled
 ): Intent | undefined {
   let intent: Intent | undefined;
   for (const act of acts) {
     if (!holds(act.topics, topic)) continue;
-    if (act.kind !== "removal" && act.outcome === "pending") {
-      const resolved = resolve(act);
-      if (resolved !== undefined) intent = { intent: resolved, by: act };
-    } else if (act.kind === "follow" && act.outcome === "followed") {
-      intent = { intent: "followed", by: act };
-    } else if (isRemoving(act)) {
-      intent = { intent: "removed", by: act };
-    }
+    const settled = settledAs(act, topic);
+    if (settled !== undefined) intent = { intent: settled, by: act };
   }
   return intent;
 }
@@ -342,6 +495,24 @@ function lastApplied(
     );
 }
 
+function tookAfter(
+  log: readonly Arrival[],
+  follow: Placed,
+  topic: string,
+  removal: Arrival
+): boolean {
+  return (
+    removal.index >= follow.calls ||
+    log.some(
+      (arrival) =>
+        arrival.op === "subscribe" &&
+        arrival.index >= follow.calls &&
+        names(arrival, topic) &&
+        (arrival.appliedAt ?? Number.POSITIVE_INFINITY) < (removal.appliedAt ?? 0)
+    )
+  );
+}
+
 function actsSettle({ schedule, drained }: Observation, report: Report): void {
   if (!drained) return;
   for (const entry of unsettled(schedule)) {
@@ -367,6 +538,28 @@ function stepsSucceed({ schedule }: Observation, report: Report): void {
   }
 }
 
+function followCounts({ schedule }: Observation, report: Report): void {
+  schedule.forEach((entry, position) => {
+    if (entry.kind !== "follow" || entry.outcome !== "left-out") return;
+    const own = schedule.flatMap((act, at) =>
+      isAct(act) && act.session === entry.session ? [{ act, isLater: at > position }] : []
+    );
+    for (const topic of new Set(entry.topics.map(topicIdentity))) {
+      const isEnded = own.some(
+        ({ act, isLater }) =>
+          (isLater && act.kind !== "follow" && holds(act.topics, topic)) ||
+          canOutlast(act, entry, topic)
+      );
+      if (isEnded) continue;
+      report({
+        invariant: "follow-counts",
+        topic,
+        read: `${entry.process}'s follow was left out, though no removal can have been asked for after it`,
+      });
+    }
+  });
+}
+
 function mailStartsAfterFollow(observation: Observation, report: Report): void {
   const { log, mail, durable } = observation;
   const { acts, topics, undoneByOther } = reading(observation);
@@ -379,7 +572,7 @@ function mailStartsAfterFollow(observation: Observation, report: Report): void {
       log,
       topic
     );
-    if (since !== undefined && frame.storedAt < since.at - FOLLOW_CLOCK_ALLOWANCE_MS) {
+    if (since !== undefined && frame.storedAt < since.at - CLOCK_ALLOWANCE_MS) {
       report({
         invariant: "mail-starts-after-follow",
         topic,
@@ -395,7 +588,7 @@ function mailStartsAfterFollow(observation: Observation, report: Report): void {
       .map(([, at]) => at);
     if (since === undefined || saved.length === 0 || undoneByOther(since.process, topic)) continue;
     const start = Math.min(...saved);
-    if (start < since.at - FOLLOW_CLOCK_ALLOWANCE_MS) {
+    if (start < since.at - CLOCK_ALLOWANCE_MS) {
       report({
         invariant: "mail-starts-after-follow",
         topic,
@@ -414,17 +607,36 @@ function settlesWhatWasSent(observation: Observation, report: Report): void {
     (arrival) =>
       arrival.op === "unsubscribe" && arrival.end === "answered" && arrival.status === 200
   );
+  const isAlreadyOff = (act: Placed, topic: string): boolean => {
+    const prior = acts
+      .filter((each) => each.position < act.position && holds(each.topics, topic))
+      .at(-1);
+    if (prior === undefined || !isRemoving(prior)) return false;
+    const before = log.filter(({ index }) => index < act.calls);
+    const removal = lastApplied(before, "unsubscribe", topic);
+    if (removal === undefined || removal.held !== undefined || !answers.includes(removal))
+      return false;
+    return (removal.appliedAt ?? 0) > (lastApplied(before, "subscribe", topic)?.appliedAt ?? 0);
+  };
   for (const owed of acts) {
     if (!owed.owed) continue;
     for (const topic of new Set(owed.topics.map(topicIdentity))) {
       const settled =
         answers.some((arrival) => names(arrival, topic) && arrival.index >= owed.calls) ||
         acts.some((act) => act.position > owed.position && holds(act.topics, topic));
-      if (settled || holds(state.unfollowed, topic) || undoneByOther(owed.process, topic)) continue;
+      if (settled || isAlreadyOff(owed, topic)) continue;
+      if (holds(state.unfollowed, topic) || undoneByOther(owed.process, topic)) continue;
+      const wasSaved = (durable.saves ?? [state])
+        .slice(owed.saves ?? 0)
+        .some(({ unfollowed }) => holds(unfollowed, topic));
       report({
         invariant: "settles-what-was-sent",
         topic,
-        read: `${owed.process}'s owed removal left the saved debt with no removal of it answered`,
+        read: `no call answered ${owed.process}'s owed removal, and ${
+          wasSaved
+            ? "its debt was saved but is no longer on the saved list"
+            : "no list saved after it ever held its debt"
+        }`,
       });
     }
   }
@@ -432,7 +644,11 @@ function settlesWhatWasSent(observation: Observation, report: Report): void {
     if (!alive(arrival.process)) continue;
     for (const topic of new Set(arrival.topics.map(topicIdentity))) {
       const owedAgain = acts.some(
-        (act) => act.kind !== "follow" && act.calls > arrival.index && holds(act.topics, topic)
+        (act) =>
+          act.kind !== "follow" &&
+          act.calls > arrival.index &&
+          (holds(act.topics, topic) ||
+            (act.kind === "removal" && holds(act.message?.topics, topic)))
       );
       if (!holds(state.unfollowed, topic) || owedAgain) continue;
       if (undoneByOther(arrival.process, topic)) continue;
@@ -448,7 +664,8 @@ function settlesWhatWasSent(observation: Observation, report: Report): void {
 function restartFollowsUser(observation: Observation, report: Report): void {
   if (!observation.quiet) return;
   const { schedule, hosts } = observation;
-  const { acts, lives, alive, topics, undoneByOther } = reading(observation);
+  const { acts, lives, alive, settledAs, topics, undoneByOther, askedOffSince } =
+    reading(observation);
   schedule.forEach((entry, position) => {
     if (entry.kind !== "start" || lives.get(entry.process)?.from !== position) return;
     const earlier = [...lives.values()].filter((life) => life.from < position);
@@ -457,17 +674,17 @@ function restartFollowsUser(observation: Observation, report: Report): void {
     if (host === undefined || !alive(entry.process)) return;
     const known = acts.filter((act) => act.position < position || act.process === entry.process);
     for (const topic of topics) {
-      const intent = intentOf(known, topic, (pending) => {
-        const end = lives.get(pending.process)?.end;
-        if (end === undefined || isPending(end)) return "pending";
-        if (holds(end.saved?.topics, topic)) return "followed";
-        return pending.kind === "unfollow" ? "removed" : undefined;
-      });
+      const intent = intentOf(known, topic, settledAs);
       if (intent === undefined || intent.intent === "pending") continue;
       const follows = holds(host.followed, topic);
       if (follows === (intent.intent === "followed")) continue;
       const { by } = intent;
-      if (undoneByOther(by.process, topic) || undoneByOther(entry.process, topic)) continue;
+      if (
+        (undoneByOther(by.process, topic) || undoneByOther(entry.process, topic)) &&
+        (follows || askedOffSince(by, topic))
+      ) {
+        continue;
+      }
       report({
         invariant: "restart-follows-user",
         topic,
@@ -479,26 +696,19 @@ function restartFollowsUser(observation: Observation, report: Report): void {
 
 function followedSurvives(observation: Observation, report: Report): void {
   const { log, row, drained } = observation;
-  const { acts, topics, concurrent, running, undoneByOther } = reading(observation);
+  const { acts, topics, concurrent, running, settledAs, undoneByOther, askedOffSince } =
+    reading(observation);
   if (!drained || !running) return;
   for (const topic of topics) {
-    const intent = intentOf(acts, topic);
+    const intent = intentOf(acts, topic, settledAs);
     if (intent?.intent !== "followed" || holds(row?.topics, topic)) continue;
     const follow = intent.by;
     const removal = lastApplied(log, "unsubscribe", topic);
-    const tookIt =
-      removal !== undefined &&
-      (removal.index >= follow.calls ||
-        log.some(
-          (arrival) =>
-            arrival.op === "subscribe" &&
-            arrival.index >= follow.calls &&
-            names(arrival, topic) &&
-            (arrival.appliedAt ?? Number.POSITIVE_INFINITY) < (removal.appliedAt ?? 0)
-        ));
+    const tookIt = removal !== undefined && tookAfter(log, follow, topic, removal);
     if (
       tookIt &&
-      (concurrent(removal.process, follow.process) || undoneByOther(removal.process, topic))
+      (concurrent(removal.process, follow.process) || undoneByOther(removal.process, topic)) &&
+      askedOffSince(follow, topic)
     ) {
       continue;
     }
@@ -514,17 +724,20 @@ function followedSurvives(observation: Observation, report: Report): void {
 
 function debtApplied(observation: Observation, report: Report): void {
   const { log, row, drained } = observation;
-  const { acts, concurrent, running, restartedAfter } = reading(observation);
+  const { acts, concurrent, running, restartedAfter, settledAs } = reading(observation);
   if (!drained || !running) return;
   for (const removal of acts) {
-    if (!isRemoving(removal) || (removal.owed && !restartedAfter(removal))) continue;
+    if (removal.kind === "follow") continue;
+    const isDueAtRestart = removal.owed || isPending(removal);
+    if (isDueAtRestart && !restartedAfter(removal)) continue;
     for (const topic of new Set(removal.topics.map(topicIdentity))) {
+      if (settledAs(removal, topic) !== "removed") continue;
       const followedAgain = acts.some(
         (act) =>
           act.kind === "follow" &&
           act.position > removal.position &&
-          act.outcome !== "failed" &&
-          holds(act.topics, topic)
+          holds(act.topics, topic) &&
+          settledAs(act, topic) !== undefined
       );
       if (followedAgain || !holds(row?.topics, topic)) continue;
       const applied = log.some(
@@ -546,15 +759,118 @@ function debtApplied(observation: Observation, report: Report): void {
   }
 }
 
+function ofItsSession(observation: Observation): Observation {
+  const { session: judged } = observation;
+  return {
+    ...observation,
+    schedule: observation.schedule.map((entry) =>
+      isAct(entry) && (entry.session ?? judged) !== judged
+        ? { ...entry, topics: [], message: undefined }
+        : entry
+    ),
+    log: observation.log.filter(({ session }) => session === judged),
+  };
+}
+
+function takenOff(log: readonly Arrival[], topic: string): readonly Arrival[] {
+  let isOn = false;
+  return log
+    .filter((arrival) => arrival.appliedAt !== undefined && names(arrival, topic))
+    .sort((one, other) => (one.appliedAt ?? 0) - (other.appliedAt ?? 0))
+    .filter(({ op }) => {
+      const wasOn = isOn;
+      isOn = op === "subscribe";
+      return wasOn && !isOn;
+    });
+}
+
+function standingOf(
+  observation: Observation,
+  process: string,
+  topic: string,
+  until: number
+): Settled {
+  const { schedule } = observation;
+  const from = schedule.findIndex((entry) => entry.kind === "start" && entry.process === process);
+  const seen: ScheduleEntry[] = [];
+  schedule.forEach((entry, position) => {
+    if (position >= from && entry.process !== process) return;
+    if (entry.kind !== "removal" || entry.process !== process || entry.message === undefined) {
+      seen.push(entry);
+      return;
+    }
+    const { topics, storedAt } = entry.message;
+    seen.push({ ...entry, topics: removable(seen, topics, storedAt, entry.session) });
+  });
+  const { acts, settledAs } = reading({ ...observation, schedule: seen });
+  let standing: Settled;
+  seen.forEach((entry, position) => {
+    if (entry.process !== process) return;
+    if (entry.kind === "start" || entry.kind === "visit") {
+      const isListRead =
+        entry.outcome === "done" && (position === 0 || entry.saved?.rowTaken === true);
+      if (!isListRead) standing = "pending";
+      else if (holds(entry.saved?.topics, topic)) standing = "followed";
+      return;
+    }
+    const act = acts.find((each) => each.position === position);
+    if (act === undefined || act.calls > until || !holds(act.topics, topic)) return;
+    standing = settledAs(act, topic) ?? standing;
+  });
+  return standing;
+}
+
+function hasTopic({ op, topics, body, end }: Arrival, topic: string): boolean {
+  if (op !== "read") return holds(topics, topic);
+  if (end !== "answered" || typeof body !== "object" || body === null) return false;
+  return (
+    "topics" in body &&
+    Array.isArray(body.topics) &&
+    body.topics.some((each) => typeof each === "string" && topicIdentity(each) === topic)
+  );
+}
+
+function takingsOf(observation: Observation, { invariant, topic }: Finding): readonly Taking[] {
+  if (invariant !== "followed-survives" || topic === undefined) return [];
+  const own = ofItsSession(observation);
+  const { acts, lives, alive, settledAs } = reading(own);
+  const follow = intentOf(acts, topic, settledAs)?.by;
+  if (follow === undefined) return [];
+  const registered = observation.log
+    .filter(({ process, op }) => process === follow.process && op === "subscribe")
+    .at(-1);
+  const followerNamesIt = alive(follow.process)
+    ? registered?.session === own.session && names(registered, topic)
+    : undefined;
+  return takenOff(own.log, topic)
+    .filter((removal) => tookAfter(own.log, follow, topic, removal))
+    .map(({ process, index }) => {
+      const { from, until } = lives.get(process) ?? { from: Number.NaN, until: Number.NaN };
+      return {
+        process,
+        follower: follow.process,
+        ranAtFollow: from < follow.position && follow.position < until,
+        runsAtEnd: until === Number.POSITIVE_INFINITY,
+        standing: standingOf(own, process, topic, index),
+        followerNamesIt,
+        calls: observation.log
+          .filter((arrival) => arrival.process === process && arrival.index <= index)
+          .slice(-TAKING_CALLS)
+          .map((arrival) => ({
+            op: arrival.op,
+            hasTopic: arrival.session === own.session ? hasTopic(arrival, topic) : undefined,
+          })),
+      };
+    });
+}
+
 export function judge(observation: Observation): readonly Finding[] {
   const found: Finding[] = [];
-  const own = {
-    ...observation,
-    log: observation.log.filter(({ session }) => session === observation.session),
-  };
+  const own = ofItsSession(observation);
+  for (const check of [actsSettle, stepsSucceed, followCounts]) {
+    check(observation, (finding) => found.push(finding));
+  }
   for (const check of [
-    actsSettle,
-    stepsSucceed,
     mailStartsAfterFollow,
     settlesWhatWasSent,
     restartFollowsUser,
@@ -574,12 +890,15 @@ async function playRun(
 ): Promise<readonly Kept[]> {
   const sequence: string[] = [];
   const seen = new Map<string, Kept>();
-  const keep = (finding: Finding, drained: boolean): void => {
+  const keep = (finding: Finding, drained: boolean, takings: readonly Taking[] = []): void => {
     const key = `${finding.invariant}\u0000${finding.topic ?? finding.read}`;
-    if (!seen.has(key)) seen.set(key, { ...finding, sequence: [...sequence], drained });
+    if (!seen.has(key)) seen.set(key, { ...finding, sequence: [...sequence], drained, takings });
   };
   const judged = async (drained: boolean) => {
-    for (const finding of judge(await run.observe(drained))) keep(finding, drained);
+    const observation = await run.observe(drained);
+    for (const finding of judge(observation)) {
+      keep(finding, drained, takingsOf(observation, finding));
+    }
   };
   try {
     for (let depth = 0; depth < length; depth += 1) {
@@ -637,6 +956,7 @@ export async function explore(options: ExploreOptions): Promise<Exploration> {
     const seen = await playRun(await options.open(), length, judgedFrom, next);
     played += 1;
     for (const kept of seen) {
+      if (options.isKnown?.(kept) === true) continue;
       const shortest = found[kept.invariant] ?? [];
       found[kept.invariant] = shortest;
       keepShortest(shortest, kept);

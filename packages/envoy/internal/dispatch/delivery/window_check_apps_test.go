@@ -3,6 +3,8 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -247,5 +249,80 @@ func TestTheWindowKeepsItsNewerCopyOfARunAnOlderReportNamesTheAppOf(t *testing.T
 	})))
 	if runs, want := windowAppsCheckRuns(t, ctx, pool, "h1"), []mergewindow.CheckRun{{Name: "ci-ok", Conclusion: "success", App: 15368}}; !reflect.DeepEqual(runs, want) {
 		t.Fatalf("the window's facts of #7 hold the check runs %+v, want Actions' run 200 as the newer copy says it, passed: %+v", runs, want)
+	}
+}
+
+func TestLegacyWindowPolicyIgnoresDistinctRunReporting(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "checks-settlement", "distinct-workflow-runs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Settlement map[string]json.RawMessage `json:"settlement"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	var details []struct {
+		ID         uint64 `json:"id"`
+		Conclusion string `json:"conclusion"`
+	}
+	if err := json.Unmarshal(fixture.Settlement["check_run_details"], &details); err != nil {
+		t.Fatal(err)
+	}
+	if len(details) != 2 || details[0].ID != 101 || details[0].Conclusion != "failure" ||
+		details[1].ID != 102 || details[1].Conclusion != "success" {
+		t.Fatalf("emitted fixture lacks the contradictory pair: %+v", details)
+	}
+	settlement, err := decodeLegacyWindowSettlement(fixture.Settlement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(settlement.CheckRuns) != 1 || settlement.CheckRuns[0].Name != "test" || settlement.CheckRuns[0].ID != 102 {
+		t.Fatalf("legacy decoder did not retain the one-name projection: %+v", settlement.CheckRuns)
+	}
+	failed, passed, running, strict := windowCheckResults(reduceWindowChecks(nil, settlement))
+	if len(failed) != 0 || len(running) != 0 || !slices.Equal(passed, []string{"test"}) || !slices.Equal(strict, []string{"test"}) {
+		t.Fatalf("run reporting changed legacy policy: failed=%v passed=%v running=%v successful=%v", failed, passed, running, strict)
+	}
+	settlement.Failed.Count, settlement.Failed.Checks = 1, []string{"test"}
+	failed, passed, _, _ = windowCheckResults(reduceWindowChecks(nil, settlement))
+	if !slices.Equal(failed, []string{"test"}) || len(passed) != 0 {
+		t.Fatalf("legacy failed-group control did not change the verdict: failed=%v passed=%v", failed, passed)
+	}
+}
+
+func TestAnUnfinishedRunIsNoPassForTheWindowInAnyGroup(t *testing.T) {
+	t.Parallel()
+	earlier, err := decodeLegacyWindowSettlement(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unfinished := earlier
+	if err := json.Unmarshal([]byte(`{"kind":"checks","generation":1,"snapshot":"older","check_runs":[{"name":"test","id":101,"conclusion":"success","app_id":15368}]}`), &earlier); err != nil {
+		t.Fatal(err)
+	}
+	if _, passed, _, _ := windowCheckResults(earlier); !slices.Equal(passed, []string{"test"}) {
+		t.Fatalf("the earlier event passes %v, want test, or this test proves nothing", passed)
+	}
+	for _, group := range []string{"failed", "cancelled", "skipped", "passed"} {
+		in := unfinished
+		if err := json.Unmarshal([]byte(`{"kind":"checks","generation":2,"snapshot":"newer","check_runs":[{"name":"test","id":110,"app_id":15368}],"`+group+`":{"count":1,"checks":["test"]}}`), &in); err != nil {
+			t.Fatal(err)
+		}
+		if in.Failed.Count+in.Cancelled.Count+in.Skipped.Count+in.Passed.Count != 1 {
+			t.Fatalf("the newer event holds %+v, want one check in the group %s, or this test proves nothing", in, group)
+		}
+		for _, afterAPass := range []bool{false, true} {
+			held := &earlier
+			if !afterAPass {
+				held = nil
+			}
+			_, passed, _, strict := windowCheckResults(reduceWindowChecks(held, in))
+			if len(passed) != 0 || len(strict) != 0 {
+				t.Errorf("in the group %s, after a pass of run 101 %t: the window passes %v and %v, want neither: run 110 has no conclusion", group, afterAPass, passed, strict)
+			}
+		}
 	}
 }

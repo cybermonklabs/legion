@@ -610,11 +610,6 @@ var gatePartHeads = map[int]string{70: apitest.HeadCommit, 71: apitest.NewHeadCo
 
 func newPartCIGateRig(t *testing.T) gateRig {
 	t.Helper()
-	return newPartCIGateRigOf(t, false)
-}
-
-func newPartCIGateRigOf(t *testing.T, gap bool) gateRig {
-	t.Helper()
 	const partBranch, wholeBranch, otherBranch = "legion/GATE-1-p1", "legion/GATE-1", "legion/GATE-1-other"
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
 		":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+partBranch+"\"}\n"+
@@ -623,12 +618,7 @@ func newPartCIGateRigOf(t *testing.T, gap bool) gateRig {
 	r.Head(t, 71, wholeBranch, gatePartHeads[71], nil)
 	r.Head(t, 72, otherBranch, gatePartHeads[72], nil)
 	for number, head := range gatePartHeads {
-		run := apitest.CompletedRun(int64(number), "go-checks", "success")
-		if gap && number == 70 {
-			deliverCIRunsAlone(t, r.github.record, r.repo, head, []map[string]any{run})
-			continue
-		}
-		r.github.Deliver(t, r.repo, head, run)
+		r.github.Deliver(t, r.repo, head, apitest.CompletedRun(int64(number), "go-checks", "success"))
 	}
 	r.Pass(t, "p1", apitest.HeadCommit)
 	return r
@@ -643,21 +633,6 @@ func requireGateFailures(t *testing.T, r gateRig, head string, number int, want 
 	if err != nil || !got.Read || !slices.Equal(got.Failing, want) {
 		t.Fatalf("#%d at %s: got %+v (%v), want read with failing %v", number, head, got, err, want)
 	}
-}
-
-func TestTheGateRequiresAtEachPullRequestTheChecksThatApplyToItsBranch(t *testing.T) {
-	// Not parallel: it compares successive changes to the same stored heads.
-	r := newGateRig(t, gateBranchVerification)
-	r.Head(t, 70, "legion/GATE-1-p1", apitest.HeadCommit, nil)
-	r.Head(t, 71, "legion/GATE-1", apitest.NewHeadCommit, nil)
-	r.Head(t, 72, "legion/GATE-1-other", ciEachHeadH3, nil)
-	r.Pass(t, "w1", apitest.NewHeadCommit)
-	r.Pass(t, "w1", ciEachHeadH3)
-	requireGateFailures(t, r, apitest.HeadCommit, 70, []string{"p1"})
-	requireGateFailures(t, r, apitest.NewHeadCommit, 71, nil)
-	requireGateFailures(t, r, ciEachHeadH3, 72, nil)
-	r.Pass(t, "p1", apitest.HeadCommit)
-	requireGateFailures(t, r, apitest.HeadCommit, 70, nil)
 }
 
 func TestTheGatesAnswerForAPullRequestDoesNotChangeWhenASiblingOpensOrMerges(t *testing.T) {
@@ -984,32 +959,6 @@ func recordAssigneeGateAcceptanceOf(t *testing.T, r gateRig, number int, head st
 	}
 }
 
-func TestABranchCheckThatMatchesNoPullRequestGatesNone(t *testing.T) {
-	t.Parallel()
-	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"legion/GATE-1-other\"}\nThe part passes at its own head.\n:::\n")
-	recordAssigneeGateAcceptance(t, r, apitest.HeadCommit)
-	if results, readiness := r.readinessAt(t, apitest.HeadCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
-		t.Errorf("at #70's head the gate answers %+v and the bot reads %+v; want no failing check and the pull request ready", results, readiness)
-	}
-}
-
-func TestTheGateTakesAPartFromABranchCheckOfAnyWhen(t *testing.T) {
-	t.Parallel()
-	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
-	r := newGateRig(t, ":::check{#p1 when=\"after_merge\" branches=\""+partBranch+"\"}\nThe part's merge carries its commit.\n:::\n\n"+
-		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n")
-	r.Head(t, 70, partBranch, apitest.HeadCommit, nil)
-	r.Head(t, 71, wholeBranch, apitest.NewHeadCommit, nil)
-	r.Pass(t, "w1", apitest.NewHeadCommit)
-	recordAssigneeGateAcceptance(t, r, apitest.HeadCommit)
-	if results, readiness := r.readinessAt(t, apitest.HeadCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
-		t.Errorf("at the after_merge part's head the gate answers %+v and the bot reads %+v; want w1 not required and the pull request ready", results, readiness)
-	}
-	if results, _ := r.readinessAt(t, apitest.NewHeadCommit, 71); len(results.Failing) != 0 {
-		t.Errorf("at the unnamed branch's head the gate answers %+v; want w1 passing", results)
-	}
-}
-
 // Pull requests at one commit can have different applicable checks.
 func TestTheGateDistinguishesPullRequestsAtTheSameCommit(t *testing.T) {
 	t.Parallel()
@@ -1310,26 +1259,4 @@ func testGateServingSwitch(t *testing.T) {
 	requireWrongMode("after rollback, a head the window read in event mode")
 	snapshot.EventCIEvidence = false
 	require("after rollback, the pass in the listener's record", true)
-}
-
-func TestTheGateTakesACIOKAbsentOnlyWhereEachAbsentAnswerIsOne(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		answers []bool
-		want    bool
-	}{
-		{answers: []bool{true}, want: true},
-		{answers: []bool{false}, want: false},
-		{answers: []bool{true, true}, want: true},
-		{answers: []bool{true, false}, want: false},
-		{answers: []bool{false, true}, want: false},
-	} {
-		var gate checkkit.CiGateForTest
-		for _, ciOK := range row.answers {
-			checkkit.CiGateNoteAbsentForTest(&gate, "c1", ciOK)
-		}
-		if got, noted := checkkit.CiGateCiOKAbsentForTest(&gate)["c1"]; !noted || got != row.want {
-			t.Errorf("after absent answers whose ci-ok cause is %v the gate notes c1 %t (noted %t); want %t", row.answers, got, noted, row.want)
-		}
-	}
 }

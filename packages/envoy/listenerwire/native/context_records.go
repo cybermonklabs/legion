@@ -26,6 +26,11 @@ func ContextCkey(sid, ctx string) (string, error) {
 	return textDigest(ContextKeyTag, sid, ctx)
 }
 
+func checkContext(sid, ctx string) error {
+	_, err := underContext("", sid, ctx)
+	return err
+}
+
 func ContextHeadKey(sid, ctx string) (string, error) {
 	return underContext(ContextHeadKeyToken+".", sid, ctx)
 }
@@ -118,6 +123,13 @@ func ContextAuthorityKeySubject(sid, ctx string, part uint64) (string, error) {
 func ContextStagedKeySubject(sid, ctx, change string, part uint64) (string, error) {
 	key, err := ContextStagedKey(sid, ctx, change, part)
 	return keySubject(ContextRecordsBucket, key, err)
+}
+
+func RegistrationStream(identity string) (string, error) {
+	if !ValidStreamID(identity) {
+		return "", fmt.Errorf("native: %q is not a stream identity", identity)
+	}
+	return plainDigest(identity), nil
 }
 
 func (r *recordReader) contextChange() string {

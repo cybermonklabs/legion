@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -348,10 +347,9 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 
 // TestAHundredEventsReachEachActingReaderWithinASecond commits a hundred events, spaced so that the
 // timer of the processes' reads is met at every phase and no view changes twice in two seconds. Each
-// moves the live feed, the outbox, a delivery view and the Legion facts within a second at the 99th
-// percentile. All four times start right before the write, so none is too short: the feed's and the
-// view's by this test's clock, and the other two, which the readers' own records give, by the
-// database's.
+// moves the live feed, the outbox and a delivery view within a second at the 99th percentile. All
+// three times start right before the write, so none is too short: the feed's and the view's by this
+// test's clock, and the outbox's, which its own record gives, by the database's.
 //
 // Where /dev/shm has room, the NATS server's store is in memory in each test of this file, and so is
 // Postgres's data under Bazel (bazel/postgres/defs.bzl), since a stall of the machine's
@@ -382,7 +380,6 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
 	subscribeViews(t, live, views)
 	waitForEveryEventPublished(t, rig.database)
-	rig.factsSettled(t)
 
 	type timed struct {
 		issue, title string
@@ -416,7 +413,6 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 		took["the live relay"] = append(took["the live relay"], feed.at.Sub(write.at))
 		took["the delivery hub"] = append(took["the delivery hub"], view.at.Sub(write.at))
 		took["the outbox"] = append(took["the outbox"], rig.published(t, write.id).Sub(write.stored))
-		took["the facts worker"] = append(took["the facts worker"], rig.factsMoved(t, write.id, write.issue).Sub(write.stored))
 	}
 	for reader, all := range took {
 		slices.Sort(all)
@@ -430,10 +426,9 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 }
 
 // TestARolledBackWriteGivesNoReaderWork has Postgres refuse each write's commit, and then commits a
-// comment on another issue. The other process's feed and views, the notification stream and the
-// Legion facts show nothing but that comment. The two processes run one build, as in production: a
-// process of another build would write each row of the Legion facts again. Each process also publishes
-// its GitHub rate report at every full minute, whatever is written, so the stream may show that too.
+// comment on another issue. The other process's feed and views and the notification stream show
+// nothing but that comment. Each process also publishes its GitHub rate report at every full minute,
+// whatever is written, so the stream may show that too.
 func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	t.Parallel()
 	rig := newWakesRig(t, 1)
@@ -472,7 +467,6 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	}
 	rateReport := contracts.GithubRateSubject(contracts.GithubRateScopeNone, githubrateevents.ProgramDispatch, "")
 	const refusals = `select case when is_called then last_value else 0 end from refused_commits`
-	facts := rig.factsSettled(t)
 	for n, write := range writes {
 		seen, refused := len(live.from(0)), rig.count(t, refusals)
 		if err := write.try(); (err == nil) != write.later {
@@ -509,9 +503,6 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 				break
 			}
 		}
-	}
-	if now := rig.factsSettled(t); now != facts {
-		t.Errorf("the rolled-back writes moved %d rows of the Legion facts, want none", now-facts)
 	}
 }
 
@@ -605,42 +596,6 @@ func (r *wakesRig) published(t *testing.T, id int64) time.Time {
 			return time.Time{}, false
 		}
 		return *at, true
-	})
-}
-
-func (r *wakesRig) factsSettled(t *testing.T) (moved int64) {
-	t.Helper()
-	return testwait.Until(t, "the Legion facts worker to read every event and change and to log each row it moved", func() (int64, bool) {
-		var settled bool
-		if err := r.database.Pool.QueryRow(testwait.Context(t), `
-			select exists (select from issue_facts_computed where project_key = $1)
-			       and not exists (select from delivery_changes_pending)
-			       and exists (select from issue_facts_cursor where name = 'events'
-			                   and position >= (select coalesce(max(id), 0) from events))
-			       and exists (select from issue_facts_cursor where name = 'legion_observations'
-			                   and position >= (select coalesce(max(id), 0) from legion_observations))
-			       and exists (select from issue_facts_cursor where name = 'delivery_changes'
-			                   and position >= (select coalesce(max(seq), 0) from delivery_changes)),
-			       (select count(*) from delivery_changes where kind = 'issue_facts')
-		`, r.legion.Project).Scan(&settled, &moved); err != nil {
-			t.Fatalf("read how far the Legion facts worker has come: %v", err)
-		}
-		return moved, settled
-	})
-}
-
-func (r *wakesRig) factsMoved(t *testing.T, id int64, issue string) time.Time {
-	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("the facts of %s to move for event %d", issue, id), func() (time.Time, bool) {
-		var at time.Time
-		err := r.database.Pool.QueryRow(testwait.Context(t), `
-			select change.at
-			from events event join delivery_changes change on change.kind = 'issue_facts' and change.ref = $2 and change.at > event.created_at
-			where event.id = $1 order by change.at limit 1`, id, issue).Scan(&at)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("read when the facts of %s moved: %v", issue, err)
-		}
-		return at, err == nil
 	})
 }
 

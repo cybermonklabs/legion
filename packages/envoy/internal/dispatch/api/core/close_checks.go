@@ -7,8 +7,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var ErrStaleCloseChecks = errors.New("close check inputs changed")
@@ -68,10 +66,8 @@ type CloseCheckRead struct {
 }
 
 type CloseCheckComparisons struct {
-	Deploys    CloseDeployReads                              `json:"-" dispatch:"private"`
-	Commits    map[[3]string]ComparedBranchCommit            `json:"-" dispatch:"private"`
-	Defaults   map[string]DefaultBranchAnswer                `json:"-" dispatch:"private"`
-	Containing map[[2]string][]workflowstore.ContainingMerge `json:"-" dispatch:"private"`
+	UsedAnswers `dispatch:"private"`
+	Deploys     CloseDeployReads `json:"-" dispatch:"private"`
 }
 
 func (change StatusChange) ClosingSteps(named string, steps []StatusChangeStep) iter.Seq2[string, *CloseBasisEdit] {

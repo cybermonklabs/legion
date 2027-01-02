@@ -841,6 +841,7 @@ async function projectBoard(
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.setViewportSize({ height: 3_200, width: 1280 });
     const traffic = watchTraffic(page);
     let cellReads = 0;
     page.on("request", (request) => {

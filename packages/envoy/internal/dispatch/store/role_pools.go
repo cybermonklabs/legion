@@ -13,6 +13,9 @@ import (
 var ErrPoolOutsideRoles = errors.New("pool is outside the process's roles")
 
 const (
+	// RelayListenerApplicationName names the listener that the event stream relay of the previous
+	// release holds. This build opens none. The pool table counts it all the same, since both releases
+	// share the database's connections during a rolling update.
 	RelayListenerApplicationName  = "dispatch-event-relay"
 	OutboxListenerApplicationName = "dispatch-outbox-listen"
 	ListenerApplicationPrefix     = "dispatch-listener "

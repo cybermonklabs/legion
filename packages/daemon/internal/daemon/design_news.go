@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -384,7 +385,18 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 		}
 		var owned []record.OwedHolder
 		for _, start := range starts {
-			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Role, start.Entry) {
+			held, byCommand, waits := start.Run.Claim, r.takesTasksByCommand(start), false
+			if byCommand {
+				if waits, _, err = waitingStarts(ctx, tx, start.Issue.Key, start.Token, 0); err != nil {
+					return err
+				}
+			}
+			// A start of news would lift the stop of its agent, and reaches none whose claim ended, so there the news
+			// waits as a message for the agent's next session. Of the others, only an agent at rest needs a start beside
+			// a message that waits.
+			message := byCommand && held.GivenEntryOf(start.Role) == start.Entry && (held.StopHolds() || record.ClaimEnded(held.State))
+			if waits && (message || !supervise.RunsNothingState(held.State)) || record.NewsStartQueued(start.Run) || !message &&
+				(!byCommand && record.HoldsUntakenTask(held) || !record.RecordedClaimTakesNews(held, start.Role, start.Entry)) {
 				continue
 			}
 			if start.Role != claim.RoleArchitect {
@@ -411,13 +423,18 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			}
 			request.Claim = named
 			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
+			if err == nil && message {
+				queue, err = r.startMessage(start.Issue.Key, request, start.Token)
+			}
 			if err != nil {
 				return err
 			}
 			if err := r.records.Enqueue(ctx, tx, queue); err != nil {
 				return err
 			}
-			queued = append(queued, start)
+			if !message {
+				queued = append(queued, start)
+			}
 		}
 		pg.OnCommit(ctx, func() {
 			for _, start := range queued {
@@ -444,35 +461,40 @@ type startNews struct {
 	news       []byte
 	says       bool
 	roundNamed bool
+	left       bool // to the message of the start
 }
 
-func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
-	carried := record.DeliveryNews{Task: payload.Task}
-	sent := renderedNews{task: payload.Task}
-	roundNamed := payload.RoundNamed
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, issue.Tree)
-		if err != nil {
-			return err
-		}
-		if carried.Items, carried.Openings, err = r.owedToClaim(ctx, tx, facts, issue, payload.Role, token); err != nil {
-			return err
-		}
-		if carried.Empty() {
-			return nil
-		}
-		if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
-			if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, &payload); err != nil {
-				return err
-			}
-			roundNamed = true
-		}
-		sent, err = renderNews(ctx, tx, r.records, r.gatedSteps, token, carried, nil, roundNamed, r.now)
+func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (news startNews, err error) {
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+		news, err = r.newsOfStart(ctx, tx, issue, payload, token)
 		return err
 	}); err != nil {
 		return startNews{}, fmt.Errorf("read the news the start of %s's %s carries: %w", issue.Key, payload.Role, err)
 	}
-	return startNews{task: sent.task, news: sent.news, says: sent.says, roundNamed: roundNamed}, nil
+	return news, nil
+}
+
+func (r *outbox) newsOfStart(ctx context.Context, tx pgx.Tx, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
+	carried := record.DeliveryNews{Task: payload.Task}
+	roundNamed := payload.RoundNamed
+	facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, issue.Tree)
+	if err != nil {
+		return startNews{}, err
+	}
+	if carried.Items, carried.Openings, err = r.owedToClaim(ctx, tx, facts, issue, payload.Role, token); err != nil {
+		return startNews{}, err
+	}
+	if carried.Empty() {
+		return startNews{task: payload.Task, roundNamed: roundNamed}, nil
+	}
+	if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
+		if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, &payload); err != nil {
+			return startNews{}, err
+		}
+		roundNamed = true
+	}
+	sent, err := renderNews(ctx, tx, r.records, r.gatedSteps, token, carried, nil, roundNamed, r.now)
+	return startNews{task: sent.task, news: sent.news, says: sent.says, roundNamed: roundNamed}, err
 }
 
 func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, issue record.Issue, role claim.Role,

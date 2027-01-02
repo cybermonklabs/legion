@@ -27,14 +27,11 @@ workspace_sources(
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
+# gazelle:build_tags repackcheck
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
 # gazelle:build_tags upkeepbuild
 # gazelle:build_tags versionmeasure
-
-# gazelle:exclude proof_failover_test.go
-# gazelle:exclude version_size_test.go
-# gazelle:exclude versions_repack_check_test.go
 
 # keep
 _MEASUREMENTS = ["TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock"]
@@ -236,6 +233,7 @@ go_library(
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
@@ -250,7 +248,6 @@ go_library(
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
-        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -275,6 +272,7 @@ go_library(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/rerank",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
@@ -370,8 +368,6 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     ":dispatch_test_c1",
     ":dispatch_test_c2",
     ":dispatch_test_decisions_b",
-    ":dispatch_test_facts_c1",
-    ":dispatch_test_facts_c2",
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
     ":dispatch_test_worker_alone",
@@ -433,6 +429,13 @@ _MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
         "resources:memory:2900",
     ],
 )
+
+# keep
+_BOOT_READS_TESTS = {
+    "boot_reads_approval_check_test": "TestTheServerAtBootWithTheApprovalCheckReadsNoCIOfTwoHeadsNoEventReached",
+    "boot_reads_backfill_test": "TestTheServersLoopsReadNoCIBesideTheBackfill",
+    "boot_reads_production_test": "TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached",
+}
 
 # keep
 _LIVE_TESTS = {
@@ -693,6 +696,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestTheProductionBinaryHoldsNoHookPath",
+            "TestTheProductionBuildRefusesTheTestReranker",
             "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
             "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
@@ -979,6 +983,26 @@ _DISPATCH_TEST_PARTS = [
     if name != "deploys_test"
 ] + [
     dict(
+        cases = [case],
+        rule = dict(
+            name = name,
+            of = "deploys_test",
+            check = "//packages/envoy/scripts:require_each_go_test_pass",
+            data = [
+                "testdata/infra-4843-approval-check.env",
+                "testdata/production-github-loops.env",
+                "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+            ],
+            shared = True,
+            tools = [
+                "bun",
+                "jq",
+            ],
+        ),
+    )
+    for name, case in _BOOT_READS_TESTS.items()
+] + [
+    dict(
         cases = ["TestEachPrioritiesReadIsTimedUnderItsFormAndItsLineNamesTheBuild"],
         rule = dict(
             name = "priorities_requests_test",
@@ -1181,6 +1205,7 @@ go_test(
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
+        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
@@ -1201,6 +1226,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
@@ -1217,7 +1243,7 @@ go_test(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion/legiontest",
-        "//packages/envoy/internal/dispatch/legionfacts",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -1264,6 +1290,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
@@ -1600,6 +1627,64 @@ go_tagged_test(
 )
 
 # keep
+go_tagged_test(
+    name = "dispatch_proof_failover_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    check = "//packages/envoy/scripts:require_each_go_test_pass",
+    data = [
+        ":dispatch",
+        ":dispatch_test_plain",
+    ],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+    local_test_tags = [
+        "failover",
+        "multiprocess",
+    ],
+    services = [],
+    tag = "failover",
+    tags = [
+        "cpu:4",
+        "no-test-services",
+        "resources:memory:2500",
+    ],
+    tools = [
+        "jq",
+        "postgresql_server",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "dispatch_versions_repack_check_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    check = "//packages/envoy/scripts:require_each_go_test_pass",
+    data = [
+        ":dispatch",
+        ":dispatch_test_plain",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+    },
+    local_tag = True,
+    tag = "repackcheck",
+    tags = [
+        "cpu:4",
+        "resources:memory:3000",
+    ],
+    tools = [
+        "jq",
+        "postgresql_server",
+    ],
+)
+
+# keep
 _EVENT_WAKES_LOAD = ["TestAHundredEventsReachEachActingReaderWithinASecond"]
 
 # keep
@@ -1697,7 +1782,10 @@ dispatch_build_inner(
     of = "dispatch_test",
     data = _TWOBUILD_DATA,
     gotags = _TWOBUILD_GOTAGS,
-    local_test_tags = ["twobuild"],
+    local_test_tags = [
+        "twobuild",
+        "upkeepbuild",
+    ],
 )
 
 # keep
@@ -1899,7 +1987,7 @@ dispatch_build_test(
         ]),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres_dispatch_cold_start"],
+    services = ["postgres"],
     shard_count = 24,
     tag = "twobuild",
     tags = [
@@ -1989,6 +2077,77 @@ dispatch_build_test(
 )
 
 # keep
+go_test_part(
+    name = "standalone_version_readers_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestStandaloneVersionReadersRefuseStoredFiles"]),
+        "-test.parallel=5",
+    ],
+    check = "//packages/envoy/scripts:require_each_go_test_pass",
+    data = [
+        ":dispatch_test_basebuild_head",
+        "//:docs/research/internet-of-cognition/coordination/count.py",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/loadtest",
+        "//packages/envoy/loadtest:loadtest_without_attachment_check",
+        "//packages/envoy/loadtest:replay_fetch.go",
+        "//packages/envoy/loadtest:testdata/replay-fetch-without-attachment-check.patch",
+        "//packages/envoy/scripts:lib/dispatch-export.sh",
+        "//packages/envoy/scripts:near-copy-replay.sh",
+        "//scripts/dispatch:display-read-census.ts",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "binaries": [{
+                    "flags": [
+                        "-tags",
+                        SERVER_TAG,
+                        "-ldflags",
+                        "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
+                    ],
+                    "path": "$(rlocationpath :dispatch_test_basebuild_head)",
+                }],
+                "command": "envoy-dispatch",
+            },
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/loadtest)",
+                }],
+                "command": "standalone-loadgen",
+            },
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/loadtest:loadtest_without_attachment_check)",
+                }],
+                "command": "standalone-loadgen-without-attachment-check",
+            },
+        ]),
+    },
+    gotags = ["basebuild"],
+    local_test_tags = ["basebuild"],
+    services = ["postgres"],
+    tags = [
+        "cpu:4",
+        "resources:memory:3000",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "jq",
+        "source_tree",
+    ],
+)
+
+# keep
 dispatch_build_test(
     name = "dispatch_one_answer_test",
     size = "small",
@@ -2064,7 +2223,7 @@ dispatch_build_test(
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres_dispatch_cold_start"],
+    services = ["postgres"],
     shard_count = 20,
     tag = "twobuild",
     tags = [
@@ -2124,7 +2283,7 @@ _UPKEEP_RESERVATIONS = [
         deadline = 60,
         env = _UPKEEP_CURRENT_ENV,
         inner = ":dispatch_twobuild_inner",
-        services = ["postgres"],
+        services = ["postgres_dispatch_cold_start"],
         tags = _UPKEEP_RESERVATIONS,
         test = test,
         tools = ["jq"],
@@ -2156,6 +2315,7 @@ filegroup(
         ],
     ),
     visibility = [
+        "//packages/envoy/internal/dispatch/api/tests/routes:__pkg__",
         "//packages/envoy/internal/textcheck:__pkg__",
     ],
 )

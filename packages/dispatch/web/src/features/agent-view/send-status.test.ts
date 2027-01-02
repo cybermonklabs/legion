@@ -5,7 +5,7 @@ import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-con
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type { Message, MessageDelivery } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { queuedLineEnd, type SendStatusContext, sendStatusMarks } from "./send-status";
+import { type SendStatusContext, sendStatusMarks, sendStatusTimes } from "./send-status";
 
 const SESSION = "planner-session";
 const SENT = "2026-09-27T21:16:16.100Z";
@@ -16,6 +16,7 @@ const QUEUED =
   "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
 const KEPT =
   "Kept for role:reviewer: the role's next session gets it if one takes the role within one hour";
+const UNACCEPTED = "Sent to this session (Send), not yet accepted";
 const ACCEPTED = "Accepted by this session (Send), not yet confirmed in its conversation";
 const RUNS_TWICE = "Sending it again may run it twice.";
 const UNKNOWN_ONLY = "Dispatch does not know whether the agent read this message.";
@@ -27,6 +28,7 @@ const FAILED_AFTER_ACCEPT =
 
 const accepted = { accepted_as: "user_turn", accepted_at: SENT } as const;
 const HOUR = 3_600_000;
+const WAITED = { now: Date.parse(SENT) + 30_000 } as const;
 const ROWS_FROM_START = Number.NEGATIVE_INFINITY;
 const ROWS_FROM_A_MINUTE_BEFORE = Date.parse(SENT) - 60_000;
 const ROWS_FROM_JUST_BEFORE = Date.parse(SENT) - 59_000;
@@ -101,8 +103,94 @@ const ended = { listed: false } as const;
 
 test.each([
   ["no attempt", [], {}, {}],
-  ["an attempt no session accepted", [attempt()], {}, {}],
+  [
+    "an attempt no session accepted within 30 seconds",
+    [attempt()],
+    { now: Date.parse(SENT) + 29_999 },
+    {},
+  ],
+  [
+    "an attempt no session accepted for 30 seconds",
+    [attempt()],
+    WAITED,
+    { sendStatus: UNACCEPTED },
+  ],
+  [
+    "an aside no session accepted for 30 seconds",
+    [attempt({ delivery: "aside" })],
+    WAITED,
+    { sendStatus: "Sent to this session (Aside), not yet accepted" },
+  ],
+  [
+    "an attempt no session accepted for 30 seconds while the list is not read",
+    [attempt()],
+    { ...WAITED, listed: undefined },
+    { sendStatus: UNACCEPTED },
+  ],
+  [
+    "an attempt no session accepted once the session is not listed",
+    [attempt()],
+    { ...WAITED, ...ended },
+    { sendStatus: UNACCEPTED },
+  ],
+  [
+    "an attempt no session accepted on a page with no loaded rows",
+    [attempt()],
+    { ...WAITED, ...notSending },
+    {},
+  ],
+  [
+    "an attempt no session accepted on a page whose rows reach back past it",
+    [attempt()],
+    { ...WAITED, ...notSending, rowsSince: ROWS_FROM_START },
+    { sendStatus: UNACCEPTED },
+  ],
+  [
+    "an attempt no session accepted when Envoy's window for it ends",
+    [attempt()],
+    { now: Date.parse(SENT) + DELIVERY_DUPLICATE_WINDOW_MS },
+    {},
+  ],
+  [
+    "an attempt still on its way to Envoy after 30 seconds",
+    [attempt({ envelope_id: null, state: "pending" })],
+    WAITED,
+    { sendStatus: "Sending to this session (Send)" },
+  ],
+  ["an unaccepted attempt the session answered", [attempt({ reply_id: "ordinary" })], WAITED, {}],
+  ["a repeat of an attempt Envoy already held", [attempt({ duplicate: true })], WAITED, {}],
+  ["a side question, which no session accepts", [attempt({ delivery: "btw" })], WAITED, {}],
+  [
+    "an attempt that failed before any session accepted it",
+    [attempt({ envelope_id: null, error: "no receipt", state: "failed" })],
+    {},
+    { sendStatus: "Failed: no receipt" },
+  ],
+  [
+    "an unaccepted attempt the session answered with an error",
+    [attempt({ error: "refused", reply_id: "ordinary", state: "failed" })],
+    {},
+    {},
+  ],
+  [
+    "a failed attempt and a later one",
+    [attempt({ error: "no receipt", state: "failed" }), attempt({ attempt: 2 })],
+    {},
+    {},
+  ],
   ["a queued attempt while the session is listed", [attempt({ state: "queued" })], {}, {}],
+  [
+    "a queued attempt 30 seconds old while the session is listed",
+    [attempt({ state: "queued" })],
+    WAITED,
+    { sendStatus: UNACCEPTED },
+  ],
+  [
+    "an attempt kept for a role nobody holds while the session is listed",
+    [attempt({ session_id: "", state: "queued" })],
+    WAITED,
+    {},
+  ],
   [
     "a queued attempt once the session is not listed",
     [attempt({ state: "queued" })],
@@ -262,21 +350,49 @@ test("a queued attempt that names no session yet, sent to this session, says thi
   });
 });
 
+test("an attempt on its way that names no session yet, sent to this session, says so after 30 seconds", () => {
+  const pending = attempt({ envelope_id: null, session_id: "", state: "pending" });
+  expect(line([pending], WAITED)).toEqual({ sendStatus: "Sending to this session (Send)" });
+});
+
+test("an attempt in a mode this page does not know still says that it is queued or why it failed", () => {
+  const unknown = { delivery: "later" };
+  expect(line([attempt({ ...unknown, state: "queued" })], ended)).toEqual({ sendStatus: QUEUED });
+  const error = "no receipt";
+  const failed = attempt({ ...unknown, error, state: "failed" });
+  expect(line([failed])).toEqual({ sendStatus: "Failed: no receipt" });
+  expect(line([attempt(unknown)], WAITED)).toEqual({});
+  expect(line([attempt({ ...accepted, ...unknown })])).toEqual({});
+});
+
+test("another agent's message, which no session accepts as a turn, gets no line", () => {
+  const author = { id: "reviewer-session", kind: "session" } as const;
+  expect(line([attempt()], WAITED, { author })).toEqual({});
+  const failed = attempt({ error: "no receipt", state: "failed" });
+  expect(line([failed], WAITED, { author })).toEqual({});
+});
+
 test.each([
-  ["a queued attempt", [attempt({ state: "queued" })], "session:planner-session", 72 * HOUR],
+  ["a sent attempt", [attempt()], "session:planner-session", [30_000, 72 * HOUR]],
+  [
+    "a queued attempt",
+    [attempt({ state: "queued" })],
+    "session:planner-session",
+    [30_000, 72 * HOUR],
+  ],
   [
     "an attempt kept for a role",
     [attempt({ session_id: "", state: "queued" })],
     "role:reviewer",
-    HOUR,
+    [HOUR],
   ],
-] as const)("the line of %s ends when its window ends", (_, deliveries, target, window) => {
-  const send = stored("send", BODY, { deliveries: [...deliveries], target });
-  expect(queuedLineEnd(send, SESSION)).toBe(Date.parse(SENT) + window);
-});
-
-test("an accepted Send's line has no end of its own", () => {
-  expect(queuedLineEnd(stored("send", BODY, { deliveries: [attempt(accepted)] }), SESSION)).toBe(
-    undefined
-  );
-});
+  ["a side question", [attempt({ delivery: "btw" })], "session:planner-session", []],
+  ["a failed attempt", [attempt({ state: "failed" })], "session:planner-session", []],
+  ["an accepted attempt", [attempt(accepted)], "session:planner-session", []],
+] as const)(
+  "the line of %s changes by itself only at these times",
+  (_, deliveries, target, after) => {
+    const send = stored("send", BODY, { deliveries: [...deliveries], target });
+    expect(sendStatusTimes(send, SESSION)).toEqual(after.map((ms) => Date.parse(SENT) + ms));
+  }
+);

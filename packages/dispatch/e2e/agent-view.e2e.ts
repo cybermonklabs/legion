@@ -936,6 +936,8 @@ test("a Send no row carries stands below the session's later rows until Dispatch
 const QUEUED_FOR_THIS_SESSION =
   "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
 
+const NOT_YET_ACCEPTED = "Sent to this session (Send), not yet accepted";
+
 const ACCEPTED_BY_THIS_SESSION =
   "Accepted by this session (Send), not yet confirmed in its conversation";
 
@@ -966,6 +968,43 @@ test("the live view says a message that waits for a stopped session is queued", 
     await expect(row).toContainText(QUEUED_FOR_THIS_SESSION);
     await expect(row).not.toContainText(ACCEPTED_BY_THIS_SESSION);
     await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("the page that sent a Send says after 30 seconds that the live session has not accepted it, offers no second Send, and says accepted once it does", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const body = `Start an agent on the cache costs ${crypto.randomUUID()}`;
+  try {
+    await page.clock.install();
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const view = frontLiveView(page);
+    await expect(view.getByTestId("agent-message-assistant").first()).toContainText(
+      "Checking the notes."
+    );
+    await view.getByTestId("agent-composer").locator("textarea").fill(body);
+    await view.getByRole("button", { exact: true, name: "Send" }).click();
+    await expect.poll(async () => (await attemptOf(planner.session_id, body))?.state).toBe("sent");
+    const stored = (await listAgentMessages(planner.session_id))
+      .map((read) => read.message)
+      .find((message) => message.body === body);
+    if (stored === undefined) throw new Error("Dispatch stored the Send");
+    const row = sendRow(page, body);
+    await expect(row).toHaveAttribute("data-dispatch-turn", `dispatch:${stored.id}`);
+    await expect(row).not.toContainText(NOT_YET_ACCEPTED);
+
+    await page.clock.runFor(31_000);
+    await expect(row).toContainText(NOT_YET_ACCEPTED);
+    await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+
+    await acceptAgentDelivery(stored.id, 1, { id: planner.session_id, kind: "session" });
+    await expect(row).toContainText(ACCEPTED_BY_THIS_SESSION);
+    await expect(row).not.toContainText(NOT_YET_ACCEPTED);
   } finally {
     await context.close();
   }

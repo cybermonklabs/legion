@@ -269,14 +269,14 @@ func TestARefusalLastsAcrossTheLongestWaitBetweenTwoReadings(t *testing.T) {
 		role := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
 		launch := startTaskLaunchRow(role, startTaskSession, startTaskGeneration)
 		wait := productionRepositoryReads().retry.Max
-		for since := time.Duration(0); since <= reportUnansweredAfter+wait; since += wait {
+		for since := time.Duration(0); since <= refusalLastsAfter+wait; since += wait {
 			if err := refusals.refused(t.Context(), role, launch, staleLaunch); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(wait)
 		}
 		if told != 1 {
-			t.Fatalf("Dispatch refused the launch every %s for over %s, and the architect got %d notices, want one", wait, reportUnansweredAfter, told)
+			t.Fatalf("Dispatch refused the launch every %s for over %s, and the architect got %d notices, want one", wait, refusalLastsAfter, told)
 		}
 	})
 }

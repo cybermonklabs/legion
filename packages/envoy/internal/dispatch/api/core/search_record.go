@@ -1,7 +1,8 @@
 package core
 
 const (
-	SearchStepWordsRead = "words_read"
+	SearchStepSecondConn = "second_connection"
+	SearchStepWordsRead  = "words_read"
 )
 
 const (

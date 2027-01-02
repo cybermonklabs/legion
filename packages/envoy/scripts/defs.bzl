@@ -9,7 +9,7 @@ runfiles.
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which exports each build's
 runfiles path and runs the inner test binary through //bazel/go:wrapper.sh, the Go test runner:
 over the tag's tests (wrapper.sh --tagged), or over one named test, which
-require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
+require-each-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
 the go_test of the package compiled with the tag, which dispatch_build_inner writes, tagged
 ci-inner, so only a public test runs it. With services, the runner runs under a rules_itest
 service_test that starts the servers first (bazel/go/services.bzl), in the sandbox under
@@ -63,7 +63,7 @@ load(
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
-_CHECK = "//packages/envoy/scripts:require_one_go_test_pass"
+_CHECK = "//packages/envoy/scripts:require_each_go_test_pass"
 
 _TAGGED_TESTS = "//tools/tagged-tests"
 

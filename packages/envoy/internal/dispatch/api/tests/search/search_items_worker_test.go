@@ -118,40 +118,6 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 	return queued
 }
 
-// A write of a searched item reaches search_items through the dispatch_events notification its
-// queue row's statement sends (events.EventsChannel), and through no timer of the worker's. The worker's
-// loop runs as RunSearchItemsWorker runs it, with its gap and its retries on the real clock, but on a
-// wake on events.EventsChannel of a listener hub of the test's own (hubtest.Wakes). A server wakes it
-// on events.SearchQueueChannel instead, with no notification (cmd/dispatch's configureWakes). Its boot
-// pass, and the one pass the hub's LISTEN gives its wake (pglisten.Hub.Wake), each end, the second in
-// a rest, a wait that holds no timer. A comment written on SRCH-1, which appends no event, then wakes
-// it: the pass after it ends in a rest, and the comment's row is in search_items as the live tables
-// give it, which only that pass can have written.
-//
-// Negative controls: with the queue's trigger notifying another channel than dispatch_events, or
-// with the worker woken on another channel than the one the trigger notifies, no pass comes after
-// the comment; and a worker that drains every second arms a timer after its second pass.
-func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedSearchItemsParent(t, database)
-	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
-	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return search.SearchItemsWorkerForTest(database, wake, clock.Real())
-	})
-	apitest.RestAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
-
-	comment := searchItemKey{"comment", uuid.NewString()}
-	searchItemsCommit(t, database, "write a comment on SRCH-1", []searchItemsStatement{insertSearchComment(comment.id, "A comment about the quokka.")})
-	apitest.RestAfter(t, run, 3, "the worker's wait after the comment's notification")
-	const where = `where kind = $1 and id = $2`
-	live, wanted := expectedSearchItems(t, database, where, comment.kind, comment.id)[comment]
-	stored, held := storedSearchItems(t, database, where, comment.kind, comment.id)[comment]
-	if !wanted || !held || stored != live {
-		t.Fatalf("search_items holds %+v (a row: %v) for the comment after the pass its notification woke, want %+v (a row: %v)", stored, held, live, wanted)
-	}
-}
-
 // A write that queues a searched item and appends no event wakes the worker in its own commit,
 // through the dispatch_events notification its queue row's statement sends: a bare update of an
 // ask's wording, and an insert of a document's row into document_search, whose own

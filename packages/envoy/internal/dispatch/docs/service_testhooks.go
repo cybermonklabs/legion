@@ -127,7 +127,7 @@ type serviceSeams struct {
 	afterExcerptLock            func(artifactID string)
 	beforeIndexCheck            func(owner string)
 	afterLiveChange             func()
-	afterAskedRead              func(artifactID string)
+	afterDocumentRead           func(artifactID string)
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
 	afterSettleCommitFailed     func(room string)
@@ -241,7 +241,9 @@ func (h *serviceSeams) runAfterLiveChange() {
 	}
 }
 
-func (h *serviceSeams) runAfterAskedRead(artifactID string) { runHook(h.afterAskedRead, artifactID) }
+func (h *serviceSeams) runAfterDocumentRead(artifactID string) {
+	runHook(h.afterDocumentRead, artifactID)
+}
 
 func (h *serviceSeams) runBeforeSettleCommit(room string) { runHook(h.beforeSettleCommit, room) }
 

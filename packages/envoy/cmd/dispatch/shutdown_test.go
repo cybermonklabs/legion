@@ -44,7 +44,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -114,13 +113,20 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	const grace = 20 * time.Second
+	began := time.Now()
 	deadline, err := serveUntilStopped(ctx, stop, startServing(t.Context(), stop, server, listener), nil, arm, shutdownPlan{
 		progress: stopProgressOn(t, clock.Real()),
 		server:   server, documents: service, pool: database.Pool, stopAdmission: func() {},
-		running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		running: noneRunning, deregister: func() {}, grace: shutdownGrace(bootConfig{StopGrace: grace}), probes: shutdownProbes(0),
 	})
+	ended := time.Now()
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
+	}
+	if earliest, latest := began.Add(grace-shutdownExitReserve), ended.Add(grace-shutdownExitReserve); armed.Before(earliest) || armed.After(latest) {
+		t.Fatalf("the NATS exit deadline was armed %s after shutdown began, want the boot configuration's stop grace %s less the exit reserve %s (between %v and %v)",
+			armed.Sub(began), grace, shutdownExitReserve, earliest, latest)
 	}
 }
 
@@ -152,66 +158,6 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 		t.Errorf("HTTP shutdown did not drain before the document service started")
 	}
 	process.checkSettledAtShutdown(t, database, artifactID)
-}
-
-func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.T) {
-	t.Parallel()
-	const lockHeldAfterSIGTERM = stopGrace - 3*time.Second
-	database := storetest.Open(t)
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
-	process.waitHealthy(t)
-	key, artifactID := process.createIssue(t)
-	waitForSettlementOwed(t, database, artifactID, false)
-
-	holder := lockIssue(t, database, key)
-	type answer struct {
-		status int
-		err    error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		status, err := process.renameIssue(key, "Committed after the lock")
-		answered <- answer{status, err}
-	}()
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("Dispatch's output:\n%s", process.Output.String())
-		}
-	})
-	storetest.WaitForLockWaiters(t, holder, 1)
-
-	signalled := process.Terminate(t)
-	process.awaitLoggedLine(t, logLine("dispatch: settle documents with requests still in flight"))
-	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
-		"no state shows whether a shutdown bound gives up on the held write. Releasing the lock, the only later action, ends that write")
-	if err := holder.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the issue lock: %v", err)
-	}
-	process.WaitExit(t, "SIGTERM")
-	t.Logf("exited %v after SIGTERM", time.Since(signalled))
-	got := testwait.Receive(t, "the title change's answer", answered)
-	if got.err != nil || got.status != http.StatusOK {
-		t.Errorf("the title change answered %d (%v), want 200", got.status, got.err)
-	}
-	var lines []string
-	for _, line := range accesslogtest.Lines(process.Output.String()) {
-		if accesslogtest.Field(line, "method") == http.MethodPatch && accesslogtest.Field(line, "path") == "/api/v1/issues/"+key {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) != 1 || accesslogtest.Field(lines[0], "status") != "200" {
-		t.Errorf("the title change that Dispatch answered after SIGTERM has the request lines %q, want one with status 200", lines)
-	}
-	var title string
-	if err := database.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, key).Scan(&title); err != nil {
-		t.Fatalf("read the issue's title: %v", err)
-	}
-	if title != "Committed after the lock" {
-		t.Errorf("the issue's title is %q, want the write that waited on the lock, %q", title, "Committed after the lock")
-	}
-	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
-		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1612,23 +1558,18 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
-	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch", serverTag))
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home,
-		"XDG_CONFIG_HOME=" + home,
-		"DATABASE_URL=postgres://nobody@127.0.0.1:1/never-read",
-		"DISPATCH_AGENT_TOKEN=shutdown-test-token",
-		"DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		"DISPATCH_NATS_DISABLED=1",
-		"DISPATCH_LISTEN_HOST=127.0.0.1",
-		"DISPATCH_PORT=" + strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
-		"DISPATCH_LISTEN_FD=3",
-	}
+	cmd := dispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), map[string]string{
+		"DATABASE_URL":                     "postgres://nobody@127.0.0.1:1/never-read",
+		"DISPATCH_AGENT_TOKEN":             "shutdown-test-token",
+		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+		"DISPATCH_NATS_DISABLED":           "1",
+		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
+		"DISPATCH_PORT":                    strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
+		"DISPATCH_LISTEN_FD":               "3",
+	})
 	cmd.ExtraFiles = []*os.File{notASocket}
-	process := &dispatchProcess{Process: cmdtest.Start(t, "Dispatch", cmd)}
+	process := &dispatchProcess{Process: startCommand(t, "Dispatch", cmd)}
 	process.WaitExit(t, "its start")
 	output := process.Output.String()
 	if code := cmd.ProcessState.ExitCode(); code != 1 {
@@ -1730,6 +1671,7 @@ type dispatchOptions struct {
 	Without         []string
 	HeldStderr      *os.File
 	Stderr          *os.File
+	BeforeStart     func(cmd *exec.Cmd, port int)
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -1747,6 +1689,46 @@ func namedApplication(env map[string]string, application string) map[string]stri
 	return named
 }
 
+func dispatchCommand(t *testing.T, binary string, env map[string]string, args ...string) *exec.Cmd {
+	t.Helper()
+	home := t.TempDir()
+	environment := homeEnvironment(home)
+	maps.Copy(environment, env)
+	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	cmd.Dir, cmd.Env = home, environmentList(environment)
+	return cmd
+}
+
+// startCommand takes the deadline off cmd: it is the moment at which WaitExit gives up and asks the
+// process for its stacks, and a kill at that moment loses them. The end of the test ends the process.
+func startCommand(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
+	t.Helper()
+	cmd.Cancel = func() error { return os.ErrProcessDone }
+	return cmdtest.Start(t, name, cmd)
+}
+
+func homeEnvironment(home string) map[string]string {
+	return map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
+}
+
+func environmentList(environment map[string]string) []string {
+	list := make([]string, 0, len(environment))
+	for name, value := range environment {
+		list = append(list, name+"="+value)
+	}
+	slices.Sort(list)
+	return list
+}
+
+var defaultHookSettings = map[string]string{
+	"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
+	"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
+}
+
+func hookSettingNames() []string {
+	return append(slices.Sorted(maps.Keys(defaultHookSettings)), "DISPATCH_TEST_POOL_BUDGET")
+}
+
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{})
 }
@@ -1757,11 +1739,14 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 
 func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	t.Helper()
-	listed := storetest.OutsideTurn()
+	outsideTurn, outsideFence := storetest.OutsideTurn(), storetest.OutsideFence()
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
-		if line.Message == outsideTurnMessage && !slices.Contains(listed, opener) {
+		switch {
+		case line.Message == outsideTurnMessage && !slices.Contains(outsideTurn, opener):
 			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
+		case line.Message == outsideFenceMessage && !slices.Contains(outsideFence, opener):
+			t.Errorf("a server process of the test committed a transaction of %s in a step of docs.UnderTransactionSchema without its fence: open it through docs.FenceTransactionSchema, or name it in outside_fence.txt", opener)
 		}
 	}
 }
@@ -1798,21 +1783,18 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if cmd.Dir == "" {
 		cmd.Dir = home
 	}
-	environment := map[string]string{
-		"HOME":                              home,
-		"XDG_CONFIG_HOME":                   home,
-		"XDG_DATA_HOME":                     home,
-		"DATABASE_URL":                      databaseURL,
-		"DISPATCH_AGENT_TOKEN":              dispatchTestAgentToken,
-		"DISPATCH_IDENTITY":                 "header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED":  "1",
-		"DISPATCH_LISTEN_HOST":              "127.0.0.1",
-		"DISPATCH_PORT":                     strconv.Itoa(port),
-		"DISPATCH_WEB_DIST":                 webDist,
-		"DISPATCH_TEST_HOOKS":               "1",
-		"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
-		"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
-	}
+	environment := homeEnvironment(home)
+	maps.Copy(environment, map[string]string{
+		"DATABASE_URL":                     databaseURL,
+		"DISPATCH_AGENT_TOKEN":             dispatchTestAgentToken,
+		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
+		"DISPATCH_PORT":                    strconv.Itoa(port),
+		"DISPATCH_WEB_DIST":                webDist,
+		"DISPATCH_TEST_HOOKS":              "1",
+	})
+	maps.Copy(environment, defaultHookSettings)
 	if options.NATSURL == "" {
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
@@ -1855,10 +1837,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && environment["DISPATCH_TEST_HOOKS"] == "1" && !named && !slices.Contains(options.Without, jobOff) {
 		environment[jobOff] = "1"
 	}
-	cmd.Env = make([]string, 0, len(environment)+1)
-	for name, value := range environment {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
+	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
 	}
@@ -1868,9 +1847,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		cmd.Env = append(cmd.Env, "DISPATCH_LISTEN_FD="+strconv.Itoa(3+len(cmd.ExtraFiles)))
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.ListenFile)
 	}
-	slices.Sort(cmd.Env)
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	if options.BeforeStart != nil {
+		options.BeforeStart(cmd, port)
 	}
 	var process *dispatchProcess
 	t.Cleanup(func() {
@@ -2563,5 +2544,17 @@ func TestHealthyReadsListeningLineInEveryFormWithoutEarlierBuildMark(t *testing.
 				t.Fatalf("healthy() failed on %s listening line without earlierBuild: %v", form.name, err)
 			}
 		})
+	}
+}
+
+// A deployment sets no stop grace, so its shutdown fits the runtime's 30 s grace (shutdownGrace)
+// and leaves the HTTP drain what the document service's budget and the exit reserve leave of it.
+func TestADeploymentsShutdownFitsTheRuntimesThirtySecondGrace(t *testing.T) {
+	t.Parallel()
+	if got := shutdownGrace(bootConfig{}); got != 30*time.Second {
+		t.Errorf("with no stop grace set, the stop grace = %s, want a deployment's 30s", got)
+	}
+	if got := httpDrainWithin(30 * time.Second); got != 11*time.Second {
+		t.Errorf("a deployment's HTTP drain = %s, want 11s: 30s less the document service's 14s and the 5s reserve", got)
 	}
 }

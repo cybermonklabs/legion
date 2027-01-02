@@ -248,7 +248,8 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	opts.Clock = orReal(opts.Clock)
 	sent := opts.Clock.Now()
 	write := newWriteID()
-	answering, done := untilAnswered(ctx)
+	// The database answers in real time, whatever opts.Clock reads.
+	answering, _, done := clock.Outlast(clock.Real(), ctx, takeAnswerBound)
 	defer done()
 	var previous *uuid.UUID
 	var expiresAt *time.Time
@@ -294,24 +295,6 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 // takeAnswerBound is how long a take waits for its answer once its caller's context has ended, and how
 // long the statement that lapses the row of a take without an answer may run.
 const takeAnswerBound = time.Second
-
-// untilAnswered is ctx, ended takeAnswerBound later than ctx is, with its deadline that much later and
-// with its cause.
-func untilAnswered(ctx context.Context) (context.Context, context.CancelFunc) {
-	answering, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() {
-		time.AfterFunc(takeAnswerBound, func() { cancel(context.Cause(ctx)) })
-	})
-	endDeadline := func() {}
-	if deadline, bounded := ctx.Deadline(); bounded {
-		answering, endDeadline = context.WithDeadline(answering, deadline.Add(takeAnswerBound))
-	}
-	return answering, func() {
-		stop()
-		endDeadline()
-		cancel(nil)
-	}
-}
 
 // wroteNothing reports a take that left no row to lapse: the database refused it, or it was never sent.
 func wroteNothing(err error) bool {

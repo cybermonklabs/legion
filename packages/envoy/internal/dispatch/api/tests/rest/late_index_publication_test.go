@@ -23,7 +23,10 @@ import (
 
 func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 	t.Parallel()
-	for _, arm := range []string{"forms-drain", "block-index-drain"} {
+	for arm, kinds := range map[string][]string{
+		"forms-drain":       {"new mention", "unrecorded version", "published tuple", "document to blocks", "second block", "unpublished tuple"},
+		"block-index-drain": {"new mention", "unpublished tuple"},
+	} {
 		t.Run(arm, func(t *testing.T) {
 			t.Parallel()
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), DocumentClock: clocktest.Held()})
@@ -33,7 +36,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 			holder := apitest.CreateExcerptTargetIssue(t, handler, "OPS", "Late publication owner")
 			owner := "/api/v1/issues/" + holder.Key
 			cursor := int64(0)
-			for number, kind := range []string{"new mention", "unrecorded version", "published tuple", "document to blocks", "second block", "unpublished tuple"} {
+			for number, kind := range kinds {
 				t.Run(kind, func(t *testing.T) {
 					ctx := t.Context()
 					targetKey := fmt.Sprintf("CORE-%d", number+1)

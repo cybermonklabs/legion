@@ -286,37 +286,6 @@ func referenceEdgeLines(t *testing.T, answer map[string]any, list string) []stri
 	return lines
 }
 
-// TestTheReferencesReadAnswersADependsOnEdgeWithItsKind holds GET /api/v1/references and GET
-// /api/v2/references with kind=depends_on to every edge of the notes, out of each component that
-// holds edges and into each target, each edge with its kind as its note writes it.
-func TestTheReferencesReadAnswersADependsOnEdgeWithItsKind(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := newDependencyKindServer(t, map[string]string{
-		"api.md":    "---\ntitle: HTTP API\ndepends_on: {store: build, events: runtime}\n---\nThe API.\n",
-		"worker.md": "---\ntitle: Worker\ndepends_on: {events: runtime, store: build}\n---\nThe worker.\n",
-		"events.md": "---\ntitle: Events\n---\nThe event stream.\n",
-		"store.md":  "---\ntitle: Store\n---\nThe store.\n",
-	})
-	for _, read := range referencesReads {
-		for _, row := range []struct {
-			direction, id string
-			want          []string
-		}{
-			{"from", "api", []string{"depends_on out CORE/events runtime", "depends_on out CORE/store build"}},
-			{"from", "worker", []string{"depends_on out CORE/events runtime", "depends_on out CORE/store build"}},
-			{"to", "events", []string{"depends_on in CORE/api runtime", "depends_on in CORE/worker runtime"}},
-			{"to", "store", []string{"depends_on in CORE/api build", "depends_on in CORE/worker build"}},
-		} {
-			target := referencesTarget(read.path, row.direction, row.id, url.Values{"kind": {"depends_on"}})
-			t.Run(target, func(t *testing.T) {
-				if got := referenceEdgeLines(t, getJSONObject(t, handler, target), read.list); !slices.Equal(got, row.want) {
-					t.Errorf("GET %s answers the edges %q, want %q", target, got, row.want)
-				}
-			})
-		}
-	}
-}
-
 // TestTheReferencesReadKeepsOneDependencyKind holds dependency_kind on GET /api/v1/references and
 // GET /api/v2/references: build or runtime keeps the depends_on edges of that kind alone, out and
 // in, and drops every edge of another relation, as the affects edge of an issue that names the

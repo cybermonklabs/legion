@@ -40,7 +40,7 @@ test("one chip of a named group is pressed, and a press names its choice", () =>
 test("a row without a name is no group, and it and a choice keep the marks a page gives them", () => {
   const { container } = render(
     <PaletteScope name="page">
-      <ChoiceChips choices={CHOICES} data-row="" onChange={() => {}} value="all" />
+      <ChoiceChips choices={CHOICES} marks={{ "data-row": "" }} onChange={() => {}} value="all" />
     </PaletteScope>
   );
   expect(screen.queryByRole("group")).toBeNull();

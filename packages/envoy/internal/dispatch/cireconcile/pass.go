@@ -353,7 +353,7 @@ func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp b
 }
 
 const markHeadQuery = `
-	select check_states_owe_pull_request($1, $2)
+	select check_states_owe_ci_pull_request($1, $2)
 	from (select w.state, w.head_sha from pull_request_heads w
 	      where lower(w.repo) = lower($1) and w.number = $2
 	      order by w.repo
@@ -1260,7 +1260,7 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		    and h.ci_record_expires_at is not distinct from due.observed
 		  returning h.repo, h.number
 		)
-		select check_states_owe_pull_request(advanced.repo, advanced.number) from advanced
+		select check_states_owe_ci_pull_request(advanced.repo, advanced.number) from advanced
 	`, UnreadPerPass, Interval.Seconds()); err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile did not mark the heads whose CI record is due to have expired", "error", err)

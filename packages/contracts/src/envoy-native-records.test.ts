@@ -4,44 +4,28 @@ import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
 import { JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
-  decodeEnvoyLegacyPosition,
-  decodeEnvoyNativePosition,
   decodeEnvoyPresence,
   ENVOY_PRESENCE_LIMITS,
   ENVOY_PRESENCE_MAX_BYTES,
-  type EnvoyNativePosition,
   type EnvoyPresence,
   type EnvoyPresenceMail,
-  encodeEnvoyNativePosition,
   encodeEnvoyPresence,
-  envoyLegacyPositionKey,
-  envoyNativePositionKey,
-  envoyPredecessorProgressKey,
   envoyPresenceKey,
-  legacyPositionKeySubject,
-  nativePositionDirectGetSubject,
-  nativePositionKeySubject,
-  predecessorProgressKeySubject,
   registrationStream,
 } from "./envoy-native-records";
-import {
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
-  ENVOY_SESSION_MAILBOX_PREFIX,
-} from "./envoy-native-subjects";
+import { ENVOY_NATIVE_SESSION_ID_MAX_BYTES } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
 interface Valid {
   name: string;
   sid?: string;
-  ctx?: string;
   key: string;
   value: string;
   record: Record<string, unknown>;
 }
 
 interface Refused {
-  kind?: string;
   name: string;
   value: string;
   splice?: VectorSplice;
@@ -54,24 +38,6 @@ function vectors<T>(name: string): T {
   ) as T;
 }
 
-interface NativeKey {
-  name: string;
-  sid: string;
-  ctx: string;
-  key: string;
-  subject: string;
-  direct_get: string;
-}
-
-interface PredecessorKey {
-  name: string;
-  sid: string;
-  ctx: string;
-  predecessor: string;
-  key: string;
-  subject: string;
-}
-
 const presence = vectors<{
   valid: Valid[];
   mail: Valid[];
@@ -80,20 +46,10 @@ const presence = vectors<{
   mail_ignored: { name: string; mail: string }[];
 }>("presence");
 
-const position = vectors<{
-  legacy: Valid[];
-  native: Valid[];
-  refused: Refused[];
-  registration_stream_refused: Refused[];
+const streams = vectors<{
   registration_streams: { name: string; identity: string; registration_stream: string }[];
   registration_stream_identity_refused: { name: string; identity: string }[];
-  native_keys: NativeKey[];
-  native_key_refused: { name: string; sid: string; ctx: string }[];
-  legacy_key_refused: { name: string; sid: string }[];
-  predecessor_keys: PredecessorKey[];
-  predecessor_keys_distinct: string[][];
-  predecessor_key_refused: Omit<PredecessorKey, "key" | "subject">[];
-}>("position");
+}>("context-records");
 
 test("each presence decodes to its record under its key, and a missing instance id stays missing", () => {
   const keys = new Set<string>();
@@ -184,179 +140,28 @@ test("the largest presence, with mail of the most mailboxes, has the exported ma
   expect(decodeEnvoyPresence(encoded)).toEqual(largest);
 });
 
-test("each position decodes to its record, every sequence in its own field", () => {
-  for (const row of position.legacy) {
-    for (const body of [row.value, textBytes(row.value)]) {
-      expect<unknown>({ name: row.name, decoded: decodeEnvoyLegacyPosition(body) }).toEqual({
-        name: row.name,
-        decoded: row.record,
-      });
-    }
-    expect(envoyLegacyPositionKey(row.sid ?? "")).toBe(row.key);
-  }
-  for (const row of position.native) {
-    for (const body of [row.value, textBytes(row.value)]) {
-      expect<unknown>({ name: row.name, decoded: decodeEnvoyNativePosition(body) }).toEqual({
-        name: row.name,
-        decoded: row.record,
-      });
-    }
-    expect(envoyNativePositionKey(row.sid ?? "", row.ctx ?? "")).toBe(row.key);
-  }
-  for (const row of position.refused) {
-    const decode = row.kind === "legacy" ? decodeEnvoyLegacyPosition : decodeEnvoyNativePosition;
-    const body = vectorBody(row.value, row.splice);
-    expect(
-      refusalOf(() => decode(body)),
-      row.name
-    ).toEndWith(row.reason ?? "");
-  }
-});
-
-test("a native position key is n.<pkey>, 94 bytes as a subject and 140 as a direct get", () => {
-  const built = position.native_keys.map((row) => ({
-    name: row.name,
-    key: envoyNativePositionKey(row.sid, row.ctx),
-    subject: nativePositionKeySubject(row.sid, row.ctx),
-    direct_get: nativePositionDirectGetSubject(row.sid, row.ctx),
-  }));
-  for (const row of built) {
-    expect({
-      name: row.name,
-      n: row.key.startsWith("n."),
-      subject: row.subject.length,
-      direct_get: row.direct_get.length,
-    }).toEqual({ name: row.name, n: true, subject: 94, direct_get: 140 });
-  }
-  expect(new Set(built.map((row) => row.key)).size).toBe(built.length);
-  expect(built).toEqual(
-    position.native_keys.map(({ name, key, subject, direct_get }) => ({
-      name,
-      key,
-      subject,
-      direct_get,
-    }))
-  );
-  expect([...new Set(position.native_keys.map((row) => row.sid.length))]).toEqual(
-    expect.arrayContaining([1, 254, ENVOY_NATIVE_SESSION_ID_MAX_BYTES])
-  );
-  for (const row of position.native_key_refused) {
-    expect(() => envoyNativePositionKey(row.sid, row.ctx), row.name).toThrow();
-    expect(() => nativePositionKeySubject(row.sid, row.ctx), row.name).toThrow();
-    expect(() => nativePositionDirectGetSubject(row.sid, row.ctx), row.name).toThrow();
-  }
-  for (const row of position.legacy_key_refused) {
-    expect(() => envoyLegacyPositionKey(row.sid), row.name).toThrow();
-    expect(() => legacyPositionKeySubject(row.sid), row.name).toThrow();
-  }
-  for (const row of position.legacy) {
-    expect(legacyPositionKeySubject(row.sid ?? "")).toBe(`$KV.envoy_session_positions.${row.key}`);
-  }
-});
-
-test("each native position decodes its registration_stream, and a malformed one is refused", () => {
+test("a registration's stream is the digest of its log's identity", () => {
   expect(
-    position.registration_streams.map(({ name, identity }) => ({
-      name,
-      registration_stream: registrationStream(identity),
+    streams.registration_streams.map((row) => ({
+      ...row,
+      registration_stream: registrationStream(row.identity),
     }))
-  ).toEqual(
-    position.registration_streams.map(({ name, registration_stream }) => ({
-      name,
-      registration_stream,
-    }))
-  );
-  expect(position.registration_streams.map((row) => row.identity.length)).toEqual(
+  ).toEqual(streams.registration_streams);
+  expect(streams.registration_streams.map((row) => row.identity.length)).toEqual(
     expect.arrayContaining([1, STREAM_ID_MAX_BYTES])
   );
-  for (const row of position.registration_stream_identity_refused) {
+  for (const row of streams.registration_stream_identity_refused) {
     expect(() => registrationStream(row.identity), row.name).toThrow();
   }
-  expect(position.registration_stream_identity_refused.map((row) => row.identity.length)).toContain(
+  expect(streams.registration_stream_identity_refused.map((row) => row.identity.length)).toContain(
     STREAM_ID_MAX_BYTES + 1
   );
-  const built = new Set(
-    position.registration_streams.map((row) => registrationStream(row.identity))
-  );
-  let firstRegistrations = 0;
-  let laterRegistrations = 0;
-  for (const row of position.native) {
-    const decoded = decodeEnvoyNativePosition(row.value);
-    expect<unknown>({ name: row.name, stream: decoded.registration_stream }).toEqual({
-      name: row.name,
-      stream: row.record.registration_stream,
-    });
-    expect(decoded.registration_stream).toMatch(/^[0-9a-f]{64}$/);
-    expect(decoded.registration_stream).not.toBe(decoded.source_stream_id);
-    expect({ name: row.name, built: built.has(decoded.registration_stream) }).toEqual({
-      name: row.name,
-      built: true,
-    });
-    if (decoded.outcome === "registered") {
-      if (decoded.source_stream_id === "") firstRegistrations++;
-      else laterRegistrations++;
-    }
-  }
-  expect(firstRegistrations).toBeGreaterThan(0);
-  expect(laterRegistrations).toBeGreaterThan(0);
-  for (const row of position.registration_stream_refused) {
-    expect(() => decodeEnvoyNativePosition(row.value), row.name).toThrow(/registration_stream/);
-  }
 });
 
-test("a predecessor-progress key is p.<pred>, 94 bytes as a subject, apart for each triple", () => {
-  const keyOf = new Map<string, string>();
-  for (const row of position.predecessor_keys) {
-    const key = envoyPredecessorProgressKey(row.sid, row.ctx, row.predecessor);
-    const subject = predecessorProgressKeySubject(row.sid, row.ctx, row.predecessor);
-    expect({ name: row.name, p: key.startsWith("p."), bytes: subject.length }).toEqual({
-      name: row.name,
-      p: true,
-      bytes: 94,
-    });
-    keyOf.set(row.name, key);
-  }
-  for (const names of position.predecessor_keys_distinct) {
-    const keys = names.map((name) => keyOf.get(name));
-    expect(keys).not.toContain(undefined);
-    expect({ names, distinct: new Set(keys).size }).toEqual({ names, distinct: names.length });
-  }
-  for (const row of position.predecessor_keys) {
-    expect({
-      name: row.name,
-      key: keyOf.get(row.name),
-      subject: predecessorProgressKeySubject(row.sid, row.ctx, row.predecessor),
-    }).toEqual({ name: row.name, key: row.key, subject: row.subject });
-  }
-  const pairs = new Set(
-    position.predecessor_keys.map((row) => `${row.sid.length}:${row.predecessor.length}`)
-  );
-  const sizes = [1, 254, ENVOY_NATIVE_SESSION_ID_MAX_BYTES];
-  for (const successor of sizes) {
-    for (const predecessor of sizes) expect(pairs).toContain(`${successor}:${predecessor}`);
-  }
-  for (const row of position.predecessor_key_refused) {
-    expect(
-      () => envoyPredecessorProgressKey(row.sid, row.ctx, row.predecessor),
-      row.name
-    ).toThrow();
-    expect(
-      () => predecessorProgressKeySubject(row.sid, row.ctx, row.predecessor),
-      row.name
-    ).toThrow();
-  }
-});
-
-test("each presence and native position encodes back to the exact bytes Go's encoder writes", () => {
+test("each presence encodes back to the exact bytes Go's encoder writes", () => {
   for (const written of ["\\u2028", "\\u2029", '\\"', "\\\\", "<", ">", "&"]) {
     expect(
       presence.valid.some((row) => row.value.includes(written)),
-      written
-    ).toBe(true);
-  }
-  for (const written of ["-", "/", "_", "="]) {
-    expect(
-      position.native.some((row) => row.sid?.includes(written) && row.value.includes(row.sid)),
       written
     ).toBe(true);
   }
@@ -366,22 +171,13 @@ test("each presence and native position encodes back to the exact bytes Go's enc
       encoded: encodeEnvoyPresence(decodeEnvoyPresence(row.value)),
     }).toEqual({ name: row.name, encoded: row.value });
   }
-  for (const row of position.native) {
-    expect({
-      name: row.name,
-      encoded: encodeEnvoyNativePosition(decodeEnvoyNativePosition(row.value)),
-    }).toEqual({ name: row.name, encoded: row.value });
-  }
 });
 
-test("an empty machine_label, layout and accounted_at are left out, as Go's omitempty leaves them out", () => {
+test("an empty machine_label and layout are left out, as Go's omitempty leaves them out", () => {
   const placed = presence.valid.find(
     (row) => row.value.includes('"tmux_place"') && !row.value.includes('"layout"')
   );
-  const unaccounted = position.native.find((row) => !row.value.includes('"accounted_at"'));
-  if (placed === undefined || unaccounted === undefined) {
-    throw new Error("no presence vector with a place and no layout, or position with no watermark");
-  }
+  if (placed === undefined) throw new Error("no presence vector with a place and no layout");
   const decoded = decodeEnvoyPresence(placed.value);
   if (decoded.tmux_place === undefined) throw new Error(`${placed.name} holds no tmux place`);
   expect(
@@ -391,12 +187,6 @@ test("an empty machine_label, layout and accounted_at are left out, as Go's omit
       tmux_place: { ...decoded.tmux_place, layout: "" },
     })
   ).toBe(placed.value);
-  expect(
-    encodeEnvoyNativePosition({
-      ...decodeEnvoyNativePosition(unaccounted.value),
-      accounted_at: "",
-    })
-  ).toBe(unaccounted.value);
 });
 
 test("a mail whose fields are undefined is written as the empty one", () => {
@@ -432,12 +222,9 @@ test("the presence encoder refuses a mail that its decoder would leave out", () 
   }
 });
 
-test("each encoder refuses what its decoder refuses", () => {
+test("the presence encoder refuses what its decoder refuses", () => {
   const placed = presence.valid.find((row) => row.value.includes('"tmux_place"'));
-  const accounted = position.native.find((row) => row.value.includes('"accounted_at"'));
-  if (placed === undefined || accounted === undefined) {
-    throw new Error("no presence vector with a place, or position with a watermark");
-  }
+  if (placed === undefined) throw new Error("no presence vector with a place");
   const record = decodeEnvoyPresence(placed.value);
   const place = record.tmux_place;
   if (place === undefined) throw new Error(`${placed.name} holds no tmux place`);
@@ -457,29 +244,5 @@ test("each encoder refuses what its decoder refuses", () => {
   ];
   for (const [name, refused] of presences) {
     expect(() => encodeEnvoyPresence(refused), name).toThrow(/^presence/);
-  }
-  const stored = decodeEnvoyNativePosition(accounted.value);
-  const mailbox = (sid: string) => `${ENVOY_SESSION_MAILBOX_PREFIX}${sid}.${accounted.ctx}`;
-  const positions: [string, EnvoyNativePosition][] = [
-    [
-      "a session id holding a line separator",
-      { ...stored, mailbox_subject: mailbox("ses_\u2028a") },
-    ],
-    ["a session id holding a backspace", { ...stored, mailbox_subject: mailbox("ses_\ba") }],
-    [
-      "a session id holding a lone surrogate",
-      { ...stored, mailbox_subject: mailbox("ses_\ud800") },
-    ],
-    ["an accounted_seq above 0 with no accounted_at", { ...stored, accounted_at: undefined }],
-    [
-      "an accounted_at with trailing fractional zeros",
-      { ...stored, accounted_at: "2026-12-11T21:58:03.500Z" },
-    ],
-    ["a read sequence past 2^53 - 1", { ...stored, read_seq: 2 ** 53 }],
-    ["an empty source_stream_id with a source_seq above 0", { ...stored, source_stream_id: "" }],
-    ["a source_stream_id with source_seq 0", { ...stored, source_seq: 0 }],
-  ];
-  for (const [name, refused] of positions) {
-    expect(() => encodeEnvoyNativePosition(refused), name).toThrow(/^native position/);
   }
 });

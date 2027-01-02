@@ -72,11 +72,9 @@ func NewDeafHubRig(t *testing.T, clock *FakeHubClock, configure func(*core.Deliv
 }
 
 type FakeHubClock struct {
-	On        clock.Clock
-	Fake      *clocktest.Fake
-	mu        sync.Mutex
-	hookMu    sync.Mutex
-	beforeArm func() bool
+	On   clock.Clock
+	Fake *clocktest.Fake
+	mu   sync.Mutex
 }
 
 func NoonToday() time.Time { return core.NextUTCMidnightForTest(time.Now()).Add(-12 * time.Hour) }
@@ -106,23 +104,9 @@ func (c *FakeHubClock) Now() time.Time {
 func (c *FakeHubClock) StandsStill() bool { return c.Fake != nil }
 
 func (c *FakeHubClock) At(at time.Time, f func()) core.HubTimerForTest {
-	c.hookMu.Lock()
-	hook := c.beforeArm
-	c.hookMu.Unlock()
-	if hook != nil && hook() {
-		c.hookMu.Lock()
-		c.beforeArm = nil
-		c.hookMu.Unlock()
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.On.AfterFunc(at.Sub(c.On.Now()), f)
-}
-
-func (c *FakeHubClock) OnArm(f func() bool) {
-	c.hookMu.Lock()
-	defer c.hookMu.Unlock()
-	c.beforeArm = f
 }
 
 // Advance moves the clock d forward and fires every timer due by then, returning once each has
@@ -182,7 +166,7 @@ func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, d
 	}
 	rig.Stop = func() {
 		cancel()
-		testwait.Returns(t, "the goroutines of the hub (each generation's intake, worker and access check), of the relay (each generation's listener and run) and of the change mover to return once their lifetime ended", rig.Join)
+		testwait.Returns(t, "the goroutines of the hub (each generation's intake, worker and access check), of the relay and of the change mover to return once their lifetime ended", rig.Join)
 	}
 	testcleanup.Add(t, rig.Stop)
 	return rig

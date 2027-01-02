@@ -8,6 +8,7 @@ workspace_sources(name = "tree")
 go_library(
     name = "storetest",
     srcs = [
+        "beside.go",
         "causes.go",
         "check_rows.go",
         "clock.go",
@@ -73,8 +74,8 @@ go_library(
         "write_oracle_testhooks.go",
     ],
     embedsrcs = [
+        "outside_fence.txt",
         "outside_turn.txt",
-        "testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -93,6 +94,7 @@ go_library(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testservicetiming",
+        "//packages/envoy/testwait/slotwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -156,7 +158,7 @@ go_test(
 
 # A file the tests of another package read, named in the data of that test:
 # question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
-# migration's first text, which this package embeds, from its runfiles.
+# migration's first text from its runfiles.
 # keep
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],

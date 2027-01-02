@@ -49,10 +49,14 @@ func (r *Runtime) UnsentReports(issue, podUID string) runtime.UnsentReports {
 	return held
 }
 
+// toldReports counts also when no role runs an agent program any more, because the launchers still send what is
+// on their disks. What nobody knows then holds no pod.
 func (r *Runtime) toldReports(issue, podUID string) (held runtime.UnsentReports) {
-	if r.launchers.AgentRuns == nil {
-		return held
-	}
+	defer func() {
+		if r.launchers.AgentRuns == nil {
+			held.Unknown = nil
+		}
+	}()
 	roles, err := r.rolesOnTheDisk(issue, podUID)
 	if err != nil {
 		return runtime.UnsentReports{Unknown: []string{err.Error()}}

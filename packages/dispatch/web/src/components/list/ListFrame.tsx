@@ -20,8 +20,6 @@ export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
 
 export const HAND_OFF_CONTAINER = { [HAND_OFF_CONTAINER_ATTRIBUTE]: "" } as const;
 
-export const WINDOW_OVERSCAN = 12;
-
 export type FrameWindow = Virtualizer<HTMLDivElement, Element>;
 
 export function useFrameWindow({

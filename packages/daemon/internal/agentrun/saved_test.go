@@ -45,12 +45,8 @@ func TestReportGoesOutBeforeTheEndOfItsTurn(t *testing.T) {
 		if sent != 1 || declared != 1 {
 			t.Fatalf("before the end of the turn, %d reports and %d waits went out, want one of each", sent, declared)
 		}
-		file, err := os.ReadFile(filepath.Join(r.settings.Saved, keys[0]+launcherwire.SavedRequestSuffix))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := r.daemon.reports[0]; got != string(file) {
-			t.Fatalf("the daemon got the report %s, want the saved file as it is: %s", got, file)
+		if got := r.daemon.reports[0]; got != keys[0] {
+			t.Fatalf("the report that went out has the key %q, want the one of its file, %s", got, keys[0])
 		}
 		if got := r.daemon.waits[0].Key; got != keys[1] {
 			t.Fatalf("the wait that went out has the key %q, want the one of its file, %s", got, keys[1])
@@ -125,7 +121,7 @@ func TestStartTaskDoesNotAskTheDaemonAfterAReportThatTakesTooLong(t *testing.T) 
 		key := r.save(report())
 		asked := time.Now()
 		answer, waits := r.startTask().(launcherwire.MustWait)
-		if !waits || !strings.Contains(answer.Reason, "A report that you saved has no answer") || r.daemon.asked != 0 {
+		if !waits || !strings.Contains(answer.Reason, "A report that you saved has no final answer") || r.daemon.asked != 0 {
 			t.Fatalf("got the answer %+v, and the daemon was asked %d times, want wait for the report and no question", answer, r.daemon.asked)
 		}
 		if took := time.Since(asked); took != 5*time.Second {
@@ -399,13 +395,7 @@ func TestCorrectionAndOriginalHaveSeparateAnswersForOneLaunch(t *testing.T) {
 		const accepted = `{"id":"r1","status":"accepted"}`
 		const conflict = `{"code":"RUN_REPORT_CONFLICT","error":"this submission already holds different report facts"}`
 		var arrived, settlesLoser bool
-		r.daemon.answerReport = func(file json.RawMessage) (int, string, error) {
-			request, err := launcherwire.DecodeSavedRequest(file)
-			if err != nil {
-				t.Error(err)
-				return 0, "", err
-			}
-			saved := request.(launcherwire.SavedReport)
+		r.daemon.answerReport = func(saved launcherwire.SavedReport) (int, string, error) {
 			if saved.Launch != wrong.Launch || saved.Attempt != wrong.Attempt || saved.Session != wrong.Session {
 				t.Errorf("forwarded report has a different identity: %+v", saved)
 			}
@@ -416,7 +406,7 @@ func TestCorrectionAndOriginalHaveSeparateAnswersForOneLaunch(t *testing.T) {
 			}
 			switch {
 			case !arrived:
-				return 0, "", errors.New("503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				return 0, "", errAway
 			case fixed:
 				return 200, accepted, nil
 			case !settlesLoser:
@@ -470,6 +460,7 @@ func TestEndWaitsUntilItsReportIsTaken(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
+				r.keepsLogin = name == "a report"
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() == "Do it." {
@@ -932,11 +923,10 @@ func TestUnreadableRequestAcrossARestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.daemon.set(func(d *daemon) { d.down, d.answer = false, agentrun.StartAnswer{Launch: firstLaunch} })
-		before := len(log.String())
 		r.launch()
 		pass(time.Minute)
-		wantPrompts(t, r, "The first.", "The second.", r.savedPath(key))
-		turns = append(turns, r.daemon.ends()[2].Turn, r.turn("The third.", "The third.").next().(launcherwire.TurnStarted).Turn)
+		wantPrompts(t, r, "The first.", r.savedPath(key), "The second.")
+		turns = append(slices.Insert(turns, 1, r.daemon.ends()[1].Turn), r.turn("The third.", "The third.").next().(launcherwire.TurnStarted).Turn)
 		pass(time.Minute)
 		if answer, may := r.startTask().(launcherwire.MayStart); !may {
 			t.Fatalf("got the answer %+v, want may-start: the agent has heard that nobody can read its report", answer)
@@ -954,7 +944,7 @@ func TestUnreadableRequestAcrossARestart(t *testing.T) {
 		if err := r.end(); err != nil {
 			t.Fatal(err)
 		}
-		if logged := log.String()[before:]; !strings.Contains(logged, "level=ERROR") || !strings.Contains(logged, "key="+key) {
+		if logged := log.String(); !strings.Contains(logged, "level=ERROR") || !strings.Contains(logged, "key="+key) {
 			t.Fatalf("the log does not say that the request %s cannot be read:\n%s", key, logged)
 		}
 	})

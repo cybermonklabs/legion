@@ -2,6 +2,8 @@
 
 package core
 
+import "context"
+
 type prioritiesTestHooks struct {
 	PriorityPageOff bool         `json:"-" dispatch:"private"`
 	PrioritySide    PrioritySide `json:"-" dispatch:"private"`
@@ -19,6 +21,9 @@ const (
 	prioritySideDrop
 )
 
-func (h *prioritiesTestHooks) BeforePrioritySide() (drops, fixed bool) {
-	return h.PrioritySide == prioritySideDrop, h.PrioritySide != prioritySideOfStatistics
+func (h *prioritiesTestHooks) AroundPrioritySide(judge func(context.Context, []int16, bool) bool) func(context.Context, []int16, bool) bool {
+	if h.PrioritySide == prioritySideOfStatistics {
+		return judge
+	}
+	return func(context.Context, []int16, bool) bool { return h.PrioritySide == prioritySideDrop }
 }

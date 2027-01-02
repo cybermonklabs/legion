@@ -255,7 +255,7 @@ each issue's pod (every role of it alike) and the image probe's.
     A restored first-queue position whose old reason cleared names no reason.
     Each paced release names `letOutAt`, the let-out moment.
     A supervisor release also names `joinedAt`, the original join time.
-    A restored launch also names `KeptPlace`.
+    A restored launch also names `keptPlace`.
 
     For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
     `laterThanDue` measures how much later than that the wake's work started.

@@ -107,47 +107,6 @@ func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.Ch
 	return displaymodel.CheckBlock{}
 }
 
-// TestTheGateAnswersCIFromTheRecordAndAsksGitHubForNone reads c1 at three of twelve open heads,
-// each head's record holding the run of the row. The answer comes from Dispatch's CI record: a
-// success passes, and a failure or a run still running fails, and GitHub is asked for no CI. No read
-// writes the line that counts the reads of the listener's CI record, which only legacy serving reads.
-func TestTheGateAnswersCIFromTheRecordAndAsksGitHubForNone(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		run     func(number int) map[string]any
-		failing []string
-	}{
-		{"a success in the record", func(number int) map[string]any {
-			return apitest.CompletedRun(int64(900+number), "go-checks", "success")
-		}, nil},
-		{"a failure in the record", func(number int) map[string]any {
-			return apitest.CompletedRun(int64(900+number), "go-checks", "failure")
-		}, []string{"c1"}},
-		{"a run the record holds running", func(number int) map[string]any {
-			return apitest.PendingRun(int64(900+number), "go-checks", "in_progress")
-		}, []string{"c1"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r, logs := newTwelveHeadGateRig(t).Logged()
-			for _, number := range []int{70, 71, 72} {
-				apitest.DeliverCIRuns(t, r.github.record, r.repo, gateHeadOf(number), []map[string]any{row.run(number)})
-			}
-			for _, number := range []int{70, 71, 72} {
-				got, err := r.gate.ResultsAt(t.Context(), r.issue, gateHeadOf(number), r.repo, r.base, number)
-				if err != nil || !got.Read || !slices.Equal(got.Failing, row.failing) {
-					t.Errorf("#%d at its head: the gate answers %+v (%v); want read, failing %v", number, got, err, row.failing)
-				}
-			}
-			if held := logs.Lines("dispatch: merge gate: read the listener's CI record at a head"); held != "" {
-				t.Errorf("three reads at a head in event serving wrote the listener's read line: %s", held)
-			}
-			r.github.requireNoCIRead(t, "three reads at a head")
-		})
-	}
-}
-
 // TestTheGateReadsTheRecordByTheOneSelection: the gate answers c1 at #70's head from Dispatch's CI
 // record alone, through the selection: a run of another App than the CI App proves nothing, the CI
 // App's run passes, a pull request of the issue in another repository at the asked commit is read
@@ -260,23 +219,6 @@ func TestTheGateReadsTheRecordByTheOneSelection(t *testing.T) {
 	}
 }
 
-// TestTheGateReadsAnOldNameThroughTheMap: c1 names ciMapOldJob, a job CI renamed, and #70's record
-// holds a passing run of its new name alone. While the CI checks map gives the old name no new one,
-// the gate reads c1 absent and fails it; once the map in force gives it ciMapUnit, the new job's
-// run passes c1 at the gate, as it does in the routes' reads.
-func TestTheGateReadsAnOldNameThroughTheMap(t *testing.T) {
-	t.Parallel()
-	r := newGateRig(t, ciMapCheck)
-	apitest.DeliverCIRuns(t, r.github.record, r.repo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(51, ciMapUnit, "success")})
-	if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
-		t.Fatalf("with no map the gate answers %+v (%v); want c1 failing, as no run of the old name is recorded", got, err)
-	}
-	storeCIJobMap(t, api.ServerDepsForTest(r.served).Store, ciMapUnit)
-	if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read || len(got.Failing) != 0 {
-		t.Fatalf("with the map the gate answers %+v (%v); want c1 passing through the renamed job's run", got, err)
-	}
-}
-
 // TestTheGateReadsTheOneRecordOfAHeadTwoPullRequestsShare: #70 and #71 of the issue are both open
 // at headCommit, and Dispatch's CI record of that head holds c1's passing run. The record keys a
 // head by repository and commit alone, so each gate read at that head passes c1 and reads the
@@ -308,23 +250,6 @@ func TestTheGateReadsTheOneRecordOfAHeadTwoPullRequestsShare(t *testing.T) {
 	}
 }
 
-// TestTheGateReadsARecordGapAtABranchCheckAsUndecided: on the part rig, whose checks name
-// branches, #70's record lacks the facts of its go-checks run's suite. The gate's read at #70's
-// head, where c1 applies, reads c1 record_undecided, so c1 fails and the results stay read: a lower
-// pull request that conflicts with #70 is judged. A failed read of the record leaves the results
-// not read.
-func TestTheGateReadsARecordGapAtABranchCheckAsUndecided(t *testing.T) {
-	t.Parallel()
-	r := newPartCIGateRigOf(t, true)
-	if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
-		t.Fatalf("with #70's record lacking its suite's facts the gate answers %+v (%v); want read, c1 failing", got, err)
-	}
-	failed, _, _ := r.counted(errors.New("the database did not answer"))
-	if got, err := failed.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
-		t.Fatalf("with the record's reads failing the gate answers %+v (%v); want not read, c1 failing", got, err)
-	}
-}
-
 // TestTheGateReadsTheRecordAtTheAskedHeadAlone: c1 names two parts' branches, so it applies to
 // #70 and #72, open on them, and only the record of #70's head holds c1's run. Asked at #70's head,
 // the gate reads the checks at that commit alone, so it reads no record of #72's head and logs no
@@ -350,6 +275,15 @@ func TestTheGateReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 	}
 	if held := logs.Lines("dispatch: merge gate: Dispatch's CI record cannot decide a check"); held != "" {
 		t.Errorf("the gate logged a gap of a record of another head: %s", held)
+	}
+
+	r.github.Deliver(t, r.repo, ciEachHeadH3, apitest.CompletedRun(72, "go-checks", "failure"))
+	got, err = r.gate.ResultsAt(t.Context(), r.issue, ciEachHeadH3, r.repo, r.base, 72)
+	if err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
+		t.Errorf("at #72's head, whose record holds a failed run, the gate answers %+v (%v); want read, failing c1", got, err)
+	}
+	if held := logs.Lines("dispatch: merge gate: read the listener's CI record at a head"); held != "" {
+		t.Errorf("the gate logged a read of the listener's record, which this deployment does not read: %s", held)
 	}
 }
 
@@ -492,14 +426,6 @@ func (r gateRig) listed(numbers ...int) map[int]int {
 	return counts
 }
 
-func (r gateRig) listings() int {
-	total := 0
-	for _, count := range r.listed(gateTwelveHeads...) {
-		total += count
-	}
-	return total
-}
-
 type countedRecords struct {
 	inner delivery.CIRecords
 	err   error
@@ -532,69 +458,6 @@ func (r gateRig) Logged() (gateRig, *logtest.Buffer) {
 	deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 	r.gate = apiMoveDelivery.NewGateReader(deps, nil)
 	return r, logs
-}
-
-func newLegacyPartCIGateRigOf(t *testing.T, gap bool) gateRig {
-	t.Helper()
-	const partBranch, wholeBranch, otherBranch = "legion/GATE-1-p1", "legion/GATE-1", "legion/GATE-1-other"
-	r := newLegacyGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
-		":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+partBranch+"\"}\n"+
-		"The part's server builds at its head.\n:::\n")
-	r.Head(t, 70, partBranch, gatePartHeads[70], nil)
-	r.Head(t, 71, wholeBranch, gatePartHeads[71], nil)
-	r.Head(t, 72, otherBranch, gatePartHeads[72], nil)
-	for number, head := range gatePartHeads {
-		run := apitest.CompletedRun(int64(number), "go-checks", "success")
-		r.legacy.Set(r.repo, head, run)
-		if gap && number == 70 {
-			apitest.RecordListenerCIRuns(t, r.legacy.record, r.repo, number, head, []map[string]any{run})
-			continue
-		}
-		r.legacy.Deliver(t, r.repo, number, head)
-	}
-	r.Pass(t, "p1", apitest.HeadCommit)
-	return r
-}
-
-// TestTheGateAnswersCIFromTheRecordAndListsNothing reads c1 at three of twelve open heads, each
-// head's record holding the run of the row. The answer comes from the record: a success passes,
-// and a failure or a run still running fails, while GitHub, which lists a success at every head, is
-// asked nothing. A read that lists the check's heads lists all twelve each time and answers each
-// row from GitHub's success.
-func TestTheGateAnswersCIFromTheRecordAndListsNothing(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		run     func(number int) map[string]any
-		failing []string
-	}{
-		{"a success in the record", func(number int) map[string]any {
-			return apitest.CompletedRun(int64(900+number), "go-checks", "success")
-		}, nil},
-		{"a failure in the record", func(number int) map[string]any {
-			return apitest.CompletedRun(int64(900+number), "go-checks", "failure")
-		}, []string{"c1"}},
-		{"a run the record holds running", func(number int) map[string]any {
-			return apitest.PendingRun(int64(900+number), "go-checks", "in_progress")
-		}, []string{"c1"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newTwelveHeadLegacyGateRig(t)
-			for _, number := range []int{70, 71, 72} {
-				apitest.DeliverListenerCIRuns(t, r.legacy.record, r.repo, number, gateHeadOf(number), []map[string]any{row.run(number)})
-			}
-			for _, number := range []int{70, 71, 72} {
-				got, err := r.gate.ResultsAt(t.Context(), r.issue, gateHeadOf(number), r.repo, r.base, number)
-				if err != nil || !got.Read || !slices.Equal(got.Failing, row.failing) {
-					t.Errorf("#%d at its head: the gate answers %+v (%v); want read, failing %v", number, got, err, row.failing)
-				}
-			}
-			if r.listings() != 0 {
-				t.Fatalf("three reads at a head listed GitHub's check runs %v, by pull request; want no listing", r.listed(gateTwelveHeads...))
-			}
-		})
-	}
 }
 
 // TestTheGateReadsTheRecordByTheOneSelectionInLegacyMode: GitHub lists a go-checks success at #70's head in
@@ -791,22 +654,6 @@ func TestTheGateLogsTheRecordReadsOfItsReadAtAHead(t *testing.T) {
 	}
 }
 
-// TestTheGatesReadOfABranchCheckReadsARecordGapAsUndecided: on the part rig, whose checks name
-// branches, #70's record lacks the facts of its go-checks run's suite. The gate's read at #70's
-// head reads c1 record_undecided there, so c1 fails and the results stay read: a lower pull request
-// that conflicts with #70 is judged. A failed read of the bucket leaves the results not read.
-func TestTheGatesReadOfABranchCheckReadsARecordGapAsUndecided(t *testing.T) {
-	t.Parallel()
-	r := newLegacyPartCIGateRigOf(t, true)
-	if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
-		t.Fatalf("with #70's record lacking its suite's facts the gate answers %+v (%v); want read, c1 failing", got, err)
-	}
-	failed, _, _ := r.countedListener(errors.New("the bus did not answer"))
-	if got, err := failed.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
-		t.Fatalf("with the bucket's reads failing the gate answers %+v (%v); want not read, c1 failing", got, err)
-	}
-}
-
 // TestTheGatesReadReadsTheRecordAtTheAskedHeadAlone: c1 names two parts' branches, so #70 and #72,
 // open on them, are both its subjects, and only #70's record holds c1's run. Asked at #70's head,
 // the gate reads no record of #72, whose commit is not the asked head, and logs no gap of it.
@@ -832,6 +679,13 @@ func TestTheGatesReadReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 	}
 	if held := logs.Lines("dispatch: merge gate: the listener's CI record cannot decide a check"); held != "" {
 		t.Errorf("the gate logged a gap of a record it takes no subject from: %s", held)
+	}
+
+	r.legacy.Set(r.repo, ciEachHeadH3, apitest.CompletedRun(72, "go-checks", "failure"))
+	r.legacy.Deliver(t, r.repo, 72, ciEachHeadH3)
+	got, err = r.gate.ResultsAt(t.Context(), r.issue, ciEachHeadH3, r.repo, r.base, 72)
+	if err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
+		t.Errorf("at #72's head, whose record holds a failed run, the gate answers %+v (%v); want read, failing c1", got, err)
 	}
 }
 

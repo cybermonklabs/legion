@@ -7,7 +7,7 @@
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
 @@ -157,6 +157,7 @@
- // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
+ // Edge, not to the base shared by Host and Dispatch.
  func Listener(machineID string, storeWords []string) Permissions {
  	grant := listenerGrant(machineID)
 +	grant.Publish = append(grant.Publish, roleServiceStoreDeletes()...)

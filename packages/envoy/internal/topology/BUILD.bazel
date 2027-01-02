@@ -52,7 +52,6 @@ go_test(
         "session_records_row_test.go",
         "show_internal_test.go",
         "topology_test.go",
-        "waiting_items_row_test.go",
         "write_wait_test.go",
     ],
     args = [

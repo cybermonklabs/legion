@@ -89,7 +89,8 @@ const relayFoundNoConsumer = "session relay found no consumer for the session; i
 
 const relayPausedWithNoConsumer = "session relay paused: the session has no consumer; its next registration creates one"
 
-var missingConsumerLooks = []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second, relayMissingBound}
+var missingConsumerLooks = []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second,
+	31 * time.Second, 61 * time.Second, 91 * time.Second, 2 * time.Minute}
 
 func outlastMissingConsumer(t *testing.T, fake *clocktest.Fake, missed time.Time) {
 	t.Helper()

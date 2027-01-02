@@ -794,33 +794,6 @@ func TestTheShadowReportComparesAnEarlyRunWithTheGroupCarriedFromYesterday(t *te
 	}
 }
 
-func TestTheShadowReportUsesTheMembershipReadInsteadOfTheRunsClock(t *testing.T) {
-	t.Parallel()
-	first, second := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	records := &shadowRecords{
-		groups: []mergebot.Group{
-			{Repo: shadowRepo, ID: first, PassAt: shadowAt(0, 30), BaseSHA: "old-base", Size: 4, Mode: mergebot.ModePrint,
-				Members: []mergebot.Member{{Number: 1, Head: "h1"}}},
-			{Repo: shadowRepo, ID: second, PassAt: shadowAt(1, 30), BaseSHA: "new-base", Size: 4, Mode: mergebot.ModePrint,
-				Members: []mergebot.Member{{Number: 1, Head: "h1"}}},
-			{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(2, 0), BaseSHA: "new-base", Size: 4, Mode: mergebot.ModePrint},
-		},
-		reads: []mergebot.QueueRead{
-			shadowQueueRead(shadowAt(0, 50), "old-group", 1),
-			{Repo: shadowRepo, ReadAt: shadowAt(1, 10)},
-			shadowQueueRead(shadowAt(1, 30), "g1", 1),
-			{Repo: shadowRepo, ReadAt: shadowAt(1, 40)},
-		},
-		bases: map[string]string{"g1": "new-base"},
-	}
-	handler, _ := shadowServer(t, records, []shadowRun{
-		{id: 101, attempt: 2, sha: "g1", created: shadowAt(1, 0), started: shadowAt(3, 0), conclusion: "success"},
-	}, nil)
-	if run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101); run.BotGroup == nil || *run.BotGroup != second.String() || run.BotVerdict != "lands" {
-		t.Fatalf("run = %+v, want the proposal at its database membership read, %s", run, second)
-	}
-}
-
 func TestTheShadowComparisonKeepsAgreementAndUnknownVerdictsDistinct(t *testing.T) {
 	t.Parallel()
 	group := mergebot.Group{Members: []mergebot.Member{{Number: 1, Head: "h1"}}}

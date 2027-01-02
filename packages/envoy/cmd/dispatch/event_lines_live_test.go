@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -132,9 +131,7 @@ func TestDispatchStartsItsLogBeforeEachSubcommandThatConnectsToNATS(t *testing.T
 	} {
 		t.Run(row.args[0], func(t *testing.T) {
 			t.Parallel()
-			home := t.TempDir()
-			command := exec.Command(binary, row.args...)
-			command.Dir, command.Env = home, []string{"HOME=" + home}
+			command := dispatchCommand(t, binary, nil, row.args...)
 			var stdout, stderr bytes.Buffer
 			command.Stdout, command.Stderr = &stdout, &stderr
 			_ = command.Run()

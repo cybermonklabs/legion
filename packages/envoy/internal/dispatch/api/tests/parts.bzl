@@ -189,6 +189,37 @@ _PARTS = {
     )
     for part in range(1, 6)
 } | {
+    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
+    group + "_test": _part(
+        [group],
+        check = _SKIPS_CHECK,
+    )
+    for group in [
+        "one_list_depth",
+        "one_list_depth_counts",
+        "one_list_equal_scores",
+        "one_list_index_builds",
+        "one_list_indexes",
+        "one_list_kind_scan_ends",
+        "one_list_kind_scans",
+        "one_list_long_texts",
+        "one_list_order",
+        "one_list_pages",
+        "one_list_private_full",
+        "one_list_private_full_routes",
+        "one_list_private_full_stopped",
+        "one_list_private_keyword_routes",
+        "one_list_private_keywords",
+        "one_list_scan_counts",
+        "one_list_scores",
+        "one_list_settings",
+        "one_list_ties",
+        "one_list_totals",
+        "one_list_twins",
+        "one_list_upkeep",
+        "one_list_ways",
+    ]
+} | {
     "access_cases_test": _part(
         ["access_cases"],
         limit = _limit("medium", "long", 900),
@@ -316,6 +347,14 @@ _PARTS = {
             "git",
         ],
     ),
+    "hidden_targets_test": _part(
+        ["hidden_targets"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
     "issue_key_census_test": _part(
         ["issue_key_census"],
         check = _CASES_CHECK,
@@ -373,59 +412,6 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
-    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
-    "one_list_depth_test": _part(
-        ["one_list_depth"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_indexes_test": _part(
-        ["one_list_indexes"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_kind_scans_test": _part(
-        ["one_list_kind_scans"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_order_test": _part(
-        ["one_list_order"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_private_full_test": _part(
-        ["one_list_private_full"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_private_keywords_test": _part(
-        ["one_list_private_keywords"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_scores_test": _part(
-        ["one_list_scores"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_settings_test": _part(
-        ["one_list_settings"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_ties_test": _part(
-        ["one_list_ties"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_totals_test": _part(
-        ["one_list_totals"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_twins_test": _part(
-        ["one_list_twins"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_upkeep_test": _part(
-        ["one_list_upkeep"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_ways_test": _part(
-        ["one_list_ways"],
-        check = _SKIPS_CHECK,
-    ),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
     # run.
@@ -503,6 +489,26 @@ _PARTS = {
             "postgresql",
             "source_tree",
         ],
+    ),
+    "search_rerank_test": _part(
+        ["search_rerank"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_routes_test": _part(
+        ["search_rerank_routes"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_callers_test": _part(
+        ["search_rerank_callers"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_timeouts_test": _part(
+        ["search_rerank_timeouts"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
     ),
     "task_take_races_test": _part(
         ["task_take_races"],
@@ -685,9 +691,6 @@ _PARTS = {
         env_inherit = [
             "DISPATCH_APPEND_COST",
             "DISPATCH_BENCH_DATABASE_URL",
-            "DISPATCH_BENCH_HEAD",
-            "DISPATCH_BENCH_OUT",
-            "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
             "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",

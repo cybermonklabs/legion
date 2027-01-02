@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -168,10 +169,15 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	t.Parallel()
 	open := resolvedPriorityClones(t, func(t *testing.T, database *store.Store) testserver.ResolvedSeed {
 		t.Helper()
-		handler, _, _, stop := testserver.NewStoppableTestServer(t, resolvedPriorityServerOptions(database))
+		handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, DocumentClock: clocktest.Held()})
 		defer stop()
 		apitest.CreateTestProject(t, handler, "ACME", "OTHER")
-		return testserver.SeedResolvedPriorities(t, handler, "ACME", "OTHER")
+		seed := testserver.SeedResolvedPriorities(t, handler, "ACME", "OTHER")
+		stop()
+		if pending := apitest.PendingSettlementIDs(t, database); len(pending) != 0 {
+			t.Fatalf("the resolved-priority template still owes document settlements for %v", pending)
+		}
+		return seed
 	})
 	seeded := func(t *testing.T) (http.Handler, *store.Store, testserver.ResolvedSeed) {
 		t.Helper()

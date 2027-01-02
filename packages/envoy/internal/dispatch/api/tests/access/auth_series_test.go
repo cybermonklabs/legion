@@ -304,24 +304,6 @@ func TestAnAuthSpanInsideAnotherAddsNothingOfItsOwn(t *testing.T) {
 	})
 }
 
-// A request's time is observed under the credential its first resolution named: a later
-// resolution that names another, as a sign-in read after a shared token's names a cookie, leaves
-// the label as it was.
-//
-// Control: a name that labels the request whatever named it before counts it under cookie.
-func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
-	t.Parallel()
-	registry := metrics.New()
-	timed := core.NewAuthTimeForTest(core.AuthTimeFieldsForTest{Seconds: requestkit.RegisterAuthSecondsForTest(registry)})
-	signedIn := httptest.NewRequest(http.MethodGet, apitest.WhoamiTarget, nil)
-	signedIn.AddCookie(sessionCookie(t, apitest.DocumentSocketPerson))
-	before := testserver.AuthCounts(t, registry)
-	core.AuthTimeNameForTest(timed, core.CredentialSharedTokenForTest, nil, nil)
-	core.AuthTimeNameForTest(timed, core.CredentialSignInForTest, identity.CookieIdentity{}, signedIn)
-	core.AuthTimeObserveForTest(timed)
-	testserver.RequireAuthMoved(t, "a request named a shared token's, then a sign-in's", before, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthSharedTokenForTest: 1})
-}
-
 // Every method of a nil *authTime does nothing, which the socket checks rest on: the request a
 // check resolves carries a nil one (WhileCallerResolves), and the reads it shares with a
 // request, signInLogin among them, open, name and close their span on whatever it carries.

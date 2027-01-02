@@ -396,6 +396,7 @@ const passBase = "pass (a): each answer is the base's"
 
 type callerRun struct {
 	capture  bool
+	moved    func(callerSend) callerSend
 	mu       sync.Mutex
 	got      []callerAnswer
 	want     map[callerRow]callerAnswer
@@ -442,6 +443,9 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 		selected, bound := w.forCaller(t, mount, kind)
 		call := built
 		call.send = callerReleaseProof(t, mount, kind, built.send)
+		if run.moved != nil {
+			call.send = run.moved(call.send)
+		}
 		request := kind.present(t, selected, call.send, call.target)
 		call.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
 		send := func() callerReply { return selected.Send(t, bound, request) }
@@ -458,7 +462,7 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
 			NamedCaller: reply.caller,
 		}
-		if want, ok := run.Take(answer); ok && callerRuleChecks != nil {
+		if want, ok := run.Take(answer); ok && callerRuleChecks != nil && run.moved == nil {
 			callerRuleChecks.judge(t, run, selected, bound, kind, call, want)
 		}
 	}
@@ -499,18 +503,6 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 		w.handler.ServeHTTP(response, request)
 		return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key)
 	}
-	var reply callerReply
-	open := func() { reply = w.openSocket(t, mount, request, sent, key) }
-	if w.aroundSocket != nil {
-		w.aroundSocket(t, open)
-	} else {
-		open()
-	}
-	return reply
-}
-
-func (w *callerWorld) openSocket(t *testing.T, mount callerMount, request *http.Request, sent, key string) callerReply {
-	t.Helper()
 	conn, response, err := apitest.DialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(w.listener.URL, "http")+request.URL.RequestURI(), request.Header)
 	if conn != nil {
 		_ = conn.Close()
@@ -519,6 +511,9 @@ func (w *callerWorld) openSocket(t *testing.T, mount callerMount, request *http.
 		t.Fatalf("the upgrade of %s got no answer: %v", mount.Name(), err)
 	}
 	testwait.Receive(t, "the handler of "+mount.Name()+" to return", w.upgradeDone)
+	if w.socketServed != nil {
+		w.socketServed(t)
+	}
 	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key)
 }
 

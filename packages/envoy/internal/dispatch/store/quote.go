@@ -35,13 +35,27 @@ func WithLiterals(sql string, args ...any) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("write argument $%d as a literal: %w", i+1, err)
 		}
-		literals[i] = " null "
+		literals[i] = "null"
 		if value != nil {
-			literals[i] = " " + QuoteLiteral(string(value)) + " "
+			literals[i] = QuoteLiteral(string(value))
 		}
 	}
-	var text strings.Builder
 	used := make([]bool, len(args))
+	text, err := replaceParameters(sql, len(args), func(number int) string {
+		used[number-1] = true
+		return literals[number-1]
+	})
+	if err != nil {
+		return "", err
+	}
+	if unused := slices.Index(used, false); unused >= 0 {
+		return "", fmt.Errorf("the text names no $%d", unused+1)
+	}
+	return text, nil
+}
+
+func replaceParameters(sql string, args int, literal func(number int) string) (string, error) {
+	var text strings.Builder
 	written := 0
 	tokens := pgmigrate.Tokens(sql)
 	for token := tokens.Next(); token.Kind != pgmigrate.TokenEnd; token = tokens.Next() {
@@ -50,19 +64,15 @@ func WithLiterals(sql string, args ...any) (string, error) {
 		if !isParameter || token.Kind != pgmigrate.TokenOther || err != nil {
 			continue
 		}
-		if number < 1 || number > len(args) {
-			return "", fmt.Errorf("the text names $%d and has %d arguments", number, len(args))
+		if number < 1 || number > args {
+			return "", fmt.Errorf("the text names $%d and has %d arguments", number, args)
 		}
-		used[number-1] = true
 		text.WriteString(sql[written:token.Start])
-		text.WriteString(literals[number-1])
+		text.WriteString(" " + literal(number) + " ")
 		written = token.End
 	}
 	if at := tokens.FailAt(); at >= 0 {
 		return "", fmt.Errorf("the text cannot be read at byte %d", at)
-	}
-	if unused := slices.Index(used, false); unused >= 0 {
-		return "", fmt.Errorf("the text names no $%d", unused+1)
 	}
 	text.WriteString(sql[written:])
 	return text.String(), nil

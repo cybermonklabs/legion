@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -402,6 +404,55 @@ func TestAStartOnePastTheStreamsEndStaysPastItAfterTheRestartsOwnRecord(t *testi
 				}
 			}
 			requireConsumerStart(t, consumers, session, held, "the stream's first message, which a start past the end must not skip")
+		})
+	}
+}
+
+func TestALostCreateAfterALossIsMadeAgainAsAStartAfterALoss(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, session string
+		again         func(consumers *SessionConsumers) func(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error)
+	}{
+		{"by the relay's next restart", "ses_loss_create_lost_restart", func(consumers *SessionConsumers) func(context.Context, string, []string) (SessionConsumerStart, error) {
+			return consumers.RestartAtFloor
+		}},
+		{"by a registration", "ses_loss_create_lost_registration", func(consumers *SessionConsumers) func(context.Context, string, []string) (SessionConsumerStart, error) {
+			return func(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
+				return consumers.Ensure(ctx, sessionID, subjects, 0)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			filters := []string{contracts.LegacyAgentSubject(row.session)}
+			owner, observer := sessionConsumersOnStream(t)
+			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, row.session)))
+			fake := clocktest.New(time.Now())
+			consumers := sessionConsumersOn(relayedClient(t, relay, WithClock(fake), withLossAtOnce()), 0, nil)
+			consumers.ackWait, consumers.pastEndWait = observer.ackWait, -1
+			first := publishStored(t, owner, filters[0], "held")
+			createAsAnEarlierBuild(t, observer, row.session, filters, 2)
+
+			relay.Arm(1)
+			began := fake.Now()
+			ctx, cancel := clock.WithShownTimeout(fake, testwait.Context(t), restartTimeLimit)
+			defer cancel()
+			lost := runCall(func() (SessionConsumerStart, error) { return consumers.RestartAtFloor(ctx, row.session, filters) })
+			awaitSent(t, relay, 1, "the restart's create, which no server answers")
+			moveTo(t, fake, began.Add(restartTimeLimit), "the restart's bound")
+			if start, err := lost.await(t, "the restart to end at its bound"); !errors.Is(err, context.DeadlineExceeded) || !consumers.CreateUnderWay(row.session) {
+				t.Fatalf("control: the restart, whose create no server answers, = %+v, %v, under way %t; want its deadline and the create under way", start, err, consumers.CreateUnderWay(row.session))
+			}
+
+			fake.Set(fake.Now().Add(unansweredCreateSettles))
+			start, err := row.again(consumers)(testwait.Context(t), row.session, filters)
+			if err != nil || !start.Created || start.StartSeq != first {
+				t.Fatalf("the start after the lost create = %+v, %v; want the consumer made at the stream's first message %d", start, err, first)
+			}
+			if !start.Clamped {
+				t.Errorf("the start after the lost create = %+v; want it told as a start after a loss, since nobody has told the session of the one before", start)
+			}
 		})
 	}
 }

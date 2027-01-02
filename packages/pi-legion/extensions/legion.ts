@@ -78,6 +78,7 @@ import {
   readLaunchTrialPrompt,
   systemPromptArmsVariable,
   type TrialPromptLineage,
+  tookPartInVendorBase,
   trialLineageFor,
 } from "../src/arm-prompt-exposure";
 import {
@@ -114,8 +115,10 @@ import {
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
+  ASSIGNEE_READ_MS,
   createVendorBaseTrial,
   type TrialExposure,
+  type TrialSeat,
   vendorBaseTrialVariable,
 } from "../src/vendor-base-trial";
 import {
@@ -412,7 +415,8 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   const sessionDispatchClient = async (
-    session: string | (() => string) = currentSessionID
+    session: string | (() => string) = currentSessionID,
+    deadlineMs?: number
   ): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
@@ -426,6 +430,7 @@ export default function legionExtension(pi: PiApi): void {
       ? undefined
       : new DispatchClient(config.url, config.credential, fetch, {
           userAgent: PI_LEGION_USER_AGENT,
+          deadlineMs,
         });
   };
 
@@ -736,7 +741,7 @@ export default function legionExtension(pi: PiApi): void {
     now: Date.now,
     assigneeOf: async (issueKey) => {
       try {
-        const client = await sessionDispatchClient();
+        const client = await sessionDispatchClient(currentSessionID, ASSIGNEE_READ_MS);
         if (!client) throw new Error("the session has no Dispatch settings");
         const details = await client.getIssue(issueKey);
         const read = details ? Reflect.get(details, "assignee") : undefined;
@@ -771,6 +776,8 @@ export default function legionExtension(pi: PiApi): void {
     return {
       subagent,
       issueKey,
+      tookPart: (seat: TrialSeat) =>
+        tookPartInVendorBase(context.sessionManager.getBranch?.() ?? [], seat),
       model: current && {
         provider: current.provider,
         id: current.id,
@@ -780,7 +787,11 @@ export default function legionExtension(pi: PiApi): void {
       ...(tools ? { tools } : {}),
     };
   };
+  let journaledVendorBase:
+    | { readonly sessionID: string; readonly exposure: TrialExposure }
+    | undefined;
   const journalVendorBase = (context: SessionContext, exposure: TrialExposure) => {
+    journaledVendorBase = { sessionID: context.sessionManager.getSessionId(), exposure };
     const record = {
       v: 1,
       live: { ...exposure, surface: "system_prompt", transform: "vendor-base" },
@@ -971,12 +982,13 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_provider_request", async (event, context) => {
     if (!vendorBaseTrial.enabled || event.payload === undefined) return undefined;
     const sessionID = context.sessionManager.getSessionId();
-    const { payload, failure } = await vendorBaseTrial.payload({
+    const { payload, exposure } = await vendorBaseTrial.payload({
       ...(await vendorBaseInput(context)),
       payload: event.payload,
     });
     if (context.sessionManager.getSessionId() !== sessionID) return undefined;
-    if (failure) journalVendorBase(context, failure);
+    if (exposure && !Bun.deepEquals(journaledVendorBase, { sessionID, exposure }))
+      journalVendorBase(context, exposure);
     return payload;
   });
   pi.on("agent_end", async (event, context) => {

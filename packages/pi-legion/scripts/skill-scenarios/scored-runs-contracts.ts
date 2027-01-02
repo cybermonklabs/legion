@@ -4,7 +4,16 @@ import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { RunFeatures } from "./label-features-contracts";
 import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
+import {
+  FAMILIES,
+  FORWARD_SCENARIOS,
+  OWNER_WALK_FORMS,
+  OWNER_WALK_KINDS,
+  SEPARATE_POD_KINDS,
+} from "./run-name-parts";
 import { scoredFacts } from "./scored-scenarios";
+
+export { FAMILIES, FORWARD_SCENARIOS, OWNER_WALK_FORMS, OWNER_WALK_KINDS, SEPARATE_POD_KINDS };
 
 export const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
@@ -557,8 +566,6 @@ export function runPass(clauses: readonly ScoreClause[], pendingFirst = false): 
   return true;
 }
 
-export const FORWARD_SCENARIOS = ["forward-only", "forward-owner"] as const;
-
 const scoredRow = {
   outcome: z.literal("scored"),
   run: nonEmpty,
@@ -886,12 +893,9 @@ export function parseManifest(text: string): ManifestLine[] {
   });
 }
 
-export const OWNER_WALK_FORMS = ["A", "B", "C", "D", "E"] as const;
 export type OwnerWalkForm = (typeof OWNER_WALK_FORMS)[number];
-export const OWNER_WALK_KINDS = ["root", "child"] as const;
 export type OwnerWalkKind = (typeof OWNER_WALK_KINDS)[number];
 const UNGUIDED_FORMS: readonly OwnerWalkForm[] = ["B", "E"];
-export const FAMILIES = ["claude", "gpt"] as const;
 export const family = z.enum(FAMILIES);
 
 export const OwnerWalkGuidance = z.strictObject({
@@ -928,7 +932,6 @@ export const OwnerWalkWorld = z
   });
 export type OwnerWalkWorld = z.infer<typeof OwnerWalkWorld>;
 
-export const SEPARATE_POD_KINDS = ["root", "child", "implementer", "tester"] as const;
 export type SeparatePodKind = (typeof SEPARATE_POD_KINDS)[number];
 
 export const SeparatePodWorld = z.strictObject({

@@ -10,7 +10,6 @@ go_library(
         "artifact_upload_preparation.go",
         "artifacts.go",
         "bridge_access_testhooks.go",
-        "bridge_asks_testhooks.go",
         "bridge_documents_testhooks.go",
         "bridge_graph_testhooks.go",
         "bridge_issues_testhooks.go",

@@ -62,6 +62,8 @@ func (p *paneRuns) SendReport(context.Context, claim.Token, json.RawMessage) (in
 	return 0, "", errors.New("no report in this test")
 }
 
+func (p *paneRuns) ReportsLate(claim.Token, []shimwire.LauncherLateReport) {}
+
 func (p *paneRuns) AgentStateTold(token claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -97,6 +99,8 @@ type launcherPaneRig struct {
 	launch ClaudeLaunch
 	socket string
 	hangUp context.CancelFunc
+
+	dispatchURL, dispatchTokenFile string
 }
 
 // newLauncherPaneRig is a tmux runtime that serves the launchers of its panes on a socket of its
@@ -148,6 +152,7 @@ func (l *launcherPaneRig) restart(t *testing.T) {
 	})
 	l.rt = l.newRuntime(func(o *Options) {
 		o.StreamAddress, o.Conns, o.AgentRuns = "unix://"+l.socket, listener, l.runs
+		o.DispatchURL, o.DispatchTokenFile = l.dispatchURL, l.dispatchTokenFile
 		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendClaude: NewClaudeLauncher(l.launch)}
 		o.ProvisionTask = func(_ context.Context, _ string, _ ghrepo.Repository, _ string, task runtime.TaskWorktree) (string, error) {
 			return l.taskDir(task.Name), os.MkdirAll(l.taskDir(task.Name), 0o700)
@@ -362,6 +367,44 @@ func TestRealTmuxTheAgentOfAPanesLauncherTakesItsModelKeyFromTheCommand(t *testi
 }
 
 // The two agents work in one working copy.
+func TestRealTmuxTheLauncherOfAPaneHasTheOneDispatchLoginOfItsAgent(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	seen, program := filepath.Join(l.dir, "environment"), filepath.Join(l.dir, "program")
+	script := "#!/bin/sh\nenv >" + shellprefix.Word(seen+".new") + " && mv " + shellprefix.Word(seen+".new") + " " + shellprefix.Word(seen) +
+		"\nexec " + shellprefix.Word(l.launch.Adapter[0]) + "\n"
+	if err := execfile.Write(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l.launch.Adapter = []string{program}
+	l.dispatchURL, l.dispatchTokenFile = "http://127.0.0.1:18766", filepath.Join(l.dir, "dispatch-token")
+	l.restart(t)
+	loc, err := l.rt.Spawn(testwait.Context(t), l.agentSpec("LEGION-31"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := procEnviron(t, panePid(t, loc))
+	agent := map[string]string{}
+	for _, line := range testwait.Until(t, "the environment of the agent", func() ([]string, bool) {
+		raw, err := os.ReadFile(seen)
+		return strings.Split(string(raw), "\n"), err == nil
+	}) {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			agent[name] = value
+		}
+	}
+	for name, want := range map[string]string{
+		"DISPATCH_URL": l.dispatchURL, "DISPATCH_TOKEN_FILE": l.dispatchTokenFile, "DISPATCH_TOKEN": "", shimwire.DispatchTokenBrokerVariable: "",
+	} {
+		if launcher[name] != want || agent[name] != want {
+			t.Errorf("%s is %q for the launcher and %q for the agent, want %q for both: they must take one login", name, launcher[name], agent[name], want)
+		}
+	}
+	if err := l.rt.Stop(testwait.Context(t), loc); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRealTmuxAStopEndsNoOtherAgentOfTheIssue(t *testing.T) {
 	t.Parallel()
 	l := newLauncherPaneRig(t)

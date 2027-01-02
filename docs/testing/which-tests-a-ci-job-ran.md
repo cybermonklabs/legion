@@ -35,7 +35,7 @@ Remove the old test in the second merge.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the run has no parts, checks the test inventory against the comparison base.
-A pull request from a branch of this repository, other than Dependabot's, has no parts: `ci` runs its whole selection.
+A pull request from a branch of this repository, other than Dependabot's, has no parts while the repository variable `LEGION_BUILD_SERVICE` is not `off`: `ci` runs its whole selection.
 Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
 The separate `Full CI` workflow is not required for merging.
@@ -79,7 +79,7 @@ The combined `ci-failed-targets.json` can name a failure in the `guard` phase ev
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 On a staging push or an unsplit pull request, `ci` publishes the record.
-On a split pull request, from a fork or from Dependabot, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
+On a split pull request, from a fork, from Dependabot, or without the build service while `LEGION_BUILD_SERVICE` is `off`, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
 Its `part.json` lists the assigned tests, even when the list is empty.
 For a nonempty list, use `bep.json` to check what actually ran.
 Each `package-part` job that passes also publishes `ci-report-part-<attempt>-<part>`, which the `ci` job checks in place of the record.
@@ -87,10 +87,16 @@ It holds the same `part.json` and, for a nonempty list, a `bep.json` with only t
 That `bep.json` has no command-line event, and of Bazel's options it keeps only the commit metadata and whether a target file was given.
 The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.
 To retry, choose **Re-run all jobs** so that every part reports for the same attempt.
-For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
+For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`.
+In the `selection` artifact, `parts/` names each part's targets.
+Its `run.env` names the comparison base as `LEGION_BASE_SHA`, the start of the selection as `LEGION_SELECTION_BASE_SHA`, the attempt of `select` that published it as `LEGION_SELECTION_ATTEMPT`, and the parts as `LEGION_PARTS`.
+The comparison base is the newest first-parent commit whose run passed, so a check that compares with the base sees every change since that pass.
+The selection starts at the newest later commit whose run published a complete selection, whatever the run's result.
+It adds every package of that run's parts that did not pass in or after the attempt of its `select` job.
+A run that published no selection tested nothing, so the older run's range covers its commits.
+The run tests every target if that selection has expired, cannot be read or does not match its run's jobs, or if a later run ran parts without a selection that GitHub lists.
 If the inventory check fails on `main`, the parts still run when `select` publishes the selection.
-The failed inventory check keeps the run red, so the next run still compares against the last successful run.
-If the repair must start immediately, a person can cancel the run whose inventory check failed.
+The failed inventory check keeps the run red, and the next run's inventory check still compares against the newest commit whose inventory check passed, until a commit repairs the findings.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
 A job killed before it can upload anything has no record.
 An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
@@ -169,4 +175,4 @@ bazel test --config=ci --nocache_test_results \
 
 Build inputs can still come from Bazel's cache.
 The event file has the same records as `bep.json` in the pull-request artifact.
-Separately, the merge bot runs `bazel test //...` and publishes `legion/full-suite` for the exact tree it tested.
+Separately, the deployment runs [the full suite of `main`](../deployment.md#the-full-run-of-main).

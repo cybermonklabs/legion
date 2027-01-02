@@ -218,6 +218,20 @@ func Start(t *testing.T, options ...Option) *Server {
 	return s
 }
 
+// Restart kills the listener without a warning, starts it again at the same address and on the same
+// NATS server, and returns once it is healthy.
+func (s *Server) Restart(t *testing.T) {
+	t.Helper()
+	if err := s.process.Cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill the listener: %v", err)
+	}
+	s.process.WaitExit(t, "SIGKILL")
+	cmd := exec.Command(s.process.Cmd.Path)
+	cmd.Env = slices.DeleteFunc(slices.Clone(s.process.Cmd.Env), func(set string) bool { return strings.HasPrefix(set, "ENVOY_LISTEN_FD=") })
+	s.process = cmdtest.Start(t, "the listener", cmd)
+	s.awaitHealthy(t)
+}
+
 // Output is what the listener has written to its standard output and error so far.
 func (s *Server) Output() string { return s.process.Output.String() }
 

@@ -55,6 +55,7 @@ var ownerRunFunctions = []string{
 	"merge_window_mirror_queue",
 	"note_search_items_unwritten",
 	"priority_members_recompute",
+	"refs_grammar_owe_ask_scope",
 	"search_upkeep_artifact_versions_mark",
 	"search_upkeep_artifacts_mark",
 	"search_upkeep_count_rows",

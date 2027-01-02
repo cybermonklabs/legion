@@ -58,9 +58,9 @@ const (
 // from before the first call of Daemon.Changed: the agent did not start. It is journal.ErrInUse when
 // another launcher runs this agent. That one keeps its socket and its program.
 //
-// When the program ended by itself, Run returns only after each report that the agent saved has its
-// final answer, however long that takes: the next agent would do the work of such a report again. The
-// end of ctx also ends that wait, because Dispatch must not hold back an order to end the agent.
+// When the program ended by itself, Run returns only after Dispatch has answered each report that the agent
+// saved, however long that takes: the next agent would do the work of such a report again. The end of ctx
+// also ends that wait, because Dispatch must not hold back an order to end the agent.
 //
 // When the journal could not be saved in time, the error also says of how many turns it lacks the end,
 // and Run returns that error after the end of ctx too. The next run ends the turn whose start is in the
@@ -74,8 +74,8 @@ const (
 // open. The socket of the clients also listens then, and answers when the conversation is open. Both
 // files stay after Run: the caller removes the agent's with the directory of the start, and the next Run
 // replaces the clients'.
-func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
-	return run(ctx, settings, program, host, daemon, func(socket string) (net.Listener, error) {
+func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, dispatch Dispatch) error {
+	return run(ctx, settings, program, host, daemon, dispatch, func(socket string) (net.Listener, error) {
 		if err := rolefile.Remove(socket); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("remove the old socket: %w", err)
 		}
@@ -88,25 +88,29 @@ func Run(ctx context.Context, settings Settings, program Program, host Host, dae
 	}, time.Now)
 }
 
-// SendSaved gives the daemon the reports that an agent left on the disk when it ended, again until each has
-// its final answer, and the ends of its turns, again until the daemon has taken each. It needs only Journal,
-// Saved and Log of the settings, and daemon gets the run that the agent was in. The journal has one owner, so
-// no Run of the same agent may go on beside it.
-func SendSaved(ctx context.Context, settings Settings, daemon func(run string) (Daemon, error)) error {
+// SendSaved sends the reports that an agent left on the disk when it ended, again until each has its final answer
+// or its login is gone, and gives the daemon the ends of its turns, again until it has taken each. It needs only
+// Journal, Saved, LoginMade and Log of the settings, and daemon gets the run that the agent was in. The journal
+// has one owner, so no Run of the same agent may go on beside it.
+func SendSaved(ctx context.Context, settings Settings, daemon func(run string) (Daemon, error), dispatch Dispatch) error {
 	kept, closeJournal, err := openJournal(settings, time.Now)
-	if err != nil {
-		return err
-	}
-	defer closeJournal()
 	r := newRunner(settings, kept)
-	owes := func() bool { return r.owesReport() || len(kept.Unconfirmed()) > 0 }
-	if !owes() {
-		return nil
+	r.dispatch, r.closing = dispatch, true
+	owes := func() bool { return r.waits(savedRequest.unsent) || len(kept.Unconfirmed()) > 0 }
+	if err == nil {
+		defer closeJournal()
+		if !owes() {
+			return nil
+		}
+		r.daemon, err = daemon(kept.Run())
 	}
-	if r.daemon, err = daemon(kept.Run()); err != nil {
+	if err != nil { // The disk can refuse the journal a write, or have lost it. The reports do not need it.
+		r.forwardSaved(ctx, false)
+		again(ctx, func() bool { return r.waits(savedRequest.unsent) }, func() { r.forwardSaved(ctx, false) })
 		return err
 	}
-	r.tellReports(ctx, owes)
+	r.tellOnce(ctx)
+	again(ctx, owes, func() { r.tellOnce(ctx) })
 	return ctx.Err()
 }
 
@@ -137,14 +141,13 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		writers:  make(map[part]written),
 		claims:   make(map[string][]written),
 		saved:    make(map[string]bool),
-		passed:   make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
 }
 
-func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listen func(socket string) (net.Listener, error), now func() time.Time) error {
+func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, dispatch Dispatch, listen func(socket string) (net.Listener, error), now func() time.Time) error {
 	kept, closeJournal, err := openJournal(settings, now)
 	if err != nil {
 		return err
@@ -166,7 +169,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		return err
 	}
 	r := newRunner(settings, kept)
-	r.program, r.host, r.daemon = program, host, daemon
+	r.program, r.host, r.daemon, r.dispatch = program, host, daemon, dispatch
 	r.readWriters()
 	if err := r.completeProofs(); err != nil {
 		return err
@@ -184,6 +187,7 @@ type runner struct {
 	program  Program
 	host     Host
 	daemon   Daemon
+	dispatch Dispatch
 	log      *slog.Logger
 	journal  *journal.Journal
 	hub      *acphub.Hub
@@ -196,6 +200,8 @@ type runner struct {
 	reading sync.Mutex
 	sending sync.Mutex
 	telling sync.Mutex
+
+	tries sync.Map
 
 	mu           sync.Mutex
 	changed      chan struct{}
@@ -227,7 +233,6 @@ type runner struct {
 	running      []journal.Held
 	cut          []journal.Held
 	dead         bool
-	passed       map[string]bool
 	gotAt        map[string]time.Time
 }
 
@@ -288,7 +293,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.caughtUp(life)
 	r.tellOnce(life)
 	if ran {
-		r.tellReports(ctx, r.owesReport)
+		again(ctx, func() bool { return r.waits(savedRequest.undecided) }, func() { r.tellOnce(ctx) })
 	}
 	select {
 	case <-left:
@@ -309,26 +314,20 @@ func (r *runner) letGo(ctx context.Context, clients net.Listener) {
 	_ = clients.Close()
 }
 
-func (r *runner) tellReports(ctx context.Context, owes func() bool) {
+func again(ctx context.Context, owes func() bool, try func()) {
 	for failures := 1; owes(); failures++ {
 		if backoff.Sleep(ctx, backoff.Wait(retryDelay, failures)) != nil {
 			return
 		}
-		r.tellOnce(ctx)
-		r.telling.Lock()
-		r.passRefusalsOn(ctx)
-		r.telling.Unlock()
+		try()
 	}
 }
 
-func (r *runner) owesReport() bool {
+func (r *runner) waits(is func(savedRequest) bool) bool {
 	r.telling.Lock()
 	defer r.telling.Unlock()
 	requests, all := r.savedRequests()
-	counts := counted(requests)
-	return !all || slices.ContainsFunc(requests, func(saved savedRequest) bool {
-		return saved.unsentReport() || r.unheard(saved, counts)
-	})
+	return !all || slices.ContainsFunc(requests, is)
 }
 
 func (r *runner) recover(ctx context.Context) error {
