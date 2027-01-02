@@ -1036,6 +1036,9 @@ func TestProvisionOpensACollectedMergeOnlyWhenItCanIdentifyTheCommit(t *testing.
 				runSetup(t, writer, pin, "describe", "-r", second, "-m", "rewritten second parent")
 			}
 			rewritten := commitOf(t, working.Dir, "@")
+			if name == "one match" {
+				runSetup(t, working.Clone, "git", "update-ref", "refs/test/keep-original", before)
+			}
 			runSetup(t, writer, pin, "op", "abandon", "..@-")
 			runSetup(t, writer, pin, "util", "gc", "--expire=now")
 			if _, err := copy.commitAt(recorded); err == nil || !operationWasCollected(err, recorded) {
@@ -1043,6 +1046,11 @@ func TestProvisionOpensACollectedMergeOnlyWhenItCanIdentifyTheCommit(t *testing.
 			}
 			if rewritten == before {
 				t.Fatal("rewriting the second parent did not create another merge")
+			}
+			originalTree := runSetup(t, working.Clone, "git", "rev-parse", before+"^{tree}")
+			rewrittenTree := runSetup(t, working.Clone, "git", "rev-parse", rewritten+"^{tree}")
+			if (originalTree == rewrittenTree) != (name == "multiple matches") {
+				t.Fatalf("merge trees %q and %q do not give the expected case %q", originalTree, rewrittenTree, name)
 			}
 			for _, revision := range []string{before, rewritten} {
 				if kind := strings.TrimSpace(runSetup(t, working.Clone, "git", "cat-file", "-t", revision)); kind != "commit" {
