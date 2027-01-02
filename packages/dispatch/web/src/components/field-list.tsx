@@ -108,7 +108,7 @@ export function ChoiceRows({
   values,
   whole,
 }: ChoiceRowsProps): ReactNode {
-  const { drawn, onBlur, onFocus } = useDrawnChoices({
+  const { className, drawn, onBlur, onFocus } = useDrawnChoices({
     active,
     choices: [held?.value, ...values, created?.value].filter((value) => value !== undefined),
     list: list.ref,
@@ -162,7 +162,7 @@ export function ChoiceRows({
   return (
     <Listbox
       {...list}
-      className={`flow-root ${list.className ?? ""}`}
+      className={`${className} ${list.className ?? ""}`}
       onBlur={(event) => {
         onBlur();
         list.onBlur?.(event);

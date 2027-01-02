@@ -7,7 +7,7 @@ import {
   useWindowVirtualizer,
   type Virtualizer,
 } from "@tanstack/react-virtual";
-import { type RefObject, useCallback, useLayoutEffect, useState } from "react";
+import { type CSSProperties, type RefObject, useCallback, useLayoutEffect, useState } from "react";
 
 import { scrollportTop, whereTheReaderIs } from "../lib/readers-place";
 
@@ -18,6 +18,28 @@ export interface MountedRow {
   readonly key: string;
   readonly spaceBefore: number;
   readonly spaceAfter: number;
+}
+
+export interface RowPlace {
+  readonly "aria-posinset": number;
+  readonly "aria-setsize": number;
+  readonly "data-index": number;
+  readonly ref: (row: Element | null) => void;
+  readonly style: CSSProperties;
+}
+
+export function placeOf(
+  { index, spaceAfter, spaceBefore }: MountedRow,
+  setSize: number,
+  measure: (row: Element | null) => void
+): RowPlace {
+  return {
+    "aria-posinset": index + 1,
+    "aria-setsize": setSize,
+    "data-index": index,
+    ref: measure,
+    style: { marginBottom: spaceAfter || undefined, marginTop: spaceBefore || undefined },
+  };
 }
 
 export function drawnOrKnownHeight(
@@ -50,7 +72,7 @@ export interface WindowedRowsOptions {
   readonly list: RefObject<HTMLElement | null>;
   readonly mounts?: boolean;
   readonly overscan: number;
-  readonly scroller: (() => HTMLElement | null) | undefined;
+  readonly scroller?: () => HTMLElement | null;
   readonly spaceInRows?: boolean;
 }
 
