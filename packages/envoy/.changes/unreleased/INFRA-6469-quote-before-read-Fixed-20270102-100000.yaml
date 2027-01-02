@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In Dispatch, words that a person selects in a thread before the page has read the thread get Quote reply as soon as it has. Before, the bar with Quote reply stayed away until the person selected the words again.
+time: 2027-01-02T10:00:00.000000000Z
+custom:
+  Issue: INFRA-6469

@@ -156,7 +156,7 @@ func TestAResultsOnlyCredentialRefusesAndLogsANamedRole(t *testing.T) {
 		t.Fatalf("refusal log count for a results-only credential = %d, want 1", len(lines))
 	}
 	want := roleRefusalLog{
-		Project: apitest.SpecResultsProject, Route: "POST /api/v1/projects/{key}/results",
+		Project: apitest.SpecResultsProject, Route: "POST " + testserver.SpecCheckResultsPath("{key}"),
 		Session: "ci-results:" + apitest.SpecResultsRepository + "/.github/workflows/ci-results.yaml",
 	}
 	if lines[0] != want {
@@ -384,7 +384,7 @@ func TestAChildsSessionRecordsAParentsCheckUnderItsRoleOnTheChild(t *testing.T) 
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	parent := roleIssue(t, handler, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-parent"}})
-	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "ACME", "title": "Child", "parent": parent, "force": true}, "alice"))
 	testserver.PublishRoleHolders(t, handler, child.Key, []issues.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-child"}})
 
