@@ -13,7 +13,8 @@
 # --program names the agent program of the run. The report does not depend on it.
 #
 # DISK_SIZES_DIRS (default 1000000) is the number of directories in the large path, and DISK_SIZES_PERCENT (default 92)
-# how full the disk is made. It must be above the project's `high_percent`.
+# how full the disk is made. It must be above the project's `high_percent`. The run writes nothing where /legion lies on
+# a disk of more than DISK_SIZES_MAX_GIB GiB (default 16): it fills its disk, so the pod takes a disk of its own.
 #
 # Exit 0: the report is right. Exit 1: it is not. Exit 2: UNKNOWN, the run did not show the case, or NOT REMOVED, the
 # report is right and something that the run made is still there.
@@ -46,6 +47,9 @@ judge() {
     ] | .[]
     end'
 }
+
+# small BYTES: a disk of this size may be filled.
+small() { [[ $1 =~ ^[1-9][0-9]*$ ]] && [ "$1" -le $((${DISK_SIZES_MAX_GIB:-16} << 30)) ]; }
 
 runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
 pod() { env STAGING_RUN_MANIFEST="$dir/manifest.json" "$DISK_SIZES_POD" "$1" "$issue"; }
@@ -106,6 +110,11 @@ self_test() {
   expect "UNKNOWN the report has no list" 'null'
   expect "UNKNOWN the disk does not have the 13 paths" . 'del(.others[0])'
   expect "UNKNOWN the name of the large path" . '.large.path = "/legion/zzz"'
+  local size
+  for size in "yes 12884901888" "no 68719476736" "no "; do
+    [ "$(small "${size#* }" && echo yes || echo no)" = "${size% *}" ] ||
+      { echo "FAIL self-test, the disk of ${size#* } bytes: may it be filled? want ${size% *}" >&2; faults=1; }
+  done
   for code in 0 1; do
     mkdir "$work/$code"
     printf '%s\n' '#!/bin/sh' "[ \"\$1\" != run ] || cat >/dev/null" "exit $code" >"$work/$code/bun"
@@ -227,6 +236,8 @@ runner create --case disk-sizes --spec-file "$spec" || unknown "the issue was no
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
 runner start || unknown "the issue was not started"
 within 1800 "the pod runs" runs || unknown "no pod of the issue runs"
+size=$(echo 'df -B1 --output=size /legion | sed -n 2p' | pod run | tr -d ' ') || unknown "the size of the pod's work disk cannot be read"
+small "$size" || unknown "/legion in the pod of $issue lies on a disk of ${size:-no} bytes: the run fills its disk, so it takes one of at most ${DISK_SIZES_MAX_GIB:-16} GiB"
 full=yes
 fill=$(plant) || unknown "the disk was not filled"
 planted "$fill" >"$dir/planted.json" || unknown "the bytes of the fill are no number: $fill"

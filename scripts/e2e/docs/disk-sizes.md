@@ -8,6 +8,7 @@ Call it as `scripts/e2e/disk-sizes.sh --spec-file FILE --run-dir DIR`, with the 
 
 `scripts/e2e/agent-disk.runs` names the case for a copy of the system whose pods have a work disk of their own, which is a small file system.
 A copy that gives a pod no such disk cannot run it: the fill would go to a disk that other things share.
+The script reads the size of the disk before it writes, and exits 2 where it is more than `DISK_SIZES_MAX_GIB` GiB (16 by default).
 For the control, build the daemon and the launcher with `scripts/e2e/controls/disk-sizes/no-path-limit.patch`, which measures the paths in the order of their names without a limit for each. The run must then fail.
 
 The run puts a file in each of the four paths that hold what a sweep can free, eight more paths, and one path with `DISK_SIZES_DIRS` directories (1000000 by default) of 20 links each, whose name comes first.
