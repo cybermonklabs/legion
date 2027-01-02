@@ -2372,7 +2372,8 @@ export class DispatchApiClient {
   }
 
   async listBroadcasts() {
-    return (await this.read("/api/v2/broadcasts", {})).items ?? [];
+    const { items, total } = await this.read("/api/v2/broadcasts", {});
+    return { rows: items ?? [], total };
   }
 
   getBroadcast(id: string) {

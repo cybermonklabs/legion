@@ -33,6 +33,7 @@ export function BroadcastsPage(): ReactNode {
     );
   }
 
+  const { rows, total } = broadcasts.data;
   return (
     <section aria-label="Broadcasts">
       <PageHeader back={{ to: "/agents", words: "Agents" }} title="Broadcasts">
@@ -40,14 +41,14 @@ export function BroadcastsPage(): ReactNode {
           One message sent to many agents, and how each of them answered.
         </p>
       </PageHeader>
-      {broadcasts.data.length === 0 ? (
+      {rows.length === 0 ? (
         <EmptyState
           label="Broadcasts empty state"
           message="No broadcast has been sent from Dispatch yet."
         />
       ) : (
         <ul className="space-y-3">
-          {broadcasts.data.map((sent) => (
+          {rows.map((sent) => (
             <li className={`rounded-lg border ${card} ${borderDefault}`} key={sent.id}>
               {}
               <p className={`min-w-0 break-words px-3 pt-3 text-xs ${textMutedOnCanvas}`}>
@@ -85,6 +86,11 @@ export function BroadcastsPage(): ReactNode {
           ))}
         </ul>
       )}
+      {total > rows.length ? (
+        <p className={`mt-3 text-sm ${textMutedOnCanvas}`}>
+          {`These are the newest ${rows.length} of ${total} broadcasts.`}
+        </p>
+      ) : null}
     </section>
   );
 }

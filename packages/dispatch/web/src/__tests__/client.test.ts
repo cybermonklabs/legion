@@ -2442,7 +2442,7 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
   ]);
 });
 
-test("API client reads the broadcasts' page as its rows, and one broadcast by its id", async () => {
+test("API client reads the broadcasts' page as its rows and how many there are, and one broadcast by its id", async () => {
   const sent = {
     author: { id: "alice", kind: "user" },
     body: "The build is green.",
@@ -2454,12 +2454,12 @@ test("API client reads the broadcasts' page as its rows, and one broadcast by it
   const opened: BroadcastRead = { ...sent, recipients: [] };
   const stub = stubFetch(({ path }) =>
     Response.json(
-      path === "/api/v2/broadcasts" ? { items: [listed], total: 1, limit: 50, offset: 0 } : opened
+      path === "/api/v2/broadcasts" ? { items: [listed], total: 51, limit: 50, offset: 0 } : opened
     )
   );
   const api = createApiClient(stub.fetch);
 
-  expect(await api.listBroadcasts()).toEqual([listed]);
+  expect(await api.listBroadcasts()).toEqual({ rows: [listed], total: 51 });
   expect(await api.getBroadcast("broadcast-1")).toEqual(opened);
   expect(stub.requests.map(({ path }) => path)).toEqual([
     "/api/v2/broadcasts",

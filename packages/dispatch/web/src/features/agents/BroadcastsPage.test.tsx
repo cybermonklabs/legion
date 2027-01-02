@@ -27,19 +27,18 @@ const planner: Agent = {
   title: "Planner",
 };
 
-test("a broadcast row draws its session sender outside the row's link", async () => {
-  const sent: BroadcastSummary = {
-    author: { id: "planner-session", kind: "session" },
-    body: "Report status.",
-    created_at: new Date().toISOString(),
-    delivery: "steer",
-    id: "broadcast-1",
-    recipients: 2,
-    replies: 1,
-  };
-  const listBroadcasts = spyOn(api, "listBroadcasts").mockResolvedValue([sent]);
-  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
-  const view = render(
+const sent: BroadcastSummary = {
+  author: { id: "planner-session", kind: "session" },
+  body: "Report status.",
+  created_at: new Date().toISOString(),
+  delivery: "steer",
+  id: "broadcast-1",
+  recipients: 2,
+  replies: 1,
+};
+
+const renderPage = () =>
+  render(
     <MemoryRouter>
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
@@ -48,6 +47,11 @@ test("a broadcast row draws its session sender outside the row's link", async ()
       </QueryClientProvider>
     </MemoryRouter>
   );
+
+test("a broadcast row draws its session sender outside the row's link", async () => {
+  const listBroadcasts = spyOn(api, "listBroadcasts").mockResolvedValue({ rows: [sent], total: 1 });
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
+  const view = renderPage();
   try {
     const row = await screen.findByRole("listitem");
     const rowLink = within(row).getByRole("link", { name: /1 of 2 answered/ });
@@ -58,6 +62,25 @@ test("a broadcast row draws its session sender outside the row's link", async ()
     expect(sender.contains(rowLink)).toBe(false);
     const agent = row.querySelector('[data-agent-name="planner-session"]');
     await waitFor(() => expect(agent?.getAttribute("data-agent-state")).toBe("running"));
+  } finally {
+    view.unmount();
+    listAgentStates.mockRestore();
+    listBroadcasts.mockRestore();
+  }
+});
+
+test.each([
+  [1, 0],
+  [61, 1],
+])("the page of one broadcast of %i says so %i times", async (total, said) => {
+  const listBroadcasts = spyOn(api, "listBroadcasts").mockResolvedValue({ rows: [sent], total });
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
+  const view = renderPage();
+  try {
+    await screen.findByRole("listitem");
+    expect(screen.queryAllByText(`These are the newest 1 of ${total} broadcasts.`)).toHaveLength(
+      said
+    );
   } finally {
     view.unmount();
     listAgentStates.mockRestore();

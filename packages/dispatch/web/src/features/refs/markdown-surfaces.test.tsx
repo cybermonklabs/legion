@@ -589,7 +589,10 @@ test("the broadcasts list shows each broadcast's first line formatted", async ()
     recipients: 2,
     replies: 1,
   };
-  const listBroadcasts = spyOn(api, "listBroadcasts").mockResolvedValue([sent]);
+  const listBroadcasts = spyOn(api, "listBroadcasts").mockResolvedValue({
+    rows: [sent],
+    total: 1,
+  });
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const view = render(
     <Providers>
@@ -1037,7 +1040,10 @@ describe("a Dispatch picture on every surface", () => {
       recipients: 2,
       replies: 1,
     };
-    const listBroadcasts = spyOn(api, "listBroadcasts").mockResolvedValue([sent]);
+    const listBroadcasts = spyOn(api, "listBroadcasts").mockResolvedValue({
+      rows: [sent],
+      total: 1,
+    });
     const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
     const view = render(
       <Providers>
