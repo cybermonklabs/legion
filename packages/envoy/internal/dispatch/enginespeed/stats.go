@@ -18,12 +18,14 @@ type sample struct {
 	cpu   time.Duration
 	parts map[string]time.Duration
 	notes map[string]int
+	sent  []int
 }
 
 type clock struct {
 	wall  time.Duration
 	parts map[string]time.Duration
 	notes map[string]int
+	sent  []int
 }
 
 func newClock() *clock {
@@ -54,7 +56,10 @@ func (c *clock) stays(name string, work func()) {
 
 func (c *clock) count(name string) { c.notes[name]++ }
 
-func (c *clock) size(name string, bytes int) { c.notes[name] += bytes }
+func (c *clock) request(bytes int) {
+	c.notes["request bytes"] += bytes
+	c.sent = append(c.sent, bytes)
+}
 
 func timed(work func(c *clock)) sample {
 	runtime.LockOSThread()
@@ -62,7 +67,7 @@ func timed(work func(c *clock)) sample {
 	c := newClock()
 	before := processorTime()
 	work(c)
-	return sample{wall: c.wall, cpu: processorTime() - before, parts: c.parts, notes: c.notes}
+	return sample{wall: c.wall, cpu: processorTime() - before, parts: c.parts, notes: c.notes, sent: c.sent}
 }
 
 func processorTime() time.Duration {

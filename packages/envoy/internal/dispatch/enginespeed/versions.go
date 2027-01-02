@@ -71,6 +71,8 @@ type realChange struct {
 	// goSpelled says that the stored text of the block is the Go copy's, which the engine writes
 	// otherwise.
 	goSpelled bool
+	// goWrote says that the stored text of the block is the Go copy's.
+	goWrote bool
 }
 
 // counted answers the changes that a document is judged on: those of versions that changed just one
@@ -199,10 +201,10 @@ func (h *history) add(v version) {
 			h.sameText++
 			return
 		}
-		h.changes = append(h.changes, realChange{blockChange{
+		h.changes = append(h.changes, realChange{blockChange: blockChange{
 			doc: v.Doc, alone: alone, was: next.tree.Children[older], is: h.last.tree.Children[newer],
 			old: next.text(older), new: h.last.text(newer), size: len(v.Text),
-		}, next, older, false})
+		}, stored: next, block: older})
 	}
 	if v.Number != newer+1 {
 		h.last = next

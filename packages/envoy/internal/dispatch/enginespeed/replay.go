@@ -87,7 +87,7 @@ func (r *realRun) editOf(older, newer *subject, groups []group) (blocks int, edi
 				continue
 			}
 			block := g.older[at]
-			ch := realChange{blockChange{was: older.tree.Children[block], is: newer.tree.Children[index], old: older.text(block), new: newer.text(index)}, older, block, false}
+			ch := realChange{blockChange: blockChange{was: older.tree.Children[block], is: newer.tree.Children[index], old: older.text(block), new: newer.text(index)}, stored: older, block: block}
 			if p, _, _, ok := r.planned(ch, ch, 0); ok {
 				plans = append(plans, p)
 				continue

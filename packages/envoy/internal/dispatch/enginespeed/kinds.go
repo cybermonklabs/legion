@@ -18,6 +18,8 @@ type kind struct {
 	where  string
 	make   func(w *writer) string
 	places func(w *writer, op string, block *pmdoc.Node, text string) []oneChange
+	// asMade says that the blocks are stored as they were made, and not as the engine writes them.
+	asMade bool
 }
 
 const (
@@ -32,11 +34,11 @@ var loneSigns = []string{"*", "_", "~", "["}
 var kinds = []kind{
 	{"a cell with an upright line", atCellsEnd, tableWith(func(w *writer) string {
 		return w.around([]string{`\|`, w.word() + `\|` + w.word(), `\| ` + w.word()}[w.random.IntN(3)])
-	}), cellEnds(false)},
+	}), cellEnds(false), false},
 	{"a cell with an upright line in code", atCellsEnd, tableWith(func(w *writer) string {
 		return w.around([]string{"`" + w.word() + ` \| ` + w.word() + "`", "`" + w.word() + `\|` + "`"}[w.random.IntN(2)])
-	}), cellEnds(false)},
-	{"the last cell of a row", atCellsEnd, tableWith(func(w *writer) string { return w.cell() }), cellEnds(true)},
+	}), cellEnds(false), false},
+	{"the last cell of a row", atCellsEnd, tableWith(func(w *writer) string { return w.cell() }), cellEnds(true), false},
 	{"an empty cell beside it", atCellsEnd, func(w *writer) string {
 		return w.table(func() (string, string) {
 			if w.random.IntN(2) == 0 {
@@ -44,17 +46,17 @@ var kinds = []kind{
 			}
 			return w.cell(), ""
 		})
-	}, cellEnds(false)},
-	{"a cell that begins or ends in bold", atCellsEnd, tableWith(func(w *writer) string { return w.withMarkedEnd("**", "**") }), cellEnds(false)},
+	}, cellEnds(false), false},
+	{"a cell that begins or ends in bold", atCellsEnd, tableWith(func(w *writer) string { return w.withMarkedEnd("**", "**") }), cellEnds(false), false},
 	{"a cell that begins or ends in a link", atCellsEnd, tableWith(func(w *writer) string {
 		return w.withMarkedEnd("[", "](https://example.com/"+w.word()+")")
-	}), cellEnds(false)},
+	}), cellEnds(false), false},
 	{"a cell whose last words stand in it several times", atCellsEnd, tableWith(func(w *writer) string {
 		last := w.words(1 + w.random.IntN(6))
 		return strings.Join([]string{last, w.words(3), last, w.words(2), last}, " ")
-	}), cellEnds(false)},
-	{"a cell of a table in a list", atCellsEnd, nested("- ", "  "), cellEnds(false)},
-	{"a cell of a table in a quotation", atCellsEnd, nested("> ", "> "), cellEnds(false)},
+	}), cellEnds(false), false},
+	{"a cell of a table in a list", atCellsEnd, nested("- ", "  "), cellEnds(false), false},
+	{"a cell of a table in a quotation", atCellsEnd, nested("> ", "> "), cellEnds(false), false},
 	{"a marked run with a lone sign", besideASign, func(w *writer) string {
 		marks := [][2]string{{"**", "**"}, {"*", "*"}, {"~~", "~~"}, {"[", "](https://example.com/" + w.word() + ")"}}[w.random.IntN(4)]
 		words := strings.Fields(w.words(24 + w.random.IntN(16)))
@@ -64,13 +66,13 @@ var kinds = []kind{
 			words[at] = []string{sign + words[at], words[at] + sign, `\` + sign + words[at], words[at] + `\` + sign, sign, `\` + sign}[w.random.IntN(6)]
 		}
 		return w.words(4) + " " + marks[0] + strings.Join(words, " ") + marks[1] + " " + w.words(4)
-	}, nil},
+	}, nil, false},
 	{"a mark in a link, and the same mark new beside the link, with a bare sign outside", "pieces", func(w *writer) string {
 		mark := []string{"*", "**", "_", "__"}[w.random.IntN(4)]
 		return w.withBareSign(mark, w.beside("["+w.turning(mark, w.phrase())+"](https://example.com/"+w.word()+")"))
 	}, atPhrase(func(w *writer) string {
 		return " " + w.turning([]string{"*", "**", "_", "__"}[w.random.IntN(4)], w.word())
-	})},
+	}), false},
 	{"a mark that the file spells otherwise, with a bare sign outside", "pieces", func(w *writer) string {
 		return w.withBareSign([]string{"*", "**", "_", "__", "~~", "~"}[w.random.IntN(6)], w.beside(w.phrase()))
 	}, atPhrase(func(w *writer) string {
@@ -81,7 +83,7 @@ var kinds = []kind{
 			return link(mark + w.words(2) + mark)
 		}
 		return []string{"", "", w.word(), "~"}[w.random.IntN(4)] + mark + inner[w.random.IntN(len(inner))] + mark + []string{"", "", w.word()}[w.random.IntN(3)]
-	})},
+	}), false},
 	{"words that stand again beside the same sign, once as text and once as a mark", "pieces", func(w *writer) string {
 		marks := [][3]string{{`\*`, "*", "*"}, {`\_`, "_", "_"}, {`\~\~`, "~~", "~~"}, {`\[`, "[", "](https://example.com/" + w.word() + ")"}, {`\*\*`, "**", "**"}}[w.random.IntN(5)]
 		phrase := w.words(1 + w.random.IntN(5))
@@ -92,7 +94,49 @@ var kinds = []kind{
 			text += " " + one + " " + w.words(w.random.IntN(8)+1)
 		}
 		return []string{text, "- " + strings.Join(strings.SplitAfterN(text, " ", 9), "") + "\n- " + w.words(3), "| a |\n| --- |\n| " + text + " |"}[w.random.IntN(3)]
-	}, nil},
+	}, nil, false},
+	{"a list item that becomes a task or another block", "changes", func(w *writer) string {
+		return "- " + w.words(5) + "\n- " + w.words(6) + "\n\n  " + w.words(5)
+	}, func(w *writer, op string, block *pmdoc.Node, text string) []oneChange {
+		starts := textblocksOf(block)
+		if op == "upload blocks" {
+			starts = nil
+			for at, line := range strings.Split(text, "\n") {
+				if line != "" {
+					starts = append(starts, span{from: lineStarts(text)[at] + 2})
+				}
+			}
+		}
+		if len(starts) == 0 {
+			return nil
+		}
+		at := starts[w.random.IntN(len(starts))].from
+		return []oneChange{{at, at, []string{"[ ] ", "[x] ", "<!-- " + w.word() + " --> ", "1. ", "# ", " ", "> ", w.word() + " ", "**" + w.word() + "** ", "[" + w.word() + "] "}[w.random.IntN(10)]}}
+	}, false},
+	{"signs beside letters outside ASCII", "pieces", func(w *writer) string {
+		sign := []string{"*", "_", "~", "**", "["}[w.random.IntN(5)]
+		return w.withBareSign(w.wide()+sign+w.wide(), w.beside(w.phrase()))
+	}, atPhrase(func(w *writer) string {
+		mark := []string{"*", "**", "_", "__", "~~"}[w.random.IntN(5)]
+		return []string{"", w.wide(), w.word()}[w.random.IntN(3)] + mark + []string{w.wide(), ""}[w.random.IntN(2)] + w.word() + mark + []string{"", w.wide(), " "}[w.random.IntN(3)]
+	}), false},
+	{"an address that ends in a sign", "changes", func(w *writer) string {
+		return w.withBareSign([]string{"*", "_", "~", "**", "["}[w.random.IntN(5)], w.beside(w.phrase()))
+	}, atPhrase(func(w *writer) string {
+		address := "https://example.com/" + w.word() + []string{"_", "~", "._", "*", "_~", ""}[w.random.IntN(6)]
+		return []string{address + " ", "<" + address + "> ", "[" + w.word() + "](" + address + ") ", "(" + address + ") ", "www.example.com/" + w.word() + "_ "}[w.random.IntN(5)]
+	}), false},
+	{"a sign left bare before a mark that stands behind it", "pieces", func(w *writer) string {
+		marked := []string{"`" + w.word() + "`", "fo*ur* " + w.word(), "**" + w.word() + "**", "~~" + w.word() + "~~", "[" + w.word() + "](https://example.com/" + w.word() + ")", "<b>" + w.word() + "</b>"}
+		return w.words(3) + " " + w.phrase() + " " + w.words(2) + " " + marked[w.random.IntN(len(marked))] + " " + w.words(3)
+	}, atPhrase(func(w *writer) string {
+		sign := []string{"`", "*", "_", "~~", "**", "[", "<", "``", "!["}[w.random.IntN(9)]
+		needless := []string{"", "", `\!`, `\#`, `\,`, `\` + sign, `a\_b`}[w.random.IntN(7)]
+		return strings.TrimSpace(needless + " " + sign + w.word())
+	}), false},
+	{"spellings that the file would not write", "changes", func(w *writer) string {
+		return w.withBareSign([]string{"*", "**", "_", "__", "~~", "~"}[w.random.IntN(6)], w.beside(w.phrase()))
+	}, atPhrase(func(w *writer) string { return w.turning([]string{"*", "**", "_", "__"}[w.random.IntN(4)], w.word()) }), true},
 }
 
 func (w *writer) around(middle string) string {
@@ -135,6 +179,11 @@ func nested(first, rest string) func(w *writer) string {
 	return func(w *writer) string {
 		return first + strings.ReplaceAll(tableWith((*writer).cell)(w), "\n", "\n"+rest)
 	}
+}
+
+// wide is a letter or a picture beyond ASCII.
+func (w *writer) wide() string {
+	return []string{"é", "🙂", "日", "ß", "—", "𝒳", "“"}[w.random.IntN(7)]
 }
 
 // turning puts a mark around words where its first sign may also close another one.

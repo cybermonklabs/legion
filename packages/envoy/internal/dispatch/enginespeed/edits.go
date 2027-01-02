@@ -141,7 +141,7 @@ func (s *subject) blockEdits(engine *mdengine.Engine, shares int, uncut bool, ba
 	var given []blockGiven
 	c.stays("find", func() {
 		for _, ch := range batch {
-			given = append(given, blockGiven{s.tree.Children[ch.block], s.text(ch.block), s.changeOf(ch, uncut)})
+			given = append(given, blockGiven{block: s.tree.Children[ch.block], text: s.text(ch.block), change: s.changeOf(ch, uncut)})
 		}
 	})
 	written, err := changeBlocks(engine, "edit blocks", shares, given, c)

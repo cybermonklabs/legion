@@ -65,7 +65,7 @@ func (t *tableParts) ask(one blockGiven) {
 
 func (t *tableParts) rowGiven(lines []string, row int) blockGiven {
 	table := t.whole.block
-	return blockGiven{withChildren(table, table.Children[0], table.Children[row]), strings.Join([]string{lines[0], lines[1], lines[row+1]}, "\n"), changedBlock{}}
+	return blockGiven{block: withChildren(table, table.Children[0], table.Children[row]), text: strings.Join([]string{lines[0], lines[1], lines[row+1]}, "\n"), known: t.whole.known}
 }
 
 func (t *tableParts) edit(lines []string) bool {
@@ -117,7 +117,8 @@ func (t *tableParts) upload(lines []string) bool {
 	flush := func() {
 		if len(lone) > 0 {
 			text := strings.Join(slices.Concat(lines[:headLines], lone), "\n")
-			t.ask(blockGiven{&pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "z"}}}, "z", changedBlock{Changes: []oneChange{{0, 1, text}}, uncut: true}})
+			line := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "z"}}}
+			t.ask(blockGiven{block: line, text: "z", change: changedBlock{Changes: []oneChange{{0, 1, text}}, uncut: true}})
 			lone = nil
 		}
 	}

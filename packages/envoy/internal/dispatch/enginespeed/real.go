@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -225,30 +226,20 @@ func cutRuns(block *pmdoc.Node, from, to place) []*pmdoc.Node {
 }
 
 func joined(parts ...[]*pmdoc.Node) []*pmdoc.Node {
+	all := slices.Concat(parts...)
 	var out []*pmdoc.Node
-	for _, part := range parts {
-		for _, node := range part {
-			if last := len(out) - 1; last >= 0 && node.Type == "text" && out[last].Type == "text" && sameMarks(node, out[last]) {
-				whole := *out[last]
-				whole.Text += node.Text
-				out[last] = &whole
-				continue
-			}
-			out = append(out, node)
+	for from, to := 0, 0; from < len(all); from = to {
+		texts := []string{all[from].Text}
+		for to = from + 1; to < len(all) && all[from].Type == "text" && all[to].Type == "text" && sameMarks(all[from], all[to]); to++ {
+			texts = append(texts, all[to].Text)
 		}
+		if len(texts) == 1 {
+			out = append(out, all[from])
+			continue
+		}
+		whole := *all[from]
+		whole.Text = strings.Join(texts, "")
+		out = append(out, &whole)
 	}
 	return out
-}
-
-// withRuns is block with what stands from first to last of the textblock at path replaced.
-func withRuns(block *pmdoc.Node, path []int, first, last place, inner []*pmdoc.Node) *pmdoc.Node {
-	out := *block
-	if len(path) > 0 {
-		out.Children = slices.Clone(block.Children)
-		out.Children[path[0]] = withRuns(block.Children[path[0]], path[1:], first, last, inner)
-		return &out
-	}
-	end := place{Run: len(block.Children)}
-	out.Children = joined(cutRuns(block, place{}, first), inner, cutRuns(block, last, end))
-	return &out
 }

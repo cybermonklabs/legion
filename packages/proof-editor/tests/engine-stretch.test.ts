@@ -147,8 +147,6 @@ function stretchOf({ markdown, doc }: Stored, first: string, last: string): Stre
       nested: block.type.name !== "paragraph",
       cell: block.type.name === "table",
       markdown: "",
-      signs: {},
-      marks: [],
     };
     const [inner, written] = [between(flat), between(markdown)];
     found.push({ line: node, start: position + 1, inner, written, inside });
@@ -236,18 +234,14 @@ const inside = (given: Partial<Inside>): Inside => ({
   cell: false,
   markdown: " one ",
   block: paragraphOf(" one "),
-  signs: {},
-  marks: [],
   ...given,
 });
-
-type Counts = Inside["signs"];
 
 describe("a stretch of a paragraph", () => {
   test.each([
     ["edit blocks", { starts: false, ends: true }, " and [more", " the road and \\[more."],
     ["upload", { starts: false, ends: true }, " and **more**", " the road and **more**."],
-    ["edit blocks", { starts: true, ends: false }, "# two", "\\# two road "],
+    ["edit blocks", { starts: true, ends: false }, "two #", "two # road "],
     ["upload", { starts: true, ends: false }, "two", "two road "],
   ] as const)("keeps its open ends: %s, %p", (op, open, by, markdown) => {
     const text = open.starts ? "one road " : " the road.";
@@ -281,68 +275,56 @@ describe("a stretch of a paragraph", () => {
   });
 
   test.each([
-    [" a https://road b ", [" [a"], ["a] ", " *a"]],
-    [" a https://road.example/a`b` c ", [" [a"], ["a] ", " *a"]],
-    [" a (https://road.example/a_b). [c](https://d) <https://e> ", [" <a"], [" [a"]],
-    [" a word> ", [" <a", " </"], [" [a", " <0", " < ", " <n"]],
-    [" ~5 minutes ", ["a~ "], [" ~0", " ~ ", " *a"]],
-    [" gone~ ", [" ~0"], ["a~ ", " ~ "]],
-    [" *word ", ["a* "], [" *a", "a_ "]],
-    [" a~~word~~ ", [" ~0", ".~a"], ["a~ ", "a~.", " *a"]],
-    [" a**word** ", [" *a"], ["a* ", "a_a"]],
-    [" a\\~*word* ", [" *a"], ["a* "]],
-    [" ~~a.~~*word* ", [" *a"], ["a* "]],
-    [" ~~*word*~~ ", [" *a", " ~a"], ["a* "]],
-    [" (**`word`**) ", [" *a"], ["a* "]],
-  ])("is taken unless a sign in it may pair with one outside it: %s", (markdown, pair, others) => {
-    const same = (sign: string) =>
-      answer({ op: "upload", parts: [{ markdown, inside: inside({ signs: { [sign]: 1 } }) }] })
-        .same;
-    expect(pair.filter(same)).toEqual([]);
-    expect(others.filter(same)).toEqual(others);
+    [" \\! *c three ", false],
+    [" \\! `c three ", false],
+    [" a\\_b _c three ", false],
+    [" a* three ", false],
+    [" [three ", false],
+    [" <b three ", false],
+    [" __c__ three ", false],
+    [" https://example.com/road._ three ", false],
+    [" **c** three ", true],
+    [" a\\_b three ", true],
+    [" a \\* 2 (c) - three? ", true],
+    [" [c](https://example.com) three ", true],
+  ])("is not taken if the file escapes a sign that the upload left bare: %s", (markdown, same) => {
+    const own = inside({ markdown: " three ", block: paragraphOf(" three ") });
+    expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(same);
   });
 
   test.each([
-    [" a**word** ", { " *a": 2 }, { " *a": 2 }, {}, true],
-    [" a**word** ", { " *a": 2, "a*a": 1 }, { " *a": 2 }, {}, false],
-    [" a**word** ", { " *a": 2 }, { " *a": 2 }, { "*": 1 }, false],
-    [" a**word** ", { " *a": 2 }, { " *a": 1, ";*a": 1 }, {}, false],
-    [" a word> ", { " <a": 1, " < ": 4, "a<=": 2 }, { " <a": 1 }, {}, true],
-    [" a word> ", { " <a": 1, " <!": 1 }, { " <a": 1, " <=": 1 }, {}, false],
-    [" a word> ", { " <a": 1, " <i": 1 }, { " <a": 1, " <=": 1 }, {}, false],
-    [" a word> ", { " <a": 1, " <n": 1 }, { " <a": 2 }, { " <a": 1, " <=": 1 }, true],
-    [" a word> ", { " <a": 1 }, { " <a": 1 }, { " <a": 1 }, false],
-  ] as [string, Counts, Counts, Counts, boolean][])(
-    "is taken if each sign outside that may pair is escaped there: %s, %p, %p, %p",
-    (markdown, signs, slashed, elsewhere, is) => {
-      const taken = (given: Partial<Inside>) =>
-        answer({ op: "upload", parts: [{ markdown, inside: inside({ signs, ...given }) }] }).same;
-      expect(taken({ slashed, elsewhere })).toBe(is);
-      expect(taken({})).toBe(false);
-      expect(taken({ slashed, elsewhere, brought: Object.keys(signs) })).toBe(false);
-    }
-  );
-
-  test("may begin with a mark at the start of the paragraph", () => {
-    const own = inside({
-      starts: true,
-      markdown: "one ",
-      block: paragraphOf("one "),
-      signs: { " *a": 1 },
-    });
-    const part = { markdown: "**`word`** ", inside: own };
-    expect(answer({ op: "upload", parts: [part] }).same).toBe(true);
+    ["one two three `code` six", " \\! `c three ", "one two ! `c three `code\\` six"],
+    ["one two three fo*ur* six", " \\! *c three ", "one two ! *c three fo*ur\\* six"],
+    ["one two three `code` six", " `c three ", "one two `c three `code\\` six"],
+  ])("reads otherwise in %s than by itself: %s", (text, by, markdown) => {
+    const on = stored(text);
+    const at = text.indexOf(" three ");
+    const changes = [{ from: at, to: at + 7, with: by }];
+    const own = stretchOf(on, "two", text.includes("fo*") ? "fo" : "`code`");
+    expect(changeWhole("upload", on, changes)?.markdown).toBe(markdown);
+    expect(changeInside("upload", on, own, changes)).toBeUndefined();
   });
 
   test.each([
-    [" *word ", "strong", false],
-    [" *word ", "strike_through", true],
-    [" a *word* ", "strong", true],
+    ["one ", "[ ] one ", false],
+    ["one ", "<!-- c --> one ", false],
+    ["one ", "1. one ", false],
+    ["one ", "# one ", false],
+    ["one ", " one ", false],
+    ["one ", "**two** one ", false],
+    ["one ", "road one ", true],
+    ["**one** two ", "**one** road ", true],
+    ["**one** two ", "**road** two ", false],
   ])(
-    "is taken unless a lone sign may pair with a mark outside it: %s, %s",
-    (markdown, mark, is) => {
-      const own = inside({ marks: [mark] });
-      expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(is);
+    "is not taken at the start of a block whose first word is new and no letter begins it: %s, %s",
+    (old, markdown, same) => {
+      const { doc } = stored(`${old}z`);
+      const line = doc.child(0);
+      const block = line.cut(0, line.content.size - 1).toJSON() as DocumentJSON;
+      for (const nested of [true, false]) {
+        const own = inside({ starts: true, nested, markdown: old, block });
+        expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(same);
+      }
     }
   );
 
@@ -358,81 +340,6 @@ describe("a stretch of a paragraph", () => {
     expect(answer({ op: "edit blocks", blocks: [{ block, changes, inside: own }] }).same).toBe(
       false
     );
-  });
-
-  test.each([
-    ["the same place", " early ~", "**", " a ~**b** ", true],
-    ["another place", " early (", "**", " a ~**b** ", false],
-    ["another mark", " early ~", "**", " a ~*b* ", false],
-    ["another sign", " early ~", "__", " a ~**b** ", false],
-  ])("may hold a mark that could close one outside, if it did before: %s", (...given) => {
-    const [, text, sign, markdown, is] = given;
-    const content = [
-      { type: "text", text },
-      { type: "text", text: "road", marks: [{ type: "strong" }] },
-      { type: "text", text: " " },
-    ];
-    const block = { type: "paragraph", content } as DocumentJSON;
-    const own = inside({
-      markdown: `${text.replace("~", "\\~")}${sign}road${sign} `,
-      block,
-      signs: { " *a": 1 },
-    });
-    expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(is);
-  });
-
-  test.each([
-    ["*", "*[iv](https://example.com) e*"],
-    ["*", "*[iv](https://example.com)*"],
-    ["**", "**[iv](https://example.com)**"],
-    ["_", '_"iv"_'],
-    ["__", '__"iv"__'],
-    ["*", '*"iv"*'],
-    ["*", "*`iv`*"],
-  ])(
-    "is taken by the signs of the upload, not by those written for it: a bare %s, %s",
-    (sign, by) => {
-      const text = `one ${sign}two three (five) six`;
-      const { doc } = stored(text);
-      const at = text.indexOf("five");
-      const changes = [{ from: at, to: at + 4, with: by }];
-      const own = stretchOf({ markdown: text, doc }, "three", "six");
-      const signs = { [` ${sign.slice(0, 1)}a`]: 1 };
-      const with_ = (given: Counts) => ({ ...own, inside: { ...own.inside, signs: given } });
-      expect(
-        changeInside("upload", { markdown: text, doc }, with_(signs), changes)
-      ).toBeUndefined();
-      expect(changeInside("upload", { markdown: text, doc }, with_({}), changes)).toBeDefined();
-    }
-  );
-
-  test("may hold a mark as before only if no other stretch of the change brings a sign", () => {
-    const content = [
-      { type: "text", text: " early ~" },
-      { type: "text", text: "road", marks: [{ type: "strong" }] },
-      { type: "text", text: " " },
-    ];
-    const block = { type: "paragraph", content } as DocumentJSON;
-    const own = inside({ markdown: " early \\~**road** ", block });
-    const same = (given: Partial<Inside>) =>
-      answer({ op: "upload", parts: [{ markdown: " a ~**b** ", inside: { ...own, ...given } }] })
-        .same;
-    expect(same({ signs: { " *a": 1 } })).toBe(true);
-    expect(same({ brought: [" *a"] })).toBe(false);
-  });
-
-  test("may not take a mark in a link as proof that the sign outside stays alone", () => {
-    const text = "one \\*two three [mi*dd*le](https://example.com) four five six";
-    const bare = text.replace("\\", "");
-    const { doc } = stored(text);
-    expect(stored(bare).markdown).toBe(text);
-    const at = bare.indexOf("five") + 1;
-    const changes = [{ from: at, to: at + 2, with: "*iv*" }];
-    const own = stretchOf({ markdown: bare, doc }, "three", "six");
-    const signs = { " *a": 1 };
-    const stretch = { ...own, inside: { ...own.inside, signs } };
-    expect(changeWhole("upload", { markdown: bare, doc }, changes)?.markdown).toContain("*two");
-    expect(changeInside("upload", { markdown: bare, doc }, stretch, changes)).toBeUndefined();
   });
 
   test.each([
@@ -495,16 +402,14 @@ describe("a stretch of a paragraph", () => {
     });
   });
 
-  test.each([
-    [" one** two ", ["strong"]],
-    [" one **two ", ["strong"]],
-    [" one_ two ", ["strong"]],
-    [" one.**two** ", ["strong"]],
-  ])("is not taken if it may end the run that it begins in: %s", (markdown, marks) => {
-    const content = [{ type: "text", text: " one ", marks: [{ type: "strong" }] }];
-    const own = inside({ block: { type: "paragraph", content } as DocumentJSON, marks });
-    expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(false);
-  });
+  test.each([[" one** two "], [" one **two "], [" one_ two "], [" one.**two** "]])(
+    "is not taken if it may end the run that it begins in: %s",
+    (markdown) => {
+      const content = [{ type: "text", text: " one ", marks: [{ type: "strong" }] }];
+      const own = inside({ block: { type: "paragraph", content } as DocumentJSON });
+      expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(false);
+    }
+  );
 
   test.each([
     ["begin", [" one ", "two "]],
@@ -520,7 +425,7 @@ describe("a stretch of a paragraph", () => {
       }));
       const block = { type: "paragraph", content } as DocumentJSON;
       const markdown = at === "begin" ? " one* two " : " one *two ";
-      const own = inside({ markdown, block, marks: ["strong", "emphasis"] });
+      const own = inside({ markdown, block });
       const changes = [{ from: 3, to: 3, with: "a" }];
       expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(false);
       expect(answer({ op: "edit blocks", blocks: [{ block, changes, inside: own }] }).same).toBe(
@@ -534,11 +439,8 @@ describe("a stretch of a paragraph", () => {
     const whole = stored(text);
     const changes = [{ from: 2, to: 2, with: " " }];
     expect(changeWhole("upload", whole, changes)?.markdown).toBe("- one road\n- the gate");
-    const own = (nested: boolean) =>
-      inside({ starts: true, nested, markdown: "one ", block: paragraphOf("one ") });
-    const taken = (nested: boolean) =>
-      answer({ op: "upload", parts: [{ markdown: " one ", inside: own(nested) }] }).same;
-    expect([taken(true), taken(false)]).toEqual([false, true]);
+    const own = inside({ starts: true, markdown: "one ", block: paragraphOf("one ") });
+    expect(answer({ op: "upload", parts: [{ markdown: " one ", inside: own }] }).same).toBe(false);
   });
 
   test.each([
@@ -573,7 +475,7 @@ describe("a stretch of a paragraph", () => {
     (op) => {
       const block = paragraphOf("one two ");
       const own = inside({ starts: true, markdown: "one two ", block });
-      const texts = ["road ", "# road ", "**gate** ", "```", "- road ", "", "[a]: b ", "<!-- "];
+      const texts = ["road ", "# road ", "a **gate** ", "```", "- road ", "", "[a]: b ", "<!-- "];
       const ask = (given: readonly string[]) => {
         const request: EngineRequest =
           op === "upload"
@@ -605,7 +507,7 @@ describe("a stretch of a paragraph", () => {
     let marks = 0;
     const mark = () => `m${++marks}`;
     const taken = { "edit blocks": 0, upload: 0 };
-    for (let round = 0; round < 40; round++) {
+    for (let round = 0; round < 60; round++) {
       marks = 0;
       const on = stored(blockOf(pick, mark));
       const line = Math.floor(random() * (marks / 6)) * 6;

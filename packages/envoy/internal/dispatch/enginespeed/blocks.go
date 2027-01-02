@@ -109,30 +109,25 @@ func textChange(old, next string) (from, to, end int) {
 	return from, len(old) - tail, len(next) - tail
 }
 
-// replaced is block with the inline nodes of one range of one textblock replaced. start is the
-// place of the textblock's content, counted as ProseMirror does, with the block at 0.
-func replaceInline(block *pmdoc.Node, start, from, to int, nodes []*pmdoc.Node) *pmdoc.Node {
-	position := 1
-	path := []int{}
-	at := block
-	for position != start {
-		inside := false
-		for index, child := range at.Children {
-			size := sizeOf(child)
-			if start > position && start < position+size {
-				path = append(path, index)
-				position++
-				at = child
-				inside = true
-				break
-			}
-			position += size
-		}
-		if !inside {
-			panic("no textblock there")
-		}
+// withInline is block with the inline nodes of one textblock replaced. start is the place of the
+// textblock's content, counted as ProseMirror does, with the block at 0.
+func withInline(block *pmdoc.Node, start int, nodes []*pmdoc.Node) *pmdoc.Node {
+	out := *block
+	if start == 1 {
+		out.Children = nodes
+		return &out
 	}
-	return withRuns(block, path, placeAt(at, from), placeAt(at, to), nodes)
+	position := 1
+	for index, child := range block.Children {
+		size := sizeOf(child)
+		if start > position && start < position+size {
+			out.Children = slices.Clone(block.Children)
+			out.Children[index] = withInline(child, start-position, nodes)
+			return &out
+		}
+		position += size
+	}
+	panic("no textblock there")
 }
 
 func placeAt(block *pmdoc.Node, unit int) place {
@@ -152,20 +147,24 @@ type writtenBlock struct {
 	cut   bool
 
 	pieces int
+	// longest is how many bytes of the stored text the longest of the pieces holds.
+	longest int
 }
 
 type blockGiven struct {
 	block  *pmdoc.Node
 	text   string
 	change changedBlock
+	// known says that the engine writes the text with the same bytes.
+	known bool
 }
 
 // changeBlock has the engine change one block, and puts the answer in its place.
 func changeBlock(engine *mdengine.Engine, op string, block *pmdoc.Node, text string, change changedBlock, c *clock) (writtenBlock, error) {
-	if out, ok := changeInside(engine, op, blockGiven{block, text, change}, change.Footnotes, c); ok {
+	if out, ok := changeInside(engine, op, blockGiven{block: block, text: text, change: change}, change.Footnotes, c); ok {
 		return out, nil
 	}
-	out, err := changeBlocks(engine, op, 1, []blockGiven{{block, text, change}}, c)
+	out, err := changeBlocks(engine, op, 1, []blockGiven{{block: block, text: text, change: change}}, c)
 	if err != nil {
 		return writtenBlock{}, err
 	}
@@ -215,6 +214,12 @@ func callBlocks(engine *mdengine.Engine, op string, given []blockGiven, own []in
 	shares := make([]share, len(own))
 	var asked []blockGiven
 	tables := 0
+	for _, index := range own {
+		if one := &given[index]; !one.change.uncut && len(one.text) >= windowsFrom {
+			learn(engine, one.text)
+			c.part("look the text up", func() { one.known, _ = isKnown(one.text) })
+		}
+	}
 	c.part("cut the cells", func() {
 		for at, index := range own {
 			shares[at].first = len(asked)
@@ -302,7 +307,7 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 			shares[index] = share{windows, asked}
 			for _, w := range shares[index].windows {
 				paragraph, text := w.cut(one.text)
-				own := &inside{Starts: w.starts, Ends: w.ends, Nested: w.nested, Cell: w.p.inCell, Markdown: text, outside: w.outside}
+				own := &inside{Starts: w.starts, Ends: w.ends, Nested: w.nested, Cell: w.p.inCell, Markdown: text}
 				if op == "upload blocks" {
 					own.Block = blockJSON(paragraph)
 				}
@@ -369,7 +374,7 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 func askChanged(engine *mdengine.Engine, r request, c *clock) ([]writtenPart, error) {
 	var encoded []byte
 	c.part("request", func() { encoded = encodeRequest(r) })
-	c.size("request bytes", len(encoded))
+	c.request(len(encoded))
 	var answered string
 	c.count("calls")
 	c.part("engine", func() {
@@ -401,13 +406,36 @@ func placed(written writtenPart) (writtenBlock, error) {
 // withWindows puts what the engine answers for each window in its place.
 func (g blockGiven) withWindows(windows []*window, written []writtenPart) writtenBlock {
 	out := writtenBlock{cut: true, pieces: len(windows), block: g.block}
-	changes := make([]oneChange, len(windows))
-	for index, w := range slices.Backward(windows) {
-		changes[index] = oneChange{w.written.from, w.written.to, written[index].Markdown}
-		out.block = replaceInline(out.block, w.p.start, w.inner.from, w.inner.to, blocksOf(written[index].Content)[0].Children)
+	var text strings.Builder
+	text.Grow(len(g.text) + len(g.text)/8)
+	at := 0
+	for index, w := range windows {
+		text.WriteString(g.text[at:w.written.from])
+		text.WriteString(written[index].Markdown)
+		at = w.written.to
+		out.longest = max(out.longest, w.written.to-w.written.from)
 	}
-	out.text = changedText(g.text, changes)
+	text.WriteString(g.text[at:])
+	out.text = text.String()
+	for end := len(windows); end > 0; {
+		in, first := windows[end-1].p, end-1
+		for first > 0 && windows[first-1].p.node == in.node {
+			first--
+		}
+		out.block = withInline(out.block, in.start, in.replaced(windows[first:end], written[first:end]))
+		end = first
+	}
 	return out
+}
+
+// replaced is the paragraph with what the engine answers for each of its windows in its place.
+func (p *paragraphAt) replaced(windows []*window, written []writtenPart) []*pmdoc.Node {
+	parts, from := make([][]*pmdoc.Node, 0, 2*len(windows)+1), place{}
+	for index, w := range windows {
+		parts = append(parts, cutRuns(p.node, from, placeAt(p.node, w.inner.from)), blocksOf(written[index].Content)[0].Children)
+		from = placeAt(p.node, w.inner.to)
+	}
+	return joined(append(parts, cutRuns(p.node, from, place{Run: len(p.node.Children)}))...)
 }
 
 func toUnits(text string, at int) int {
@@ -667,10 +695,9 @@ func (w *writer) misplaced(e *edges, text string, change span, upload bool) bool
 }
 
 // compareBlocks changes generated blocks at any place, inside marks too, and holds what the engine
-// answers from a piece against what it answers from the whole block. Half of the blocks are stored in
+// answers from a piece against what it answers from the whole block. One of six blocks is stored in
 // the Go copy's spelling. If moved, the borders of the windows are put where they do not
-// belong. With only a kind of place, it takes that kind's blocks and changes, half of them stored as
-// they were made, and prints no sums.
+// belong. With only a kind of place, it takes that kind's blocks and changes, and prints no sums.
 func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, moved bool, only *kind) map[string]int {
 	holdersFrom, windowsFrom = 1, 1
 	w := &writer{random: rand.New(rand.NewPCG(seed, 11))}
@@ -702,9 +729,11 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 		if err != nil {
 			continue
 		}
-		text, block, goSpelled := first.text, first.block, w.random.IntN(2) == 0
-		if only != nil && w.random.IntN(2) == 0 {
+		text, block, goSpelled := first.text, first.block, w.random.IntN(6) == 0
+		if only != nil && only.asMade {
 			text, goSpelled = strings.TrimRight(made, "\n"), true
+		} else if only != nil {
+			goSpelled = false
 		} else if goSpelled {
 			spelled := goReader{}.read(text+"\n\n[^note]: z", newClock())
 			if spelled.err != nil || len(spelled.texts) != 2 {

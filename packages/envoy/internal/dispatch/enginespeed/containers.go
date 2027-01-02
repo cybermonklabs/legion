@@ -51,6 +51,11 @@ func holderOf(r reader, block *pmdoc.Node, text string, notes []string) *holder 
 		return known.(*holder)
 	}
 	found := findHolder(r, block, text, notes)
+	if _, is := r.(engineReader); is && found != nil {
+		for index := range found.sub.tops {
+			know(found.sub.text(index), true)
+		}
+	}
 	holders.Store(key, found)
 	return found
 }

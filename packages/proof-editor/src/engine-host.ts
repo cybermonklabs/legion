@@ -6,8 +6,6 @@ import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { BLOCK_ID_NODES } from "./editor/schema/block-ids.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
 
-type Counts = Readonly<Record<string, number>>;
-
 export interface Inside {
   readonly starts: boolean;
   readonly ends: boolean;
@@ -15,11 +13,6 @@ export interface Inside {
   readonly cell: boolean;
   readonly markdown: string;
   readonly block?: DocumentJSON;
-  readonly signs: Counts;
-  readonly slashed?: Counts;
-  readonly elsewhere?: Counts;
-  readonly brought?: readonly string[];
-  readonly marks: readonly string[];
 }
 
 interface Place {
@@ -54,15 +47,7 @@ type EngineOperation =
   | { readonly op: "upload"; readonly parts: readonly UploadPart[] }
   | { readonly op: "edit blocks"; readonly blocks: readonly ChangedBlock[] };
 
-type Refusal =
-  | "border"
-  | "stored"
-  | "written"
-  | "closing sign"
-  | "angle"
-  | "address"
-  | "escape"
-  | "pair";
+type Refusal = "border" | "first word" | "stored" | "written" | "closing sign" | "bare sign";
 
 export interface WrittenPart {
   readonly markdown: string;
@@ -405,172 +390,58 @@ const holdsEnds = (line: ProseMirrorNode, { before, after }: Stretch) =>
     [line.lastChild, after.nodes[0]],
   ].every(([node, by]) => !by || (node && Mark.sameSet(node.marks, by.marks)));
 
-const SIGNS: Record<string, readonly string[]> = {
-  strong: ["*", "_"],
-  emphasis: ["*", "_"],
-  strike_through: ["~"],
-};
+const CLOSED_BY: Record<string, string> = { strong: "*_", emphasis: "*_", strike_through: "~" };
 
-const isMarker = (side: string) => /^[*_~n]$/.test(side);
-
-const sideOf = (char: string) => {
-  if (char.length > 1) return "a";
-  if (/\s/.test(char)) return " ";
-  if (/\d/.test(char)) return "0";
-  if (char === "") return "n";
-  if (/[*_~]/.test(char)) return char;
+const sideOf = (char = " ") => {
+  if (/[*_~\s]/.test(char)) return char.trim() || " ";
   return /[\p{P}\p{S}]/u.test(char) ? "." : "a";
 };
 
-const isWord = (side: string) => side === "a" || side === "0";
+const reaches = (near: string, far: string) =>
+  near !== " " && (near === "a" || near !== "." || far !== "a");
 
-const reaches = (near: string, far: string) => isWord(near) || (near !== " " && !isWord(far));
-
-const inWord = ([before, sign, after]: readonly string[]) =>
-  sign === "_" && isWord(before ?? "") && isWord(after ?? "");
-
-const pairsToward = (sign: string, near: string, far: string) =>
-  !inWord([...sign]) && (isMarker(near) || reaches(near, far));
-
-const opens = (sign: string) => pairsToward(sign, sign.slice(-1), sign.slice(0, 1));
-
-const closes = (sign: string) => pairsToward(sign, sign.slice(0, 1), sign.slice(-1));
-
-const signsOf = (line: ProseMirrorNode) =>
-  childrenOf(line).flatMap((node) =>
-    !node.isText || isCode(node)
-      ? []
-      : [...(node.text ?? "").matchAll(/(?<=(^|.))([*_~])(?=(.|$))/gsu)].map(
-          ([, before = "", sign = "", after = ""]) => sideOf(before) + sign + sideOf(after)
-        )
-  );
-
-const hasSign = (mark: Mark) => mark.type.name in SIGNS;
-
-const isLinked = (node: ProseMirrorNode) => node.marks.some((mark) => mark.type.name === "link");
-
-interface Turning {
-  readonly sign: string;
-  readonly as: string;
-}
-
-function withoutCode(text: string, line: ProseMirrorNode): string {
-  const codes = childrenOf(line).flatMap((node) => (isCode(node) ? [`\`${node.text}\``] : []));
-  return [...new Set(codes)].reduce((rest, code) => {
-    const around = rest.split(code);
-    const count = codes.filter((one) => one === code).length;
-    return around.length === count + 1 ? around.join("``") : rest;
-  }, text);
-}
-
-function turningSigns(text: string, line: ProseMirrorNode): Turning[] {
-  const own = withoutCode(text, line);
-  return [...own.matchAll(/\\[!-/:-@[-`{-~]|([*_~])\1*/g)].flatMap(({ 0: run, 1: sign, index }) => {
+const turningSigns = (text: string) =>
+  [...text.matchAll(/\\[!-/:-@[-`{-~]|([*_~])\1*/g)].flatMap(({ 0: run, 1: sign, index }) => {
     if (sign === undefined) return [];
-    const as = sideOf(own[index - 1] ?? " ") + sign + sideOf(own[index + run.length] ?? " ");
-    return opens(as) && closes(as) ? [{ sign, as: run + as }] : [];
+    const [before, after] = [sideOf(text[index - 1]), sideOf(text[index + run.length])];
+    const inWord = sign === "_" && before === "a" && after === "a";
+    return !inWord && reaches(before, after) && reaches(after, before) ? [sign] : [];
   });
-}
-
-function turnedBefore(inside: Stretch): Set<string> {
-  const text = withBareSigns(inside.markdown);
-  const [sign, other] = ["*", "_"].filter((one) => text.includes(one));
-  if (sign === undefined || other !== undefined || text.includes("&")) return new Set();
-  const nodes = childrenOf(inside.line);
-  const marks = nodes.flatMap((node, at) => {
-    const last = nodes[at - 1];
-    const [mark, second] = node.marks.filter(
-      (one) => hasSign(one) && !(last && one.isInSet(last.marks))
-    );
-    const ended = last?.marks.some((one) => !one.isInSet(node.marks));
-    if (mark === undefined || second !== undefined || ended || isLinked(node)) return [];
-    const run = { strong: 2, emphasis: 1 }[mark.type.name] ?? 0;
-    const before = last?.text?.slice(-1);
-    const after = isCode(node) ? "." : node.text?.slice(0, 1);
-    if (run === 0 || !before || !after) return [];
-    return [sign.repeat(run) + sideOf(before) + sign + sideOf(after)];
-  });
-  return new Set(marks);
-}
-
-const escapesOf = (text: string, sign: string) =>
-  (text.match(/\\[!-/:-@[-`{-~]/g) ?? []).filter((escaped) => escaped[1] === sign).length;
-
-const PLAIN_ADDRESS =
-  /^\(?(?:https?:\/\/|www\.|[-\w.+]+@)[-a-z\d]+(?:\.[-a-z\d]+)+(?:\/[-\w./~%#?=&+]*)?\)?[.,;:]?$/i;
-
-const addressesArePlain = (text: string) =>
-  (text.match(/\S*(?:https?:\/\/|www\.|@)\S*/gi) ?? []).every(
-    (word) => PLAIN_ADDRESS.test(word) || /^(?:<[^<>]*>|[^<>@]*\]\([^()]*\))[.,;:]?$/.test(word)
-  );
-
-const withBareSigns = (text: string) =>
-  text.replace(/\\[!-/:-@[-`{-~]/g, "").replace(/(?<=[\p{L}\p{N}])_+(?=[\p{L}\p{N}])/gu, "");
-
-const mayPair = (sign: string) => (sign[1] === "<" ? /[ai!/?]$/.test(sign) : !inWord([...sign]));
-
-const isSlashed = (sign: string) => mayPair(sign) && !/^;|&$/.test(sign);
-
-function standingBare({ signs, slashed = {}, elsewhere = {} }: Inside): string[] {
-  const sum = (counts: Counts, sign: string, counted: (one: string) => boolean) =>
-    Object.keys(counts).reduce(
-      (all, one) => (one[1] === sign && counted(one) ? all + (counts[one] ?? 0) : all),
-      0
-    );
-  const bare = new Map<string, boolean>();
-  return Object.keys(signs).filter((one) => {
-    const sign = one[1] as string;
-    if (!bare.has(sign)) {
-      const inCode = sum(elsewhere, sign, isSlashed);
-      const escaped = sum(slashed, sign, isSlashed) - inCode - (elsewhere[sign] ?? 0);
-      bare.set(sign, escaped < sum(signs, sign, mayPair));
-    }
-    return mayPair(one) && bare.get(sign);
-  });
-}
 
 const isAll = (line: ProseMirrorNode, mark: Mark) =>
   childrenOf(line).every((node) => mark.isInSet(node.marks));
 
-function pairsOutside(
+function mayCloseItsRun(
   line: ProseMirrorNode,
-  written: string,
-  given: string | undefined,
-  inside: Stretch
-): Refusal | undefined {
-  const run = inside.before.nodes.flatMap(({ marks }) => marks);
-  if (run.some((mark) => isAll(inside.line, mark) && !isAll(line, mark))) return "closing sign";
-  const around = run.map((mark) => mark.type.name);
-  const { brought = [] } = inside;
-  const stored = standingBare(inside);
-  const stand = (sign: string, all: readonly string[] = [...stored, ...brought]) =>
-    all.filter((one) => one[1] === sign);
-  const before = turnedBefore(inside);
-  const turning = [written, given ?? ""].flatMap((text) => turningSigns(text, line));
-  const ofMark = (marks: readonly string[], sign: string) =>
-    marks.some((mark) => SIGNS[mark]?.includes(sign));
-  const closing = turning.some(
-    ({ sign, as }) =>
-      stand(sign, brought).some(opens) ||
-      (!before.has(as) && (stand(sign, stored).some(opens) || ofMark(around, sign)))
+  texts: readonly string[],
+  { before, after, line: stored }: Stretch
+): boolean {
+  const run = [...before.nodes, ...after.nodes].flatMap(({ marks }) => marks);
+  return run.some(
+    (mark) =>
+      (isAll(stored, mark) && !isAll(line, mark)) ||
+      texts.flatMap(turningSigns).some((sign) => CLOSED_BY[mark.type.name]?.includes(sign))
   );
-  if (closing) return "closing sign";
-  if (`${written}${given}`.includes(">") && stand("<").some(mayPair)) return "angle";
-  if (given === undefined) return undefined;
-  if (stand("[").length > 0 && !addressesArePlain(given)) return "address";
-  const bare = (sign: string) => escapesOf(bareInWords(written), sign) > escapesOf(given, sign);
-  if (["`", "<", "("].some(bare)) return "escape";
-  const pairs = signsOf(line).some((one) => {
-    const sign = one[1] as string;
-    if (!bare(sign) || (!opens(one) && !closes(one))) return false;
-    return (
-      ofMark(inside.marks, sign) ||
-      (opens(one) && stand(sign).some(closes)) ||
-      (closes(one) && stand(sign).some(opens))
-    );
-  });
-  return pairs ? "pair" : undefined;
 }
+
+const signsIn = (text: string) =>
+  [...text.matchAll(/(\\?)([!-/:-@[-`{-~])/g)].map(([, slash, sign]) => ({
+    sign,
+    escaped: slash !== "",
+  }));
+
+function leftBare(given: string, written: string): boolean {
+  const [from, to] = [signsIn(given), signsIn(written)];
+  return (
+    from.length !== to.length ||
+    from.some((one, at) => one.sign !== to[at]?.sign || (to[at]?.escaped && !one.escaped))
+  );
+}
+
+const firstWord = (text: string) => /^\S*/.exec(text)?.[0];
+
+const beginsAnew = (text: string, { starts, cell, markdown }: Inside) =>
+  starts && !cell && firstWord(text) !== firstWord(markdown) && !/^\p{L}/u.test(text);
 
 function marksCovering(doc: ProseMirrorNode, from: number, to: number): readonly Mark[] {
   let covering: readonly Mark[] | undefined;
@@ -830,8 +701,9 @@ export class EngineHost {
       return refused("written");
     }
     if (!blankBesideLetters(own, inside)) return refused("border");
-    const pairs = pairsOutside(line, markdown, given, inside);
-    if (pairs !== undefined) return refused(pairs);
+    if (beginsAnew(own, inside)) return refused("first word");
+    if (given !== undefined && leftBare(given, markdown)) return refused("bare sign");
+    if (mayCloseItsRun(line, [markdown, given ?? ""], inside)) return refused("closing sign");
     const content = [line.cut(before.size, line.content.size - after.size).toJSON()];
     return { markdown: own, lines, content, open: false, same };
   }
@@ -841,9 +713,8 @@ export class EngineHost {
     let text = part.markdown;
     if (part.inside !== undefined) {
       if (part.inside.block === undefined) return refused("stored");
-      const { nested, starts, cell } = part.inside;
-      if (nested && starts && !cell && /^\s/.test(text)) return refused("border");
-      if (nested && text.includes("\n")) return refused("written");
+      if (beginsAnew(text, part.inside)) return refused("first word");
+      if (part.inside.nested && text.includes("\n")) return refused("written");
       const block = documentFromJSON(this.#engine.schema, part.inside.block);
       inside = this.#stretch(part.inside, block);
       text = held(text, inside);

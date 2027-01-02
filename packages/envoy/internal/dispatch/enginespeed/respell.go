@@ -200,6 +200,7 @@ func (o *own) block(block *pmdoc.Node, text string, notes []string, before strin
 		return out
 	}
 	out = ownBlock{blocksOf(got.Content)[0], got.Markdown}
+	know(out.text, true)
 	if out.text != text {
 		o.spelt++
 	}
@@ -230,6 +231,7 @@ func (o *own) subject(s *subject) *subject {
 func (o *own) change(ch realChange, stored *subject) realChange {
 	next := ownBlock{ch.is, ch.new}
 	if o.before[ch.old] {
+		ch.goWrote = true
 		was := ch
 		was.is, was.new = ch.was, ch.old
 		ch.goSpelled = o.block(ch.was, ch.old, ch.stored.notesOf(ch.old), was.before()).text != ch.old

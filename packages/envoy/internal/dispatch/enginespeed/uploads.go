@@ -93,7 +93,7 @@ func (r engineReader) readAll(texts []string, c *clock) []readPart {
 	}
 	var encoded []byte
 	c.part("request", func() { encoded = encodeRequest(asked) })
-	c.size("request bytes", len(encoded))
+	c.request(len(encoded))
 	var answered string
 	c.part("engine", func() {
 		var err error
@@ -140,6 +140,7 @@ func partOfAnswer(written writtenPart) readPart {
 
 type uploaded struct {
 	pieces   int
+	longest  int
 	blocks   []*pmdoc.Node
 	texts    []string
 	markdown string
@@ -189,7 +190,7 @@ func (s *subject) insideBlock(text string, place stretch) (blockGiven, bool) {
 	}
 	old := s.text(place.first)
 	change := changedBlock{Changes: textChanges(old, next), Footnotes: s.notesOf(next), piecesOnly: true}
-	return blockGiven{s.tree.Children[place.first], old, change}, true
+	return blockGiven{block: s.tree.Children[place.first], text: old, change: change}, true
 }
 
 func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string, c *clock) uploaded {
@@ -224,7 +225,7 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 			block := s.tree.Children[place.first]
 			if h := holderOf(r, block, s.text(place.first), s.notes); h != nil {
 				if written, _, ok := h.upload(r, block, next, letterFrom, skip, c); ok && !s.afterAList(place.first, written.block) {
-					out.cut, out.pieces = out.cut+1, out.pieces+written.pieces
+					out.cut, out.pieces, out.longest = out.cut+1, out.pieces+written.pieces, max(out.longest, written.longest)
 					read[index] = &done{[]*pmdoc.Node{written.block}, []string{written.text}}
 				}
 			}
@@ -238,7 +239,7 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 	if len(inside) > 0 {
 		for at, written := range r.pieces(inside, c) {
 			if written.cut {
-				out.cut, out.pieces = out.cut+1, out.pieces+written.pieces
+				out.cut, out.pieces, out.longest = out.cut+1, out.pieces+written.pieces, max(out.longest, written.longest)
 				read[insideOf[at]] = &done{[]*pmdoc.Node{written.block}, []string{written.text}}
 			}
 		}

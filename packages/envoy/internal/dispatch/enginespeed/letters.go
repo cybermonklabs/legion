@@ -14,7 +14,7 @@ import (
 // A window's stored text reads as the window's tree. A text elsewhere in the block that reads as the
 // same tree has the same letters, whatever signs stand around it there. So if the window's letters
 // stand once in the block, its text is the one at its place.
-type letters struct{ text, values string }
+type letters struct{ text, values *seeker }
 
 // isLetter says for each byte whether it belongs to a letter or a digit, or to a character beyond
 // ASCII.
@@ -56,12 +56,12 @@ func lettersOf(block *pmdoc.Node) letters {
 		}
 	}
 	walk(block)
-	return letters{string(text), string(values)}
+	return letters{seekerOf(string(text)), seekerOf(string(values))}
 }
 
 // holdOnce says whether the letters of a paragraph's stretch stand in the block once.
 func (l letters) holdOnce(stretch string) bool {
 	own := string(onlyLetters(nil, strings.ReplaceAll(stretch, leaf, "")))
-	_, lone := once(l.text, own)
-	return lone && own != "" && !strings.Contains(l.values, own)
+	_, lone := l.text.once(own)
+	return lone && own != "" && !l.values.holds(own)
 }
