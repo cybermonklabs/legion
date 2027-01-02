@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/websearch"
 )
@@ -113,6 +114,17 @@ func (a *AgentListener) webSearch(ctx context.Context, request agentwire.CallReq
 	if a.S.Deps.WebSearch == nil {
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentSearchUnavailable, "this server has no web search")
 	}
+	var spent int
+	if websearch.CallsModel(a.S.Deps.WebSearch) {
+		var err error
+		spent, err = goingrun.ReserveCall(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken)
+		switch {
+		case errors.Is(err, goingrun.ErrCallBudget):
+			return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallBudget, "%s", goingrun.ErrCallBudget.Error())
+		case err != nil:
+			return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+	}
 	found, err := a.S.Deps.WebSearch.Search(ctx, query)
 	switch {
 	case errors.Is(err, websearch.ErrUnavailable):
@@ -129,7 +141,7 @@ func (a *AgentListener) webSearch(ctx context.Context, request agentwire.CallReq
 		a.S.Log().Error("dispatch: encode a web search's answer", "error", err)
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.InternalError, "the server could not encode the search's answer")
 	}
-	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
+	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json", CallsUsed: spent}, nil
 }
 
 func goingGitHubPath(path, query string) (string, string, string, *apirefusal.AgentRefusal) {
