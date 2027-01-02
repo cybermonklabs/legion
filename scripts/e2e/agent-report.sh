@@ -710,7 +710,7 @@ self_test() {
     "$(saved_of "$work/workflow.json" <<<'{"pod":"p","reports":[{"attempt":"a"},{"attempt":"z"}],"waits":[{"attempt":"z"},{"attempt":"b"}]}' | jq -c .)" \
     '{"pod":"p","reports":[{"attempt":"a"}],"waits":[{"attempt":"b"}]}'
   put heard null
-  same "a list of messages that nobody read" "$(judge_heard "$work")" "UNKNOWN nobody read what Dispatch sent to the architect"
+  same "a list of comments that nobody read" "$(judge_heard "$work")" "UNKNOWN nobody read what Dispatch sent to the architect"
   printf '[{"id":"a"}]' >"$work/now.json"
   same "the waits of an answer of Dispatch" \
     "$(declared_in "$work/now.json" <<<'{"people":{"waits":[{"id":"q","ask_id":"k"},{"id":"v","task_wait":{"id":"v","attempt":"b"}},{"id":"w","task_wait":{"id":"w","attempt":"a"}}]}}' | jq -c 'map(.id)')" '["w"]'
@@ -1182,7 +1182,7 @@ started() { look last && talk | task_starts >"$dir/starts.json" && jq -e 'map(se
 next_counted() { look after && counted; }
 counted() { work_now "$dir/after.json" && jq -e 'any(.[]; .receipt != null)' "$dir/after.json" >/dev/null; }
 answered() { look after && jq -e 'all(.reports[]; .answer != null)' "$dir/disk-after.json" >/dev/null; }
-looked() { look last && { [ "$case" != refused ] || { talk | told_in >"$dir/told.json" && staging read "$issue" messages architect >"$dir/heard.json"; }; }; }
+looked() { look last && { [ "$case" != refused ] || { talk | told_in >"$dir/told.json" && staging read "$issue" comments architect >"$dir/heard.json"; }; }; }
 heard() { looked && work_now "$dir/later.json" && [[ $(judge "$case" "$dir" && judge_heard "$dir") != *" was told "* ]]; }
 moved() { look end && jq -e --slurpfile before "$dir/disk-before.json" '(.pod | type == "string" and . != $before[0].pod) and (.reports | type) == "array"' "$dir/disk-end.json" >/dev/null; }
 # gone: the pod of the issue was deleted, or another one stands in its place.

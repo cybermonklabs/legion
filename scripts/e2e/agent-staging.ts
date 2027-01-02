@@ -24,7 +24,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
-  agent-staging.ts read ISSUE work|pod|agents|conversation|messages|saved|sent|published|log|setting [ROLE]
+  agent-staging.ts read ISSUE work|pod|agents|conversation|comments|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
@@ -1844,8 +1844,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
         ...savedIn(await filesOf(pod, findSaved)),
       };
     }
-    case "messages":
-      return messagesOf(issue, role);
+    case "comments":
+      return commentsOf(issue, role);
     case "sent":
     case "published":
       return ask({ verb: what, issue });
@@ -1872,26 +1872,26 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
   }
 }
 
-type Message = {
+type Comment = {
   issue_key: string;
   created_at: string;
   body: string;
   deliveries: { attempt: number; state: string; error?: string | null }[];
 };
-function messagesIn(page: { items: Message[]; total: number }, issue: string) {
-  if (page.total > page.items.length) throw new Error("the agent has more messages than one page");
+function commentsIn(page: { items: Comment[]; total: number }, issue: string) {
+  if (page.total > page.items.length) throw new Error("the agent has more comments than one page");
   return page.items
-    .filter((message) => message.issue_key === issue)
+    .filter((comment) => comment.issue_key === issue)
     .map(({ created_at: at, body: text, deliveries }) => {
       const last = deliveries.toSorted((a, b) => a.attempt - b.attempt).at(-1);
       return { at, text, state: last?.state ?? null, error: last?.error ?? null };
     });
 }
-async function messagesOf(issue: string, role: string) {
+async function commentsOf(issue: string, role: string) {
   const session = await holderOf(issue, role);
   if (!session) throw new Error(`there is no session of the ${role}`);
-  const path = `/api/v2/agents/${encodeURIComponent(session)}/messages?limit=200`;
-  return messagesIn(JSON.parse(await dispatch("api", "--path", path)), issue);
+  const path = `/api/v2/agents/${encodeURIComponent(session)}/comments?limit=200`;
+  return commentsIn(JSON.parse(await dispatch("api", "--path", path)), issue);
 }
 
 async function holderOf(issue: string, role: string): Promise<string | undefined> {
@@ -2280,8 +2280,8 @@ async function selfTest() {
   const written = { issue_key: "T-1", created_at: "t", body: "b" };
   const failed = { attempt: 1, state: "failed", error: "no" };
   same(
-    "the messages of an agent",
-    messagesIn(
+    "the comments to an agent",
+    commentsIn(
       {
         items: [
           { ...written, deliveries: [{ attempt: 2, state: "sent", error: null }, failed] },
