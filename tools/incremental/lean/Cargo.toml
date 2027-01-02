@@ -1,0 +1,24 @@
+[package]
+name = "leanplug"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[features]
+# Plants a fault that the tests have to find: what a module no longer gives counts as unchanged.
+planted = []
+# The same: two contributions of a module never differ.
+blind = []
+
+[dependencies]
+incremental = { package = "incremental-engine", path = "../engine" }
+sha2 = "0.10"
+
+[lints.rust]
+missing_docs = "deny"
+
+# Without this the tests spend most of their time on digests.
+[profile.dev.package.sha2]
+opt-level = 3
