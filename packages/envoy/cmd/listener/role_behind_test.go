@@ -103,7 +103,10 @@ func TestAfterAWayBackANewerMessageOfARoleComesAfterTheOlderOnesThatWait(t *test
 			requireStatus(t, publish(t, rig, nil), http.StatusOK, "the newer send")
 		}},
 		{"a send with a time of its own to be kept", func(t *testing.T, rig *cameBackRig) {
-			requireStatus(t, publish(t, rig, map[string]any{"keep_for": "2h"}), http.StatusOK, "the newer send")
+			answer := inventoryMessageCall(t, rig.mux, "publish", map[string]any{
+				"topic": contracts.RoleTopicPrefix + rig.role, "source_session": sidesOther, "message": newer, "idempotency_key": "newer", "keep_for": "2h",
+			}, true, listenerListedSubject)
+			requireStatus(t, answer, http.StatusOK, "the newer send")
 		}},
 		{"a send that is not to be kept", func(t *testing.T, rig *cameBackRig) {
 			requireStatus(t, publish(t, rig, map[string]any{"keep": false}), http.StatusOK, "the newer send")
