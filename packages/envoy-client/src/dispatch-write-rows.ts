@@ -426,6 +426,10 @@ export const WRITE_ROWS = {
     writeObject({ session_id: z.string(), since: z.string() })
   ),
   unfollowAsk: emptied,
+  followCommentThread: /* @__PURE__ */ lazySchema("WRITE_ROWS.followCommentThread", () =>
+    writeObject({ session_id: z.string(), how: z.string() })
+  ),
+  unfollowCommentThread: emptied,
   deleteArtifact: emptied,
   writePersonWait: /* @__PURE__ */ lazySchema("WRITE_ROWS.writePersonWait", () =>
     writeObject({ id: z.string() })
@@ -445,6 +449,7 @@ export const WRITE_ROWS = {
   ),
   rejectSuggestion: commentOwner,
   editComment: commentOwner,
+  deleteComment: commentOwner,
   message: /* @__PURE__ */ lazySchema("WRITE_ROWS.message", () =>
     writeObject({ id: messageFields.id, advice })
   ),

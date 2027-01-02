@@ -920,7 +920,6 @@ test.skipIf(skip)(
       const writes = readJsonLines<unknown>(writesFile)
         .map((value) => DispatchWriteLine.parse(value))
         .filter(({ method, path }) => method !== "POST" || !previews.includes(path));
-      const issue = `/api/v1/issues/${x}`;
       const uploads = `/api/v2/issues/${x}/artifacts`;
       const inlineId = writes.find(
         ({ method, path, body }) => method === "POST" && path === uploads && body !== null
@@ -936,7 +935,7 @@ test.skipIf(skip)(
           body: expect.objectContaining({ priority: 0 }),
         }),
         expect.objectContaining({
-          path: `${issue}/comments`,
+          path: `/api/v2/issues/${x}/comments`,
           method: "POST",
           status: 201,
           code: null,

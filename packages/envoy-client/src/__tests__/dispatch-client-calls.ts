@@ -234,7 +234,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   unfollowCommentThread: (client) => client.unfollowCommentThread("comment-1", "session-1", actor),
   listCommentThreadFollowers: (client) => client.listCommentThreadFollowers("comment-1"),
   getComment: (client) => client.getComment("comment-1", AT),
-  commentBlocks: (client) => client.commentBlocks("comment-1"),
   resolveComment: (client) => client.resolveComment("comment-1", actor),
   reopenComment: (client) => client.reopenComment("comment-1", actor),
   acceptSuggestion: (client) => client.acceptSuggestion("comment-1", actor),
