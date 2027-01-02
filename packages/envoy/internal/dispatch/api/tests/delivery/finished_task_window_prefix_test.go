@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"testing"
 	"time"
@@ -80,6 +81,13 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 	}
 	seedFinishedWindowProjects(t, q, otherProjects)
 	seedFinishedWindowPositionalHistoryBulk(t, database, otherProjects, 1, otherIssuesPerProject, tasksPerIssue, asOf.Add(-24*time.Hour))
+	wantDB := storetest.Open(t)
+	seedFinishedWindowProjects(t, wantDB.Pool, []string{project})
+	seedFinishedWindowPositionalHistory(t, wantDB.Pool, []string{project}, 1, issueCount, tasksPerIssue, asOf.Add(-24*time.Hour))
+	seedFinishedWindowProjects(t, wantDB.Pool, otherProjects)
+	seedFinishedWindowPositionalHistory(t, wantDB.Pool, otherProjects, 1, otherIssuesPerProject, tasksPerIssue, asOf.Add(-24*time.Hour))
+	compareFinishedWindowPositionalSeed(t, q, wantDB.Pool, issueCount+otherProjectCount*otherIssuesPerProject,
+		(issueCount+otherProjectCount*otherIssuesPerProject)*stepsPerIssue)
 	execFinishedWindowPrefix(t, q, `analyze issues; analyze workflow_step_order; analyze workflow_nodes`)
 
 	var targetIssues, targetRows, otherProjectsWithRows, otherRows int
@@ -340,4 +348,72 @@ func execFinishedWindowPrefix(t *testing.T, q *store.Pool, sql string, args ...a
 	}); err != nil {
 		t.Fatalf("%v\n%s", err, sql)
 	}
+}
+
+func compareFinishedWindowPositionalSeed(t *testing.T, got, want *store.Pool, issues, steps int) {
+	t.Helper()
+	const orderByStep = ` order by n.attributes->>'issue', n.attributes->>'task', (n.attributes->>'step')::int`
+	for _, inventory := range []struct {
+		name, statement string
+		rows            int
+	}{
+		{"issues", `select jsonb_build_array(key, project_key, number, title, status, closed_at, created_at, rank, created_by)::text
+			from issues where project_key = 'DEEP' or project_key like 'OTHER%' order by key`, issues},
+		{"workflow_nodes", `select (to_jsonb(n) - 'id')::text from workflow_nodes n
+			where n.kind = 'step'` + orderByStep, steps},
+		{"workflow_tuples", `select (to_jsonb(t) - 'seq' - 'from_id')::text from workflow_nodes n
+			join workflow_tuples t on t.from_kind = n.kind and t.from_id = n.id
+			where n.kind = 'step'` + orderByStep, steps},
+		{"graph_nodes", `select (to_jsonb(g) - 'id')::text from workflow_nodes n
+			join graph_nodes g on g.kind = n.kind and g.id = n.id
+			where n.kind = 'step'` + orderByStep, steps},
+		{"graph_tuples", `select (to_jsonb(g) - 'seq' - 'from_id')::text from workflow_nodes n
+			join workflow_tuples t on t.from_kind = n.kind and t.from_id = n.id
+			join graph_tuples g on g.seq = t.seq + 1500000000000 and g.from_kind = n.kind and g.from_id = n.id
+			where n.kind = 'step'` + orderByStep, steps},
+		{"workflow_step_order", `select (to_jsonb(o) - 'edge' - 'id')::text from workflow_nodes n
+			join workflow_tuples t on t.from_kind = n.kind and t.from_id = n.id
+			join workflow_step_order o on o.edge = t.seq and o.id = n.id
+			where n.kind = 'step'` + orderByStep, steps},
+		{"table_counts", `select jsonb_build_array(
+			(select count(*) from workflow_nodes where kind = 'step'),
+			(select count(*) from workflow_tuples where from_kind = 'step'),
+			(select count(*) from graph_nodes where kind = 'step'),
+			(select count(*) from graph_tuples where from_kind = 'step'),
+			(select count(*) from workflow_step_order))::text`, 1},
+		{"triggers", `select format('%s %s %s', tgrelid::regclass, tgname, tgenabled)
+			from pg_trigger where tgrelid in ('workflow_nodes'::regclass, 'workflow_tuples'::regclass,
+				'graph_nodes'::regclass, 'graph_tuples'::regclass, 'workflow_step_order'::regclass) order by 1`, 0},
+	} {
+		gotCount, gotRows := finishedWindowFixtureFingerprint(t, got, inventory.statement)
+		wantCount, wantRows := finishedWindowFixtureFingerprint(t, want, inventory.statement)
+		if wantCount == 0 || (inventory.rows > 0 && wantCount != inventory.rows) || gotCount != wantCount || gotRows != wantRows {
+			t.Fatalf("positional fixture %s: bulk %d rows %x, trigger path %d rows %x, expected count %d",
+				inventory.name, gotCount, gotRows, wantCount, wantRows, inventory.rows)
+		}
+		t.Logf("positional fixture equivalence %s rows=%d sha256=%x", inventory.name, gotCount, gotRows)
+	}
+}
+
+func finishedWindowFixtureFingerprint(t *testing.T, q *store.Pool, statement string) (int, string) {
+	t.Helper()
+	rows, err := q.Query(t.Context(), statement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	digest := sha256.New()
+	var count int
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(digest, row)
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return count, string(digest.Sum(nil))
 }
