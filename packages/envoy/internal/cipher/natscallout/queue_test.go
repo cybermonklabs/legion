@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1065,4 +1066,27 @@ func TestARequestDroppedPastThePendingLimitIsCounted(t *testing.T) {
 		return drops, drops == 2
 	})
 	hold.release()
+}
+
+func TestTheOpeningOfABurstIsMeasured(t *testing.T) {
+	s := startFlooded(t)
+	_, userKey := testnats.User(t)
+	msg := s.requests.message(t, userKey, signInRow{req: Request{Token: "flood", Sig: "flood", Host: floodHost}})
+	const n = 5000
+	for _, places := range []int{1, 2, 4, runtime.GOMAXPROCS(0)} {
+		work := make(chan struct{}, places)
+		var wait sync.WaitGroup
+		began := time.Now()
+		for range n {
+			wait.Add(1)
+			work <- struct{}{}
+			go func() {
+				defer wait.Done()
+				s.service.answer.open(&nats.Msg{Sub: msg.Sub, Reply: msg.Reply, Header: msg.Header, Data: msg.Data}, receipt{at: began, now: began})
+				<-work
+			}()
+		}
+		wait.Wait()
+		t.Errorf("%d requests opened in %s, %d at a time, of %d bytes each", n, time.Since(began), places, len(msg.Data))
+	}
 }
