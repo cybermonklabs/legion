@@ -42,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals:    stepWriteRefusals(),
 		RefusalForm: routing.RefusalProblem,
 		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Record your acceptance of", Picks: goingAcceptancePicks, New: "id", Words: goingAcceptanceWords,
-			Leaves: goingapi.LeavesMade, Example: "record that I accept the pull request of this issue: passed",
+			Leaves: goingapi.LeavesMade, Example: "record that I accept the pull request of this issue: passed, finished at 14:00 today",
 			Unfilled: goingAcceptanceUnfilled("type", "agent", "session", "model", "set_model", "profile", "answers", "returned_to", "report", "start_ordinal")},
 	}
 })

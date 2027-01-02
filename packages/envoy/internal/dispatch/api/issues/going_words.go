@@ -26,7 +26,7 @@ var goingAcceptancePicks = map[string]any{
 
 var goingAcceptanceWords = map[string]string{
 	"repo": "repository", "pull_request": "pull request", "start_commit": "start commit", "end_commit": "accepted commit",
-	"started_at": "start", "ended_at": "end",
+	"started_at": "start", "ended_at": "end", "result": "result",
 }
 
 func goingAcceptanceUnfilled(members ...string) map[string]string {

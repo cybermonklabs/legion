@@ -165,7 +165,7 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	}
 	nameValues(&shown, lookups, operation, pattern, record)
 	nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
-	if changes := operation.Method != http.MethodPost; err == nil && (changes || record != nil && pattern == operation.Pattern) {
+	if changes := operation.Method != http.MethodPost && !operation.Makes(); err == nil && (changes || record != nil && pattern == operation.Pattern) {
 		if changes {
 			pattern, record, err = changedRecord(ctx, lookups, operation, values, pattern, record)
 			if errors.Is(err, errPastPages) {
@@ -185,14 +185,15 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	return shown, err
 }
 
-// heldOnce refuses a write that sets each member only where its record holds none (Once), where it
-// sends a member another value than the one the record shows now: the record would keep its own.
 func heldOnce(operation goingapi.Operation, call goingapi.Call, before json.RawMessage) error {
 	var held map[string]json.RawMessage
 	if json.Unmarshal(before, &held) != nil {
 		return nil
 	}
 	for _, member := range slices.Sorted(maps.Keys(call.Body)) {
+		if _, fixed := operation.Picks[member]; fixed {
+			continue
+		}
 		sent, err := json.Marshal(call.Body[member])
 		if value, holds := held[member]; err == nil && holds && string(value) != "null" && !bytes.Equal(value, sent) {
 			return refusal("it already records %s %s, and Dispatch keeps a value that it records", cmp.Or(operation.Word(member), member), value)
