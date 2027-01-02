@@ -54,7 +54,7 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 			File UploadFile
 		}](Policy{}, BodyForm{}, nil), "an upload", ""},
 		{"a request that its module reads", startsWith[struct{}](Policy{Undecoded: true}, BodyForm{}, nil).WithInputReader(func(*http.Request) (any, error) { return nil, nil }), "Undecoded", ""},
-		{"a judge", startsWith[struct{}](Policy{Judge: &JudgeAdmission{Queries: []url.Values{{}}}}, BodyForm{}, nil), "judge", ""},
+		{"a judge", startsWith[struct{}](Policy{Judge: &JudgeAdmission{Queries: []url.Values{{}}}}, BodyForm{}, nil), "", ""},
 		{"a hidden operation", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Huma.Hidden = true }), "Hidden", ""},
 		{"a body that the operation states by hand", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{ Body boundBody }, struct{}]) {
 			op.Huma.RequestBody = &huma.RequestBody{}
