@@ -6,16 +6,18 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -73,27 +75,50 @@ func TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive(t *testing.T) {
 	}
 	attempts := launches()
 	panes := pinnedBuildPanes(t, earlier, cfg.Project)
+	bootFile := filepath.Join(runtime.SecretsDir(cfg.StateDir), string(architect))
+	boot, err := os.ReadFile(bootFile)
+	if err != nil {
+		t.Fatalf("read the boot token the pinned build gave %s: %v", architect, err)
+	}
 	t.Logf("the pinned build holds %s at generation %d in state %s with session %s at %s; task launches %+v; panes %q",
 		architect, before.Generation, before.State, before.Session, before.Locator.Incarnation, attempts, panes)
-	if len(panes) != 1 {
-		t.Fatalf("the pinned build's tmux server holds the panes %q, want the one of %s", panes, architect)
+	if len(panes) != 1 || len(attempts) == 0 {
+		t.Fatalf("the pinned build holds the panes %q and the task launches %+v of %s, want one pane and its task attempt", panes, attempts, architect)
 	}
 
 	earlier.stop()
 	if after := pinnedBuildPanes(t, earlier, cfg.Project); !slices.Equal(after, panes) {
 		t.Fatalf("the pinned build's stop changed the panes from %q to %q", panes, after)
 	}
-	candidate, _ := earlier.replaceWithCandidate(overrides{})
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		view := candidate.claim(architect)
-		t.Logf("the candidate holds %s at generation %d in state %s with session %s at %v, ready %v; task launches %+v; panes %q",
-			architect, view.Generation, view.State, view.Session, view.Locator, view.LastReady, launches(), pinnedBuildPanes(t, earlier, cfg.Project))
-		time.Sleep(2 * time.Second)
+	var helloed atomic.Bool
+	candidate, _ := earlier.replaceWithCandidate(overrides{beforeDecision: func(token claim.Token, ev supervise.Event) {
+		if hello, ok := ev.(supervise.StreamHello); ok && token == architect && hello.Generation == before.Generation {
+			helloed.Store(true)
+		}
+	}})
+	var view api.OperatorClaim
+	testwait.Eventually(t, "the candidate to take the pane of "+string(architect)+" or to start it again", func() bool {
+		view = candidate.claim(architect)
+		return helloed.Load() || view.Generation != before.Generation || view.Locator == nil ||
+			view.Locator.Incarnation != before.Locator.Incarnation
+	})
+	if view.Generation != before.Generation || view.Session != before.Session || view.Locator == nil ||
+		view.Locator.Incarnation != before.Locator.Incarnation {
+		t.Fatalf("the candidate holds %s at generation %d with session %q at %v, want the pinned build's generation %d, session %q and process %s",
+			architect, view.Generation, view.Session, view.Locator, before.Generation, before.Session, before.Locator.Incarnation)
 	}
-	_ = runtime.SecretsDir
-	_ = exec.Command
-	_ = strings.TrimSpace
+	if after := launches(); !slices.EqualFunc(after, attempts, func(a, b store.SavedTaskLaunch) bool {
+		return a.TaskLaunch == b.TaskLaunch && a.Session == b.Session && a.ProcessGeneration == b.ProcessGeneration &&
+			(a.ProcessLocator == nil) == (b.ProcessLocator == nil) && (a.ProcessLocator == nil || a.ProcessLocator.Incarnation == b.ProcessLocator.Incarnation)
+	}) {
+		t.Fatalf("the candidate changed the task launches of %s from %+v to %+v", architect, attempts, after)
+	}
+	if after := pinnedBuildPanes(t, earlier, cfg.Project); !slices.Equal(after, panes) {
+		t.Fatalf("the candidate changed the panes from %q to %q", panes, after)
+	}
+	if again, err := os.ReadFile(bootFile); err != nil || string(again) != string(boot) {
+		t.Fatalf("the candidate gave %s another boot token, so it started the worker again: %v", architect, err)
+	}
 }
 
 func pinnedBuildPanes(t *testing.T, a *pinnedBuild, project string) []string {
