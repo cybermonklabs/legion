@@ -504,16 +504,17 @@ func TestAnEdgeListenerReadsWithNoWordThatMailWaits(t *testing.T) {
 	rig.awaitReceipts(t, "copy-a")
 	second := rig.keeps(t, 2, "b", "")
 	asked := len(rig.service.Asked())
-	testwait.Until(t, "the listener to ask for the role's mail again, with the clock moved only while the wait for the next look is armed alone", func() (string, bool) {
+	testwait.Until(t, "the listener to ask for the role's mail again, with the clock moved only while it has not asked and the wait for the next look is armed alone", func() (string, bool) {
 		fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			return now.Add(edgeRoleMailRead), len(armed) == 1
+			return now.Add(edgeRoleMailRead), len(armed) == 1 && len(rig.service.Asked()) == asked
 		})
 		got := len(rig.service.Asked())
 		return fmt.Sprintf("asked %d times, the fake at %v", got, fake.Now()), got > asked
 	})
 	requireFrames(t, standIn.receive(t, 1), second)
 	rig.awaitReceipts(t, "copy-a", "copy-b")
-	require.LessOrEqual(t, len(rig.service.Listed()), 1+int(fake.Now().Sub(began)/time.Minute), "the holders are asked for once a minute")
+	require.Less(t, fake.Now().Sub(began), time.Minute, "the mail of a role is asked for every few seconds")
+	require.Len(t, rig.service.Listed(), 1, "the holders are asked for once a minute")
 }
 
 func TestAListenerThatHearsTheWordAsksForNoHoldersAndReadsAgainAfterAReconnect(t *testing.T) {

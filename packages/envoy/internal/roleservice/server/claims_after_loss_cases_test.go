@@ -127,11 +127,7 @@ func (p *programs) leaseOf(t *testing.T, name string) *rolelease.Lease {
 func (p *programs) notesLoss(t *testing.T, at time.Time) {
 	t.Helper()
 	rolestoretest.Serve(t, p.admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupService, LeasesLostAt: at.Truncate(time.Millisecond)})
-	stored, found := p.record(t, bus.RoleGroupsBucket, bus.RoleGroupRest)
-	require.True(t, found)
-	group, err := roles.DecodeGroup(bus.RoleGroupRest, stored.Data)
-	require.NoError(t, err)
-	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} %d\n", bus.RoleGroupRest, roles.GroupService, group.Number)
+	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} %d\n", bus.RoleGroupRest, roles.GroupService, p.group(t, bus.RoleGroupRest).Number)
 	testwait.Until(t, "the listener to read of the loss", func() (string, bool) {
 		metrics := p.metrics(t)
 		return metrics, strings.Contains(metrics, series)
