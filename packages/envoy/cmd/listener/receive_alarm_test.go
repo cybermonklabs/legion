@@ -712,7 +712,6 @@ func TestARefusalAnotherSendCouldHaveDrawnCountsTowardTheDurablesAlarmBoundAndAD
 			t.Parallel()
 			logs := &cmdtest.LockedBuffer{}
 			r := &durableReceiver{durableReceiverOptions: durableReceiverOptions{
-				lease:  &lease{},
 				logger: logging.NewWithWriter("test", logs),
 				timing: receiveConfig{alarmAfter: time.Second, alarmEvery: time.Hour},
 			}}
