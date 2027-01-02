@@ -2868,10 +2868,11 @@ func (m *Machine) launchOverRecordedEnd() bool {
 // an exact task claim that holds no task of its own for the task roster again (taskProcessDied) or relaunches another
 // claim, with no charge (died). A start row that finished before that decision would leave the claim with no start, so
 // the row waits, with no mark, and asks for the start again at its next run. A look that gets no answer (the runtime
-// cannot probe, or its answer is uncertain) decides nothing, and the timer looks again. The wait is bounded: it ends at
-// the first look that gets an answer (judge), and at the latest at the launch's registration deadline, which decides the
-// launch as the end of the process would (registrationDeadline), and earlier when the claim leaves that state (an end,
-// a stop, a registration).
+// cannot probe, or its answer is uncertain) decides nothing, and the timer looks again. The wait ends at the first of
+// three events: a look that gets an answer (judge); the launch's registration deadline, or a later try of it, whose
+// read of the task claim succeeds and which decides the launch as the end of the process would
+// (registrationDeadline); or the claim leaving that state (an end, a stop, a registration). It has no end only while
+// the runtime gives no answer and the read of the task claim fails at the same time.
 func (m *Machine) launchDropped() bool {
 	return m.bootLookOwed && m.launchOverRecordedEnd()
 }
