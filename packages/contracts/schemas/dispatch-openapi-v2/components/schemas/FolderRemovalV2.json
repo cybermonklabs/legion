@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "folder": {
+      "$ref": "#/components/schemas/FolderV2"
+    },
+    "moved_documents": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "moved_folders": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "parent_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "folder",
+    "parent_id",
+    "moved_folders",
+    "moved_documents"
+  ],
+  "type": "object"
+}

@@ -100,6 +100,7 @@ const (
 	ProjectPathProjectForTest            = routing.ProjectPathProject
 	ProjectPathResultForTest             = routing.ProjectPathResult
 	ProjectPathSessionForTest            = routing.ProjectPathSession
+	ProjectPathFolderForTest             = routing.ProjectPathFolder
 	ReadWritesNothingForTest             = routing.ReadWritesNothing
 	ReadWritesStateForTest               = routing.ReadWritesState
 	ScopeDeploymentForTest               = routing.ScopeDeployment

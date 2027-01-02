@@ -1,0 +1,376 @@
+{
+  "delete": {
+    "description": "Delete a folder, a bearer naming its session in actor. No document is deleted: each document and folder filed directly in it moves up to the folder above it, or to the top of the list where the folder stood at the top, with what it holds, and keeps its address, versions and links. Whoever may upload a document to the issue may delete its folders. Answers 200 {folder, parent_id, moved_folders, moved_documents}: the folder as it stood, the folder they moved to, and the ids of the folders and documents that moved, and appends folder.removed, an event that wakes nobody. 404 FOLDER_NOT_FOUND for an id that no live folder has, a folder deleted before included, or whose issue the caller may not see; 409 ISSUE_CLOSED for a folder of a closed issue.",
+    "operationId": "deleteApiV2FoldersById",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ActorInput"
+          }
+        }
+      }
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/FolderRemovalV2"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "EDIT_QUEUE_FULL": 429,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "FOLDER_NOT_FOUND": 404,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_CLOSED": 409,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
+    },
+    "x-write-scope": "project"
+  },
+  "patch": {
+    "description": "Rename a folder, move it, or both, a bearer naming its session in actor: name is the new name, and parent_id the live folder of the same issue to file it in, null for the top of the list; a field left out keeps its value. The folder moves with every folder and document inside it, and no document's address, versions or links change. Whoever may upload a document to the issue may change its folders. A name that is empty after its spaces are trimmed, longer than 200 characters or holds a control character is 400 INVALID_FOLDER. A move into the folder itself or into a folder inside it is 409 FOLDER_CYCLE, and one that would put a folder more than 8 levels below the top, counting the deepest folder that moves, is 409 FOLDER_TOO_DEEP. Answers 200 the folder and appends folder.renamed for a new name and folder.moved for a new place, events that wake nobody; a write that changes nothing appends no event. 404 FOLDER_NOT_FOUND for an id that no live folder has or whose issue the caller may not see, and for a parent_id that no live folder of the issue has; 409 ISSUE_CLOSED for a folder of a closed issue.",
+    "operationId": "patchApiV2FoldersById",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/PatchFolderInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/FolderV2"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "EDIT_QUEUE_FULL": 429,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "FOLDER_CYCLE": 409,
+      "FOLDER_NOT_FOUND": 404,
+      "FOLDER_TOO_DEEP": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_FOLDER": 400,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_CLOSED": 409,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
+    },
+    "x-write-scope": "project"
+  }
+}

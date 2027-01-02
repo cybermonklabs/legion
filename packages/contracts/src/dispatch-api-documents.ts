@@ -128,6 +128,74 @@ export const ArtifactRemovedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 
 export type ArtifactRemovedEventPayload = z.output<typeof ArtifactRemovedEventPayloadSchema>;
 
+export const FolderSchema = /* @__PURE__ */ lazySchema("FolderSchema", () =>
+  z
+    .strictObject({
+      id: z.string(),
+      issue_key: z.string(),
+      project: z.string(),
+      name: z.string(),
+      parent_id: z.string().nullable(),
+      documents: z.array(z.string()).readonly(),
+      created_by: ActorSchema,
+      created_at: z.string(),
+    })
+    .readonly()
+);
+
+export type Folder = z.output<typeof FolderSchema>;
+
+export const FolderCreatedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "FolderCreatedEventPayloadSchema",
+  () => z.strictObject({ folder: FolderSchema }).readonly()
+);
+
+export type FolderCreatedEventPayload = z.output<typeof FolderCreatedEventPayloadSchema>;
+
+export const FolderRenamedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "FolderRenamedEventPayloadSchema",
+  () => z.strictObject({ folder: FolderSchema, previous_name: z.string() }).readonly()
+);
+
+export type FolderRenamedEventPayload = z.output<typeof FolderRenamedEventPayloadSchema>;
+
+export const FolderMovedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "FolderMovedEventPayloadSchema",
+  () => z.strictObject({ folder: FolderSchema, previous_parent_id: z.string().nullable() }).readonly()
+);
+
+export type FolderMovedEventPayload = z.output<typeof FolderMovedEventPayloadSchema>;
+
+export const FolderRemovedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "FolderRemovedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        folder: FolderSchema,
+        parent_id: z.string().nullable(),
+        moved_folders: z.array(z.string()).readonly(),
+        moved_documents: z.array(z.string()).readonly(),
+      })
+      .readonly()
+);
+
+export type FolderRemovedEventPayload = z.output<typeof FolderRemovedEventPayloadSchema>;
+
+export const ArtifactPlacedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "ArtifactPlacedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        artifact_id: z.string(),
+        slug: z.string(),
+        folder_id: z.string().nullable(),
+        previous_folder_id: z.string().nullable(),
+      })
+      .readonly()
+);
+
+export type ArtifactPlacedEventPayload = z.output<typeof ArtifactPlacedEventPayloadSchema>;
+
 export const ArtifactRestoredEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "ArtifactRestoredEventPayloadSchema",
   () => z.strictObject({ artifact: ArtifactSchema }).readonly()

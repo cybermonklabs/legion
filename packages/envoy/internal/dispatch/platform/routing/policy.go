@@ -429,6 +429,7 @@ const (
 	ProjectPathMessage
 	ProjectPathResult
 	ProjectPathSession
+	ProjectPathFolder
 )
 
 func (bounds ListBounds) Limits() (least, fallback, most int) {
