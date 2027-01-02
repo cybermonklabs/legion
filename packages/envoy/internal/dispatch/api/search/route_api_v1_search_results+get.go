@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -27,5 +28,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchResultsRouteQuery{},
 	},
+	OwnerRules:   []store.OwnerRule{store.OwnerPicksSearchCandidates},
 	AbsentFields: asof.SearchFields(),
 })

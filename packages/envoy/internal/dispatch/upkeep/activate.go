@@ -321,7 +321,7 @@ const inputsLockTimeout = 80 * time.Second
 //
 // fillCounts is the counts fill of an activation of search upkeep. It locks its tables with
 // LockInputs before its first read, because that read takes the one snapshot of the whole fill.
-// Before them it takes search_upkeep_switched (HoldUpkeepSwitch), because its commit records the
+// Before them it takes search_upkeep_switched (HoldUpkeepSwitchSQL), because its commit records the
 // switch there, and a removal of the older upkeep locks that table first and the inputs after it.
 // Keep that order. With the read first, the fill would miss what another session commits
 // between the snapshot and the lock, and a table that the session truncates, or rewrites with
@@ -342,7 +342,7 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	defer rollback(ctx, tx)
-	if err := HoldUpkeepSwitch(ctx, tx); err != nil {
+	if err := holdUpkeepSwitch(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, LockInputs); err != nil {

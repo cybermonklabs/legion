@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The search coverage report (`GET /api/v2/search-coverage`, and its internal address) runs on the server's request pool. It still reads its counts as the tables' owner under its own rule, and it takes the search upkeep's lock before the snapshot that it reads, so a report that waits for a switch of the upkeep reads from after the switch. No answer changes.
+  The search coverage report (`GET /api/v2/search-coverage`, and its internal address) runs on the server's request pool. It still reads its counts as the tables' owner under its own rule, and it takes the search upkeep's lock before the snapshot that it reads, so a report that waits for the removal of the older upkeep reads from after that removal. No answer changes.
 time: 2027-01-02T03:44:33Z
 custom:
   Issue: INFRA-8556

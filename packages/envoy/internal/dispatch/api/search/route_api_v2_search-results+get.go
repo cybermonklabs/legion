@@ -7,12 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-results", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:       routing.SightFiltered,
+		OwnerRules:  []store.OwnerRule{store.OwnerPicksSearchCandidates},
 		Read:        s.DeclaredRead("GET /api/v1/search/results"),
 		Description: searchResultsV2Description,
 		Handler:     (&Server{Server: s}).searchResultsV2,
