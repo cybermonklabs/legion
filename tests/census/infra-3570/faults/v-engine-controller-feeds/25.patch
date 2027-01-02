@@ -1,5 +1,5 @@
 Fault: a stop of a turn in another conversation is applied to this launch: it drops the recovery that waits in the original conversation
-Expect: there are 1 texts, want 2: \["Do it\."\]
+Expect: overdue_test.go:819: there are 1 texts, want 2: \["Do it\."\]
 diff --git a/packages/daemon/internal/agentrun/journal/journal.go b/packages/daemon/internal/agentrun/journal/journal.go
 index 813fbb1d9887..339396e809a8 100644
 --- a/packages/daemon/internal/agentrun/journal/journal.go
