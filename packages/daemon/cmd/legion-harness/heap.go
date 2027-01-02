@@ -64,7 +64,10 @@ func (h heapRelease) start(ctx context.Context, logger *slog.Logger) (activity f
 				}
 				var ru syscall.Rusage
 				_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
-				logger.Info("legion-harness: released", "took_us", lastRelease.Sub(began).Microseconds(), "pause_us", pause.Microseconds(), "cpu_us", (ru.Utime.Nano()+ru.Stime.Nano())/1000, "at_us", lastRelease.UnixMicro())
+				cpu := []metrics.Sample{{Name: "/cpu/classes/gc/total:cpu-seconds"}, {Name: "/cpu/classes/scavenge/total:cpu-seconds"}, {Name: "/cpu/classes/gc/mark/idle:cpu-seconds"}, {Name: "/cpu/classes/total:cpu-seconds"}}
+				metrics.Read(cpu)
+				us := func(i int) int64 { return int64(cpu[i].Value.Float64() * 1e6) }
+				logger.Info("legion-harness: released", "took_us", lastRelease.Sub(began).Microseconds(), "pause_us", pause.Microseconds(), "cpu_us", (ru.Utime.Nano()+ru.Stime.Nano())/1000, "gc_cpu_us", us(0), "scav_cpu_us", us(1), "idle_mark_us", us(2), "rt_cpu_us", us(3), "at_us", lastRelease.UnixMicro())
 			case <-quiet.C:
 				mu.Lock()
 				if active != 0 || !idleSince.After(lastIdle) || ctx.Err() != nil {
