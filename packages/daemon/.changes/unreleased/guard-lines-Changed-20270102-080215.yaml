@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The role prompts respect a refusal from the person or from the rule that governs an act; an
+  agent's refusal that cites no such rule is a blocker to resolve with that agent or its lead. An
+  incident owner records facts and proposes containment, holds no data, forbids no copy or
+  inspection and grants no permission, and only the person declares a freeze. The controller gives a missed hour a new hour,
+  never a weaker check.
+time: 2027-01-02T08:02:15Z
+custom:
+  Issue: INFRA-10581

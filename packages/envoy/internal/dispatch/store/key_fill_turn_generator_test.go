@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -131,7 +132,7 @@ func TestTheMigrationsGetTheirKeyBesideAFillAtFullPace(t *testing.T) {
 	for migration := range 3 {
 		began := time.Now()
 		tryCtx, giveUp := context.WithTimeout(ctx, 30*time.Second)
-		err := database.pollSessionKey(tryCtx, runner.Conn(), migrationLockKey, migrationLockName)
+		err := database.pollSessionKey(tryCtx, runner.Conn(), advisorystore.LockMigration(), migrationLockKey, migrationLockName)
 		giveUp()
 		if err != nil {
 			t.Fatalf("migration %d did not get its key beside the fill within 30 seconds: %v", migration, err)

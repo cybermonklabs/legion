@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -115,7 +115,7 @@
+@@ -95,7 +95,7 @@
      val says = endFor(x, a.number)
      if (says == "decided") x.end
      else if (says == "again") NO_END

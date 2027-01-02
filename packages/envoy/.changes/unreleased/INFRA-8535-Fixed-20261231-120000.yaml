@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where JetStream has no leader, a read of `envoy-role-service` in its leases, groups, presences and private
+  projects ends with that cause after about one and a half seconds, and no longer after five seconds without it.
+  After a failure the program ends its event log within five seconds of the failure, also while it still drains.
+time: 2026-12-31T12:00:00Z
+custom:
+  Issue: INFRA-8535
