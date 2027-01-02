@@ -99,4 +99,5 @@ TestTheLocalRuntimeGivesAStandInNoStopGrace	bazel	//packages/daemon/internal/dae
 TestTheLocalRuntimeGivesAnAgentItsStopGrace	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestTheRoleHolderProofReadsTheHeadsRequestLine	unrun	a check of a helper of TestRoleHoldersRealSessionsLive, the one test scripts/e2e/role-holders-real-sessions.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestTheStartupRecoveryOfThreeHundredFiftyThousandClosedIssuesLive	bazel	//packages/daemon/internal/daemon:repository_recovery_at_scale_live_test
 TestV34LegacyHandoffWorksAgainstNewDispatchLive	unrun	scripts/e2e/docs/handoff-report-v34.md names its entry script, handoff-report-v34.sh, which the tree does not hold
