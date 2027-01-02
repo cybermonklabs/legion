@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
 
 import renderedAnswers from "../../../../../contracts/fixtures/rendered-answers.json";
+import { namedRow } from "../../__tests__/document-rows";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import { MarkdownBody } from "./MarkdownBody";
@@ -35,7 +36,7 @@ const MONTHS = [
 ] as const;
 
 let getIssueSummary: Mock<typeof api.getIssueSummary>;
-let getProjectDocumentSummary: Mock<typeof api.getProjectDocumentSummary>;
+let getProjectArtifact: Mock<typeof api.getProjectArtifact>;
 
 beforeEach(() => {
   getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
@@ -45,7 +46,7 @@ beforeEach(() => {
     }
     return { documents: [], project: key.slice(0, key.lastIndexOf("-")), ...issue };
   });
-  getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockImplementation(
+  getProjectArtifact = spyOn(api, "getProjectArtifact").mockImplementation(
     async (project, slug) => {
       const doc = documents.get(`${project}/${slug}`);
       if (doc === undefined) {
@@ -54,21 +55,19 @@ beforeEach(() => {
           error: `the fixture holds no document ${project}/${slug}`,
         });
       }
-      return {
+      return namedRow({
         id: `artifact-${project}-${slug}`,
-        kind: "doc",
-        latest_version: 1,
         name: doc.name,
         project: doc.owner,
         slug: doc.slug,
-      };
+      });
     }
   );
 });
 
 afterEach(() => {
   getIssueSummary.mockRestore();
-  getProjectDocumentSummary.mockRestore();
+  getProjectArtifact.mockRestore();
 });
 
 function formatUtcHover(at: Date): string {

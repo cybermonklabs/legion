@@ -5,7 +5,11 @@ import type {
   IssueReferenceSummaryDocument,
   Version,
 } from "@legion/contracts";
-import type { ArtifactReadV2, ArtifactV2, PageOfVersion } from "@legion/contracts/dispatch-api-v2";
+import type {
+  ArtifactReadV2,
+  PageOfArtifactV2,
+  PageOfVersion,
+} from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
 import { versionsNewestFirst } from "../api/artifact-version";
 import { ApiError, api } from "../api/client";
@@ -20,6 +24,37 @@ export function documentRow({ versions, ...record }: Artifact): ArtifactV2 {
     unsettled: null,
     version_count: versions?.length ?? 0,
   };
+}
+
+/** The row of a project's document that a test names by what a reference shows of it. */
+export function namedRow(
+  shown: Pick<ArtifactV2, "id" | "name" | "slug"> & Partial<ArtifactV2>
+): ArtifactV2 {
+  return {
+    created_at: "2026-09-10T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    issue_key: null,
+    kind: "doc",
+    latest_version: 1,
+    latest_version_at: "2026-09-10T00:00:00Z",
+    latest_version_size: null,
+    primary: false,
+    project: "CORE",
+    ref_key: `CORE/${shown.slug}`,
+    session_id: null,
+    unsettled: null,
+    version_count: 1,
+    ...shown,
+  };
+}
+
+/** The list of an owner's documents and files, as Dispatch answers it in one page. */
+export function pageOfRows(...rows: readonly ArtifactV2[]): PageOfArtifactV2 {
+  return { items: [...rows], limit: 200, offset: 0, total: rows.length };
+}
+
+export function listedRows(...documents: readonly Artifact[]): PageOfArtifactV2 {
+  return pageOfRows(...documents.map(documentRow));
 }
 
 const VERSIONS_PAGE = 50;

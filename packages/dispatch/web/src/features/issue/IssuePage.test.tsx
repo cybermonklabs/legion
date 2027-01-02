@@ -27,7 +27,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
-import { documentRow } from "../../__tests__/document-rows";
+import { documentRow, listedRows } from "../../__tests__/document-rows";
 import {
   type FakeDocumentRuntime,
   type FakeEditor,
@@ -3472,7 +3472,7 @@ test("an upload stopped while Dispatch refuses the reads that follow it keeps th
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const restore = stubIssuePage(issue);
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([]);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows());
   const getIssueReferences = spyOn(api, "getIssueReferences").mockResolvedValue({
     linked_from: [],
     links: [],
@@ -3525,7 +3525,7 @@ test("an upload stopped while Dispatch refuses the reads that follow it keeps th
     expect(again?.[2].key).toBe(first?.[2].key);
     expect(again?.[1].summary).toBe("First draft");
 
-    listArtifacts.mockResolvedValue([]);
+    listArtifacts.mockResolvedValue(listedRows());
     await user.click(within(unread).getByRole("button", { name: "Retry" }));
     await tick(0);
     expect(screen.queryByText("Could not load artifacts.")).not.toBeInTheDocument();

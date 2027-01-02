@@ -1,6 +1,6 @@
 import type { Artifact } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, api, isArtifactDeleted, subscribersIn } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
@@ -8,14 +8,12 @@ import { usePageAddress } from "../../lib/page-address";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
-import { useComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildProjectPath, documentRouteOf, type ProjectDocumentRoute } from "../refs/page-routes";
-import { answeredNotFound } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -69,13 +67,7 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   usePageReadsPending(row.isPending);
   const highlightTerm = firstHighlightTerm(new URLSearchParams(search).get("q") ?? "");
   const { item, project, slug, version } = route;
-  const { afterOptions, onScrollEnd, read, versions } = useDocumentVersions(row.data, version);
-  const artifact = useMemo(() => row.data && { ...row.data, versions }, [row.data, versions]);
-  const comparison = useComparison(
-    artifact,
-    version,
-    artifact && { afterOptions, count: artifact.version_count, onScrollEnd }
-  );
+  const { artifact, comparison, unread } = useDocumentVersions(row.data, version);
   useDocumentTitle(
     artifact === undefined ? "Document · Dispatch" : `${artifact.name} · ${project} · Dispatch`
   );
@@ -108,13 +100,12 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   }
 
   const isDoc = artifact.kind === "doc";
-  const noSuchVersion = version !== undefined && answeredNotFound(read?.error);
-  if (!isDoc && read !== undefined && read.data === undefined && !noSuchVersion) {
+  if (!isDoc && unread !== undefined) {
     return (
       <ArtifactQueryStates
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"
-        query={read}
+        query={unread}
       />
     );
   }

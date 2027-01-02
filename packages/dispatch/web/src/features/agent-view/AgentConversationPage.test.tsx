@@ -61,6 +61,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { precedes } from "../../__tests__/document-order";
+import { namedRow } from "../../__tests__/document-rows";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -213,20 +214,17 @@ const spies: { mockRestore: () => void }[] = [];
 
 function answerAgentPictures(): void {
   spies.push(
-    spyOn(api, "getAgentArtifact").mockImplementation(async (session, slug) => ({
-      created_at: "2026-09-27T21:00:00Z",
-      created_by: { id: session, kind: "session" },
-      id: `artifact-${slug}`,
-      issue_key: null,
-      kind: "image",
-      name: slug,
-      primary: false,
-      project: "",
-      ref_key: `agent/${session}/${slug}`,
-      session_id: session,
-      slug,
-      versions: [],
-    }))
+    spyOn(api, "getAgentArtifact").mockImplementation(async (session, slug) =>
+      namedRow({
+        id: `artifact-${slug}`,
+        kind: "image",
+        latest_version: null,
+        name: slug,
+        project: "",
+        session_id: session,
+        slug,
+      })
+    )
   );
 }
 const clients: QueryClient[] = [];

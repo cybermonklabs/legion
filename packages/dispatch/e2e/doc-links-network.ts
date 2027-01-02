@@ -45,7 +45,7 @@ const SINGLE_POSTS: readonly (readonly ["ask" | "comment" | "message", RegExp])[
   ["message", new RegExp(`^/api/v\\d+/issues/[^/]+/messages/(${UUID})$`)],
 ];
 const SUMMARY = /^\/api\/v\d+\/issues\/([^/]+)\/summary$/;
-const DOCUMENT_SUMMARY = /^\/api\/v\d+\/projects\/([^/]+)\/artifacts\/([^/]+)\/summary$/;
+const PROJECT_DOCUMENTS = /^\/api\/v\d+\/projects\/([^/]+)\/artifacts$/;
 const QUESTIONS = /^\/api\/v\d+\/references\/questions$/;
 const GRAPH = /^\/api\/v\d+\/references$/;
 const MULTI_ROUTE = /^\/api\/v\d+\/reference-(?:reads|targets)$/;
@@ -63,9 +63,10 @@ export function singleRead(address: string, prefix: string): Read | null {
   }
   const issue = SUMMARY.exec(pathname)?.[1];
   if (issue !== undefined) return { family: "summary", key: readKeys.summary(issue), path };
-  const document = DOCUMENT_SUMMARY.exec(pathname);
-  if (document?.[1] !== undefined && document[2] !== undefined) {
-    return { family: "document", key: readKeys.document(document[1], document[2]), path };
+  const project = PROJECT_DOCUMENTS.exec(pathname)?.[1];
+  const slug = url.searchParams.get("slug");
+  if (project !== undefined && slug !== null) {
+    return { family: "document", key: readKeys.document(project, slug), path };
   }
   if (QUESTIONS.test(pathname)) {
     const key = readKeys.map(url.searchParams.get("kind") ?? "", url.searchParams.get("id") ?? "");

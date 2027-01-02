@@ -17,6 +17,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
+import { listedRows } from "../../__tests__/document-rows";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
@@ -130,12 +131,7 @@ function renderPage(
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue({
-    items: [],
-    limit: 200,
-    offset: 0,
-    total: 0,
-  });
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows());
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
   if (sources === "pending") {
     listProjectArchitectureSources.mockImplementation(() => Promise.withResolvers<never>().promise);
@@ -167,7 +163,7 @@ function renderPage(
     getProjectAsksWaitingCount.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();
-    listProjectArtifacts.mockRestore();
+    listArtifacts.mockRestore();
     listProjects.mockRestore();
     whoAmI.mockRestore();
     getMe.mockRestore();
@@ -177,7 +173,7 @@ function renderPage(
     getProjectAsksWaitingCount,
     getMyState,
     boardIssues,
-    listProjectArtifacts,
+    listArtifacts,
     listProjects,
     queryClient,
     restore,

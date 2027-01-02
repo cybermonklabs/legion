@@ -4,7 +4,6 @@ import type {
   AskRead,
   ChangedReference,
   DispatchEvent,
-  DocumentReferenceSummary,
   EventType,
   GraphEdge,
   GraphReferences,
@@ -22,6 +21,7 @@ import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
+  ArtifactV2,
   IssueTimeline,
   MilestoneRead,
 } from "@legion/contracts/dispatch-api-v2";
@@ -190,7 +190,7 @@ function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined):
         ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
         ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
         ...(client?.getQueryData<IssueDetails>(["issue", issue, "full"])?.artifacts ?? []),
-        ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+        ...(client?.getQueryData<ArtifactV2[]>(["artifacts", issue]) ?? []),
       ].map((document) => document.id)
     ),
   ];
@@ -1363,8 +1363,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     targets.push({
       queryKey: ["doc-summary", event.project],
       when: (data) =>
-        (appears && data === undefined) ||
-        (data as DocumentReferenceSummary | undefined)?.id === id,
+        (appears && data === undefined) || (data as ArtifactV2 | undefined)?.id === id,
     });
   }
   if (event.type === "artifact.removed" || event.type === "artifact.restored") {

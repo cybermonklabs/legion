@@ -36,7 +36,7 @@
  *
  * (1) counts every request of a page's load that reads several records, whatever it reads, and
  * every single read of a family the check names - a comment, an ask, a message, a question map,
- * an issue summary, a project document's summary or a block (`e2e/doc-links-network.ts`) -
+ * an issue summary, a project document's row or a block (`e2e/doc-links-network.ts`) -
  * whatever record it names and whichever part of the page sends it: the document's links, the
  * asks its ask blocks' `#id`s name, their question maps, the page's own issue summary and any
  * other, the margin's open-ask cards' reads among them. It leaves out only the graph read of the

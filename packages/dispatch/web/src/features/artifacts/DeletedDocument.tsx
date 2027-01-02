@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { listAllProjectDocuments } from "../../api/queries";
 import { exactTimeLabel } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
@@ -62,15 +61,16 @@ export function DeletedDocumentRoute({
   readonly owner: DeletedDocumentOwner;
   readonly slug: string;
 }): ReactNode {
-  const documents = useQuery<readonly (Artifact | ArtifactV2)[]>({
-    queryKey:
-      "issue" in owner
-        ? ["artifacts", owner.issue, "include_deleted"]
-        : ["project", owner.project, "artifacts", "include_deleted"],
-    queryFn: () =>
-      "issue" in owner
-        ? api.listArtifacts(owner.issue, { include_deleted: true })
-        : listAllProjectDocuments(owner.project, true),
+  const documents = useQuery({
+    queryKey: [
+      ...("issue" in owner ? ["artifacts", owner.issue] : ["project", owner.project, "artifacts"]),
+      "include_deleted",
+      slug,
+    ],
+    queryFn: async () => {
+      const { items } = await api.listArtifacts(owner, { include_deleted: true, slug });
+      return items ?? [];
+    },
   });
   if (documents.isPending) {
     return <p className={textMutedOnCanvas}>Loading document…</p>;

@@ -47,7 +47,6 @@ import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./
 import { linkTitleMax } from "./reference-names";
 import {
   agentArtifactQuery,
-  agentReferenceArtifact,
   answeredNotFound,
   answerStillOut,
   architectureQuery,
@@ -216,13 +215,9 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
   switch (route.kind) {
     case "agent-artifact": {
       const query = agentArtifactQuery(route.session, route.slug);
-      void queryClient.prefetchQuery(query).then(() => {
-        const artifact = queryClient.getQueryData(query.queryKey);
-        warmText(
-          artifact === undefined ? undefined : agentReferenceArtifact(artifact),
-          route.version
-        );
-      });
+      void queryClient
+        .prefetchQuery(query)
+        .then(() => warmText(queryClient.getQueryData(query.queryKey), route.version));
       return;
     }
     case "message":
@@ -362,10 +357,7 @@ export function useReferenceData(
           : agentArtifact !== undefined
             ? {
                 slot: "sessionArtifact",
-                options: {
-                  ...agentArtifactQuery(agentArtifact.session, agentArtifact.slug),
-                  select: agentReferenceArtifact,
-                },
+                options: agentArtifactQuery(agentArtifact.session, agentArtifact.slug),
               }
             : undefined;
   const selected = useFourSlotReferenceQuery(selection);
@@ -846,7 +838,7 @@ export function watchPicturePath(
     return observePicturePath(
       queryClient,
       agentArtifactQuery(route.session, route.slug),
-      agentReferenceArtifact,
+      (artifact) => artifact,
       named,
       onPicture
     );

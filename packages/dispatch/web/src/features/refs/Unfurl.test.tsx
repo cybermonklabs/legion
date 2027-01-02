@@ -15,6 +15,7 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
+import { namedRow } from "../../__tests__/document-rows";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -295,15 +296,16 @@ test("Unfurl reads the immutable document version named by a reference", async (
 });
 
 test("Unfurl unfurls a dispatch project document reference with its name and document link", async () => {
-  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-    id: "artifact-1",
-    kind: "doc",
-    latest_version: 3,
-    name: "Design notes",
-    project: "CORE",
-    slug: "design-notes",
-  });
-  const getProjectArtifact = spyOn(api, "getProjectArtifact");
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    namedRow({
+      id: "artifact-1",
+      kind: "doc",
+      latest_version: 3,
+      name: "Design notes",
+      project: "CORE",
+      slug: "design-notes",
+    })
+  );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
     authors: [],
     created_at: "2026-09-10T00:00:00Z",
@@ -326,8 +328,7 @@ test("Unfurl unfurls a dispatch project document reference with its name and doc
     );
 
     await screen.findByText("Project version three");
-    expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "design-notes");
-    expect(getProjectArtifact).not.toHaveBeenCalled();
+    expect(getProjectArtifact).toHaveBeenCalledWith("CORE", "design-notes");
     expect(getIssue).not.toHaveBeenCalled();
     expect(getIssueSummary).not.toHaveBeenCalled();
     expect(screen.getByRole("link", { name: /Design notes/ }).getAttribute("href")).toBe(
@@ -339,7 +340,6 @@ test("Unfurl unfurls a dispatch project document reference with its name and doc
     getIssue.mockRestore();
     getArtifactVersion.mockRestore();
     getProjectArtifact.mockRestore();
-    getProjectDocumentSummary.mockRestore();
   }
 });
 

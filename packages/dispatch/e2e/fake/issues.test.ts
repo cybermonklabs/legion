@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { IssueAskRow, IssueSummary } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Result } from "../../web/src/api/paths";
 import type { Endpoint } from "./endpoint";
 import { issueEndpoints } from "./endpoints/issues";
@@ -144,10 +145,11 @@ test("the issue check-in read leaves unsupported forms in the fake report", asyn
   }
 });
 
+const documentsOf = (key: string) => `/api/v2/issues/${key}/artifacts?limit=200&offset=0`;
+
 test("the issue document panel lists the visible Spec of each known issue", async () => {
   const running = documentPanelFake();
   for (const key of ["CORE-12", "CORE-40"]) {
-    const path = `/api/v1/issues/${key}/artifacts`;
     const detail = await readIssue(running, key);
     const artifacts = detail.artifacts ?? [];
     expect(artifacts).toHaveLength(1);
@@ -157,21 +159,25 @@ test("the issue document panel lists the visible Spec of each known issue", asyn
       ref_key: `${key}/spec`,
       version_count: 1,
     });
-    expect(await call(running, "GET", `${path}?versions=latest`)).toEqual({
-      body: artifacts,
-      status: 200,
-    });
-    const allVersions = artifacts.map(({ version_count: _count, ...spec }) => spec);
-    expect(await call(running, "GET", `${path}?include_deleted=false`)).toEqual({
-      body: allVersions,
-      status: 200,
+    const listed = await call(running, "GET", documentsOf(key));
+    expect(listed).toMatchObject({ body: { limit: 200, offset: 0, total: 1 }, status: 200 });
+    const [row] = (listed.body as { items: ArtifactV2[] }).items;
+    const [version] = artifacts[0]?.versions ?? [];
+    expect(row).toMatchObject({
+      id: artifacts[0]?.id,
+      latest_version: version?.number,
+      latest_version_at: version?.created_at,
+      latest_version_size: version?.size,
+      name: "spec.md",
+      ref_key: `${key}/spec`,
+      version_count: 1,
     });
   }
-  expect(await call(running, "GET", "/api/v1/issues/CORE-41/artifacts")).toEqual({
-    body: [],
+  expect(await call(running, "GET", documentsOf("CORE-41"))).toEqual({
+    body: { items: [], limit: 200, offset: 0, total: 0 },
     status: 200,
   });
-  expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
+  expect(await report(running)).toEqual({ checked: 5, offContract: [], unanswered: [] });
 });
 
 test("the issue document panel reads reference counts and reports deliberately unserved reads", async () => {
@@ -188,7 +194,8 @@ test("the issue document panel reads reference counts and reports deliberately u
   expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
 
   const unserved = [
-    "/api/v1/issues/CORE-999999/artifacts?versions=latest",
+    documentsOf("CORE-999999"),
+    "/api/v2/issues/CORE-12/artifacts?limit=200&offset=200",
     "/api/v1/issues/CORE-999999/references?counts=only&versions=latest",
     "/api/v1/issues/CORE-12/references?direction=in&versions=latest",
   ];
@@ -203,11 +210,9 @@ test("the issue document panel reads reference counts and reports deliberately u
   );
 });
 
-test("the issue document panel refuses invalid list and count query values", async () => {
+test("the issue document panel refuses invalid count query values", async () => {
   const running = documentPanelFake();
   for (const path of [
-    "/api/v1/issues/CORE-12/artifacts?versions=all",
-    "/api/v1/issues/CORE-12/artifacts?include_deleted=maybe",
     "/api/v1/issues/CORE-12/references?counts=only&versions=all&versions=latest",
     "/api/v1/issues/CORE-12/references?counts=only&direction=in",
   ]) {
@@ -215,7 +220,7 @@ test("the issue document panel refuses invalid list and count query values", asy
     expect(response.status).toBe(400);
     expect(response.body).toMatchObject({ code: "INVALID_QUERY" });
   }
-  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+  expect(await report(running)).toEqual({ checked: 2, offContract: [], unanswered: [] });
 });
 
 test("a known issue without a thread has empty comment lists and an empty activity page", async () => {

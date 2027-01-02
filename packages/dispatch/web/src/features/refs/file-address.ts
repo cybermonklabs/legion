@@ -18,9 +18,9 @@ import {
 } from "./routes";
 
 const ADDRESS = /^(?:\/|https?:\/\/)/iu;
-const BY_ID = /^\/api\/v[12]\/artifacts\/([^/]+)\/versions\/([1-9]\d*)$/u;
+const BY_ID = /^\/api\/v[12]\/artifacts\/([^/]+)\/versions\/0*([1-9]\d*)$/u;
 const BY_SLUG = new RegExp(
-  `^/api/v1/(?:issues/(${issueKeyPattern})|projects/(${projectKeyPattern})|agents/([^/]+))/artifacts/([^/]+)/versions/([1-9]\\d*)$`,
+  `^/api/v1/(?:issues/(${issueKeyPattern})|projects/(${projectKeyPattern})|agents/([^/]+))/artifacts/([^/]+)/versions/0*([1-9]\\d*)$`,
   "u"
 );
 
