@@ -16,8 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -243,6 +245,117 @@ func TestACatchUpWhoseRootAdvancedAGenerationBeforeItsDeliveryIsStillSuperseded(
 	if len(published) != 0 {
 		t.Fatalf("the delivery published %+v, want nothing: a newer catch-up supersedes the one queued at generation 1", published)
 	}
+}
+
+func TestASecondReadyOfAChildArchitectsLaunchWhoseCatchUpWasPublishedQueuesNoSecondCatchUp(t *testing.T) {
+	t.Parallel()
+	t.Run("the first launch", func(t *testing.T) { t.Parallel(); secondReadyOfAChildArchitect(t, supervise.EndedWork{}) })
+	t.Run("a relaunch after its process died in a turn", func(t *testing.T) {
+		t.Parallel()
+		secondReadyOfAChildArchitect(t, supervise.EndedWork{Generation: 1, Cause: "the process died", Turn: true})
+	})
+}
+
+func secondReadyOfAChildArchitect(t *testing.T, ended supervise.EndedWork) {
+	t.Helper()
+	d, architect := newReadyChildArchitect(t, ended)
+	child := architect.Issue
+	leased, queued := leaseCatchUp(t, d.pool, d.records, child, d.now)
+	if says := queued.CatchUp.Relaunch != ""; says != ended.Tells() {
+		t.Fatalf("the first catch-up says of the relaunch %q, want a sentence of it: %t", queued.CatchUp.Relaunch, ended.Tells())
+	}
+	if err := d.runner.notice(t.Context(), leased, queued); err != nil {
+		t.Fatalf("deliver the first catch-up: %v", err)
+	}
+	d.write(t, "finish the published catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
+	})
+	if published := d.publisher.published(); len(published) != 1 {
+		t.Fatalf("the first catch-up was published %d times, want once", len(published))
+	}
+
+	if again := d.startFindsReady(t, 1, architect); len(again) != 0 {
+		t.Fatalf("a start that finds the architect of %s ready after the catch-up of its launch was published queued %d catch-ups, "+
+			"want none: the architect of this launch was told this generation and this tree already", child, len(again))
+	}
+
+	putOutboxIssue(t, d.pool, d.records, record.Issue{Key: "LEGION-4", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: architect.Tree, Parent: &child, Title: "Joined", Phase: phase.Accepting, Generation: 1, Status: "in_progress"})
+	changed := d.startFindsReady(t, 2, architect)
+	if len(changed) != 1 || !slices.ContainsFunc(changed[0].Issues, func(issue record.CatchUpIssue) bool { return issue.Key == "LEGION-4" }) {
+		t.Fatalf("a start that finds the architect of %s ready after its tree gained LEGION-4 queued %+v, want one catch-up that lists it", child, changed)
+	}
+
+	architect.Generation, architect.EndedWork = 3, supervise.EndedWork{}
+	if next := d.startFindsReady(t, 3, architect); len(next) != 1 || next[0].Launch != 3 {
+		t.Fatalf("a start that finds the next launch of the architect of %s ready queued %+v, want one catch-up of launch 3", child, next)
+	}
+}
+
+func TestACatchUpThatReplacesAnUnsentOneKeepsWhyTheArchitectWasRelaunched(t *testing.T) {
+	t.Parallel()
+	ended := supervise.EndedWork{Generation: 1, Cause: "the process died", Turn: true}
+	d, architect := newReadyChildArchitect(t, ended)
+	want := supervise.RelaunchSentence(ended)
+	for row := range int64(2) {
+		if queued := d.startFindsReady(t, row+1, architect); len(queued) != 1 || queued[0].Relaunch != want {
+			t.Fatalf("start %d before the catch-up of the relaunch was sent left %+v queued, want one that says %q", row+1, queued, want)
+		}
+	}
+	architect.Generation, architect.EndedWork = 3, supervise.EndedWork{}
+	if next := d.startFindsReady(t, 3, architect); len(next) != 1 || next[0].Launch != 3 || next[0].Relaunch != "" {
+		t.Fatalf("a start that finds the next launch ready left %+v queued, want one of launch 3 without the words on the launch before it", next)
+	}
+}
+
+func TestAStartRightAfterThePublishOfAChildArchitectsCatchUpLeavesItsRow(t *testing.T) {
+	t.Parallel()
+	d, architect := newReadyChildArchitect(t, supervise.EndedWork{Generation: 1, Cause: "the process died", Turn: true})
+	leased, queued := leaseCatchUp(t, d.pool, d.records, architect.Issue, d.now)
+	if err := d.runner.notice(t.Context(), leased, queued); err != nil {
+		t.Fatalf("deliver the catch-up: %v", err)
+	}
+	d.startFindsReady(t, 1, architect)
+	if rows := catchUpRows(t, d.pool, architect.Issue); len(rows) != 1 || rows[0].ID != leased.ID {
+		t.Fatalf("a start between the publish of row %d and its end left the catch-ups %+v, want that row alone", leased.ID, rows)
+	}
+}
+
+// newReadyChildArchitect is the architect of a child issue whose second launch reported ready, with its catch-up queued.
+func newReadyChildArchitect(t *testing.T, ended supervise.EndedWork) (*catchUpDelivery, supervise.Claim) {
+	t.Helper()
+	d := newCatchUpDelivery(t)
+	d.runner.handlers = []intake.Handler{d.runner.engine}
+	root, child := "LEGION-1", "LEGION-2"
+	architectClaim(t, d.runner.supervisor, child, supervise.StateWorking)
+	architect := supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Project: "legion", Issue: child, Tree: root,
+		Role: claim.RoleArchitect, Generation: 2, State: supervise.StateReady, EndedWork: ended}
+	launch := &workflowRuntime{pool: d.pool, handlers: d.runner.handlers}
+	if err := launch.applyTerminal(t.Context(), architect, supervise.StateReady); err != nil {
+		t.Fatalf("report the launch of %s ready: %v", child, err)
+	}
+	if queued := catchUpRows(t, d.pool, child); len(queued) != 1 {
+		t.Fatalf("the ready launch of %s queued %d catch-ups, want one", child, len(queued))
+	}
+	return d, architect
+}
+
+// startFindsReady runs the start row for the architect, which is ready already, and returns the catch-ups queued after it.
+func (d *catchUpDelivery) startFindsReady(t *testing.T, row int64, architect supervise.Claim) []record.CatchUp {
+	t.Helper()
+	start := record.SuperviseRequest{Op: "start", Tree: architect.Tree, Role: claim.RoleArchitect, Generation: 1}
+	if err := d.runner.catchUpRunningArchitect(t.Context(), record.OutboxRow{ID: row}, record.Issue{Key: architect.Issue, Tree: architect.Tree}, start, architect); err != nil {
+		t.Fatalf("start row %d finds the architect of %s ready: %v", row, architect.Issue, err)
+	}
+	var queued []record.CatchUp
+	for _, row := range catchUpRows(t, d.pool, architect.Issue) {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatalf("decode a queued catch-up of %s: %v", architect.Issue, err)
+		}
+		queued = append(queued, *payload.(record.Notice).CatchUp)
+	}
+	return queued
 }
 
 func TestACatchUpPublishesAndSettlesTheKeptDecisionsItNamedWhenItWasQueued(t *testing.T) {
