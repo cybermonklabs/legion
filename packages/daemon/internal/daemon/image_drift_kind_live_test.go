@@ -230,13 +230,17 @@ func imageDriftWriterStatus(s *upgradeStep, command string, retry bool) {
 func completeImageDriftIssue(s *upgradeStep) {
 	r := s.r
 	r.board.show(r.issue, "done")
-	actor := map[string]any{"kind": "session", "id": "session-proof-completion"}
+	actor := map[string]any{"kind": "session", "id": "session-proof-completion", "proven": true}
 	now := time.Now().UTC()
+	requestID := "00000000-0000-4000-8000-" + upgradeHex(r.t, 6)
 	seq, event, id := r.board.storeNextOf(r.issue, func(seq int64) map[string]any {
 		return map[string]any{
 			"issue_key": r.issue, "project": r.project, "seq": seq, "type": "issue.closed", "actor": actor,
 			"notify": true, "created_at": now.Format(time.RFC3339Nano),
-			"payload": map[string]any{"key": r.issue, "status": "done", "changed": []string{"status"}, "last_seq": seq},
+			"payload": map[string]any{
+				"key": r.issue, "status": "done", "changed": []string{"status"}, "last_seq": seq, "closed_at": now.Format(time.RFC3339Nano),
+				"close": map[string]any{"disposition": "verified", "request_id": requestID, "actor": actor},
+			},
 		}
 	})
 	subject := "notifications.dispatch.issue." + r.issue + ".issue.closed"
@@ -254,7 +258,7 @@ func completeImageDriftIssue(s *upgradeStep) {
 	}
 	s.await(3*time.Minute, "the daemon to record the issue completion", func() (bool, string) {
 		issue, err := r.issueRecord()
-		return err == nil && issue != nil && issue.Status == "done" && issue.LastDispatchSeq >= seq,
+		return err == nil && issue != nil && issue.Status == "done" && issue.LastDispatchSeq >= seq && issue.ClosedOnChecksAt != nil,
 			fmt.Sprintf("issue %+v, error %v", issue, err)
 	})
 	awaitImageDriftDeletion(s)
