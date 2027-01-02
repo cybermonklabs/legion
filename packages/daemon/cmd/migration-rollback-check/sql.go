@@ -33,18 +33,12 @@ func (c column) String() string {
 }
 
 type columnChange struct {
-	column   column
-	renameTo string
-	risk     string
-	finding  string
-	// evaluated is the added column of a CHECK that the CHECK evaluator decides is false for the
-	// column's default, or cannot decide (undecided), with PostgreSQL's built-in types and operators.
-	// No record can accept a false one, whatever statement comes before it. After a refused statement
-	// that can change how PostgreSQL reads a CHECK, a record's audit decides an undecided one instead,
-	// unless its column also has a false one.
-	evaluated column
-	undecided bool
-	// statementFinding says the change takes its statement's finding, which a record can accept.
+	column           column
+	renameTo         string
+	risk             string
+	finding          string
+	evaluated        column
+	undecided        bool
 	statementFinding bool
 }
 
@@ -105,16 +99,10 @@ func tableOf(node *pgquery.RangeVar) relation {
 	return relation{schema: schema, table: node.GetRelname()}
 }
 
-// classifyMigration classifies each statement of a migration. earlier names a refused statement of
-// an earlier migration in the candidate whose effect can last past that migration, or is "".
 func classifyMigration(sql, earlier string) (migration, error) {
 	return classifyMigrationAfter(sql, earlier, nil)
 }
 
-// classifyMigrationAfter classifies a migration after the earlier new migrations of the candidate.
-// checked maps each column that one of them adds with a CHECK to the path of that migration. The
-// result's checked maps each such column after this migration, under its name then, and each column
-// this migration adds with a CHECK to "".
 func classifyMigrationAfter(sql, earlier string, checked map[column]string) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
@@ -126,19 +114,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 	}
 	var problems []error
 	temporaryTables := make(map[string]bool)
-	// created holds the names of relations and types the migration has created where an
-	// unqualified type name can find them before pg_catalog's: in pg_temp, which PostgreSQL searches
-	// first for types, or in a schema the search path can name. "*" stands for the tables of an
-	// IMPORT FOREIGN SCHEMA into pg_temp.
 	created := make(map[string]bool)
-	// The CHECK evaluator reads types and operators as PostgreSQL's built-in ones. A refused
-	// statement that a record accepts, other than CREATE TRIGGER, can change that: a DO block, a
-	// CREATE OPERATOR or CAST. A SET lasts only to the end of its migration, since the migration's
-	// session ends with DISCARD ALL; any other such statement can last into later migrations. A CHECK
-	// on an added column after one then refuses on its own, and an audit of its statement's finding
-	// decides it in place of the evaluator, unless the evaluator decides it is false for the column's
-	// default: that refusal stays, and no record can accept it. A change of the search path refuses
-	// with no finding.
 	unsettled := earlier
 	for _, statement := range parsed.GetStmts() {
 		stmt := statement.GetStmt()
@@ -171,10 +147,6 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 					risk: fmt.Sprintf("adds a CHECK constraint to %s whose type %s a relation that IMPORT FOREIGN SCHEMA of the migration creates in pg_temp can name, which PostgreSQL can find before pg_catalog's", c.column, c.typeName)})
 			}
 		}
-		// settled names the added columns with a CHECK that, after an earlier refused statement, take
-		// this statement's finding: each one but a column with a CHECK the evaluator decides is false.
-		// A statement refused for another reason names them in its refusal. In one that is not, their
-		// undecided CHECKs need no refusal of their own.
 		var settled []string
 		settledColumns := make(map[column]bool)
 		if unsettled != "" {
@@ -196,8 +168,6 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.undecided && settledColumns[change.evaluated] })
 		}
 		domains := domainTypes(stmt)
-		// A refused or settled statement names these columns in its own refusal instead, since a
-		// record takes a finding once.
 		ownFinding := domains != "" && refusal == nil && !settle
 		if ownFinding {
 			changes = append(changes, columnChange{column: column{relation: tableOf(stmt.GetAlterTableStmt().GetRelation())}, risk: domains, statementFinding: true})
@@ -218,8 +188,6 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 				result.changes[i].finding = finding
 			}
 		}
-		// A column of a type that can be a domain refuses with this finding, and a record that accepts it
-		// lets the domain's CHECK run, which can change how PostgreSQL reads a later CHECK.
 		if ownFinding {
 			if unsettled == "" {
 				unsettled = "the refused statement " + finding
@@ -266,7 +234,6 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 	return result, errors.Join(problems...)
 }
 
-// statementText returns a statement's exact text in its migration, with its semicolon.
 func statementText(sql string, statement *pgquery.RawStmt) string {
 	start := int(statement.GetStmtLocation())
 	end := start + int(statement.GetStmtLen())
@@ -276,12 +243,9 @@ func statementText(sql string, statement *pgquery.RawStmt) string {
 	if end < len(sql) && sql[end] == ';' {
 		end++
 	}
-	// PostgreSQL's scanner skips these bytes alone; other white space can be part of a token.
 	return strings.Trim(sql[start:end], " \t\n\r\f\v")
 }
 
-// addedCheck is a column that an ALTER TABLE adds with a CHECK constraint, and the column's type
-// name where the statement writes it without a schema.
 type addedCheck struct {
 	column   column
 	typeName string
@@ -311,19 +275,6 @@ func addedColumnChecks(stmt *pgquery.Node) []addedCheck {
 	return checks
 }
 
-// domainTypes names the columns an ALTER TABLE adds whose type the check cannot show is free of
-// domain constraints, or is "". When PostgreSQL adds a column, it checks the column's default, or
-// NULL, against the column's type, except a domain's constraints, which it checks only against the
-// rows the table holds, and an empty table holds none; a previous daemon's insert that leaves the
-// column out then fails them. A type is free of them when it is an array, whose elements PostgreSQL
-// checks when it adds the column, a type in pg_catalog, which holds no domain, a serial type, which
-// PostgreSQL makes an integer type with a sequence's default before it looks up any type, or a
-// built-in type named without a schema: PostgreSQL finds such a name in pg_catalog before any schema
-// but pg_temp, and when the migration's session ends with DISCARD ALL, it drops each type in pg_temp
-// with every column of that type, so no previous daemon inserts into a column of a domain in pg_temp.
-// A composite or enum type the migration creates is not free of them: a statement the check accepts
-// can run code, such as a domain's CHECK or an index's operator class, that renames the type and
-// creates a domain under its name.
 func domainTypes(stmt *pgquery.Node) string {
 	alter := stmt.GetAlterTableStmt()
 	if alter.GetObjtype() == pgquery.ObjectType_OBJECT_TYPE {
@@ -357,9 +308,6 @@ func domainTypes(stmt *pgquery.Node) string {
 	return "adds " + strings.Join(columns, ", ") + ", and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"
 }
 
-// builtinTypes are the names of PostgreSQL's built-in base, range and multirange types in pg_catalog
-// that a column can have, as a statement writes them without a schema; the parser qualifies the
-// SQL-standard names, such as bigint or boolean, with pg_catalog itself.
 var builtinTypes = func() map[string]bool {
 	names := map[string]bool{}
 	for _, name := range strings.Fields(`bool bytea char name int2 int4 int8 text oid tid xid xid8 cid json jsonb jsonpath xml
@@ -373,17 +321,8 @@ var builtinTypes = func() map[string]bool {
 	return names
 }()
 
-// serialTypes are the names that PostgreSQL reads as an integer type with a sequence's default when
-// a column's type is written as one of them without a schema.
 var serialTypes = map[string]bool{"smallserial": true, "serial2": true, "serial": true, "serial4": true, "bigserial": true, "serial8": true}
 
-// createdNames are the names of the relations and types a statement creates, or renames or moves a
-// relation or type to, without a schema or in the session's temporary schema, which PostgreSQL
-// searches for types before pg_catalog: by the alias pg_temp or by its own name pg_temp_N. A
-// relation has a row type of its own name: a table, also one that CREATE TABLE AS or SELECT INTO
-// makes, a view, a materialized view, a foreign table or a composite type. The names of the tables
-// that IMPORT FOREIGN SCHEMA into that schema makes are not in the text, so it gives "*". An EXPLAIN
-// creates nothing unless it runs its statement.
 func createdNames(stmt *pgquery.Node) []string {
 	if explain := stmt.GetExplainStmt(); explain != nil && !explainRuns(explain) {
 		return nil
@@ -396,7 +335,6 @@ func createdNames(stmt *pgquery.Node) []string {
 		}
 	}
 	addRelation := func(rel *pgquery.RangeVar) { add(rel.GetSchemaname(), rel.GetRelname()) }
-	// split is the schema and name of a qualified name, a list of strings.
 	split := func(list []*pgquery.Node) (schema, name string) {
 		if len(list) > 1 {
 			schema = list[len(list)-2].GetString_().GetSval()
@@ -436,8 +374,6 @@ func createdNames(stmt *pgquery.Node) []string {
 				}
 			}
 		case *pgquery.RenameStmt:
-			// A relation or type keeps its schema when renamed, and a relation's row type takes the
-			// new name.
 			switch node.GetRenameType() {
 			case pgquery.ObjectType_OBJECT_TABLE, pgquery.ObjectType_OBJECT_VIEW, pgquery.ObjectType_OBJECT_MATVIEW, pgquery.ObjectType_OBJECT_FOREIGN_TABLE:
 				add(node.GetRelation().GetSchemaname(), node.GetNewname())
@@ -465,8 +401,6 @@ func createdNames(stmt *pgquery.Node) []string {
 	return names
 }
 
-// explainRuns says whether an EXPLAIN runs its statement: whether its last ANALYZE option has no
-// value or a value other than one PostgreSQL reads as false.
 func explainRuns(explain *pgquery.ExplainStmt) bool {
 	runs := false
 	for _, option := range explain.GetOptions() {
@@ -486,10 +420,6 @@ func explainRuns(explain *pgquery.ExplainStmt) bool {
 	return runs
 }
 
-// checkedOrigin is the migration that adds a column in checked with the table and column names of c,
-// in any schema, or "" for this one, and whether there is one. A table without a schema resolves by
-// the search path, and a table keeps its name when it moves to another schema, so the schema is not
-// compared.
 func checkedOrigin(checked map[column]string, c column) (string, bool) {
 	var origins []string
 	for tracked, origin := range checked {
@@ -503,14 +433,7 @@ func checkedOrigin(checked map[column]string, c column) (string, bool) {
 	return slices.Min(origins), true
 }
 
-// checkedDefaultChange says how a statement changes the default, type, identity or generated
-// expression of a column in checked, a column that the candidate adds with a CHECK, or is "". The
-// rule for a CHECK on an added column reads the CHECK for the type and default the column is added
-// with, and a record's audit reads it for the values PostgreSQL fills in then, so a later change can
-// fail it.
 func checkedDefaultChange(stmt *pgquery.Node, checked map[column]string) string {
-	// An identity column's sequence has a name PostgreSQL picks, which the check cannot tell from the
-	// text, so a change of any sequence's options can be a change of how PostgreSQL fills such a column.
 	if seq := stmt.GetAlterSeqStmt(); seq != nil && len(checked) > 0 {
 		name := seq.GetSequence().GetRelname()
 		if schema := seq.GetSequence().GetSchemaname(); schema != "" {
@@ -541,7 +464,6 @@ func checkedDefaultChange(stmt *pgquery.Node, checked map[column]string) string 
 			return fmt.Sprintf("changes the type of %s, and the rollback check read the CHECK that %s adds to that column for the type it was added with", c, origin)
 		case pgquery.AlterTableType_AT_SetIdentity:
 			for _, option := range cmd.GetDef().GetList().GetItems() {
-				// SET GENERATED changes which explicit values PostgreSQL takes; the same sequence fills the column.
 				if option.GetDefElem().GetDefname() != "generated" {
 					return fills(c, origin)
 				}
@@ -558,9 +480,6 @@ func fills(c column, origin string) string {
 	return fmt.Sprintf("changes how PostgreSQL fills %s in a row whose insert leaves it out, and the CHECK that %s adds to that column was read for how PostgreSQL filled it when it was added", c, origin)
 }
 
-// renameChecked adds the new name of a column in checked, or of its table, that a statement renames.
-// It keeps the old name too, since the schema is not compared: a rename of another schema's table
-// of that name must not drop the column.
 func renameChecked(stmt *pgquery.Node, checked map[column]string) {
 	rename := stmt.GetRenameStmt()
 	if rename == nil {
@@ -582,9 +501,6 @@ func renameChecked(stmt *pgquery.Node, checked map[column]string) {
 	}
 }
 
-// unrecordableChange says why no record can accept a statement, or is "": it can change how
-// PostgreSQL reads a CHECK (checkReadChange), or it adds an inheritance child or a partition
-// (inheritanceChange), which the rule for a CHECK on an added column assumes no table has.
 func unrecordableChange(stmt *pgquery.Node) string {
 	if change := inheritanceChange(stmt); change != "" {
 		return change + ", which the rule for a CHECK on an added column assumes no table has"
@@ -595,13 +511,6 @@ func unrecordableChange(stmt *pgquery.Node) string {
 	return ""
 }
 
-// inheritanceChange says how a statement creates an inheritance child or a partition, or makes a
-// table one, or is "". The rule for a CHECK on an added column reads the default of the table the
-// column is added to, but PostgreSQL also adds the CHECK to each child of that table, and a child
-// that already has a column of that name keeps its own default. No table of the previous release
-// has a child, so the rule holds while no new migration adds one. ALTER INDEX ... ATTACH PARTITION
-// attaches an index to a partitioned index and adds no table. A procedural statement that adds one
-// stays a refusal that a record's audit decides.
 func inheritanceChange(stmt *pgquery.Node) string {
 	tables := func(nodes []*pgquery.Node) string {
 		var names []string
@@ -646,14 +555,6 @@ func inheritanceChange(stmt *pgquery.Node) string {
 	return change
 }
 
-// checkReadChange says how a statement can change what the CHECK evaluator assumes, or is "": it
-// sets the search path, for its session or for sessions that start later, or it names a system
-// catalog as the target of a write, since the catalogs hold the settings sessions start with and the
-// operators, casts and types a CHECK uses. A function's own SET search_path clause applies only
-// while the function runs, so it is no such change. Of a DO block or function body, which is
-// procedural text, only the name search_path is read. A write that reaches a catalog through a view,
-// rule or trigger, and a procedural statement that does not name search_path, stay refusals that a
-// record's audit decides.
 func checkReadChange(stmt *pgquery.Node) string {
 	setsPath := func(set *pgquery.VariableSetStmt) bool {
 		return set != nil && (strings.EqualFold(set.GetName(), "search_path") || set.GetKind() == pgquery.VariableSetKind_VAR_RESET_ALL)
@@ -674,8 +575,6 @@ func checkReadChange(stmt *pgquery.Node) string {
 		case schema == "pg_catalog":
 			change = "writes the system catalog pg_catalog." + name
 		case schema == "" && strings.HasPrefix(name, "pg_"):
-			// Where a catalog has the name, PostgreSQL finds it in pg_catalog unless a temporary table
-			// has it too; where none has, an ordinary table can.
 			change = "writes " + name + ", a name without a schema that can be a system catalog's (write the schema of a table that is not one)"
 		}
 	}
@@ -716,7 +615,6 @@ func checkReadChange(stmt *pgquery.Node) string {
 	return change
 }
 
-// bodyNamesSearchPath says whether the AS option of a DO block or function names search_path.
 func bodyNamesSearchPath(options []*pgquery.Node) bool {
 	for _, option := range options {
 		elem := option.GetDefElem()
@@ -736,9 +634,6 @@ func bodyNamesSearchPath(options []*pgquery.Node) bool {
 	return false
 }
 
-// statementFinding names a refused statement for a record: a trigger by its name and table, and any
-// other statement by its kind and the SHA-256 of its exact text, so that a record accepts only that
-// statement, and only once.
 func statementFinding(stmt *pgquery.Node, text string) string {
 	if trigger := stmt.GetCreateTrigStmt(); trigger != nil {
 		return fmt.Sprintf("CREATE TRIGGER %s ON %s", trigger.GetTrigname(), column{relation: tableOf(trigger.GetRelation())})
@@ -747,8 +642,6 @@ func statementFinding(stmt *pgquery.Node, text string) string {
 	return fmt.Sprintf("%s sha256:%s", statementKind(stmt), hex.EncodeToString(sum[:]))
 }
 
-// statementKind is the syntax kind of a statement, from the parse tree's node name: SET for
-// variable_set_stmt (SET and RESET), DO for do_stmt, ALTER TABLE for alter_table_stmt.
 func statementKind(stmt *pgquery.Node) string {
 	message := stmt.ProtoReflect()
 	field := message.WhichOneof(message.Descriptor().Oneofs().ByName("node"))
@@ -778,8 +671,6 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 	switch typed := node.GetNode().(type) {
 	case *pgquery.Node_AlterTableStmt:
 		alter := typed.AlterTableStmt
-		// ALTER TYPE ... ADD, DROP or ALTER ATTRIBUTE parses as an ALTER TABLE of the type. A previous
-		// release that casts a row to the type then fails, so it refuses for a record's audit.
 		if alter.GetObjtype() == pgquery.ObjectType_OBJECT_TYPE {
 			return nil, false
 		}
@@ -832,7 +723,6 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 	case *pgquery.Node_CreateEnumStmt, *pgquery.Node_CompositeTypeStmt, *pgquery.Node_CommentStmt:
 		return nil, true
 	}
-	// The replay migrates before tests seed rows, so it cannot certify writes to retained data.
 	return nil, false
 }
 
@@ -943,9 +833,6 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 			known = known && classified
 		case pgquery.ConstrType_CONSTR_NULL:
 		case pgquery.ConstrType_CONSTR_IDENTITY, pgquery.ConstrType_CONSTR_GENERATED:
-			// PostgreSQL fills an identity or generated column itself, in place of a default, so the
-			// statement refuses, and a record's audit of the values it fills in can accept it. Only an
-			// identity's sequence gives a value that is never NULL; a generated expression can give NULL.
 			filled = true
 			hasDefault = hasDefault || constraint.GetContype() == pgquery.ConstrType_CONSTR_IDENTITY
 			known = false
@@ -957,11 +844,8 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 			known = known && classified
 		}
 	}
-	// A column constraint may come before the DEFAULT, so the checks wait for the whole definition.
 	for _, check := range checks {
 		problem, falseForDefault, undecided := checkOnAddedColumn(c, def, defaultExpr, check.GetRawExpr())
-		// The evaluator's verdict on the default of a filled column reads no value an insert takes; the
-		// statement's own refusal covers its CHECK. What the CHECK reads still refuses on its own.
 		if problem == "" || filled && (falseForDefault || undecided) {
 			continue
 		}
@@ -981,7 +865,6 @@ func literalDefault(node *pgquery.Node) (nonNull, known bool) {
 	if node == nil {
 		return false, true
 	}
-	// Executing an expression while adding a column can modify existing state.
 	literal := node.GetAConst()
 	return literal != nil && !literal.GetIsnull(), literal != nil
 }

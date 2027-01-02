@@ -59,15 +59,11 @@ func main() {
 	exitOnError(check(os.Stdout, flag.Arg(0), flag.Arg(1), run))
 }
 
-// runKind says what a run does with a check that only the replay can make.
 type runKind int
 
 const (
-	// runStandalone refuses it: nothing else will make the check.
 	runStandalone runKind = iota
-	// runStatic lists it as left to the replay, which a separate run with the replay must pass.
 	runStatic
-	// runWithReplay makes it.
 	runWithReplay
 )
 
@@ -160,9 +156,6 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 			indexes = append(indexes, index)
 		}
 	}
-	// A previous release's function can write a new column's name without a table name, after any
-	// migration, each of which PostgreSQL commits on its own. An error reading the previous release's
-	// functions joins the candidate's other problems.
 	scan := len(targets) > 0
 	named, err := functionNameChanges(previous, filenames, sqls)
 	if err != nil {
@@ -187,9 +180,6 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	return finishWithoutReplay(out, problems, indexes, run)
 }
 
-// finishWithoutReplay ends a run without the replay. Each new index needs the replay to read the
-// previous release's catalog. A standalone run refuses it; a static run lists it as left to the
-// replay and refuses only what it found itself.
 func finishWithoutReplay(out io.Writer, problems []error, indexes []indexCheck, run runKind) error {
 	var needReplay []error
 	for _, index := range indexes {
@@ -211,8 +201,6 @@ func finishWithoutReplay(out io.Writer, problems []error, indexes []indexCheck, 
 	return errors.Join(problems...)
 }
 
-// migrationOrder sorts migration paths by the number their file name starts with, the version in
-// whose order Migrate applies them, whatever order git listed them in.
 func migrationOrder(paths []string) []string {
 	paths = slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return p == "" })
 	version := func(p string) int {
@@ -230,19 +218,10 @@ type migration struct {
 	changes  []columnChange
 	indexes  []indexCheck
 	refusals []statementRefusal
-	// lasting names the first refused statement, other than a CREATE TRIGGER or a SET, whose effect
-	// can last into later migrations.
-	lasting string
-	// checked maps each column that the candidate's new migrations through this one add with a
-	// CHECK, under its name after this one, to the path of the migration that adds it, or to "" for
-	// this one.
-	checked map[column]string
+	lasting  string
+	checked  map[column]string
 }
 
-// checkReferences refuses each change of the candidate's migrations whose risk is stated, or whose
-// column the previous daemon's Go source reads. scan says that a change needs that read: a function's
-// refusal states its risk, so it needs none, and an error reading the source refuses beside the
-// refusals that state their risk.
 func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange, scan bool) error {
 	var problems []error
 	var reads map[column]string

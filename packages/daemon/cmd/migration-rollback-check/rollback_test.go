@@ -415,8 +415,6 @@ func TestAStaticCheckRefusesWhatTheReleaseRefuses(t *testing.T) {
 	}
 }
 
-// runAsChecker makes this test binary run the checker's main() instead of its tests, so a test can
-// run the checker as the wrapper does and read its exit status.
 const runAsChecker = "LEGION_ROLLBACK_CHECK_RUN_MAIN"
 
 func TestMain(m *testing.M) {
@@ -2425,13 +2423,6 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	}
 }
 
-// replayStandIn is the source of a test binary that stands in for each previous daemon package. Its
-// TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement reads the integer columns of the
-// schema it runs on and runs one subtest named <table>.<column> for each, as 49.0.0's test reads them
-// from information_schema. It fails the subtest of a column it has no write for, as that test fails on
-// a column that a newer migration adds, and the subtest of a column whose write the schema refuses.
-// Each file it reads holds names for the untouched schema or for the candidate-migrated one, which
-// LEGION_ROLLBACK_MIGRATIONS tells apart. The two old catalog assertions fail if they run.
 var replayStandIn = `package standin
 
 import (
@@ -3158,9 +3149,6 @@ func TestARecordedPathThatIsASymlinkIsNotARegularFile(t *testing.T) {
 	}
 }
 
-// taskFenceSQL is #18058's 20261231045510_task_fence_triggers.up.sql at d23f2d3e, byte for byte
-// (SHA-256 92465a39db2f165c6b7b45df978eb1e7acdd12542b33722f6eeb819361e6ace3): a SET and a DO
-// block that the classifier refuses, neither a CREATE TRIGGER.
 const taskFenceSQL = `-- 20261231045510_task_fence_triggers.up.sql — the fence triggers of the task workflow tables, made where they are missing.
 --
 -- 20261228153458_task_workflow_imports and 20261228153502_task_launch_custody carry no way back, so a
@@ -3216,8 +3204,6 @@ end $fence$;
 
 const taskFencePath = daemon + "/internal/store/migrations/20261231045510_task_fence_triggers.up.sql"
 
-// The findings of taskFenceSQL's two statements: each statement's kind and the SHA-256 of its text,
-// computed outside the checker. The SET's text starts at the file's first byte, header included.
 const (
 	taskFenceSetFinding = "SET sha256:e3d0c99064ace3572c071f93469fa53a35651fea9f51efa8366cfa062d616681"
 	taskFenceDoFinding  = "DO sha256:77064bd18b5c5fac6ab77152a1fdfca5d01542981ffca0aefc25affb5c1eb47d"
@@ -3921,26 +3907,17 @@ func TestTheReplayRunsForACandidateWhoseOnlyNewMigrationIsAnAcceptedCheck(t *tes
 const probeFunctionPath = daemon + "/internal/store/migrations/20990101000000_probe_function.up.sql"
 const probeColumnPath = daemon + "/internal/store/migrations/20990101000001_probe_column.up.sql"
 
-// sameName is the refusal of a column whose name function writes without a table name in a query that
-// reads the column's table: PostgreSQL then reads the new column there, or refuses the name as
-// ambiguous, so no record can accept it.
 func sameName(c, function string) string {
 	table := c[:strings.LastIndex(c, ".")]
 	return probeColumnPath + ": adds " + c + ", a name that function " + function + " writes without a table name in a query that reads " + table +
 		", so the function reads the new column or fails on an ambiguous name, and no record can accept it"
 }
 
-// unreadFunction is the refusal of a column when the check cannot read a function's body, which a
-// record of that function and column can accept after an audit.
 func unreadFunction(c, function, why string) string {
 	return probeColumnPath + ": adds " + c + ", and the rollback check cannot read whether function " + function + " writes that name without a table name, since " + why +
 		"\nrecord finding: FUNCTION " + function + " UNREAD FOR " + c
 }
 
-// unresolvedName is the refusal of a column whose name function writes without a table name in a
-// query inside one that reads the column's table, where a FROM item of a nearer query can have a
-// column of that name, which the check does not know; a record of that function and column can accept
-// it after an audit.
 func unresolvedName(c, function string) string {
 	table := c[:strings.LastIndex(c, ".")]
 	return probeColumnPath + ": adds " + c + ", a name that function " + function + " writes without a table name in a query inside one that reads " + table +
@@ -4120,9 +4097,6 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 	}
 }
 
-// functionNameCase is a previous release's function migration, the candidate's migrations by path,
-// the texts that the check's error must each hold, and a text it must not hold. With neither, the
-// check must pass.
 type functionNameCase struct {
 	name, previous string
 	candidate      map[string]string
@@ -4262,8 +4236,6 @@ func TestATemporaryTableOrCreateTableIfNotExistsKeepsTheTablesNewColumns(t *test
 	})
 }
 
-// wayBackName is the refusal of a new column c that function writes without a table name, where the
-// way back of the previous release's migration probeFunctionPath creates the function again.
 func wayBackName(c, function string) string {
 	table := c[:strings.LastIndex(c, ".")]
 	return probeColumnPath + ": adds " + c + ", a name that function " + function + ", which the way back of 20990101000000_probe_function.up.sql creates again, writes without a table name in a query that reads " + table +
@@ -4482,8 +4454,6 @@ func TestTheShippedFunctionsRefuseANewIssueKeyColumn(t *testing.T) {
 	}
 }
 
-// replayOverlayFixture is the previous release's files that the replay's overlay changes, as a tree
-// under packages/daemon: testdb's template and its names, and the way-back chain this tree carries.
 func replayOverlayFixture(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{
@@ -4496,8 +4466,6 @@ func replayOverlayFixture(t *testing.T) map[string]string {
 	}
 }
 
-// previousWayBackChain is internal/testrollback/rollback.go as this tree has it: the chain of ways back
-// that the previous release's tests run, whose Run the overlay changes.
 func previousWayBackChain(t *testing.T) string {
 	t.Helper()
 	source, err := os.ReadFile("../../internal/testrollback/rollback.go")
@@ -4520,8 +4488,6 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// previousMigrationsFixture stands in for the previous release's migrations package: its chain holds
-// two ways back that copy kept rows back into outbox by outbox's live column list.
 const previousMigrationsFixture = `package migrations
 
 type Migration struct {
@@ -4549,13 +4515,6 @@ func WaysBackAbove(version int) ([]MigrationWayBack, error) {
 }
 `
 
-// wayBackChainFixture runs testrollback.Run against a stand-in database: the versions it records, the
-// columns of outbox, and the columns of the tables the ways back copy into outbox. It logs each block
-// it ran by its first line, and a probe of schema_version as "probe <version>". FIXTURE_RUNS runs the
-// chain more than once on the one database, and FIXTURE_REMIGRATE rolls one migration forward again
-// between the runs. FIXTURE_PROBE_ERROR fails each probe with that error. FIXTURE_PROJECTS holds the
-// project keys, separated by commas, so that a key can be empty. FIXTURE_TESTS runs the chain once in
-// each of that many subtests, each on a fresh database, and logs their blocks in order.
 const wayBackChainFixture = `package testrollback
 
 import (

@@ -20,51 +20,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// PostgreSQL analyzes the queries of a PL/pgSQL or SQL function body when it runs them, and keeps no
-// analysis past a change of a table that they read, so a new column can change what a name that the
-// body writes without a table name reads. Views, defaults, constraints and SQL-standard bodies (BEGIN
-// ATOMIC, RETURN) hold queries that PostgreSQL resolved when it created them, and a new column does
-// not change those.
-
-// schemaFunction is a function or procedure of the schema after the migrations the check has read.
 type schemaFunction struct {
-	// schema, routine and args are the identity by which PostgreSQL matches the function: its schema,
-	// its name, and the types of its input arguments. resolved says the check read each of them; a
-	// %TYPE argument names the type of a column, which it does not read.
 	schema, routine string
 	args            []string
 	resolved        bool
-	// name is the function's name, after its schema where that is not public, with its argument types.
-	name string
-	// variables holds the names the body can read as a parameter or a PL/pgSQL variable, and
-	// columnFirst says that a column of a name comes before a parameter of that name, as in an SQL
-	// function.
-	variables   map[string]bool
-	columnFirst bool
-	// queries are the SQL statements and expressions the body runs.
-	queries []*pgquery.Node
-	// unread says why the check cannot read the body, or is "".
-	unread string
-	// labels holds the labels of a PL/pgSQL body's blocks and loops, which can qualify its variables.
-	labels map[string]bool
-	// wayBack is the name of the previous release's migration whose way back creates the function
-	// again, or "" for a function of the schema.
-	wayBack string
+	name            string
+	variables       map[string]bool
+	columnFirst     bool
+	queries         []*pgquery.Node
+	unread          string
+	labels          map[string]bool
+	wayBack         string
 }
 
 func (f *schemaFunction) key() string {
 	return f.schema + "." + f.routine + "(" + strings.Join(f.args, ", ") + ")"
 }
 
-// catalog holds the functions of the schema by identity. A function whose identity the check cannot
-// read, or that a DROP, RENAME or SET SCHEMA can name without the check telling which function it
-// names, stays under a key that no statement names, so that its body stays read.
 type catalog struct {
 	functions map[string]*schemaFunction
 	lost      int
 }
 
-// put adds a function, in place of any function of its identity.
 func (c *catalog) put(f *schemaFunction) {
 	f.name = f.routine + "(" + strings.Join(f.args, ", ") + ")"
 	if f.schema != "public" {
@@ -78,10 +55,6 @@ func (c *catalog) put(f *schemaFunction) {
 	c.functions[f.key()] = f
 }
 
-// named returns the keys of the functions that a DROP, RENAME or SET SCHEMA of object can name, and
-// whether it names exactly one of them: the one of its schema, name and argument types, or, where it
-// names no argument types, the one function of its name in its schema. A name without a schema is in
-// public, the schema that the migrations' search path finds first.
 func (c *catalog) named(object *pgquery.ObjectWithArgs) ([]string, bool) {
 	schema, routine := qualifiedName(object.GetObjname())
 	if !object.GetArgsUnspecified() {
@@ -104,8 +77,6 @@ func (c *catalog) named(object *pgquery.ObjectWithArgs) ([]string, bool) {
 	return keys, object.GetArgsUnspecified() && len(keys) == 1
 }
 
-// move gives the function under key a new schema and name. Where the check cannot tell which function
-// a statement names, it keeps each one it can name, under a key that no statement names.
 func (c *catalog) move(keys []string, one bool, schema, routine string) {
 	for _, key := range keys {
 		f := c.functions[key]
@@ -119,23 +90,16 @@ func (c *catalog) move(keys []string, one bool, schema, routine string) {
 	}
 }
 
-// addedName is a column name that the candidate's migrations give a table, with the first of them
-// after which the table has it: a column they add, or the new name of a column they rename.
 type addedName struct {
 	migration int
 	column    column
 }
 
-// tableColumn is a column name of a table, by the identity of the table, which a rename keeps.
 type tableColumn struct {
 	table int
 	name  string
 }
 
-// columnCatalog holds the tables of the schema by name, each under an identity that a rename keeps,
-// and the names of their columns. A table that a statement names before the check has read its CREATE
-// TABLE gets an identity without columns. A temporary table is held under pg_temp, where PostgreSQL
-// creates it, so it does not take the name of a table in another schema.
 type columnCatalog struct {
 	tables  map[relation]int
 	columns map[tableColumn]bool
@@ -151,18 +115,12 @@ func (c *columnCatalog) table(r relation) int {
 	return c.next
 }
 
-// move gives the table of name from the name to.
 func (c *columnCatalog) move(from, to relation) {
 	id := c.table(from)
 	delete(c.tables, from)
 	c.tables[to] = id
 }
 
-// read applies a migration's CREATE TABLE, ADD COLUMN, DROP COLUMN, RENAME, SET SCHEMA and DROP TABLE
-// statements to the catalog, and returns the identities of the tables it creates. A CREATE TABLE IF
-// NOT EXISTS of a table that the catalog holds changes nothing, as in PostgreSQL. The check cannot tell
-// whether a table that the catalog does not hold exists, so the identity of a table that CREATE TABLE
-// IF NOT EXISTS creates is not returned, and its columns count as new.
 func (c *columnCatalog) read(tree *pgquery.ParseResult) []int {
 	var created []int
 	for _, statement := range tree.GetStmts() {
@@ -218,9 +176,6 @@ func (c *columnCatalog) read(tree *pgquery.ParseResult) []int {
 	return created
 }
 
-// added returns the columns of the catalog that base lacks, under their tables' names now. A table
-// that created holds counts only under a name that a table had in before, by the columns that table
-// lacked: a function that reads the name then reads the new table.
 func (c *columnCatalog) added(base map[tableColumn]bool, before map[relation]int, created map[int]bool) map[tableColumn]column {
 	names := map[int]relation{}
 	for r, id := range c.tables {
@@ -242,29 +197,16 @@ func (c *columnCatalog) added(base map[tableColumn]bool, before map[relation]int
 	return added
 }
 
-// functionNameChanges returns, for each candidate migration in sqls, in version order, with its path in
-// paths, the refusals of the column names that it or an earlier candidate migration gives a table that
-// a function of the schema after it writes without a table name where PostgreSQL then reads them
-// differently. PostgreSQL commits each migration on its own, so a previous release can run a function
-// between two of them. The schema's functions are those that the previous release's migrations create
-// and do not drop, as the candidate's migrations through that one then change them. A column name is
-// one that a table has after that migration, under the table's name then, and not after the previous
-// release's migrations. A table that the candidate's migrations create counts only under the name of a
-// table of the previous release, which a DROP, RENAME or SET SCHEMA of that table frees, by the columns
-// that table lacked; a CREATE TABLE IF NOT EXISTS does not count as creating the table. A refusal comes
-// once, in the first migration after which the schema holds both the column and the function's body.
 func functionNameChanges(previous string, paths, sqls []string) ([][]columnChange, error) {
 	parsed := make([]*pgquery.ParseResult, len(sqls))
 	adds := false
 	for i, sql := range sqls {
 		tree, err := pgquery.Parse(sql)
 		if err != nil {
-			// The migration's own classification refuses a migration that does not parse.
 			continue
 		}
 		parsed[i] = tree
 		for _, statement := range tree.GetStmts() {
-			// A CREATE TABLE can give a name that a function reads to a table with other columns.
 			adds = adds || len(addedNames(statement.GetStmt())) > 0 || statement.GetStmt().GetCreateStmt() != nil
 		}
 	}
@@ -278,8 +220,6 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 	}
 	functions := &catalog{functions: map[string]*schemaFunction{}}
 	tables := &columnCatalog{tables: map[relation]int{}, columns: map[tableColumn]bool{}}
-	// A previous release's daemon runs the way back of its own migrations with the candidate's columns in
-	// place, so each function that a way back creates again counts too, under that way back.
 	var backs []*schemaFunction
 	for _, name := range migrationOrder(slices.Collect(maps.Keys(files))) {
 		tree, err := pgquery.Parse(files[name])
@@ -288,7 +228,6 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		}
 		functions.read(tree, files[name])
 		tables.read(tree)
-		// WayBackOf errs for a header whose last paragraph ends with no ";": it holds no way back.
 		back, err := migrations.WayBackOf(migrations.Migration{Name: path.Base(name), SQL: files[name]})
 		if err != nil {
 			continue
@@ -354,7 +293,6 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 	return changes, nil
 }
 
-// addedNames returns the columns that a statement adds to a table or renames to a new name.
 func addedNames(stmt *pgquery.Node) []column {
 	var names []column
 	if alter := stmt.GetAlterTableStmt(); alter != nil && alter.GetObjtype() != pgquery.ObjectType_OBJECT_TYPE {
@@ -371,7 +309,6 @@ func addedNames(stmt *pgquery.Node) []column {
 	return names
 }
 
-// previousMigrations returns the text of each migration file of the release at ref, by its path.
 func previousMigrations(ref string) (map[string]string, error) {
 	const dir = daemon + "/internal/store/migrations"
 	files := map[string]string{}
@@ -403,9 +340,6 @@ func previousMigrations(ref string) (map[string]string, error) {
 	}
 }
 
-// read applies a migration's CREATE FUNCTION and CREATE PROCEDURE statements, its DROP, RENAME and SET
-// SCHEMA of a function, procedure or routine, and its RENAME and DROP CASCADE of a schema to the
-// catalog. A DROP that the check cannot match to one function drops none.
 func (c *catalog) read(tree *pgquery.ParseResult, sql string) {
 	routine := func(kind pgquery.ObjectType) bool {
 		return kind == pgquery.ObjectType_OBJECT_FUNCTION || kind == pgquery.ObjectType_OBJECT_PROCEDURE || kind == pgquery.ObjectType_OBJECT_ROUTINE
@@ -486,11 +420,8 @@ func readFunction(create *pgquery.CreateFunctionStmt, text string) *schemaFuncti
 	}
 	switch {
 	case create.GetSqlBody() != nil:
-		// PostgreSQL resolved an SQL-standard body's names when it created the function, but not the
-		// SQL that an EXECUTE or a DO block in it runs.
 		f.unread = dynamic(create.GetSqlBody())
 	case language == "sql" && len(body) == 1:
-		// An SQL function reads its input parameters by name, and a column of the same name comes first.
 		f.variables, f.columnFirst = parameters, true
 		tree, err := pgquery.Parse(body[0])
 		if err != nil {
@@ -512,11 +443,8 @@ func readFunction(create *pgquery.CreateFunctionStmt, text string) *schemaFuncti
 	return f
 }
 
-// unparsed is why the check cannot read a body that it cannot parse.
 const unparsed = "its body does not parse"
 
-// dynamic returns why the check cannot read what a statement runs, when it runs an EXECUTE of a
-// prepared statement or a DO block, whose SQL PostgreSQL reads only when it runs it, or "".
 func dynamic(stmt *pgquery.Node) string {
 	why := ""
 	walkSQL(stmt.ProtoReflect(), func(message protoreflect.ProtoMessage) {
@@ -533,8 +461,6 @@ func dynamic(stmt *pgquery.Node) string {
 	return why
 }
 
-// readPlpgsql reads a PL/pgSQL function's variables, its parameters among them, and the SQL of each
-// statement and expression of its body.
 func (f *schemaFunction) readPlpgsql(text string) {
 	output, err := pgquery.ParsePlPgSqlToJSON(text)
 	var tree any
@@ -556,8 +482,6 @@ func (f *schemaFunction) readPlpgsql(text string) {
 			}
 		case map[string]any:
 			for key, item := range value {
-				// A block's or a loop's label qualifies its variables. An EXIT or CONTINUE names a
-				// label that a block or loop has.
 				if statement, ok := item.(map[string]any); ok && strings.HasPrefix(key, "PLpgSQL_stmt_") {
 					if label, ok := statement["label"].(string); ok {
 						f.labels[label] = true
@@ -594,9 +518,6 @@ func (f *schemaFunction) readPlpgsql(text string) {
 	}
 }
 
-// readExpression adds the SQL of a PL/pgSQL expression to the function's queries, as PostgreSQL runs
-// it: a statement, an expression it selects, or an assignment. It returns why the check cannot read
-// the SQL, or "": an expression without its text or its parse mode is one it cannot read.
 func (f *schemaFunction) readExpression(expr map[string]any) string {
 	query, ok := expr["query"].(string)
 	mode, known := expr["parseMode"].(float64)
@@ -605,13 +526,13 @@ func (f *schemaFunction) readExpression(expr map[string]any) string {
 	}
 	var sql string
 	switch mode {
-	case 0: // RAW_PARSE_DEFAULT: a statement
+	case 0:
 		sql = query
-	case 1: // RAW_PARSE_TYPE_NAME
+	case 1:
 		return ""
-	case 2: // RAW_PARSE_PLPGSQL_EXPR
+	case 2:
 		sql = "SELECT " + query
-	case 3, 4, 5: // RAW_PARSE_PLPGSQL_ASSIGN1 to 3: target := expression
+	case 3, 4, 5:
 		return f.readAssignment(query)
 	default:
 		return unparsed
@@ -629,10 +550,6 @@ func (f *schemaFunction) readExpression(expr map[string]any) string {
 	return ""
 }
 
-// readAssignment adds the SQL of a PL/pgSQL assignment to the function's queries: the subscripts of
-// its target and its value. PostgreSQL parses the target as it parses the target of an UPDATE's SET,
-// so the check reads the assignment as one, split at the first := or = before which the text is such
-// a target. It returns why the check cannot read the SQL, or "".
 func (f *schemaFunction) readAssignment(query string) string {
 	for i := range len(query) {
 		width := 0
@@ -665,14 +582,7 @@ func (f *schemaFunction) readAssignment(query string) string {
 	return unparsed
 }
 
-// change returns the refusal of column c when the function writes its name without a table name where
-// PostgreSQL then reads it differently, or where the check cannot tell whether it does, or when the
-// check cannot read the function's body. by is the path of the earlier migration that gives a table the
-// column, where the migration at hand creates or replaces the function, or "" where the migration at
-// hand gives the column.
 func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
-	// A way back does not change with the candidate's migrations. The candidate cannot change a previous
-	// release's way back either, so a record can accept each refusal of a function that it creates.
 	name, finding := f.name, "FUNCTION "+f.name
 	if f.wayBack != "" {
 		name, finding, by = fmt.Sprintf("%s, which the way back of %s creates again,", f.name, f.wayBack), fmt.Sprintf("FUNCTION %s WAY BACK %s", f.name, f.wayBack), ""
@@ -685,7 +595,6 @@ func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
 		return columnChange{column: c, risk: risk, finding: fmt.Sprintf("%s UNREAD FOR %s", finding, c)}, true
 	}
 	result := bindingStable
-	// The function's name, a block's or a loop's label or a variable can qualify a parameter or a variable.
 	qualifiers := map[string]bool{f.routine: true}
 	maps.Copy(qualifiers, f.variables)
 	maps.Copy(qualifiers, f.labels)
@@ -714,23 +623,14 @@ func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
 	return columnChange{}, false
 }
 
-// binding is what a query does with a name that it writes without a table name once a table has a
-// column of that name.
 type binding int
 
 const (
 	bindingStable binding = iota
-	// bindingUnresolved: the name is in a query level inside one that can see the table, below a
-	// level with a FROM item that can have a column of that name, which the check does not know.
 	bindingUnresolved
-	// bindingChanged: PostgreSQL reads the new column there, or fails on an ambiguous name.
 	bindingChanged
 )
 
-// frame is a query level as a name written in one place of it sees the level. reads says that a FROM
-// item it sees there holds each column of the table, a new one too, and items that it sees a FROM item
-// there. names maps the name of each FROM item it sees there to whether that item holds each column of
-// the table. outer is the level around it.
 type frame struct {
 	outer *frame
 	reads bool
@@ -738,8 +638,6 @@ type frame struct {
 	names map[string]bool
 }
 
-// withScope holds the names of the WITH queries that a query can read, each with whether its result
-// holds each column of the table, inside the scope around them.
 type withScope struct {
 	outer *withScope
 	names map[string]bool
@@ -754,30 +652,15 @@ func (s *withScope) lookup(name string) (reads, found bool) {
 	return false, false
 }
 
-// nameUse finds where a query writes a name without a table name that PostgreSQL reads differently
-// once a table has a column of that name. PostgreSQL looks for a column of that name first among the
-// FROM items that the place of the name sees in its own query level, then in each level around it, and
-// only then at a parameter or PL/pgSQL variable of that name. A column of the table that the place sees
-// in its own level then comes first or makes the name ambiguous. One that it sees only in a level
-// around it does so where no level between has a FROM item, or where the name is a PL/pgSQL variable,
-// which a column of a level between would already make ambiguous; elsewhere a FROM item of a level
-// between can have a column of that name.
 type nameUse struct {
-	table    relation
-	name     string
-	variable bool
-	// columnFirst says that a column of a level between comes before a parameter of the name, as in an
-	// SQL function.
+	table       relation
+	name        string
+	variable    bool
 	columnFirst bool
-	// qualifiers holds the names that can qualify a parameter or variable of the function: its name,
-	// a PL/pgSQL block's or loop's label, or a variable of a row type.
-	qualifiers map[string]bool
-	result     binding
+	qualifiers  map[string]bool
+	result      binding
 }
 
-// ref reads a column reference that frame f sees. A name qualified by a name of qualifiers reads the
-// new column of a FROM item of that name, which PostgreSQL looks for first in the nearest level that
-// has one; the function then reads the column, or fails on an ambiguous name.
 func (use *nameUse) ref(ref *pgquery.ColumnRef, f *frame) {
 	fields := ref.GetFields()
 	if f == nil {
@@ -815,9 +698,6 @@ func (use *nameUse) ref(ref *pgquery.ColumnRef, f *frame) {
 	}
 }
 
-// statement visits a statement whose query level is inside frame outer and that can read the WITH
-// queries of scope, and reports whether its result, the columns of a SELECT or a RETURNING list, holds
-// each column of the table.
 func (use *nameUse) statement(node *pgquery.Node, outer *frame, scope *withScope) bool {
 	switch {
 	case node.GetSelectStmt() != nil:
@@ -835,8 +715,6 @@ func (use *nameUse) statement(node *pgquery.Node, outer *frame, scope *withScope
 	return false
 }
 
-// expr visits a message that frame f sees: each name in it that it writes without a table name, and
-// each statement in it, as a query level inside f.
 func (use *nameUse) expr(message protoreflect.Message, f *frame, scope *withScope) {
 	if use.result == bindingChanged || !message.IsValid() {
 		return
@@ -883,9 +761,6 @@ func (use *nameUse) exprs(nodes []*pgquery.Node, f *frame, scope *withScope) {
 	}
 }
 
-// with visits the WITH clause of a query level inside frame outer, and returns the scope of its names
-// inside scope. A WITH query sees the ones before it, or under RECURSIVE each of them, and no FROM item
-// of the level that it belongs to.
 func (use *nameUse) with(clause *pgquery.WithClause, outer *frame, scope *withScope) *withScope {
 	if clause == nil {
 		return scope
@@ -902,7 +777,6 @@ func (use *nameUse) with(clause *pgquery.WithClause, outer *frame, scope *withSc
 	for _, node := range queries {
 		inner.names[node.GetCommonTableExpr().GetCtename()] = false
 	}
-	// A recursive WITH query can read itself or a later one, so the names settle when a pass changes none.
 	for changed := true; changed; {
 		changed = false
 		for _, node := range queries {
@@ -916,16 +790,12 @@ func (use *nameUse) with(clause *pgquery.WithClause, outer *frame, scope *withSc
 	return inner
 }
 
-// selectStmt visits a SELECT whose query level is inside frame outer, and reports whether its result
-// holds each column of the table.
 func (use *nameUse) selectStmt(stmt *pgquery.SelectStmt, outer *frame, scope *withScope) bool {
 	if stmt == nil {
 		return false
 	}
 	scope = use.with(stmt.GetWithClause(), outer, scope)
 	if stmt.GetLarg() != nil || stmt.GetRarg() != nil {
-		// Each side of a UNION, INTERSECT or EXCEPT is a query level of its own, and the result has the
-		// names of the first side's columns, which alone its ORDER BY can name.
 		reads := use.selectStmt(stmt.GetLarg(), outer, scope)
 		use.selectStmt(stmt.GetRarg(), outer, scope)
 		use.exprs([]*pgquery.Node{stmt.GetLimitOffset(), stmt.GetLimitCount()}, &frame{outer: outer}, scope)
@@ -942,11 +812,6 @@ func (use *nameUse) selectStmt(stmt *pgquery.SelectStmt, outer *frame, scope *wi
 	return exports(stmt.GetTargetList(), reads, names)
 }
 
-// fromList visits the FROM items of a query level inside frame outer, left to right, and reports
-// whether one of them holds each column of the table. base is the level as a subquery in FROM or a
-// TABLESAMPLE argument sees it. left is the level as a LATERAL subquery or a function in FROM sees it
-// before the first item, and each item adds itself to it. names gets the name by which a query can
-// qualify a column of each item, with whether that item holds each column.
 func (use *nameUse) fromList(items []*pgquery.Node, outer, base, left *frame, scope *withScope, names map[string]bool) bool {
 	reads := false
 	for _, item := range items {
@@ -956,8 +821,6 @@ func (use *nameUse) fromList(items []*pgquery.Node, outer, base, left *frame, sc
 	return reads
 }
 
-// item visits a FROM item, as a subquery or a TABLESAMPLE argument in it sees frame base, and a LATERAL
-// subquery or a function in it sees frame left, and reports whether it holds each column of the table.
 func (use *nameUse) item(node *pgquery.Node, outer, base, left *frame, scope *withScope, names map[string]bool) bool {
 	switch {
 	case node.GetRangeVar() != nil:
@@ -985,7 +848,6 @@ func (use *nameUse) item(node *pgquery.Node, outer, base, left *frame, scope *wi
 		inner := map[string]bool{}
 		l := use.item(join.GetLarg(), outer, base, left, scope, inner)
 		r := use.item(join.GetRarg(), outer, base, &frame{outer: outer, reads: left.reads || l, items: true, names: inner}, scope, inner)
-		// ON sees the two sides of its join alone.
 		use.expr(join.GetQuals().ProtoReflect(), &frame{outer: outer, reads: l || r, items: true, names: inner}, scope)
 		if alias := join.GetAlias().GetAliasname(); alias != "" {
 			names[alias] = l || r
@@ -994,8 +856,6 @@ func (use *nameUse) item(node *pgquery.Node, outer, base, left *frame, scope *wi
 		}
 		return l || r
 	}
-	// A function in FROM, XMLTABLE or JSON_TABLE gives columns of its own type, which the check reads as
-	// not the table's, and its arguments see the items to its left.
 	use.expr(node.ProtoReflect(), left, scope)
 	if alias := node.GetRangeFunction().GetAlias().GetAliasname(); alias != "" {
 		names[alias] = false
@@ -1003,8 +863,6 @@ func (use *nameUse) item(node *pgquery.Node, outer, base, left *frame, scope *wi
 	return false
 }
 
-// readsRelation reports whether a relation name in FROM holds each column of the table: a WITH query
-// of that name whose result does, or else the table, by its name without a schema or with its schema.
 func (use *nameUse) readsRelation(name *pgquery.RangeVar, scope *withScope) bool {
 	if name.GetSchemaname() == "" {
 		if reads, found := scope.lookup(name.GetRelname()); found {
@@ -1014,24 +872,16 @@ func (use *nameUse) readsRelation(name *pgquery.RangeVar, scope *withScope) bool
 	return namesTable(name, use.table)
 }
 
-// updateStmt visits an UPDATE. Its SET, WHERE and RETURNING clauses see its target and its FROM items;
-// in its FROM, a LATERAL subquery or a function sees its target, and a subquery does not.
 func (use *nameUse) updateStmt(stmt *pgquery.UpdateStmt, outer *frame, scope *withScope) bool {
 	scope = use.with(stmt.GetWithClause(), outer, scope)
 	return use.modify(stmt.GetRelation(), stmt.GetFromClause(), outer, scope, append(slices.Clone(stmt.GetTargetList()), stmt.GetWhereClause()), stmt.GetReturningList())
 }
 
-// deleteStmt visits a DELETE. Its WHERE and RETURNING clauses see its target and its USING items; in
-// its USING, a LATERAL subquery or a function sees its target, and a subquery does not.
 func (use *nameUse) deleteStmt(stmt *pgquery.DeleteStmt, outer *frame, scope *withScope) bool {
 	scope = use.with(stmt.GetWithClause(), outer, scope)
 	return use.modify(stmt.GetRelation(), stmt.GetUsingClause(), outer, scope, []*pgquery.Node{stmt.GetWhereClause()}, stmt.GetReturningList())
 }
 
-// modify visits the target, the FROM or USING items and the clauses of an UPDATE or DELETE, and reports
-// whether its RETURNING list holds each column of the table. A LATERAL subquery or a function in FROM
-// or USING sees the target, where PostgreSQL fails on a name that the target has ("invalid reference to
-// FROM-clause entry"); a subquery or a TABLESAMPLE argument there does not see it.
 func (use *nameUse) modify(target *pgquery.RangeVar, from []*pgquery.Node, outer *frame, scope *withScope, clauses, returning []*pgquery.Node) bool {
 	reads := namesTable(target, use.table)
 	name := cmp.Or(target.GetAlias().GetAliasname(), target.GetRelname())
@@ -1044,8 +894,6 @@ func (use *nameUse) modify(target *pgquery.RangeVar, from []*pgquery.Node, outer
 	return exports(returning, reads, names)
 }
 
-// insertStmt visits an INSERT. Its SELECT or VALUES cannot see the target, and its ON CONFLICT and
-// RETURNING clauses can, with the target's columns in EXCLUDED too.
 func (use *nameUse) insertStmt(stmt *pgquery.InsertStmt, outer *frame, scope *withScope) bool {
 	scope = use.with(stmt.GetWithClause(), outer, scope)
 	target := namesTable(stmt.GetRelation(), use.table)
@@ -1057,9 +905,6 @@ func (use *nameUse) insertStmt(stmt *pgquery.InsertStmt, outer *frame, scope *wi
 	return exports(stmt.GetReturningList(), target, names)
 }
 
-// mergeStmt visits a MERGE. Its source cannot see the target, its join condition, WHEN MATCHED arms and
-// RETURNING list see both, a WHEN NOT MATCHED arm sees the source alone, and a WHEN NOT MATCHED BY
-// SOURCE arm the target alone.
 func (use *nameUse) mergeStmt(stmt *pgquery.MergeStmt, outer *frame, scope *withScope) bool {
 	scope = use.with(stmt.GetWithClause(), outer, scope)
 	target := namesTable(stmt.GetRelation(), use.table)
@@ -1086,8 +931,6 @@ func (use *nameUse) mergeStmt(stmt *pgquery.MergeStmt, outer *frame, scope *with
 	return exports(stmt.GetReturningList(), target || source, names)
 }
 
-// exports reports whether a target list or RETURNING list holds each column of the table: a * over FROM
-// items one of which does, which reads says, or a name.* of such an item, which names says.
 func exports(targets []*pgquery.Node, reads bool, names map[string]bool) bool {
 	for _, target := range targets {
 		fields := target.GetResTarget().GetVal().GetColumnRef().GetFields()
@@ -1115,8 +958,6 @@ func lastName(names []*pgquery.Node) string {
 	return names[len(names)-1].GetString_().GetSval()
 }
 
-// qualifiedName returns the schema and the name of a function's qualified name, with public for a name
-// without a schema.
 func qualifiedName(names []*pgquery.Node) (string, string) {
 	if len(names) > 1 {
 		return names[len(names)-2].GetString_().GetSval(), lastName(names)
@@ -1124,9 +965,6 @@ func qualifiedName(names []*pgquery.Node) (string, string) {
 	return "public", lastName(names)
 }
 
-// typeName returns an argument type's name as PostgreSQL matches it: without the schema of a built-in
-// or public type, and with one [] for an array of any dimensions. It reports whether the check reads
-// the type: a %TYPE names the type of a column, which it does not read.
 func typeName(name *pgquery.TypeName) (string, bool) {
 	var parts []string
 	for _, part := range name.GetNames() {

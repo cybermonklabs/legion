@@ -105,8 +105,6 @@ func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
 		return pool.Read(ctx, pg.RepeatableRead, check)
 	}
 	return pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		// PostgreSQL includes the temporary schema in current_schemas only after it exists.
-		// Drop the probe before resolving names so it cannot shadow an indexed table.
 		if _, err := tx.Exec(ctx, pg.Write(`
 			create temporary table rollback_index_path_probe () on commit drop;
 			drop table pg_temp.rollback_index_path_probe;
@@ -245,14 +243,9 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 		return fmt.Errorf("compile previous daemon database tests: %w", err)
 	}
 
-	// Some previous-release tests observe sessions across the shared PostgreSQL server.
 	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added)
 }
 
-// replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
-// the candidate-migrated one, and compares the runs. added holds each column that the candidate
-// migrations add, as <table>.<column>. On the candidate-migrated schema it leaves out each subtest one
-// level below a test that newColumnSubtests names, and says so.
 func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)
@@ -265,10 +258,6 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
 
-// writeReplayWaysBack writes, beside the candidate migrations, the way back of each one the previous
-// release lacks, newest first: the ways back an operator runs before the previous release's own. It
-// marks each way back that keeps its migration's schema_version row. The template's applier reads the
-// whole candidate set through migrations.Load; this reads only its new files.
 func writeReplayWaysBack(candidateDir, previousDir string) error {
 	previous, err := filepath.Glob(filepath.Join(previousDir, "*.up.sql"))
 	if err != nil {
@@ -324,20 +313,11 @@ func writeReplayWaysBack(candidateDir, previousDir string) error {
 	return os.WriteFile(filepath.Join(candidateDir, replayWaysBack), data, 0o600)
 }
 
-// keepsItsRow reports whether the way back of version leaves its migration's schema_version row. A way
-// back normally deletes that row, so a later chain on the same database asks and skips it.
 func keepsItsRow(version int, block string) bool {
 	deletes := regexp.MustCompile(`(?i)delete\s+from\s+(public\.)?schema_version\s+where\s+version\s*=\s*` + strconv.Itoa(version) + `\b`)
 	return !deletes.MatchString(block)
 }
 
-// newColumnSubtests returns, sorted, each column of added, <table>.<column>, that is the name of no
-// subtest one level below a test of the untouched run. A previous daemon test can read the columns of a
-// table and run a subtest named for each, and fail one for a column it does not know, as 49.0.0's
-// TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement does. On the candidate-migrated schema
-// such a test runs a subtest for each column the candidate adds, which has no untouched result to
-// compare, and its failure also fails the test. A column that named a subtest on the untouched schema
-// stays in the run, so the comparison still judges that subtest.
 func newColumnSubtests(baseline replaySuite, added []string) []string {
 	untouched := map[string]bool{}
 	for _, test := range baseline.cases {
@@ -355,10 +335,6 @@ func newColumnSubtests(baseline replaySuite, added []string) []string {
 	return slices.Compact(columns)
 }
 
-// addedColumns returns each column that sql adds to a table, as <table>.<column> with no schema: the
-// columns of each CREATE TABLE and of each ADD COLUMN of an ALTER TABLE. An attribute that ALTER TYPE
-// adds is not a table's column. It returns nil for SQL the parser refuses, which the static check
-// refuses before any replay.
 func addedColumns(sql string) []string {
 	tree, err := pgquery.Parse(sql)
 	if err != nil {
@@ -388,8 +364,6 @@ func addedColumns(sql string) []string {
 	return columns
 }
 
-// runReplayTests runs each replayed package's test binary and merges the results. It leaves out each
-// subtest one level below a test whose name is in skip.
 func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending int, skip []string) (replaySuite, error) {
 	type result struct {
 		suite replaySuite
@@ -436,11 +410,6 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 	if err := databases.Close(); err != nil {
 		return replaySuite{}, err
 	}
-	// go test splits a -test.skip pattern at each | and / outside parentheses and tries the alternatives in
-	// order: it skips a test when the first alternative that matches its name matches all of it. An
-	// alternative that starts with / matches each top-level test in part, so it must come after
-	// replayTestSkip, or the two old catalog assertions would run; it matches all of a name only for a
-	// subtest one level down whose own name its second element matches.
 	pattern := replayTestSkip
 	if len(skip) > 0 {
 		pattern += "|/^(" + strings.Join(replayQuoted(skip), "|") + ")$"
@@ -456,7 +425,6 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 	started := time.Now()
 	testErr := test.Run()
 	if testErr != nil {
-		// go test adds abnormal exits to the diagnostic before test2json reads it.
 		var exit *exec.ExitError
 		if ctx.Err() != nil {
 			fmt.Fprintf(&raw, "*** Test killed: ran too long (%v).\n", timeout+waitDelay)
@@ -686,8 +654,6 @@ func injectReplayDatabases(source string) (string, error) {
 `, 1), nil
 }
 
-// injectReplayWaysBack starts the previous release's chain of ways back with the candidate's own, as
-// an operator rolls back a database the candidate migrated.
 func injectReplayWaysBack(source string) (string, error) {
 	const run = "func Run(t testing.TB, below, through int, projects []string, exec func(string) error) {\n\tt.Helper()\n"
 	if strings.Count(source, run) != 1 {
@@ -698,16 +664,6 @@ func injectReplayWaysBack(source string) (string, error) {
 
 const replayWaysBackHook = "rollback_replay_ways_back.go"
 
-// replayWaysBackSource runs, on the candidate-migrated run, the way back of each candidate migration
-// the database records, newest first, before the chain of the previous release's ways back. It asks
-// the database through exec, so a database that the candidate never migrated runs none of them. A way
-// back that keeps its schema_version row runs once in a test: after it, the database still records its
-// migration. The memory is kept for the test, not for the database, and is never emptied: a test that
-// runs the chain on a second database the candidate migrated, or rolls such a migration forward again,
-// skips that way back there, so its previous chain runs on the candidate's schema. That can fail a test
-// that an operator's rollback would pass, a false refusal. It also leaves a failure of that way back
-// on the second database unseen; its first run in the test still shows such a failure. A project key is
-// checked as Run checks it.
 const replayWaysBackSource = `package testrollback
 
 import (
