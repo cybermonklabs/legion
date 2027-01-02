@@ -31,7 +31,7 @@ func TestAFaultOfTheMailPartLeavesThePresence(t *testing.T) {
 }
 
 func aFaultOfOneStoreLeavesThePresence(t *testing.T, stream string) {
-	const sessions, waves, well = 250, 5, "ses_well"
+	const sessions, waves, atWork, well = 250, 5, 200, "ses_well"
 	h := startMailHub(t, everyone)
 	network := testnats.StartProxy(t, h.store.URLs()[0])
 	r := h.run(runsAs{url: network.URL()})
@@ -53,11 +53,26 @@ func aFaultOfOneStoreLeavesThePresence(t *testing.T, stream string) {
 		at     time.Time
 	}
 	var all []sent
-	for wave := range waves {
+	beat := func(speaks []*mailSession) (beats []sent) {
 		for _, s := range speaks {
 			id, answer := s.posts()
-			all = append(all, sent{s, id, answer, time.Now()})
+			beats = append(beats, sent{s, id, answer, time.Now()})
 		}
+		return beats
+	}
+	answered := func(beats []sent) {
+		t.Helper()
+		for _, each := range beats {
+			answer, err := native.DecodeHeartbeatAnswer(testwait.Receive(t, "the answer to a heartbeat of "+each.of.id, each.answer))
+			require.NoError(t, err)
+			require.Less(t, time.Since(each.at), native.HeartbeatAnswerWaitMs*time.Millisecond)
+			require.Equal(t, native.HeartbeatPresenceStands, answer.Presence, "%+v", answer.Refusal)
+			require.Equal(t, native.HeartbeatMailStateUnknown, answer.Mail.State)
+			requireWait(t, answer.Mail.RetryAfterMs, calls.RetryMin, calls.RetryMax)
+		}
+	}
+	for wave := range waves {
+		all = append(all, beat(speaks)...)
 		testwait.Span(t, 500*time.Millisecond, "a wave has the places of the mail before the next one comes")
 		if wave == 0 {
 			testwait.Until(t, "each presence of the first wave to be written", func() (float64, bool) {
@@ -67,16 +82,19 @@ func aFaultOfOneStoreLeavesThePresence(t *testing.T, stream string) {
 			require.Empty(t, all[0].answer, "a mail that still waits holds no place of the presences")
 		}
 	}
-	for _, each := range all {
-		answer, err := native.DecodeHeartbeatAnswer(testwait.Receive(t, "the answer to a heartbeat of "+each.of.id, each.answer))
-		require.NoError(t, err)
-		require.Less(t, time.Since(each.at), native.HeartbeatAnswerWaitMs*time.Millisecond)
-		require.Equal(t, native.HeartbeatPresenceStands, answer.Presence, "%+v", answer.Refusal)
-		require.Equal(t, native.HeartbeatMailStateUnknown, answer.Mail.State)
-		requireWait(t, answer.Mail.RetryAfterMs, calls.RetryMin, calls.RetryMax)
-	}
-	for range 6 * time.Minute / recordEvery {
+	answered(all)
+	for passed := recordEvery; passed <= 6*time.Minute; passed += recordEvery {
 		tryAgain(t, recordEvery, r)
+		if passed%(90*time.Second) != 0 {
+			continue
+		}
+		beats := beat(speaks[:atWork])
+		answered(beats)
+		for _, each := range beats {
+			held, err := presence.ReadSession(testnats.Context(t), h.js, each.of.id)
+			require.NoError(t, err)
+			require.Equal(t, each.id, held.Entries[0].Record.Title, "the heartbeat of %s after %s does not stand", each.of.id, passed)
+		}
 	}
 	require.Equal(t, native.HeartbeatMailStateUnknown, alone.beats(native.HeartbeatMailRequest{}).State)
 	record := h.record(t)
@@ -116,16 +134,23 @@ func aFaultOfOneStoreLeavesThePresence(t *testing.T, stream string) {
 		for _, s := range speaks[:100] {
 			sessions = append(sessions, s.id)
 		}
-		held, err := presence.ReadSessions(testnats.Context(t), h.js, sessions)
-		require.NoError(t, err)
-		require.Len(t, held, len(sessions))
+		var unheard []sent
+		var held map[string]presence.SessionPresence
 		for minute := range 11 {
+			unheard = append(unheard, beat(speaks[:100])...)
+			var err error
+			held, err = presence.ReadSessions(testnats.Context(t), h.js, sessions)
+			require.NoError(t, err)
+			require.Len(t, held, len(sessions))
 			at := stopped.Add(time.Duration(minute) * time.Minute)
 			for id, of := range held {
 				if of.StateAt(at) != session.Live {
 					require.False(t, record.AbsenceKnown(at), "%s counts as away %d minutes after the last replica has stopped", id, minute)
 				}
 			}
+		}
+		for _, each := range unheard {
+			require.Empty(t, each.answer, "a heartbeat of %s was answered without a replica", each.of.id)
 		}
 		require.NotEqual(t, session.Live, held[well].StateAt(stopped.Add(10*time.Minute)), "its presence alone looks old")
 	})
