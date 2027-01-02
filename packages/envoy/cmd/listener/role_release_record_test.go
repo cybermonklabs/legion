@@ -641,6 +641,18 @@ func TestAStartedListenerRecordsTheRoleThatASessionGivesBack(t *testing.T) {
 	}
 }
 
+func (h listenerDeliveryHarness) freedProcessClaims(t *testing.T, sessionID, role string) {
+	t.Helper()
+	if _, err := h.sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: unrelayedMachine, SelfSubscribed: true}, nil); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	if _, _, err := h.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{
+		SessionID: sessionID, MachineID: unrelayedMachine, Role: role, ClientInstanceID: freedProcess,
+	}); err != nil {
+		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
+	}
+}
+
 // TestAHostsListenerFreesARoleThoughItsGrantRefusesTheRecord runs the program under the grant that the sessions
 // of its host share, which takes no takeover record. A release still frees its role, and the reaper still frees
 // the role of a session that is gone.
@@ -655,12 +667,7 @@ func TestAHostsListenerFreesARoleThoughItsGrantRefusesTheRecord(t *testing.T) {
 	if _, err := hub.registry.Upsert(store.Interest{SessionID: freedHolder, MachineID: unrelayedMachine}, nil); err != nil {
 		t.Fatalf("store the interest row of %s: %v", freedHolder, err)
 	}
-	claimRoleFor(t, hub.registry, hub.sessions, freedHolder, released, nil)
-	claimRoleFor(t, hub.registry, hub.sessions, gone, reaped, nil)
-	if err := hub.sessions.Delete(testwait.Context(t), gone); err != nil {
-		t.Fatalf("delete the record of %s: %v", gone, err)
-	}
-	ageRoleClaimBy(t, admin, reaped, 2*session.LiveWindow)
+	hub.freedProcessClaims(t, freedHolder, released)
 	holder := func(role string) string {
 		t.Helper()
 		claim, err := hub.registry.RoleClaim(testwait.Context(t), role)
@@ -674,10 +681,16 @@ func TestAHostsListenerFreesARoleThoughItsGrantRefusesTheRecord(t *testing.T) {
 		bus.NkeySeedEnvVar+"="+seed, bus.ListenerRoleEnvVar+"="+bus.ListenerRoleHost, "ENVOY_ROLE_CLAIM_REAP_INTERVAL=1s")
 	listener.waitHealthy(t)
 	status, body := callListener(t, listener.port, http.MethodPost, "/v1/interests/unsubscribe",
-		fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, freedHolder, contracts.RoleTopicPrefix+released))
+		fmt.Sprintf(`{"session_id":%q,"topics":[%q],"client_instance_id":%q}`, freedHolder, contracts.RoleTopicPrefix+released, freedProcess))
 	if held := holder(released); status != http.StatusOK || held != "" {
 		t.Errorf("the release is answered %d %s and leaves %s with %q, want 200 and no holder", status, body, released, held)
 	}
+
+	hub.freedProcessClaims(t, gone, reaped)
+	if err := hub.sessions.Delete(testwait.Context(t), gone); err != nil {
+		t.Fatalf("delete the record of %s: %v", gone, err)
+	}
+	ageRoleClaimBy(t, admin, reaped, 2*session.LiveWindow)
 	testwait.Until(t, "the reaper to free "+reaped+", whose holder is gone", func() (string, bool) {
 		held := holder(reaped)
 		return fmt.Sprintf("%s is held by %q", reaped, held), held == ""
@@ -701,7 +714,7 @@ func TestARoleWhoseNameIsTooLongForARecordIsFreedWithoutOne(t *testing.T) {
 		free func()
 	}{
 		{"a release", func() {
-			requireStatus(t, rig.givesBack(holder, role, ""), http.StatusOK, "the release")
+			requireStatus(t, rig.givesBack(holder, role, freedProcess), http.StatusOK, "the release")
 		}},
 		{"the reaper", func() {
 			ageRoleClaim(t, rig.deps, role, 2*session.LiveWindow)
@@ -711,7 +724,7 @@ func TestARoleWhoseNameIsTooLongForARecordIsFreedWithoutOne(t *testing.T) {
 			}
 		}},
 	} {
-		claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
+		rig.harness.freedProcessClaims(t, holder, role)
 		if err := publishTakeover(rig.ctx, rig.cfg(), role, holder); !errors.Is(err, bus.ErrTooLarge) {
 			t.Fatalf("UNKNOWN: a takeover record of the role answers %v, want %v", err, bus.ErrTooLarge)
 		}

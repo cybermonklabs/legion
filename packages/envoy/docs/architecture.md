@@ -4665,6 +4665,7 @@ A role that a session claims straight from another gets the role messages its pr
 not read.
 So does a role claimed after its holder gave it up, after a registration of that holder released it, or after the reaper took it, since each of these writes the same takeover record before it frees the role (`recordFreedRoles`).
 Where the record does not store, a registration and a release answer `503` with `Retry-After: 1`, the reaper leaves the claim to its next pass, and the role stays with its holder.
+A role whose name is so long that no record of it can store is freed without one.
 The reaper writes no record for a holder that left no message of the role unread, and writes one where it cannot learn that.
 Neither an edge listener nor a host's listener (`ENVOY_LISTENER_ROLE=host`) writes a takeover record, and an edge's relay copies nothing to the role.
 So the new holder of a role that one of them freed gets a message stored on the former holder's own subject in two cases alone: the former holder's relay runs at a shared listener and reads it, or the new holder's claim at a shared listener names the former holder as the session that it replaces.

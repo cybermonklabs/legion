@@ -3786,7 +3786,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A listener that is neither an edge nor a host's (`ENVOY_LISTENER_ROLE=host`) writes a takeover record before it frees a role that it serves and that nobody then holds: in a release, in a registration that releases a role, and in a pass of the role claim reaper (`recordFreedRoles`, `cmd/listener/role_release_record.go`, and `store.Registry.BeforeRolesAreFreed`).
   The sweep then copies to the role's kept lane what the former holder had not read, as it does after a claim that takes a role from another session.
   Without the record such a message is lost when the former holder stops cleanly, since no relay of that session then reads it.
-  Where the record does not store, the role stays with its holder.
+  Where the record does not store, the role stays with its holder, unless its name is too long for any record (`bus.ErrTooLarge`).
   A registration and a release then answer `503` with `Retry-After: 1`, and the reaper counts the claim as skipped and comes back to it at its next pass.
   That error gives its cause in words alone, except for a full stream, so that no route takes a refused write of the record for the store's own answer to the release (`releaseUnrecordedError`).
   A release writes one record for all its conditional deletes, since each of them frees the same grant of the same holder.
