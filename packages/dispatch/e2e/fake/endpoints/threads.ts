@@ -127,6 +127,7 @@ function row(world: World, thread: AskThread, login: string): ThreadRow | undefi
     kind: "ask",
     priority_from: null,
     project: thread.issue.project,
+    question_document: null,
     read_through: through,
     ref: `/issues/${thread.issue.key}/asks/${thread.id}`,
     reply: {
@@ -136,6 +137,7 @@ function row(world: World, thread: AskThread, login: string): ThreadRow | undefi
       first_line_tree: tree(firstLine),
       id: last.id,
       kind: last.kind,
+      question_document: null,
     },
     resolved_priority: null,
     root_author: actor(thread.author),
@@ -148,16 +150,25 @@ function row(world: World, thread: AskThread, login: string): ThreadRow | undefi
   } satisfies MyReplyRow;
 }
 
-function agentRow(world: World, conversation: AgentConversation): ThreadRow | undefined {
+function agentRow(
+  world: World,
+  conversation: AgentConversation,
+  login: string
+): ThreadRow | undefined {
   const last = conversation.replies.at(-1);
   if (last === undefined) return undefined;
   const id = conversationSession(conversation);
   const name = world.agentSessions.find((session) => session.session_id === id)?.title ?? id;
   const firstLine = previewLine(last.body);
+  const through = conversation.readThrough;
+  const unread = conversation.replies.filter(
+    ({ author, created_at: at }) =>
+      !isOwnWrite(author, login) && (through === null || compareTimestamps(at, through) > 0)
+  );
   return {
     kind: "agent",
     priority_from: null,
-    read_through: last.created_at,
+    question_document: null,
     ref: `/agents/${id}/live`,
     reply: {
       author: last.author,
@@ -166,16 +177,16 @@ function agentRow(world: World, conversation: AgentConversation): ThreadRow | un
       first_line_tree: tree(firstLine),
       id: last.id,
       kind: "reply",
+      question_document: null,
     },
     resolved_priority: null,
     session: { id, name },
     subject: conversation.message.body,
     subject_tree: tree(conversation.message.body),
     thread_id: conversation.message.id,
-    unread: false,
-    unread_count: 0,
-    unread_reply_ids: [],
-    version: conversation.replies.length,
+    unread: unread.length > 0,
+    unread_count: unread.length,
+    unread_reply_ids: unread.map((reply) => reply.id),
   } satisfies MyReplyRow;
 }
 
@@ -197,7 +208,7 @@ function inboxThreads(world: World, issue?: string): InboxThread[] {
     });
   const agents = (issue === undefined ? world.conversations : []).flatMap(
     (conversation): InboxThread[] => {
-      const found = agentRow(world, conversation);
+      const found = agentRow(world, conversation, login);
       return found === undefined ? [] : [{ labels: [], row: found, type: "thread" }];
     }
   );

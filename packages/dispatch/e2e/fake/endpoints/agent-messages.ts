@@ -47,7 +47,7 @@ export function sessionMessage(given: SessionMessageInput): MessageWithTrees {
   };
 }
 
-export type ConversationRead = AgentConversation;
+export type ConversationRead = Pick<AgentConversation, "message" | "replies">;
 
 export function agentConversation(reads: (world: World) => readonly ConversationRead[]): Endpoint {
   const endpoint: Endpoint = getEndpoint("/api/v1/agents/{session_id}/messages", (world, ask) => {

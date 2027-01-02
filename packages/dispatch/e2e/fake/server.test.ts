@@ -655,6 +655,54 @@ test("the shell scenario keeps a thread's read mark, and the Inbox counts it rea
   });
 });
 
+test("the conversation with an agent is unread until the world holds its read mark, and its row has the members the server sends", async () => {
+  const scenario = shellScenario();
+  const [held] = scenario.world.conversations;
+  if (held === undefined) throw new Error("the shell scenario holds no conversation");
+  const [reply] = held.replies;
+  if (reply === undefined) throw new Error("the shell scenario's conversation holds no reply");
+  const conversation = async (readThrough: string | null) => {
+    const running = fake(scenario.endpoints, {
+      ...scenario.world,
+      conversations: [{ ...held, readThrough }],
+    });
+    const body = (await (await fetch(`${running.url}/api/v2/me/inbox`)).json()) as {
+      counts: { by_type: Record<string, number>; threads_unread: number };
+      items: { thread: Record<string, unknown> & { reply: Record<string, unknown> } }[];
+    };
+    const thread = body.items.find((item) => item.thread.kind === "agent")?.thread;
+    return { counts: body.counts, thread };
+  };
+
+  const unread = await conversation(null);
+  const read = await conversation(reply.created_at);
+
+  expect(unread.thread).toMatchObject({
+    unread: true,
+    unread_count: 1,
+    unread_reply_ids: [reply.id],
+  });
+  expect(unread.counts).toMatchObject({ by_type: { question: 3, thread: 1 }, threads_unread: 4 });
+  expect(read.thread).toMatchObject({ unread: false, unread_count: 0, unread_reply_ids: [] });
+  expect(read.counts).toMatchObject({ by_type: { question: 3 }, threads_unread: 3 });
+  expect(Object.keys(unread.thread ?? {}).sort()).toEqual([
+    "kind",
+    "priority_from",
+    "question_document",
+    "ref",
+    "reply",
+    "resolved_priority",
+    "session",
+    "subject",
+    "subject_tree",
+    "thread_id",
+    "unread",
+    "unread_count",
+    "unread_reply_ids",
+  ]);
+  expect(unread.thread?.reply.question_document).toBeNull();
+});
+
 test("the shell scenario's Inbox gives each item its issue's labels and the conversation with an agent none, answers Everyone as it answers the reader's own, and leaves one person unanswered", async () => {
   const scenario = shellScenario();
   const running = fake(scenario.endpoints, scenario.world);

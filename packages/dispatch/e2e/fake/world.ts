@@ -55,9 +55,10 @@ export interface AskThread {
 export interface AgentConversation {
   readonly message: MessageWithTrees;
   readonly replies: readonly MessageWithTrees[];
+  readonly readThrough: string | null;
 }
 
-export function conversationSession(conversation: AgentConversation): string {
+export function conversationSession(conversation: Pick<AgentConversation, "message">): string {
   return (conversation.message.target ?? "").replace(/^session:/u, "");
 }
 

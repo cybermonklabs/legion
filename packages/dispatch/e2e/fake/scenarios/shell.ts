@@ -108,6 +108,7 @@ export function shellScenario(): Scenario {
               session: RELEASE.session_id,
             }),
           ],
+          readThrough: minutesAgo(now, 60),
         },
       ],
       issues: [LEASE_HANDOVER, MIRROR_RESTART, SEARCH_TIMEOUT],
