@@ -75,6 +75,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { NODE_ADDRESSES_MAX } from "../web/src/api/node-list";
 import {
   baseUrl,
   createComment,
@@ -2018,6 +2019,7 @@ test("c-doc-links: a document's link titles are read together, and a reference a
     bounds: {
       query_chars_max: QUERY_CHARS_MAX,
       reference_reads_max: MOST_READS,
+      nodes_max: NODE_ADDRESSES_MAX,
       references_max: REFERENCE_TARGETS_MAX,
     },
     commit: process.env.DOC_LINKS_COMMIT ?? null,

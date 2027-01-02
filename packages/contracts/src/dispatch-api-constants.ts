@@ -462,14 +462,11 @@ export const MAX_BROADCAST_RECIPIENTS = 100;
 export const KNOWN_SESSIONS_MAX = 100;
 
 /**
- * The most references one `GET /api/v1/reference-targets` may name, one `ref` each; past it the
- * server answers `400 CAP_EXCEEDED`. It is set above the heaviest set a page was seen to name:
- * 247 distinct references, measured on 2026-11-05 on the issue the new issue page was designed
- * on and its four largest documents. The issue page read its chips with one
- * `GET /api/v1/references` each, 14 on its heaviest tab, measured on 2026-11-05. So the count
- * does not split such a load into a second request, while the client's own budget for the
- * request line can. Generated into Go as `contracts.ReferenceTargetsMax`, which the server
- * enforces, so the server's refusal and the client's batches are one number.
+ * The most reads one `GET /api/v1/reference-reads` may name, one `read` each, and the most
+ * references one `GET /api/v1/reference-targets` may name, one `ref` each; past it the server
+ * answers `400 CAP_EXCEEDED`. Generated into Go as `contracts.ReferenceTargetsMax`, which the
+ * server enforces, so the server's refusal and the dashboard's batches of `/reference-reads` are
+ * one number.
  */
 export const REFERENCE_TARGETS_MAX = 256;
 

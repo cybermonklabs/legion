@@ -191,7 +191,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/asks":                   "/api/v1/issues/" + c.issue + "/asks?thread=1",
 		"/api/v1/issues/{key}/comments":               "/api/v1/issues/" + c.issue + "/comments",
 		"/api/v1/issues/{key}/coverage":               "/api/v1/issues/" + c.issue + "/coverage",
-		"/api/v1/issues/{key}/decisions":              "/api/v1/issues/" + c.issue + "/decisions",
 		"/api/v1/issues/{key}/events":                 "/api/v1/issues/" + c.issue + "/events",
 		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
 		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
@@ -206,7 +205,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/projects":                            "/api/v1/projects",
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
-		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/whoami":                              "/api/v1/whoami",
 	}
@@ -217,6 +215,15 @@ func shotReadPaths(c shotCorpus) map[string]string {
 }
 
 var shotReadPathsByModule apitest.ModuleRows[func(c shotCorpus) map[string]string]
+
+func shotFurtherPaths(c shotCorpus) map[string][]string {
+	return map[string][]string{
+		"/api/v2/nodes": {
+			"/api/v2/nodes?issue=" + c.issue + "&kind=decision&limit=200",
+			"/api/v2/nodes?include=made_by&limit=200&" + url.Values{"ref": c.statements}.Encode(),
+		},
+	}
+}
 
 func shotRead(t *testing.T, handler http.Handler, served *api.ServerForTest, statements *shotStatements, cookie *http.Cookie, target string) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
@@ -432,7 +439,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		return owed, len(owed) == 0
 	}
 	corpus := buildShotCorpus(t, asShotPerson(t, handler, cookie))
-	paths := shotReadPaths(corpus)
+	paths, further := shotReadPaths(corpus), shotFurtherPaths(corpus)
 	views := shotLiveViews(corpus.issue)
 
 	listed := visualShotReads(t)
@@ -483,19 +490,21 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			t.Errorf("GET %s is listed in %s but has no concrete path in shotReadPaths", pattern, visualShotReadsFile)
 			continue
 		}
-		response, ran := shotRead(t, handler, served, statements, cookie, target)
-		if response.Code != http.StatusOK {
-			t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
-			continue
+		for _, target := range append([]string{target}, further[pattern]...) {
+			response, ran := shotRead(t, handler, served, statements, cookie, target)
+			if response.Code != http.StatusOK {
+				t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
+				continue
+			}
+			if pattern == "/api/v1/reference-reads" {
+				requireEveryMemberAnswered(t, target, response)
+			}
+			violations, seen := shotWriteViolations(shotReadChannel, "GET "+target, ran)
+			for _, violation := range violations {
+				t.Error(violation)
+			}
+			record(shotReadChannel, seen)
 		}
-		if pattern == "/api/v1/reference-reads" {
-			requireEveryMemberAnswered(t, target, response)
-		}
-		violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)
-		for _, violation := range violations {
-			t.Error(violation)
-		}
-		record(shotReadChannel, seen)
 	}
 	if !written[shotReadChannel]["text_trees"] {
 		t.Error("no read stored a display tree: the tracer saw none of the detached writes it exists to see")
