@@ -217,6 +217,7 @@
     }
   },
   "required": [
+    "check_in",
     "key",
     "project",
     "number",
@@ -248,8 +249,7 @@
     "verification_artifact_id",
     "plan_artifact_id",
     "decisions_artifact_id",
-    "last_seq",
-    "check_in"
+    "last_seq"
   ],
   "type": "object"
 }

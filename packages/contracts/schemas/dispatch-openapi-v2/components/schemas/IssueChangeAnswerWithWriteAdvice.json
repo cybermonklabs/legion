@@ -17,6 +17,9 @@
       "format": "int64",
       "type": "integer"
     },
+    "advice": {
+      "$ref": "#/components/schemas/WriteAdvice"
+    },
     "assignee": {
       "type": [
         "null",
@@ -36,6 +39,12 @@
       "format": "int64",
       "type": "integer"
     },
+    "changed": {
+      "items": {
+        "$ref": "#/components/schemas/StatusChangeEntry"
+      },
+      "type": "array"
+    },
     "claim": {
       "anyOf": [
         {
@@ -45,6 +54,9 @@
           "type": "null"
         }
       ]
+    },
+    "close": {
+      "$ref": "#/components/schemas/IssueCloseState"
     },
     "closed_at": {
       "format": "date-time",
@@ -207,6 +219,9 @@
     },
     "verification_artifact_id": {
       "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

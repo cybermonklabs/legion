@@ -116,6 +116,11 @@
     }
   },
   "required": [
+    "missing_tasks",
+    "issue_details",
+    "ask_details",
+    "omitted_issues",
+    "waits_for",
     "id",
     "name",
     "order",
@@ -130,12 +135,7 @@
     "expected_at",
     "expected_first_at",
     "expected_set_at",
-    "expected_set_by",
-    "missing_tasks",
-    "issue_details",
-    "ask_details",
-    "omitted_issues",
-    "waits_for"
+    "expected_set_by"
   ],
   "type": "object"
 }

@@ -53,6 +53,8 @@ func askFlowTourSteps() []TourStep {
 		tour.QuestionBlock(t, issue)
 		tour.ApprovalRequest(t, issue)
 	}
+	closed := status("closed with an open question, block and approval request", "done", openAsks)
+	closed.ReplayMoves = []string{"close.revision"}
 	steps := []TourStep{
 		edit("a question block written", func(*testing.T, *RouteTour, apitest.TourIssue) {}, insert),
 		edit("a question block reworded", written, map[string]any{"op": "replace", "find": "Which way does the block go?", "with": "Which way does the block go now?"}),
@@ -84,7 +86,7 @@ func askFlowTourSteps() []TourStep {
 				}, As: alice}
 			},
 		},
-		status("closed with an open question, block and approval request", "done", openAsks),
+		closed,
 		status("reopened with what its close withdrew", "todo", func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) {
 			openAsks(t, tour, issue)
 			apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)

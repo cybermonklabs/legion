@@ -76,10 +76,10 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 //     answered 401 with the identity layer's code.
 //   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
 //     second time (the same JSON value, for a route whose Replay or Reread answers the resource
-//     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
-//     replay, with no second event, counted once the architecture imports the first send started
-//     (a save of a source) have ended; a route whose answer holds a secret and declares no recovery
-//     answers the repeat 409 KEY_COMMITTED (R8).
+//     afresh and for a step that names the members answered as they stand, ReplayMoves, which are
+//     left out), marked a replay, with no second event, counted once the architecture imports the
+//     first send started (a save of a source) have ended; a route whose answer holds a secret and
+//     declares no recovery answers the repeat 409 KEY_COMMITTED (R8).
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
@@ -294,7 +294,7 @@ func TestV2RouteTour(t *testing.T) {
 				events := tour.EventsBesideReceipts(t)
 				again := tour.Send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
-				if (core.RecoveryRouteHandlerForTest(&route.Recovery) != nil || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
+				if (core.RecoveryRouteHandlerForTest(&route.Recovery) != nil || route.Reread != nil || len(step.ReplayMoves) > 0) && first.Body.Len() > 0 && again.Body.Len() > 0 {
 					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}

@@ -4,28 +4,20 @@
       "type": "boolean"
     },
     "due_date": {
-      "anyOf": [
-        {
-          "description": "a calendar day as \"YYYY-MM-DD\" (0001-01-01 to 9999-12-31)",
-          "format": "date",
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
+      "description": "a calendar day as \"YYYY-MM-DD\" (0001-01-01 to 9999-12-31)",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "type": [
+        "null",
+        "string"
       ]
     },
     "expected_at": {
-      "anyOf": [
-        {
-          "description": "an RFC3339 timestamp",
-          "format": "date-time",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
+      "description": "an RFC3339 timestamp",
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
       ]
     },
     "issues": {

@@ -35,8 +35,7 @@ type KeyedRoute struct {
 	Replay     KeyedReplay `json:"-" dispatch:"private"`
 	Resumes    bool        `json:"-" dispatch:"private"`
 	NeedsPoint bool        `json:"-" dispatch:"private"`
-	// Fault is why the rule that a request selected cannot hold: the request is refused with it and runs nothing.
-	Fault error `json:"-" dispatch:"private"`
+	Fault      error       `json:"-" dispatch:"private"`
 
 	// A mode with its own replay must reach its handler to check current authority.
 	Unkeyed                bool                                                             `json:"-" dispatch:"private"`

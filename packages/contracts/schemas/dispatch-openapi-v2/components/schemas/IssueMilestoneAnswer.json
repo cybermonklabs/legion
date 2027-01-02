@@ -219,6 +219,8 @@
     }
   },
   "required": [
+    "milestones",
+    "milestones_change",
     "key",
     "project",
     "number",
@@ -250,9 +252,7 @@
     "verification_artifact_id",
     "plan_artifact_id",
     "decisions_artifact_id",
-    "last_seq",
-    "milestones",
-    "milestones_change"
+    "last_seq"
   ],
   "type": "object"
 }
