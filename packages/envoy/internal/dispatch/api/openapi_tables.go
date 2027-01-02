@@ -184,6 +184,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in"}:              rawField{GoType: apiissues.CheckInInput{}, Nullable: true},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "milestones"}:            rawField{GoType: apiissues.MilestoneInput{}, Nullable: true, MapValues: true},
 	{reflect.TypeOf(apiissues.MilestoneInput{}), "due_date"}:                 rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "expected_at"}:              rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},
