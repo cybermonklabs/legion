@@ -17,12 +17,14 @@ export const shellEndpoints: readonly Endpoint[] = [
   myInbox,
   myReplies,
   getEndpoint(
-    "/api/v1/credential-requests",
-    (world, ask) => {
-      if (singleQuery(ask, "approver") !== "me") throw new UnmodelledQuery("expected approver=me");
-      return { pending: [...world.credentialRequests] };
-    },
-    ["approver"]
+    "/api/v2/credential-requests",
+    (world) => ({
+      items: [...world.credentialRequests],
+      limit: 200,
+      offset: 0,
+      total: world.credentialRequests.length,
+    }),
+    ["limit", "offset"]
   ),
   getEndpoint("/api/v1/me/agents/state", () => ({})),
   getEndpoint(

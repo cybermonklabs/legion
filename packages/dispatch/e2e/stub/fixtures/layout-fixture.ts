@@ -378,10 +378,10 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
 }
 
 const layoutShellPaths: Record<string, true> = {
-  "/api/v1/credential-requests": true,
   "/api/v1/issues": true,
   "/api/v1/me/agents/state": true,
   "/api/v1/me/replies": true,
+  "/api/v2/credential-requests": true,
   "/api/v2/me/inbox": true,
   "/api/v2/priorities": true,
   "/api/v2/projects": true,

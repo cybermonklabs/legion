@@ -1251,7 +1251,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
 // agents that it names, every 15 s, with New thread open or not.
 const SHELL_POLLS: ReadonlySet<string> = new Set([
   "/api/v2/agents/states",
-  "/api/v1/credential-requests",
+  "/api/v2/credential-requests",
 ]);
 
 // SLOW(>=2s): the whole seed with two parties, then New thread opened twice, each send read back

@@ -10,6 +10,7 @@ import type {
   AuthenticatedUser,
   CommentWithTrees,
   CreateArtifactInput,
+  CredentialPendingResponse,
   DispatchEvent,
   DuplicateCandidate,
   IDCandidate,
@@ -2871,8 +2872,17 @@ export class DispatchApiClient {
     return this.response(path, { cache: "no-store", headers, signal }, null);
   }
 
-  getCredentialPending() {
-    return this.read("/api/v1/credential-requests", {}, { approver: "me" });
+  async getCredentialPending(): Promise<CredentialPendingResponse | null> {
+    try {
+      const pending = await everyListRow(
+        (page) => this.read("/api/v2/credential-requests", {}, page),
+        (request) => request.record_id
+      );
+      return { pending };
+    } catch (error) {
+      if (isCredentialFeatureOff(error)) return null;
+      throw error;
+    }
   }
 
   approveCredentialRecord(

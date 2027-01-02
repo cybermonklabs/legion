@@ -797,7 +797,7 @@ test("a NO_SUCH_CODE lookup failure renders inline under the input and describes
   }
 });
 
-const dropped = () => new NetworkError("/api/v1/credential-requests", new TypeError("Failed"));
+const dropped = () => new NetworkError("/api/v2/credential-requests", new TypeError("Failed"));
 
 async function stoppedPage(
   queryClient: QueryClient,

@@ -56,12 +56,12 @@ const sections = [
 const INBOX_WITH_COLUMN_READS = [
   `/api/v2/agents/states?id=${sessionIds.planner}`,
   `/api/v2/agents/states?id=${sessionIds.tester}`,
-  "/api/v1/credential-requests?approver=me",
   "/api/v1/issues/CORE-1/summary",
   "/api/v1/issues/OPS-1/summary",
   "/api/v1/issues/WEB-1/summary",
   "/api/v1/issues?pinned=true",
   "/api/v1/me/agents/state",
+  "/api/v2/credential-requests?limit=200&offset=0",
   "/api/v2/me/inbox",
   "/api/v2/priorities?limit=0",
   "/api/v2/projects?limit=200&offset=0",

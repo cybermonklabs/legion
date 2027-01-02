@@ -1066,7 +1066,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
       }
     });
     let credentialCalls = 0;
-    await page.route("**/api/v1/credential-requests?approver=me", async (route) => {
+    await page.route("**/api/v2/credential-requests?*", async (route) => {
       credentialCalls += 1;
       if (credentialCalls > 1) await held.promise;
       await route.continue();
