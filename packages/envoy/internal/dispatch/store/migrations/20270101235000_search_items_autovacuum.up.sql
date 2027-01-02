@@ -30,4 +30,4 @@
 -- file sets no shorter limit than the runner's (pgmigrate.LockTimeout): after deadlock_timeout PostgreSQL
 -- ends a routine autovacuum that is in the way, there too.
 alter table public.search_items
-  set (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = -1, vacuum_index_cleanup = on);
+  set (autovacuum_vacuum_scale_factor = 0.02, vacuum_index_cleanup = on);
