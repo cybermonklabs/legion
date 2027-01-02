@@ -654,7 +654,7 @@ func newHeldTaskBinds(t *testing.T, tasks ...string) (*heldTaskBinds, string) {
 		case <-release:
 		case <-req.Context().Done():
 		}
-		answer := &answerStatus{ResponseWriter: w, status: http.StatusOK}
+		answer := &roundAnswer{ResponseWriter: w, status: http.StatusOK}
 		if req.Context().Err() == nil {
 			h.proxy.ServeHTTP(answer, req)
 		}
@@ -737,20 +737,20 @@ func (h *heldTaskBinds) answered(task string) []int {
 	return slices.Clone(h.answers[task])
 }
 
-type answerStatus struct {
+type roundAnswer struct {
 	http.ResponseWriter
 	status int
 	body   []byte
 }
 
-func (a *answerStatus) Write(data []byte) (int, error) {
+func (a *roundAnswer) Write(data []byte) (int, error) {
 	if room := 512 - len(a.body); room > 0 {
 		a.body = append(a.body, data[:min(room, len(data))]...)
 	}
 	return a.ResponseWriter.Write(data)
 }
 
-func (a *answerStatus) WriteHeader(status int) {
+func (a *roundAnswer) WriteHeader(status int) {
 	a.status = status
 	a.ResponseWriter.WriteHeader(status)
 }

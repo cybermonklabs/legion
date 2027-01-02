@@ -151,6 +151,8 @@ _ATTESTATION = {
     "daemon_together_custom_rounds_test": "TestCustomPlanRoundsCountConfirmedCheckersAndReturnEachInputOnce",
     "daemon_together_default_round_test": "TestTheDefaultRoundReturnsTheWorkOnceAndAcceptanceWaitsForBothNewPasses",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
+    "daemon_wait_acceptance_story_test": "TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOneWakeEach",
+    "daemon_wait_retro_story_test": "TestAParallelRetrosWaitLetsTheMergeAndTheCloseGoAndItsTimeReachesItsStillOpenRun",
 }
 
 # Each of these tests runs a daemon rig for each of its three cases, side by side. As one test of twelve

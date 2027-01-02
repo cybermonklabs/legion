@@ -1,0 +1,21 @@
+Fault: the wait declaration refuses a wake time under one minute ahead again (WAIT_TOO_SOON), so the 30-second wait and the overdue wait are not taken
+Expect: declare ci's wait = 400 \{"code":"WAIT_TOO_SOON"
+diff --git a/packages/daemon/internal/api/task_wait.go b/packages/daemon/internal/api/task_wait.go
+--- a/packages/daemon/internal/api/task_wait.go
++++ b/packages/daemon/internal/api/task_wait.go
+@@ -35,2 +35,6 @@
+ 	}
++	if wakeAt.Sub(s.now()) < time.Minute {
++		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TOO_SOON", "wakeAt must be at least one minute after the declaration; nothing was recorded")
++		return true
++	}
+ 	client, snapshot, err := s.taskWaitSnapshot(ctx, held)
+diff --git a/packages/daemon/internal/workflow/wait.go b/packages/daemon/internal/workflow/wait.go
+--- a/packages/daemon/internal/workflow/wait.go
++++ b/packages/daemon/internal/workflow/wait.go
+@@ -58,2 +58,5 @@
+ 	}
++	if fact.WakeAt.Sub(fact.At) < time.Minute {
++		return refused("WAIT_TOO_SOON", "wakeAt must be at least one minute after the declaration")
++	}
+ 	if fact.WakeAt.Sub(fact.At) > wait.MaxWaitAhead {
