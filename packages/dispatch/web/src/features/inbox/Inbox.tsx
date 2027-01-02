@@ -936,11 +936,18 @@ function InboxBody({
     [done, filter.section, fromAgent]
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
-  const threads = useInboxThreadRows({ asksOnly, checkIns: checkInsChosen, keptAt, listRef, show });
+  const threads = useInboxThreadRows({
+    asksOnly,
+    checkIns: checkInsChosen,
+    keptAt,
+    labels: chosenFilters.label,
+    listRef,
+    show,
+  });
   const donePress = useReadPress(threads.showingMore, () => threads.showMore?.());
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
-  const labels = labelsKnown(candidates, done);
+  const labels = labelsKnown(candidates);
   const filters = appliedFilters(chosenFilters, labels);
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
