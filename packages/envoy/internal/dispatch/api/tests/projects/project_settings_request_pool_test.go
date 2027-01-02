@@ -35,7 +35,7 @@ func newSettingsServer(t *testing.T, register testserver.RegisterServer) *access
 	}
 	proven := apitest.LiveNamedToken(served.signs.Jkt)
 	proven.Session = controller
-	served.addAgent(t, "the private project's controller", proven, apitest.AccessFull, accessHidden)
+	served.addAgent(t, "the private project's controller", proven, apitest.AccessOwner, accessHidden)
 	return served
 }
 
