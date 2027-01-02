@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -319,6 +320,41 @@ func newImportedStartKeeping(t *testing.T, ranModel, taskModel string) *imported
 	return newImportedStartOn(t, task, func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) },
 		supervise.Claim{State: supervise.StateQueued, Generation: 3, Session: "ses-kept", SessionFile: "/sessions/kept.jsonl",
 			SessionRun: supervise.SessionRun{WorkerModel: ranModel, Backend: runtime.BackendOmp, Role: claim.RoleImplementer}})
+}
+
+// TestATaskAsksForALaterReadWhereNobodyReportsTheEndOfTheTurn gives the worker in a turn each message that it can hold. The
+// machine reports the end of a turn for a message of a launch, for the daemon's own sentence about a relaunch, and for an
+// agent that runs by command.
+func TestATaskAsksForALaterReadWhereNobodyReportsTheEndOfTheTurn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		message   taskgraph.Message
+		byCommand bool
+		reads     bool
+	}{
+		{name: "no message", message: taskgraph.MessageNone, reads: true},
+		{name: "a message of no launch", message: taskgraph.MessageOther, reads: true},
+		{name: "the unsent task of an earlier release", message: taskgraph.MessageImported, reads: true},
+		{name: "the message of this launch", message: taskgraph.MessageOfLaunch},
+		{name: "the message of another launch", message: taskgraph.MessageOfOtherLaunch},
+		{name: "the sentence about a relaunch", message: taskgraph.MessageRelaunch},
+		{name: "an agent by command", message: taskgraph.MessageNone, byCommand: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := &workflowRuntime{issueReconcileWake: make(chan struct{}, 1)}
+			w.taskIssues = &taskIssueQueue{work: w, life: t.Context()}
+			s := &taskStart{w: w, snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Revision: pacedLaunchRevision}}
+			s.facts.Worker.State, s.facts.Message, s.facts.RunsByCommand = taskgraph.WorkerInTurn, tc.message, tc.byCommand
+			if err := s.wait(t.Context(), taskgraph.StartStep{Do: taskgraph.StartWaits, Missing: taskgraph.MissingTurnEnd}); err != nil {
+				t.Fatal(err)
+			}
+			if reads := w.taskIssues.owesRetry(); reads != tc.reads {
+				t.Fatalf("the task that waits for the turn owes a later read: %t, want %t", reads, tc.reads)
+			}
+		})
+	}
 }
 
 func TestAnImportedStartOfAWorkerWithAKeptSessionStartsOneProcess(t *testing.T) {

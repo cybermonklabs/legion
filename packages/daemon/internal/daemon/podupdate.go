@@ -147,7 +147,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	case walkOwnsSplitPods:
 		s.log.Info("supervise: the claims of this issue run in two pods; their update round waits for the replacement in flight",
 			"issue", issue)
-		s.endWaitsOnLeftPod(issue, group)
+		s.endWaitsOnLeftPod(ctx, issue, group)
 		return nil
 	case walkOwnsPodlessRound:
 		return s.podlessRound(ctx, issue, group, openPodRound(group), waiting, clock)
@@ -1554,7 +1554,7 @@ func (s *supervision) endRoundOverAGonePod(ctx context.Context, issue string, gr
 	if round == "" {
 		s.log.Info("supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue",
 			"issue", issue, "pod", pod)
-		s.endWaitsOnLeftPod(issue, group)
+		s.endWaitsOnLeftPod(ctx, issue, group)
 		return
 	}
 	s.endRoundWhosePodWent(ctx, issue, s.noticeGroup(group), round, pod, podNotThereOverLine, podDeparture{})
@@ -1650,7 +1650,7 @@ func (s *supervision) endPodUpdates(issue, round string) {
 	}
 }
 
-func (s *supervision) endWaitsOnLeftPod(issue string, group []supervise.Claim) {
+func (s *supervision) endWaitsOnLeftPod(ctx context.Context, issue string, group []supervise.Claim) {
 	if !slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.Locator == nil && podOf(c.AwaitsPod) != "" }) {
 		return
 	}
@@ -1662,13 +1662,22 @@ func (s *supervision) endWaitsOnLeftPod(issue string, group []supervise.Claim) {
 	if !read || live == "" {
 		return
 	}
-	for _, c := range group {
+	waits := slices.DeleteFunc(slices.Clone(group), func(c supervise.Claim) bool {
+		left := podOf(c.AwaitsPod)
+		return c.Locator != nil || left == "" || left == live || supervise.IsGone(c.State)
+	})
+	over := map[string]bool{}
+	for _, c := range waits {
+		round := supervise.PodRound(podOf(c.AwaitsPod))
+		if memberOf(c, round) && !over[round] {
+			over[round] = true
+			s.endRoundWhosePodWent(ctx, issue, group, round, live, podWentOverLine, podDeparture{})
+		}
+	}
+	for _, c := range waits {
 		left := podOf(c.AwaitsPod)
 		round := supervise.PodRound(left)
-		if c.Locator != nil || left == "" || left == live || supervise.IsGone(c.State) {
-			continue
-		}
-		if _, held := s.supervisor.Machine(c.Token); held {
+		if _, held := s.supervisor.Machine(c.Token); held && !over[round] {
 			s.log.Info(leftPodWaitEndsLine, "issue", issue, "claim", c.Token, "pod", left, "live", live)
 			s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
 		}

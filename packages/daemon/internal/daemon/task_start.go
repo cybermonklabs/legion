@@ -407,13 +407,12 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if mismatch == "" {
-		if mismatch, err = s.w.podPlaceSessionMismatch(ctx, s.snapshot, s.launch, s.agent); err != nil {
-			return err
-		}
+	otherAgent, err := s.w.podPlaceSessionMismatch(ctx, s.snapshot, s.launch, s.agent)
+	if err != nil {
+		return err
 	}
 	s.reuseRoleType = roleType
-	s.facts.Fit = taskgraph.SessionFit{Read: true, Mismatch: mismatch}
+	s.facts.Fit = taskgraph.SessionFit{Read: true, Mismatch: cmp.Or(otherAgent, mismatch)}
 	s.facts.NeedsNewProcess = s.needsNewProcess()
 	return nil
 }
@@ -511,7 +510,7 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 func (s *taskStart) turnEndsUnreported() bool {
 	f := s.facts
 	return f.Worker.State == taskgraph.WorkerInTurn && !f.RunsByCommand &&
-		(f.Message == taskgraph.MessageNone || f.Message == taskgraph.MessageOther)
+		(f.Message == taskgraph.MessageNone || f.Message == taskgraph.MessageOther || f.Message == taskgraph.MessageImported)
 }
 
 func (s *taskStart) startForMessage(ctx context.Context) error {
@@ -647,7 +646,7 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 		roleType = string(s.served.def.Type)
 	}
 	text, err := renderTaskLaunchBrief(s.snapshot, s.attempt, launch, s.confirmed,
-		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Runs: s.c.Role, Branch: branch})
+		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Runs: s.role, Branch: branch})
 	if err != nil {
 		return delivery, false, err
 	}
