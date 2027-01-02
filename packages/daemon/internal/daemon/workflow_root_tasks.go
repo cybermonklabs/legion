@@ -48,7 +48,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		if err != nil {
 			return err
 		}
-		stays, left, root = record.KeptDecisions{KeptApproval: named.KeptApproval}, nil, nil
+		stays, left, start = record.KeptDecisions{KeptApproval: named.KeptApproval}, nil, workflow.ArchitectStart{}
 		// kept for one release: design-gate-rows
 		if stays.Step != "" && !stays.Step.Valid() {
 			stays.KeptApproval = record.KeptApproval{}
