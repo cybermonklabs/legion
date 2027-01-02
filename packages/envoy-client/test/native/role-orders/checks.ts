@@ -19,7 +19,6 @@ const SETTLE_MS = 1_000;
 const RELEASED_WITHIN_MS = 11_000;
 const STILL_MS = 2 * 60_000;
 const LOOKS_MS = 12 * 60_000;
-const HEARTBEAT_MS = 90_000;
 const ARRIVES_WITHIN_MS = 610_000;
 
 interface Since {
@@ -154,7 +153,7 @@ export class RoleChecks {
     answer: RoleAnswer,
     now: number,
     before: Knowledge,
-    saysWho: boolean
+    { saysWho, isLeftOver }: Answered
   ): void {
     const { request, turn = 0 } = flight;
     if (answer.result === "superseded") this.doubtedAt ??= now;
@@ -173,11 +172,14 @@ export class RoleChecks {
     if (this.shown.isKept) this.claimOwedAt = undefined;
     if (flight.word !== this.#judge.words) return;
     const own = ownEpochIn(answer);
-    if (own !== undefined) this.isWon = true;
+    const isOver = own !== undefined && this.#judge.over.has(own);
+    if (own !== undefined && !isLeftOver) {
+      this.isWon = true;
+      if (!isOver) this.claimOwedAt = undefined;
+    }
     if (request.verb !== "claim") return;
     this.isLeftOpen = isRefused && !isKept;
     if (isLast) this.isRefused = isRefused && isKept && request.request.mode === "soft";
-    const isOver = own !== undefined && this.#judge.over.has(own);
     if (isLast && isOver && this.isLostToNobodyKnown) this.claimOwedAt = undefined;
     if (isLast && this.isRefused && saysWho) this.claimOwedAt = undefined;
     if (this.heard?.kind === "lost") this.#weighsLoss(now);
@@ -206,7 +208,7 @@ export class RoleChecks {
     const { heard: last } = this;
     const { verb } = flight.request;
     const { isRefusal, isOfWord, saysWho, wasOpen, name, isOfProcess } = after;
-    this.#learns(flight, answer, now, before, saysWho);
+    this.#learns(flight, answer, now, before, after);
     const judge = this.#judge;
     if (after.isOurs) this.#ours = Math.max(this.#ours, flight.servedAt ?? 0);
     if (isRefusal) this.denied = { call: this.#calls.all.length };
@@ -363,8 +365,8 @@ export class RoleChecks {
       }
     }
     const looksEndAt = Math.max(judge.claimedAt + LOOKS_MS, busy, named("read"));
-    const lastLookBy = looksEndAt + HEARTBEAT_MS + LONGEST_REPEAT_MS + MARGIN_MS;
-    if (lastLookBy < next) this.#judgeHidden(lastLookBy);
+    const lastLookBy = judge.beatAt + LONGEST_REPEAT_MS + MARGIN_MS;
+    if (judge.beatAt >= looksEndAt && lastLookBy < next) this.#judgeHidden(lastLookBy);
     const { ours } = this.#service;
     if (ours === undefined || ours.handedBack || judge.isWanted || !judge.isWish) return;
     const knownAt = judge.known.get(ours.epoch);

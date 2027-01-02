@@ -82,7 +82,7 @@ func heldCopiedFrom(ctx context.Context, q store.Queryer, refKey string, ids []s
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `
 		select gone.id, copied.to_id
 		from unnest($2::text[]) as gone (id)
 		cross join lateral (`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
@@ -112,18 +112,13 @@ func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (ma
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `
 		select member.id, held.kind, held.to_kind, held.to_id
 		from (
-			select distinct t.from_id as id from graph_tuples t
-			where t.to_kind = 'artifact' and t.to_id = $1
-			  and t.kind = '`+TupleInDocument+`' and t.from_kind = '`+BlockNodeKind+`'
+			select n.id from graph_nodes n
+			where n.kind = '`+BlockNodeKind+`' and split_part(n.id, '#', 1) collate "C" = $1
+			  and n.state <> '`+graphstore.StateGone+`'
 		) member
-		cross join lateral (
-			select n.state from graph_nodes n
-			where n.kind = '`+BlockNodeKind+`' and n.id = member.id
-			offset 0
-		) node
 		left join lateral (
 			select current.kind, current.to_kind, current.to_id
 			from (
@@ -133,7 +128,6 @@ func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (ma
 			) current
 			where current.asserted
 		) held on true
-		where node.state <> '`+graphstore.StateGone+`'
 		order by member.id, held.kind, held.to_kind, held.to_id
 	`, refKey, blockRefKinds)
 	if err != nil {
@@ -148,10 +142,7 @@ func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (ma
 		if err := rows.Scan(&address, &kind, &toKind, &toID); err != nil {
 			return nil, fmt.Errorf("scan what the store states of a block of %s: %w", refKey, err)
 		}
-		id, ours := strings.CutPrefix(address, prefix)
-		if !ours {
-			continue
-		}
+		id := strings.TrimPrefix(address, prefix)
 		links := held[id]
 		if kind != nil {
 			links = append(links, heldLink{kind: *kind, toKind: *toKind, toID: *toID})
@@ -190,12 +181,12 @@ func unheldLinks(held map[string][]heldLink, refKey string, pairs []blockPair, s
 	}
 	kept := make(map[blockLink]struct{}, len(pairs)+len(stated))
 	for _, pair := range pairs {
-		kept[blockLink{pair.blockID, heldLink{pair.kind, pair.target.Kind, pair.target.ID}}] = struct{}{}
+		kept[blockLink{pair.blockID, heldLink{pair.kind.String(), pair.target.Kind, pair.target.ID}}] = struct{}{}
 	}
 	prefix := refKey + "#"
 	for _, tuple := range stated {
 		if id, ours := strings.CutPrefix(tuple.FromID, prefix); ours && !tuple.Asserted {
-			kept[blockLink{id, heldLink{tuple.Kind, tuple.ToKind, tuple.ToID}}] = struct{}{}
+			kept[blockLink{id, heldLink{tuple.Name(), tuple.ToKind, tuple.ToID}}] = struct{}{}
 		}
 	}
 	var retracted []graphstore.UncausedTuple
@@ -204,11 +195,7 @@ func unheldLinks(held map[string][]heldLink, refKey string, pairs []blockPair, s
 			if _, ok := kept[blockLink{id, link}]; ok {
 				continue
 			}
-			retracted = append(retracted, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: blockNodeAddress(refKey, id), Kind: link.kind,
-				ToKind: link.toKind, ToID: link.toID,
-				At: at, Who: writer, Asserted: false,
-			}})
+			retracted = append(retracted, retractedLink(BlockNodeKind, blockNodeAddress(refKey, id), graphstore.WithdrawnLink(link.kind), Target{Kind: link.toKind, ID: link.toID}, at, writer))
 		}
 	}
 	return retracted

@@ -67,6 +67,19 @@ test("rule 11: a whole list that is out when a read hears no_list answers that t
   expect(next).toMatchObject([{ request: { request: { start: false, add: ["A"] } } }]);
 });
 
+test("rule 7: a change goes again at once after the whole list that its no_list asked for, also where a read has heard no_list as well", () => {
+  const rig = bothOut(1);
+  const read = rig.last("mail").call;
+  rig.answer("list", { status: "no_list", last_write: null });
+  saysNoList(rig, read);
+  const { now } = rig;
+  signsIn(rig);
+  expect(rig.now).toBe(now);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: false, whole: false, add: ["A"] },
+  });
+});
+
 function signsInAgain(rig: Rig): void {
   expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: false } });
   saveAll(rig.answer("list", STORED));

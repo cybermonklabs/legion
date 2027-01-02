@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import type { Artifact } from "../../api/types";
 import {
+  type ConversationAsked,
   conversationTreeAnswered,
   conversationViewsDrawn,
   holdsNodes,
@@ -12,6 +13,7 @@ import {
   type TreeViewsDrawn,
   threadsShown,
   useConversationAsked,
+  useUnsavedLine,
   worksInTree,
 } from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
@@ -29,6 +31,7 @@ export function keptThreadsSwitch(search: string): string {
 }
 
 export interface ConversationPage {
+  readonly asked: ConversationAsked;
   readonly threads: boolean | undefined;
   readonly tree: boolean | undefined;
   readonly views: TreeViewsDrawn;
@@ -52,13 +55,15 @@ export function useConversationPage(
     select: holdsWork,
   }).data;
   const works = worksInTree(issue, shown);
+  const unsaved = useUnsavedLine(issueKey);
+  const stands = works || unsaved;
   const filled = useQuery({
     ...conversationTreeQuery(issueKey),
-    enabled: asked === "tree" && typeof issue?.parent === "string" && !works,
+    enabled: asked === "tree" && typeof issue?.parent === "string" && !stands,
     select: holdsNodes,
   });
   const unfilled = filled.isError && filled.data === undefined;
-  const answered = conversationTreeAnswered(asked, issue, works, filled.data, unfilled);
+  const answered = conversationTreeAnswered(asked, issue, stands, filled.data, unfilled);
   const written = isWritten(documents.spec, documents.verification);
   const read = useQuery({
     ...conversationTreeQuery(issueKey),
@@ -69,6 +74,7 @@ export function useConversationPage(
   });
   const failed = read.isError && read.data === undefined;
   return {
+    asked,
     threads: threadsShown(search, answered),
     tree: answered,
     views: conversationViewsDrawn(asked, answered, works, written, read.data, failed),

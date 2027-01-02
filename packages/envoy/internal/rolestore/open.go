@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
-	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -42,11 +40,7 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 		return roleservice.Stores{}, nil, err
 	}
 	buckets := map[string]*Bucket{}
-	for _, stream := range topology.RoleServiceStreams() {
-		name, isBucket := strings.CutPrefix(stream, "KV_")
-		if !isBucket || slices.Contains(groupBuckets[:], name) {
-			continue
-		}
+	for _, name := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket} {
 		if buckets[name], err = openBucket(ctx, conn, name, signals, logger); err != nil {
 			return roleservice.Stores{}, nil, err
 		}
@@ -74,7 +68,7 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 	if _, err := streamInfo(ctx, conn, bus.Stream); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	buckets[bus.RoleLeasesBucket].ask = seen.ask
+	buckets[bus.RoleLeasesBucket].memory = seen
 	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], seen, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
@@ -96,6 +90,9 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 // ErrGroupsUnwritten says that whoever installs the first store of the groups' records has not written them yet
 // (topology.RoleGroupKeysMetadataKey).
 var ErrGroupsUnwritten = errors.New("has no records of the groups yet")
+
+// ErrGroupCovered says that a value that is no record lies over the last good record of a group, which still counts.
+var ErrGroupCovered = errors.New("a value that is no record lies over the last good one")
 
 func unfit(bucket string, config jetstream.StreamConfig) error {
 	if bucket == bus.RoleGroupsBucket && config.Metadata[topology.RoleGroupKeysMetadataKey] == topology.RoleGroupKeysUnwritten {

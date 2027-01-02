@@ -1,25 +1,96 @@
 # agent-report.sh
 
-The script shows on staging that a report of a real agent arrives once when Dispatch does not answer it.
-It judges what Dispatch, the pod and the agents' own records say, and never what an agent answers in words.
+The script shows on staging that a report of a real agent arrives in Dispatch once, also when Dispatch does not answer or the agent program has died.
+It judges what Dispatch, the pod and the implementer's own conversation say, and never what an agent answers in words.
 
-Call it as `scripts/e2e/agent-report.sh --program NAME --case CASE --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
-`NAME` is a label for the agent program that the staging daemon runs the implementer with.
-`FILE` must lead to one task of an implementer.
+Call it as `scripts/e2e/agent-report.sh --program claude-code --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
+The script reads from the processes of the pod which program the implementer runs, and prints it.
+It can read only the conversations of Claude Code, so a run with any other program exits 2 and names that program.
+`FILE` must lead to one task of an implementer; for `replaced` it leads to a second task as well.
 
-- `away`: no report of the issue gets an answer of Dispatch for `AGENT_REPORT_HOLD` seconds (900 by default), neither from the pod nor from the daemon, and every other request works.
-  Dispatch must then take the report of the first launch once, and no agent may start again for the same work in the next two minutes.
+The issue texts are in `scripts/e2e/agent-report-texts/`: `refused.md` and `replaced.md` for the cases of those names, `no-answer.md` for `no-answer-pull`, `work.md` for every other case.
+The fault starts when the implementer has its task, because it reads the task from Dispatch.
 
-- `refused`: the same, and `FILE` asks for a report whose content Dispatch refuses.
-  The worker must hear of each refused report once, with the code and the text that Dispatch gave.
-  The architect must hear in the same way of the report that waited in that time, and of each later one whose attempt does not count in the end.
+**Two controls come first.**
+Run them before every other case of a slot, and run no other case when one of them does not hold.
 
-- `replaced`: the same, and a planned replacement of the pod is due in that time.
-  The daemon must hold the replacement because of the report, and replace the pod after the report has its answer.
-  A pod whose disk outlives it is replaced at once, so the run shows nothing about the case and exits 2.
+- `through` has no fault: the report arrives, and the pass-through has met requests of the pod and of the daemon, and a report.
 
-`AGENT_REPORT_FAULT` is an absolute executable of the staging environment.
-It starts and ends the fault, and it reads the workflow from the staging Dispatch, the reports on the pod's disk, the daemon's reason for keeping the pod and what each agent was told; the head of the script has its calls.
+- `other` has the fault of `killed` for an issue that does not exist: the report of this issue arrives all the same.
+  It shows that the fault goes by the issue that a request names.
+  It does not show the address of a pod that changes to another issue.
+
+**The cases.**
+The launcher of the agent program sends each saved report to Dispatch itself; the daemon sends none.
+"Away" means that no new request from the pod of the issue reaches Dispatch, and no report of the issue.
+In `lost-answer`, `killed` and `replaced`, Dispatch must count one report of the attempt, with the words, the commit and the pull request that the agent saved, and its receipt must not change afterwards.
+Two minutes later no agent may have started again for work that Dispatch has a report of.
+The plan has one task for the implementer, so a second attempt is an agent that started again too.
+
+|Case|What happens after the agent saved its report|What must hold as well|
+|---|---|---|
+|`lost-answer`|Dispatch takes the report, and nobody gets its answer for 2 minutes|The report is sent again, and the receipt is that of the first send|
+|`killed`|Away for 15 minutes, and the agent program is killed|No agent program runs at the end of that time, else the run shows nothing|
+|`refused`|Away for 15 minutes, and Dispatch refuses the content|The worker hears once of each refused report, with the code and the text of Dispatch|
+|`replaced`|Away for 15 minutes, and a planned replacement of the pod is due|The daemon holds the replacement because of the report, and replaces the pod after the answer|
+
+No run checks what the architect hears of a refusal: that is a notice of Dispatch, which does not exist yet.
+
+In `replaced` the plan makes the replacement due: its second task is for an agent that the pod has no place for, so the daemon opens an update round.
+This is read in the daemon's code; no run on a cluster has shown it yet.
+The daemon asks no agent, and replaces the pod when nothing holds it, without a limit of time.
+The run reads in the daemon's log that the launcher of the implementer holds the pod for the answer to its report (`reportOwed`).
+When the log does not say so at the end of the fault, the run shows nothing and exits 2.
+When the pod is replaced before a reading saw the answer on the old pod, the run exits 2.
+When the pod is still there 30 minutes after the answer, the case does not hold and the run exits 1.
+
+**A lost disk.**
+In these three cases the run deletes the issue's pod without a grace period (`do ISSUE lose-pod`), so a saved report goes with the pod's disk.
+
+|Case|What happens|What must hold|
+|---|---|---|
+|`lost-disk-counted`|Dispatch has the report, then the pod is lost|For 10 minutes no new launch starts, and the receipt does not change|
+|`lost-disk`|Away until the report is saved, then the pod is lost and the fault ends|One new launch of the same attempt starts and Dispatch counts one report, from that launch. It names the pull request of the saved report, and a commit that is the head of that pull request at the loss or comes after it|
+|`lost-disk-unread`|As `lost-disk`, and from just before the loss each `GET` of the daemon that names the issue is refused|For 10 minutes, while that holds, no new launch starts and no agent runs in a pod of the issue. After the fault, as `lost-disk`|
+
+The run asks GitHub for the head of the pull request at the loss, and whether the new commit comes after it (`compare`), with `gh` and the login of `staging-run.ts`.
+When the pod still has the same ID 5 minutes after the deletion, the run exits 2.
+The saved reports are on the issue's volume, which goes with the pod where it is an ephemeral volume; a kept issue volume of a microVM stays.
+When the new pod's disk holds the saved report, the disk was not lost, and `lost-disk` and `lost-disk-unread` exit 2.
+`lost-disk-unread` does not refuse a read of the daemon that does not name the issue, such as a list of the project's work: when the daemon learns of the ended launch that way, an agent can start, and the case does not hold.
+
+**No final answer.**
+In these two cases a saved report gets no final answer for 35 minutes.
+The run then reads what the daemon sent about the issue (`read ISSUE published`), restarts the daemon (`do ISSUE daemon restart`) and reads it again 5 minutes later.
+
+|Case|What happens after the agent saved its report|What must hold as well|
+|---|---|---|
+|`no-answer`|Away for 35 minutes, then the daemon restarts, and 5 minutes later the fault ends|Dispatch counts one report of the attempt, with the facts that the agent saved|
+|`no-answer-pull`|The report names the pull request 999999, which does not exist, so Dispatch keeps it pending; the daemon restarts after 35 minutes|Dispatch does not count that report|
+
+In both, the architect gets one message about the report, not before 30 minutes after its save (the time of the save on the disk, with 30 seconds for the clocks of two pods), and the message gives the last error (`The last try: ...`).
+Envoy must have taken it (a status 2xx).
+After the restart no message with another idempotency key comes; a repeat with the same key is the same message, since Envoy delivers a key once.
+`dispatch report` printed the error in the answer in which it said that the report is saved (`"saved":true`, with the report's key).
+A reading of the daemon earlier than 30 minutes after the save, or a report that Dispatch has before the restart, shows nothing, and the run exits 2.
+Both restart the project's daemon, which every case of the project needs, so `agent-report.runs` marks them `alone`: they run one by one after the other cases.
+
+`AGENT_REPORT_HOLD` changes the seconds of the fault, of the watch after the loss in `lost-disk-counted` and `lost-disk-unread`, or of the watch after the save in `no-answer` and `no-answer-pull`, and the line `ok` of a case names them.
+Each case holds for one issue, so the cases can run side by side, apart from the two that restart the daemon.
+The receipt in Dispatch is compared with the answer on the disk, and with what the report of that answer says, when a reading saw them: the launcher removes both when the agent no longer needs them.
+
+## The fault
+
+`AGENT_STAGING` is the absolute path of [`agent-staging.ts`](../agent-staging.ts).
+[Its guide](agent-staging.md) says what its pass-through needs, which requests it meets and what it cannot cut.
+The script uses the door `dispatch` alone.
+The launcher sends a report to the address that the start of its run got from the daemon, so only an agent that started behind the pass-through goes through it.
+
+Each run prints how many requests each rule of its case met, and how often a report came with the same key.
+A case in which one of them met none exits 2.
+The run ends its fault also when it breaks off.
+
+## Results
 
 The script exits 0 when the case holds and 1 when it does not.
 It exits 2 when the run did not show the case or an observation is missing, for example because no report was saved during the fault or no replacement was due.

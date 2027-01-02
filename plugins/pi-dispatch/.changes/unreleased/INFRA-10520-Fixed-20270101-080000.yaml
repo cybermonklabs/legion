@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The line that a removed `dispatch` command prints, such as `dispatch lens`, now says what a caller
+  with no session does first. With no `DISPATCH_HOST`, the line of each write says that a caller with
+  a token sets `DISPATCH_SESSION_ID` and runs the command again. Where `DISPATCH_HOST` names an
+  unknown host, or a host whose session id is missing or malformed, each of the eleven lines says
+  why `dispatch api` is refused there too.
+time: 2027-01-01T08:00:00Z
+custom:
+  Issue: INFRA-10520

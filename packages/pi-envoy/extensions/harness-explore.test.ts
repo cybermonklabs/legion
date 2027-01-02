@@ -5,11 +5,14 @@ import {
   type ExploreRun,
   explore,
   type HostView,
+  judge,
+  type Kept,
   type MailView,
   playSteps,
   recordStep,
   removable,
   type ScheduleEntry,
+  topicIdentity,
   unsettled,
 } from "@legion/envoy-client/test/harness-invariants";
 import {
@@ -27,6 +30,9 @@ import {
   mail,
   type PiHost,
   savedIn,
+  savedListsIn,
+  takeEveryFrame,
+  takenRemovalsIn,
   useSimProcesses,
 } from "../test/process-scope";
 import type { ToolResult } from "../test/stand-in-host";
@@ -74,22 +80,50 @@ const ROLE = "reviewer";
 
 type Act = Extract<ScheduleEntry, { readonly kind: "follow" | "unfollow" }>;
 
+const REPEATED_FOLLOW = [
+  "advance:4000",
+  "p1:follow:issue",
+  "p1:visit",
+  "lag:p1:-500",
+  "lag:p1:-2000",
+  "p1:dispatch-removal",
+] as const;
+
+function isRepeatedFollowLoss({ invariant, topic, read, sequence }: Kept): boolean {
+  return (
+    invariant === "followed-survives" &&
+    read === "p1's unsubscribe removed it after p1's follow" &&
+    topic !== undefined &&
+    names(expandSubscriptionTopics([ISSUE]), [topic]) &&
+    sequence.join() === REPEATED_FOLLOW.join()
+  );
+}
+
 const SCHEDULER_CHOICE = /^(call|frame|timer|advance|lag|kill):/;
 
 function names(list: unknown, topics: readonly string[]): boolean {
-  return Array.isArray(list) && topics.some((topic) => list.includes(topic));
+  const identities = topics.map(topicIdentity);
+  return Array.isArray(list) && list.some((each) => identities.includes(topicIdentity(each)));
 }
 
 function outcomeOf(
   kind: "follow" | "unfollow",
   topics: readonly string[],
-  { details }: ToolResult
+  { details, isError }: ToolResult,
+  isFollowOpen: boolean
 ): ActOutcome {
   if (kind === "follow") {
-    return names(details.added, topics) || names(details.already, topics) ? "followed" : "failed";
+    if (names(details.added, topics) || names(details.already, topics)) return "followed";
+    const { refused, registration_error: error } = details;
+    const isRefused = Array.isArray(refused) && refused.length > 0;
+    return isError === true || error !== undefined || isRefused ? "failed" : "left-out";
   }
-  if (!names(details.removed, topics)) return "failed";
-  return details.registration_error === undefined ? "removed" : "owed";
+  const { removed, kept, registration_error: error } = details;
+  if (names(removed, topics)) return error === undefined ? "removed" : "owed";
+  const hasKept = !Array.isArray(kept) || kept.length > 0;
+  return Array.isArray(removed) && error === undefined && !hasKept && isFollowOpen
+    ? "removed"
+    : "failed";
 }
 
 function openRun(run: number): ExploreRun {
@@ -129,7 +163,7 @@ function openRun(run: number): ExploreRun {
     await scheduler.inject(`${process.name}:${what}#${steps}`, work);
   };
 
-  const step = (host: PiHost, kind: "start" | "visit" | "claim", work: () => Promise<unknown>) =>
+  const step = (host: PiHost, kind: "visit" | "claim", work: () => Promise<unknown>) =>
     inject(host, kind, () =>
       recordStep(schedule, (outcome) => ({ kind, process: host.process.name, outcome }), work())
     );
@@ -155,9 +189,16 @@ function openRun(run: number): ExploreRun {
     started += 1;
     const name = `p${started}`;
     const process = processes.start(name, { offset: started * 1_000 });
+    const found = savedIn(entries).state ?? { topics: [] };
     const host = await processes.boot(process, { sessionID, entries, controller });
     hosts.set(name, host);
-    await step(host, "start", () => host.handle("session_start"));
+    await inject(host, "start", () =>
+      recordStep(
+        schedule,
+        (outcome) => ({ kind: "start", process: name, outcome, saved: found }),
+        host.handle("session_start")
+      )
+    );
   };
 
   const act = async (
@@ -171,14 +212,25 @@ function openRun(run: number): ExploreRun {
     const pendingAct: Act = {
       kind,
       process: name,
+      session: host.session(),
+      saves: savedListsIn(entries).length,
+      taken: takenRemovalsIn(entries),
       topics,
+      named: [topic],
       at: now(),
       calls: model.log().length,
       outcome: "pending",
     };
+    const isFollowOpen = schedule.some(
+      (entry) =>
+        entry.kind === "follow" &&
+        entry.process === name &&
+        entry.outcome === "pending" &&
+        names(entry.topics, topics)
+    );
     const at = schedule.push(pendingAct) - 1;
     const settle = (outcome: ActOutcome) => {
-      schedule[at] = { ...pendingAct, outcome };
+      schedule[at] = { ...pendingAct, outcome, entriesAtEnd: schedule.length };
     };
     if (mode === "hold" || mode === "fail") held.add(name);
     if (mode === "lost") lost.add(name);
@@ -186,7 +238,7 @@ function openRun(run: number): ExploreRun {
       host
         .tool(kind === "follow" ? "envoy_subscribe" : "envoy_unsubscribe", { topics: [topic] })
         .then(
-          (result) => settle(outcomeOf(kind, topics, result)),
+          (result) => settle(outcomeOf(kind, topics, result, isFollowOpen)),
           () => settle("failed")
         )
     );
@@ -214,17 +266,29 @@ function openRun(run: number): ExploreRun {
     const storedAt = now() - (stale ? STALE_BY_MS : 0);
     relayed += 1;
     const seq = relayed;
+    const eventId = `dispatch-${run}-${seq}`;
     schedule.push({
       kind: "removal",
       process: name,
-      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt),
+      session: sessionID,
+      saves: savedListsIn(entries).length,
+      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt, sessionID),
+      message: { eventId, topics: expandSubscriptionTopics([ISSUE]), storedAt },
+      named: [ISSUE],
       at: now(),
       calls: model.log().length,
     });
     await inject(host, "dispatch-removal", async () =>
-      dispatchRemoval(host, `dispatch-${run}-${seq}`, seq, storedAt, [ISSUE])
+      dispatchRemoval(host, eventId, seq, storedAt, [ISSUE])
     );
     await takeAnyFrame(host);
+  };
+
+  const removalBetweenFollows = async (host: PiHost): Promise<void> => {
+    await act(host, "follow", ISSUE, "hold");
+    await removal(host, false);
+    await takeEveryFrame(scheduler, host);
+    await act(host, "follow", ISSUE, undefined);
   };
 
   const delivery = async (host: PiHost, old: boolean): Promise<void> => {
@@ -241,6 +305,11 @@ function openRun(run: number): ExploreRun {
 
   const visit = async (host: PiHost): Promise<unknown> => {
     await host.visit(`${sessionID}_away`, "new");
+    return await host.visit(sessionID, "resume");
+  };
+
+  const fork = async (host: PiHost): Promise<unknown> => {
+    await host.fork(`${sessionID}_fork_${steps}`);
     return await host.visit(sessionID, "resume");
   };
 
@@ -267,9 +336,11 @@ function openRun(run: number): ExploreRun {
     `${name}:unfollow:team:fail`,
     `${name}:dispatch-removal`,
     `${name}:dispatch-removal:stale`,
+    `${name}:dispatch-removal:between-follows`,
     `${name}:mail`,
     `${name}:mail:old`,
     `${name}:visit`,
+    `${name}:fork`,
     `${name}:reconnect`,
     `${name}:hold-read`,
     `${name}:claim`,
@@ -298,9 +369,13 @@ function openRun(run: number): ExploreRun {
       }
       const host = hosts.get(name);
       if (host === undefined) throw new Error(`${id} names no process of this run`);
-      if (verb === "dispatch-removal") return await removal(host, topic === "stale");
+      if (verb === "dispatch-removal") {
+        if (topic === "between-follows") return await removalBetweenFollows(host);
+        return await removal(host, topic === "stale");
+      }
       if (verb === "mail") return await delivery(host, topic === "old");
       if (verb === "visit") return await step(host, "visit", () => visit(host));
+      if (verb === "fork") return await step(host, "visit", () => fork(host));
       if (verb === "reconnect") {
         return await inject(host, "reconnect", async () => host.process.nats.reconnect());
       }
@@ -337,7 +412,7 @@ function openRun(run: number): ExploreRun {
         log: model.log(),
         row: model.row(sessionID),
         hosts: views,
-        durable: { state, consumer: position },
+        durable: { state, saves: savedListsIn(entries), consumer: position },
         mail: { frames: [...frames], cards: [...cards] },
         quiet,
         drained,
@@ -370,14 +445,25 @@ const ALPHABET: readonly (readonly string[])[] = [
   ["p1:unfollow:team:fail"],
   ["p1:dispatch-removal"],
   ["p1:dispatch-removal:stale"],
+  ["p1:dispatch-removal:between-follows"],
   ["p1:mail"],
   ["p1:mail:old"],
   ["p1:visit"],
+  ["p1:fork"],
   ["p1:reconnect"],
   ["p1:hold-read", "p1:visit"],
   ["p1:claim", "p1:stop"],
   ["lag:p1:", "p1:unfollow:team"],
   ["start", "kill:p1", "start"],
+];
+
+const FOLLOWED_AGAIN_ELSEWHERE: readonly string[] = [
+  "start",
+  "p1:unfollow:issue",
+  "p2:follow:issue",
+  "p1:stop",
+  "start",
+  "kill:p2",
 ];
 
 describe("the explorer over Pi hosts in simulated processes", () => {
@@ -386,6 +472,131 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     for (const steps of ALPHABET) await playSteps(await opening(++runs), steps);
     expect(runs).toBe(ALPHABET.length);
   });
+
+  test.each([
+    ["p1:dispatch-removal:between-follows"],
+    ["p1:dispatch-removal:between-follows", "p1:unfollow:issue"],
+    ["p1:dispatch-removal:between-follows", "p1:unfollow:base"],
+    ["p1:dispatch-removal:between-follows", "p1:stop"],
+    ["p1:reconnect", "p1:dispatch-removal:between-follows"],
+    ["p1:follow:base", "p1:unfollow:issue"],
+    ["p1:follow:base", "p1:unfollow:twin"],
+    ["p1:follow:base", "p1:dispatch-removal"],
+    ["p1:dispatch-removal", "p1:follow:issue"],
+    ["p1:mail", "p1:dispatch-removal", "p1:follow:issue"],
+    ["p1:mail", "p1:dispatch-removal:between-follows"],
+    ["p1:follow:base", "p1:unfollow:base", "p1:unfollow:issue"],
+  ])(
+    "a removal beside or between follows is judged by what was asked for last: %s %s %s",
+    async (...steps) => {
+      expect(
+        await playSteps(
+          await opening(1),
+          steps.filter((step) => step !== undefined)
+        )
+      ).toEqual([]);
+    }
+  );
+
+  test.each([
+    { wait: [], what: "at once may be ended by it", stays: false },
+    { wait: ["advance:3000"], what: "3 s later stays", stays: true },
+  ])(
+    "a follow made while the message of an older removal still waits: one made $what",
+    async ({ wait, stays }) => {
+      const run = await opening(1);
+      try {
+        for (const step of ["p1:reconnect", "p1:dispatch-removal", ...wait, "p1:follow:issue"]) {
+          await run.play(step);
+        }
+        await run.drain();
+        const seen = await run.observe(true);
+        expect({ stays: names(seen.row?.topics, [ISSUE]), found: judge(seen) }).toEqual({
+          stays,
+          found: [],
+        });
+      } finally {
+        await run.close();
+      }
+    }
+  );
+
+  test("the one loss that the search knows: a topic followed a second time, before a move and a clock set back twice, ends by a removal stored after it", async () => {
+    const play = async (steps: readonly string[]) => await playSteps(await opening(1), steps);
+    const kept = await play(REPEATED_FOLLOW);
+    const longer = await play([...REPEATED_FOLLOW, "advance:"]);
+    const shorter: Kept[] = [];
+    for (const at of [0, 1, 2, 4]) shorter.push(...(await play(REPEATED_FOLLOW.toSpliced(at, 1))));
+    expect({
+      known: kept.filter(isRepeatedFollowLoss).map(({ topic }) => topic),
+      others: kept.filter((each) => !isRepeatedFollowLoss(each)),
+      longer: longer.map(isRepeatedFollowLoss),
+      shorter,
+    }).toEqual({
+      known: [TOPICS.base, TOPICS.issue],
+      others: [],
+      longer: [false, false],
+      shorter: [],
+    });
+  });
+
+  test("a follow's answer without an error that names no topic as followed counts as left out", () => {
+    const answered = (answer: Partial<ToolResult>) =>
+      outcomeOf("follow", [TEAM], { content: [], details: {}, ...answer }, false);
+    expect({
+      bare: answered({}),
+      error: answered({ isError: true }),
+      registration: answered({ details: { added: [], registration_error: "no answer" } }),
+      refused: answered({ details: { added: [], refused: [TEAM] } }),
+    }).toEqual({ bare: "left-out", error: "failed", registration: "failed", refused: "failed" });
+  });
+
+  test("a follow made while an older removal still waits may be ended by the next process, which takes the message", async () => {
+    const steps = ["p1:reconnect", "p1:dispatch-removal", "p1:follow:issue", "kill:p1", "start"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
+  test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
+    expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([]);
+  });
+
+  test.each(
+    [
+      ["p2:unfollow:team:hold", "p2:dispatch-removal"],
+      ["p2:unfollow:team:lost", "p2:dispatch-removal"],
+      ["p2:unfollow:team:hold", "p2:unfollow:issue"],
+    ].flatMap(([open = "", removal = ""]) => [
+      { open, removal, end: [] },
+      { open, removal, end: ["kill:p1"] },
+    ])
+  )(
+    "a topic that one process leaves while its unsubscribe of another topic is open stays on the row once a second process follows it again: $open $removal $end",
+    async ({ open, removal, end }) => {
+      const run = await opening(1);
+      try {
+        for (const step of ["start", open, removal]) await run.play(step);
+        const before = (await run.observe(false)).log.length;
+        for (const step of ["p1:follow:issue", ...end]) await run.play(step);
+        await run.drain();
+        const seen = await run.observe(true);
+        const ofTopic = seen.log.filter(({ topics }) => names(topics, [ISSUE]));
+        const again = seen.log
+          .slice(before)
+          .find(({ process, op }) => process === "p1" && op === "subscribe")?.appliedAt;
+        const takenOff = ofTopic.filter(
+          ({ op, appliedAt = 0 }) => op === "unsubscribe" && appliedAt > (again ?? 0)
+        );
+        expect({
+          isFollowedAgain: again !== undefined,
+          takenOff,
+          stays: names(seen.row?.topics, [ISSUE]),
+          found: judge(seen),
+        }).toEqual({ isFollowedAgain: true, takenOff: [], stays: true, found: [] });
+      } finally {
+        await run.close();
+      }
+    }
+  );
 
   test("both heartbeats of a process reach the listener during the drain, after a message was shown", async () => {
     const run = await opening(1);
@@ -411,7 +622,11 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     async () => {
       useRowGuard(EXPLORE_GUARD_MS);
       let runs = 0;
-      const { found } = await explore({ ...EXPLORE, open: () => opening(++runs) });
+      const { found } = await explore({
+        ...EXPLORE,
+        isKnown: isRepeatedFollowLoss,
+        open: () => opening(++runs),
+      });
       expect(found).toEqual({});
     }
   );

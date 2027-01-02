@@ -43,11 +43,7 @@ historical_prerequisites() {
     '' | graph-dropped | graph-reindexed | graph-recreated | head-without-reader-change) ;;
     *) fail "HISTORICAL_TWO_BUILDS_CONTROL '$control' is none of graph-dropped, graph-reindexed, graph-recreated and head-without-reader-change" ;;
   esac
-  head_sha=$(git -C "$root" rev-parse --verify 'HEAD^{commit}') || fail "this checkout has no HEAD commit"
-  [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] ||
-    fail "this checkout has uncommitted changes, so a build stamped $head_sha would not be that commit's"
-  [ -z "$(git -C "$root" ls-files --others --exclude-standard -- packages/envoy)" ] ||
-    fail "packages/envoy holds untracked files, which the head build would compile beside $head_sha"
+  two_builds_head_commit
   git -C "$root" merge-base --is-ancestor "$base_sha" "$head_sha" ||
     fail "--base-commit $base_sha is not an ancestor of this checkout's HEAD $head_sha"
   base_file=$(git -C "$root" show "$base_sha:packages/envoy/cmd/dispatch/build.go" 2>/dev/null) || base_file=''
@@ -58,7 +54,7 @@ historical_prerequisites() {
     fail "the base build at $base_sha has no dev embedder (DISPATCH_DEV_EMBEDDER), so it cannot search by meaning here"
   head_source=$head_sha
   [ "$control" != head-without-reader-change ] || head_source=$base_sha
-  [ -z "$control" ] || note "negative control $control: this run must fail (the document names the line it fails with)"
+  [ -z "$control" ] || note "negative control $control: this run must fail"
   local retired
   retired=$(git -C "$root" show "$head_source:packages/envoy/internal/dispatch/store/retired_indexes.go" 2>/dev/null) || retired=''
   if grep -q 'name: *"embeddings_cosine"' <<<"$retired"; then
@@ -120,7 +116,7 @@ owners_lacking=''
 owners_embedded() {
   local body
   body=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS --max-time "$call_seconds" -H @- \
-    "$base_url/api/v1/search/coverage") || return 1
+    "$base_url/api/v2/search-coverage") || return 1
   # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
   coverage_reading=$(printf '%s' "$body" | bun -e 'let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const report = JSON.parse(data); console.log(`lacking=${report.total.lacking} failed=${report.total.failed} items=${report.total.items}`); });') || return 1
   owners_lacking=$(scalar -v lexical_key="$lexical_key" -v meaning_key="$meaning_key" \
@@ -129,7 +125,7 @@ owners_embedded() {
 with embedded as (
   select e.kind, split_part(e.id, '#', 1) as owner from embeddings e
    where e.embedding is not null and e.embedded_hash = e.content_hash
-     and e.model = 'dev:hashed-words-v1' and not e.dead
+     and e.model = 'dev:hashed-words-v1'
 ), spec as (
   select e.owner, a.issue_key from embedded e join artifacts a on a.id::text = e.owner
    where e.kind = 'document_block'
@@ -167,13 +163,17 @@ present_finds_late() {
 report_present() { note "the last search of the present answered $answer_status: $(cat "$answer_file" 2>/dev/null)"; }
 
 # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
-answer_judge='
+judge_prelude='
 const fs = require("fs");
+const refuse = (why) => { console.error(why); process.exit(1); };
+const micros = (time) => time.replace(/(?:\.(\d+))?Z$/, (_, fraction) => `.${(fraction ?? "").padEnd(6, "0")}Z`);
+'
+
+# shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
+answer_judge="$judge_prelude"'
 const [file, mode, kinds, lexical, meaning, cut] = process.argv.slice(1);
 const answer = JSON.parse(fs.readFileSync(file, "utf8"));
 const headers = fs.readFileSync(`${file}.headers`, "utf8");
-const refuse = (why) => { console.error(why); process.exit(1); };
-const micros = (time) => time.replace(/(?:\.(\d+))?Z$/, (_, fraction) => `.${(fraction ?? "").padEnd(6, "0")}Z`);
 const servedAt = headers.match(/^dispatch-as-of:[ \t]*(\S+)/im)?.[1];
 if (!servedAt || micros(servedAt) !== micros(cut)) refuse(`it answered at ${servedAt ?? "no cut"} (Dispatch-As-Of), not at the cut ${cut}`);
 if (answer.degraded) refuse(`it answered degraded: ${answer.degraded}`);
@@ -195,12 +195,9 @@ console.log(`[${got.join("; ")}] total ${answer.total}, search ${answer.search_i
 '
 
 # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
-record_judge='
-const fs = require("fs");
+record_judge="$judge_prelude"'
 const [file, statement, keywordsOnly, cut] = process.argv.slice(1);
 const record = JSON.parse(fs.readFileSync(file, "utf8"));
-const refuse = (why) => { console.error(why); process.exit(1); };
-const micros = (time) => time.replace(/(?:\.(\d+))?Z$/, (_, fraction) => `.${(fraction ?? "").padEnd(6, "0")}Z`);
 if (record.source !== "/api/v1/search/results" || record.status !== "ok" || record.http_status !== 200) refuse(`it records source ${record.source}, status ${record.status}, http_status ${record.http_status}`);
 if (!record.filters?.as_of || micros(record.filters.as_of) !== micros(cut)) refuse(`it records the cut ${record.filters?.as_of}, not ${cut}`);
 if (record.keywords_only !== (keywordsOnly === "true")) refuse(`it records keywords_only ${record.keywords_only}, and the request sent ${keywordsOnly}`);

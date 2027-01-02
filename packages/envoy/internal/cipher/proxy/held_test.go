@@ -445,7 +445,7 @@ func (h *heldRig) carriesOn(t *testing.T, s *side, when string) {
 // all the same. With the stand-in refusing the broker's account, a new request is refused 503
 // HOLD_UNCHECKABLE, and a carried call is left alone. Bob's are served throughout the hold.
 //
-// The named reverts: take the gate's check out of serveProxy, serveBound or readCarried, and the
+// The named reverts: take the gate's check out of serveProxy, serveBound or readWatched, and the
 // row of that path fails naming ada served; read hold.ErrUncheckable as nil in holdRefusal, and
 // the rows of the uncheckable case fail naming it.
 // If this test fails because it is brittle, delete it.
@@ -526,8 +526,8 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 // are her new connection and plain request: a call already carried does not outlive the deadline
 // a new one is refused at. Bob's calls are served throughout.
 //
-// Controls: readCarried ending a held person's call in the words of a broker that requires no
-// deadline (the held row fails naming the cut's words); readCarried leaving a call alone once its
+// Controls: carryHold ending a held person's call in the words of a broker that requires no
+// deadline (the held row fails naming the cut's words); carryHold leaving a call alone once its
 // person's deadline passed (the lapsed row fails naming ada served).
 // If this test fails because it is brittle, delete it.
 func TestHeldAirlockCarriedCallUnderADeadline(t *testing.T) {
@@ -592,7 +592,7 @@ func (h *heldRig) dispatchDown(t *testing.T) {
 // In each, bob, whom nothing holds and whose deadline has not passed, keeps his calls: a project
 // check that cannot ask Dispatch ends no carried call.
 //
-// Control: readCarried leaving the call to the connection read when that read fails (the hold
+// Control: readWatched leaving the call to the connection read when that read fails (the hold
 // asked only after a read that succeeded), as it did: ada's calls are carried on, and each row
 // fails naming her served.
 // If this test fails because it is brittle, delete it.
@@ -603,7 +603,7 @@ func TestHeldAirlockCarriedCallWhileDispatchIsDown(t *testing.T) {
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
 		h.dispatchDown(t)
-		if err := h.store.KeepPersonAnswer(context.Background(), heldPerson, projectaccess.MemberFull, new(true), time.Now(), nil); err != nil {
+		if err := h.store.KeepPersonAnswer(context.Background(), heldPerson, projectaccess.MemberFull, new(true), time.Now(), nil, 0); err != nil {
 			t.Fatalf("keep a held answer of %s: %v", heldPerson, err)
 		}
 		h.passThirtySeconds()

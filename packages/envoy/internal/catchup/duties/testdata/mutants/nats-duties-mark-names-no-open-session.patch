@@ -1,0 +1,14 @@
+# nats-duties-mark-names-no-open-session: a session without a copy whose turn failed is not named beside the mark, so it hears that it has no list.
+# package: ./internal/catchup/duties/
+# must fail: TestANewSessionWaitsOnlyForTheSessionsWithoutACopy
+--- a/packages/envoy/internal/catchup/duties/comparison.go
++++ b/packages/envoy/internal/catchup/duties/comparison.go
+@@ -400,7 +400,7 @@
+ 			return err
+ 		}
+ 	}
+-	open := slices.Clone(r.uncopied)
++	open := []string{}
+ 	for _, session := range duty.Open {
+ 		if slices.Contains(r.unnamed, session) && !slices.Contains(open, session) {
+ 			open = append(open, session)

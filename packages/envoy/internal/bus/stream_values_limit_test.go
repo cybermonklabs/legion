@@ -172,6 +172,12 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 		other   = `{"message":{"subject":"x.\n","seq":7,"data":"eA=="}}`
+		written = `{"stream":"S","seq":7}`
+
+		typed     = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":`
+		config    = `"metadata":{"` + bus.StreamIDMetadataKey + `":"log-one"}},"state":{"first_seq":2,"last_seq":7},"cluster":{"leader":"n1"}}`
+		described = typed + `"S",` + config
+		elsewhere = typed + `"T",` + config
 	)
 	listed := bus.InfoOf("S", `"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}`)
 	index := bus.InfoOf("S", `"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}`)
@@ -183,26 +189,36 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 	}
 	list := func(api bus.JetStreamAPI) (any, error) { return bus.ListSubjects(t.Context(), api, "S", "s.>") }
 	count := func(api bus.JetStreamAPI) (any, error) { return bus.CountOnSubject(t.Context(), api, "S", "s.a") }
+	summary := func(api bus.JetStreamAPI) (any, error) { return bus.ReadStreamSummary(t.Context(), api, "S") }
 	stored := bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}
 	for name, row := range map[string]struct {
 		read    func(bus.JetStreamAPI) (any, error)
 		answers answers
 		want    any
+		err     error
 	}{
-		"the last value":                               {last("s.a"), answers{value}, stored},
-		"the last value under a wildcard":              {last("s.*"), answers{value}, stored},
-		"the last value, of another subject":           {last("s.a"), answers{other, other}, nil},
-		"the last value under a wildcard, of another":  {last("s.>"), answers{other, other}, nil},
-		"the last value, of another at the next read":  {last("s.a"), answers{missing, listed, other, other}, nil},
-		"the last value, behind the index of another":  {last("s.a"), answers{missing, index, listed, value}, stored},
-		"the last value, with the index of another":    {last("s.a"), answers{missing, index, index, index, index}, nil},
-		"the next value":                               {next("s.>", 7), answers{value}, stored},
-		"the next value, of another subject":           {next("s.>", 7), answers{other, other}, nil},
-		"the next value, from before the asked number": {next("s.>", 8), answers{value, value}, nil},
-		"the subjects":                                 {list, answers{listed}, []string{"s.a"}},
-		"the subjects, of another filter":              {list, answers{index, index}, nil},
-		"the count":                                    {count, answers{listed}, uint64(1)},
-		"the count, of another subject":                {count, answers{index, index}, nil},
+		"the last value":                               {last("s.a"), answers{value}, stored, nil},
+		"the last value under a wildcard":              {last("s.*"), answers{value}, stored, nil},
+		"the last value, of another subject":           {last("s.a"), answers{other, other}, nil, bus.ErrOtherAnswer},
+		"the last value under a wildcard, of another":  {last("s.>"), answers{other, other}, nil, bus.ErrOtherAnswer},
+		"the last value, of a write":                   {last("s.a"), answers{written, written}, nil, bus.ErrOtherAnswer},
+		"the last value, of another at the next read":  {last("s.a"), answers{missing, listed, other, value}, stored, nil},
+		"the last value, of a write at the next read":  {last("s.a"), answers{missing, listed, written, value}, stored, nil},
+		"the last value, of others at each next read":  {last("s.a"), answers{missing, listed, other, written, other}, nil, bus.ErrNoLeaderAnswer},
+		"the last value, behind the index of another":  {last("s.a"), answers{missing, index, listed, value}, stored, nil},
+		"the last value, with the index of another":    {last("s.a"), answers{missing, index, index, index, index}, nil, bus.ErrNoLeaderAnswer},
+		"the next value":                               {next("s.>", 7), answers{value}, stored, nil},
+		"the next value, of another subject":           {next("s.>", 7), answers{other, other}, nil, bus.ErrOtherAnswer},
+		"the next value, from before the asked number": {next("s.>", 8), answers{value, value}, nil, bus.ErrOtherAnswer},
+		"the subjects":                                 {list, answers{listed}, []string{"s.a"}, nil},
+		"the subjects, of another filter":              {list, answers{index, index}, nil, bus.ErrOtherAnswer},
+		"the count":                                    {count, answers{listed}, uint64(1), nil},
+		"the count, of another subject":                {count, answers{index, index}, nil, bus.ErrOtherAnswer},
+		"the count, of another stream":                 {count, answers{elsewhere, elsewhere}, nil, bus.ErrOtherAnswer},
+		"the subjects, of another stream":              {list, answers{elsewhere, elsewhere}, nil, bus.ErrOtherAnswer},
+		"the last value, with another stream's index":  {last("s.a"), answers{missing, elsewhere, elsewhere, elsewhere, elsewhere}, nil, bus.ErrNoLeaderAnswer},
+		"the summary":                                  {summary, answers{described}, bus.StreamSummary{ID: "log-one", FirstSeq: 2, LastSeq: 7}, nil},
+		"the summary, of another stream":               {summary, answers{elsewhere, elsewhere}, nil, bus.ErrOtherAnswer},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := row.read(bus.JetStreamAPI{Requests: &row.answers})
@@ -212,7 +228,7 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 				require.Equal(t, row.want, got)
 				return
 			}
-			require.Error(t, err)
+			require.ErrorIs(t, err, row.err)
 			require.NotErrorIs(t, err, bus.ErrUnreadableSubject)
 			require.NotErrorIs(t, err, bus.ErrNoMessage)
 			require.NotErrorIs(t, err, jetstream.ErrMsgNotFound)

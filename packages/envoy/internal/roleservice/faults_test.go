@@ -40,7 +40,13 @@ func theActs() []actRow {
 		return func(s *scene) any { return s.release(agent(session), mode) }
 	}
 	sends := func(by rolelease.Caller, change func(*roleservice.SendRequest)) func(*scene) any {
-		return func(s *scene) any { return s.send(by, "m-1", change) }
+		return func(s *scene) any {
+			answer := s.send(by, "m-1", change)
+			if by.Kind == rolelease.CallerDispatch {
+				answer.EventID = ""
+			}
+			return answer
+		}
 	}
 	mailFor := func(session string) func(*scene) {
 		return func(s *scene) {

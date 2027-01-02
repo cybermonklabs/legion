@@ -1,23 +1,31 @@
 package stores
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // FinishedList binds one finished logical writing to its physical and first log numbers.
+// FirstWrite is the id of the first writing: Write itself, except where the list repeats an older one.
+// LoggedAt is about when the log took this entry, in Unix milliseconds: the log's own time where the writer has read the
+// entry back, and else the writer's clock from before the write. The time of the key does not say that, since a try that
+// fails writes the key too.
 type FinishedList struct {
-	Seq      uint64          `json:"seq"`
-	FirstSeq uint64          `json:"first_seq"`
-	Write    string          `json:"write"`
-	Count    uint64          `json:"count"`
-	List     json.RawMessage `json:"list"`
+	Seq        uint64          `json:"seq"`
+	FirstSeq   uint64          `json:"first_seq"`
+	Write      string          `json:"write"`
+	FirstWrite string          `json:"first_write"`
+	Count      uint64          `json:"count"`
+	LoggedAt   int64           `json:"logged_at,omitempty"`
+	List       json.RawMessage `json:"list"`
 
 	fields Fields
 }
@@ -106,11 +114,17 @@ func (l *FinishedList) check() error {
 	if l == nil {
 		return nil
 	}
-	if !inRange(l.Seq) || !inRange(l.FirstSeq) || !inRange(l.Count) || !listentry.ValidWrite(l.Write) {
+	if !inRange(l.Seq) || !inRange(l.FirstSeq) || !inRange(l.Count) || l.LoggedAt < 0 || !listentry.ValidWrite(l.Write) {
 		return errors.New("stores: finished list copy is malformed")
 	}
-	_, err := listentry.DecodeList(l.List)
-	return err
+	list, err := listentry.DecodeList(l.List)
+	if err != nil {
+		return err
+	}
+	if l.FirstWrite != cmp.Or(list.FirstWrite, l.Write) {
+		return errors.New("stores: finished list copy names another first writing than its list")
+	}
+	return nil
 }
 
 func (l *WritingList) check() error {
@@ -161,17 +175,51 @@ func EncodeListCopy(value ListCopy) ([]byte, error) {
 }
 
 // ReadListCopy reads the copy, including an unfinished writing, without deciding which entry counts.
+// Where the copy does not say when the log took an entry, LoggedAt is the time of the copy itself. The entry can only be
+// older than that.
 func (s *Store) ReadListCopy(ctx context.Context, session string) (Record, ListCopy, error) {
+	return s.readListCopy(ctx, session, false)
+}
+
+// ReadListCopyAgain is ReadListCopy for a caller that looks whether the copy still is as it was read. No answer that the
+// leader's index gave before serves it, since another replica can have written the first copy after that.
+func (s *Store) ReadListCopyAgain(ctx context.Context, session string) (Record, ListCopy, error) {
+	return s.readListCopy(ctx, session, true)
+}
+
+func (s *Store) readListCopy(ctx context.Context, session string, again bool) (Record, ListCopy, error) {
 	key, err := recordKey("list", session)
 	if err != nil {
 		return Record{}, ListCopy{}, err
 	}
-	record, err := s.ReadRecord(ctx, key)
+	record, err := s.readRecord(ctx, key, again)
 	if err != nil || record.Value.Data == nil {
 		return record, ListCopy{}, err
 	}
 	value, err := DecodeListCopy(record.Value.Data)
+	for _, entry := range []*FinishedList{value.Newest, value.Before} {
+		if entry != nil && entry.LoggedAt == 0 {
+			entry.LoggedAt = record.Value.StoredAt.UnixMilli()
+		}
+	}
 	return record, value, err
+}
+
+// FindListCopy reads the copy for a caller to whom one that is not found is as good as none. It asks no index, and ends
+// in bus.ErrNoMessage then, which proves nothing.
+func (s *Store) FindListCopy(ctx context.Context, session string) (ListCopy, error) {
+	key, err := recordKey("list", session)
+	if err != nil {
+		return ListCopy{}, err
+	}
+	value, _, err := settledRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.StreamValue], error) {
+		value, err := bus.FindLastValue(ctx, api, recordsStream, recordsSubject+key)
+		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
+	})
+	if err != nil || value.Data == nil {
+		return ListCopy{}, err
+	}
+	return DecodeListCopy(value.Data)
 }
 
 // WriteListCopy uses the exact records identity and revision on which the caller decided.

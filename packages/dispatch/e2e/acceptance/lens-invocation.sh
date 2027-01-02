@@ -31,7 +31,6 @@ readonly session="lens-invocation-$stamp"
 readonly unheld_kind="unheld-kind-$stamp"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 child_key=""
@@ -301,7 +300,7 @@ expect R2 "the catalogue that holds the ten kinds holds no lens_kind $unheld_kin
 
 lenses_on R2 "read the lenses on the spec before the write" "$spec"
 jq -c '[.lenses[].address]' "$work/body" >"$work/spec-before.json"
-person_send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --arg k "$unheld_kind" '{on: $on, kind: $k}')"
+person_send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" --arg k "$unheld_kind" '{on: $on, kind: $k}')"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 lenses_on R2 "read the lenses on the spec after the write" "$spec"
@@ -336,7 +335,7 @@ pass R2 "the BOTEC's tuples are as they were"
 
 lenses_on R3 "read the lenses on the spec before the write" "$spec"
 jq -c '[.lenses[].address]' "$work/body" >"$work/spec-before.json"
-person_send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" '{on: $on, findings: ["A finding of no kind."]}')"
+person_send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" '{on: $on, findings: ["A finding of no kind."]}')"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 lenses_on R3 "read the lenses on the spec after the write" "$spec"
@@ -381,11 +380,10 @@ expect A "the lens on the comment is $login's" \
   "$(jq -cnS --arg l "$login" '[{id: $l, kind: "person"}]')" '[.lenses[].author] | unique'
 
 
-status="$(curl -sS -o "$work/body" -w '%{http_code}' "$base/api/v2/lens-kinds")" ||
-  fail V2 "GET /api/v2/lens-kinds" "curl failed"
-want_status 200 V2 "GET /api/v2/lens-kinds"
-expect V2 "GET /api/v2/lens-kinds matches /api/v1/schema/blocks lens_kinds" \
-  "$(jq -cS '.lens_kinds' "$work/catalogue.json")" '.items'
+person_send GET /api/v2/schema
+want_status 200 V2 "GET /api/v2/schema as $login"
+expect V2 "GET /api/v2/schema answers $login the catalogue the bearer read" \
+  "$(jq -cS '.lens_kinds' "$work/catalogue.json")" '.lens_kinds'
 
 send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg parent "$key" --arg s "$session" \
   '{project: $p, title: "Lens v2 child", parent: $parent, force: true, actor: {kind: "session", id: $s}}')"

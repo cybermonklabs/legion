@@ -28,6 +28,11 @@ type row struct {
 	Message struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
+	Attachment struct {
+		Type   string             `json:"type"`
+		ID     string             `json:"source_uuid"`
+		Prompt []acp.ContentBlock `json:"prompt"`
+	} `json:"attachment"`
 }
 
 type part struct {
@@ -56,6 +61,13 @@ func (r row) text() string {
 
 func (s store) path() string {
 	return filepath.Join(s.directory, "projects", "-scripted", s.conversation+".jsonl")
+}
+
+func (s store) answer() {
+	s.write(map[string]any{
+		"type": "assistant", "uuid": uuid.NewString(),
+		"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
+	})
 }
 
 func (s store) write(row map[string]any) {
@@ -107,8 +119,11 @@ func (a *Agent) Shown(conversation string) []string {
 	}
 	var texts []string
 	for _, row := range rows {
-		if row.Type == "user" && row.Origin.Kind == "human" {
+		switch {
+		case row.Type == "user" && row.Origin.Kind == "human":
 			texts = append(texts, row.text())
+		case len(row.Attachment.Prompt) > 0:
+			texts = append(texts, textOf(row.Attachment.Prompt))
 		}
 	}
 	return texts

@@ -112,7 +112,7 @@ test("FO6: the same answer to a repeated whole list tells the restored topic no 
   const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, [marked]);
   const older = rig.last("list").call;
-  rig.advance(5000);
+  rig.advance(10_000);
   const newer = rig.last("list").call;
   expect(newer).toBeGreaterThan(older);
   for (const call of [older, newer]) {

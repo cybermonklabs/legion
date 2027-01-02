@@ -125,7 +125,7 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 		return MergeResult{}, err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
+	env := scratchIndex(filepath.Join(scratch, "index"))
 	if _, err := r.exec(ctx, env, nil, "read-tree", tree); err != nil {
 		return MergeResult{}, err
 	}
@@ -183,9 +183,18 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 			return MergeResult{}, err
 		}
 	}
-	out, err = r.exec(ctx, env, nil, "write-tree")
+	if out, err = r.exec(ctx, env, nil, "write-tree"); err != nil {
+		return MergeResult{}, err
+	}
 	result.Tree = strings.TrimSpace(string(out))
-	return result, err
+	empty, err := r.EmptyTree(ctx)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	if result.Tree == empty {
+		return MergeResult{}, fmt.Errorf("the patch on %s leaves a tree with no file", tree)
+	}
+	return result, nil
 }
 
 func (r *Repo) patchProbe(ctx context.Context, stages []Stage) (Stage, error) {

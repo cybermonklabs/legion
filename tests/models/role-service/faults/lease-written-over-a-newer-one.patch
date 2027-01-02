@@ -1,12 +1,12 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -125,7 +125,7 @@
+@@ -190,7 +190,7 @@
    /// The acts that go on after another one's write. A lease is written only over the record that the
    /// act read, so a claim that still had to write it ends here.
    pure def goOn(others: Set[Act], write: str): Set[Act] =
 -    if (Set(LEASE, GAP).contains(write)) others.filter(a => a.todo != [LEASE]) else others
 +    others
- 
- 
-   /// A step that no act has to go on with.
+   /// The acts under way with more of them. An act that is the same as one under way is its twin.
+   pure def adding(acts: Set[Act], more: Set[Act]): Set[Act] =
+     acts.union(more.map(a => { ...a, twin: acts.contains({ ...a, twin: false }) }))

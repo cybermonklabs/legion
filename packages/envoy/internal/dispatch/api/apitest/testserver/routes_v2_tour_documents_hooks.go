@@ -114,6 +114,10 @@ func documentsTourSteps() []TourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/artifacts/{id}", Name: "a version with its text and its blocks", Status: http.StatusOK,
+			Setup: onSpec(url.Values{"version": {"1"}, "include": {"text,blocks"}}, nil), Missing: documentMissing,
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/artifacts/{id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				document := tour.IssueDocument(t, tour.Issue(t).Key, "Tour notes.md", "# Notes\n\nWhat the tour saw.\n")
@@ -166,7 +170,8 @@ func documentsTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key, name := tour.Issue(t).Key, "Tour changes "+uuid.NewString()[:8]+".md"
 				document := tour.IssueDocument(t, key, name, "# Changes\n\n## Scope\n\nWhat the tour wrote first.\n")
-				tour.IssueDocument(t, key, name, "# Changes\n\n## Scope\n\nWhat the tour wrote next.\n")
+				apitest.UploadDocument(t, tour.Handler, "/api/v1/issues/"+key, name, "# Changes\n\n## Scope\n\nWhat the tour wrote next.\n")
+				AwaitSettled(t, tour.Database, document.ID)
 				return TourRequest{
 					Path: map[string]string{"id": document.ID}, Query: url.Values{"version_from": {"1"}, "version_to": {"2"}}, As: alice,
 				}
@@ -469,9 +474,7 @@ func (tour *RouteTour) SubscribeToDocument(t *testing.T, document string) string
 	if err := tour.Database.Pool.QueryRow(t.Context(), `select project_key, slug from artifacts where id = $1`, document).Scan(&project, &slug); err != nil {
 		t.Fatalf("read the document %s: %v", document, err)
 	}
-	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{contracts.DispatchDocumentSubject(project, slug, ">")}}})
-	return session
+	return tour.subscriber(t, project, contracts.DispatchDocumentSubject(project, slug, ">"))
 }
 
 func (tour *RouteTour) UnloadableDocument(t *testing.T) string {

@@ -1,8 +1,7 @@
+import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
-
 import { issueQuery } from "../../api/queries";
-import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { usePaintMark } from "../../components/list/paint-mark";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type AskCardHead, askHeadActs, askSettledState } from "../inbox/AskFrameHead";
@@ -30,6 +29,7 @@ export interface ThreadHeadProps {
     row: InboxListRow;
     thread: MyReplyRow;
   };
+  menuSectionOf?: string;
   ofAsk?: boolean;
   openPage: string;
   opening?: boolean;
@@ -45,6 +45,7 @@ export function ThreadHead({
   issueStatus,
   kind,
   mark,
+  menuSectionOf,
   ofAsk = false,
   openPage,
   opening = false,
@@ -102,6 +103,7 @@ export function ThreadHead({
               }),
               openPage,
               reference,
+              sectionOf: menuSectionOf,
             },
             snooze: acts?.snooze,
           },

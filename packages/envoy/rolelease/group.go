@@ -35,9 +35,13 @@ func (n GroupNote) servedAs(other GroupNote) bool {
 }
 
 // Cutoff is the number of the last cutoff that one store has for a role, as the leader of that store names it: a record
-// by which the store refuses late writes. A Known one with the number 0 says that none stands, or that the value under
-// its name is none that a mover wrote. For ActMessage one that was read earlier will do, if the process has made no
-// new connection since: the store compares it once more.
+// by which the store refuses late writes. A Known one with the number 0 says that none stands, that the value under its
+// name is none that a mover wrote, or that it is the empty cutoff {"v":1}, which names no number. The empty one counts
+// as none while a record of the group is there. Where that record is missing, the empty one still stands, and the group
+// does not count as one that never moved: the 0 alone does not say so, and the caller has to look at the value.
+//
+// For ActMessage a cutoff that was read earlier will do, if the process has made no new connection since: the store
+// compares it once more.
 type Cutoff struct {
 	Known  bool
 	Number uint64

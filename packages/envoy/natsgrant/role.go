@@ -126,9 +126,7 @@ var roleListenerVerbs = []string{
 // RoleListenerScope makes from its entry. The role service believes the scope that a listener states
 // because this grant lets it state no other.
 //
-// It also asks each store of the role service for its info, which says whether the hub has the store,
-// and reads the two records that say who serves a role, each in both of its copies, at the stream's
-// leader. It writes none of these stores.
+// It also has RoleListenerReads, and writes none of the role service's stores.
 func RoleListener(machineID string, scope native.CanonicalScope) (Permissions, error) {
 	identity := bus.ListenerSpelling(machineID)
 	contextID, err := native.ListenerContextID(identity, scope)
@@ -139,15 +137,23 @@ func RoleListener(machineID string, scope native.CanonicalScope) (Permissions, e
 	if err != nil {
 		return Permissions{}, err
 	}
-	grant.Publish = slices.Concat(grant.Publish, KVRead(bus.RoleGroupsBucket), KVRead(bus.RoleGroupsCopyBucket), []string{
+	grant.Publish = append(grant.Publish, RoleListenerReads()...)
+	return built(grant), nil
+}
+
+// RoleListenerReads are what a listener asks of the stores of the role service, each answered by the
+// stream's leader: the info of each store, which says whether the hub has it, and the two records that
+// say who serves a role, each in both of its copies.
+func RoleListenerReads() []string {
+	reads := slices.Concat(KVRead(bus.RoleGroupsBucket), KVRead(bus.RoleGroupsCopyBucket), []string{
 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleLeasesBucket,
 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleSuccessionBucket,
 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleOutcomesBucket,
 	})
 	for n := range topology.RoleMailStreams {
-		grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+n.Name())
+		reads = append(reads, jsAPI+"STREAM.INFO."+n.Name())
 	}
-	return built(grant), nil
+	return reads
 }
 
 func roleCaller(kind, identity, contextID string, verbs ...string) (Permissions, error) {

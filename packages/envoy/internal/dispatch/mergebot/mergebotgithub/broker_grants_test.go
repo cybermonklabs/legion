@@ -58,7 +58,7 @@ func TestLandWritesTakeEachWritesProfile(t *testing.T) {
 		do            func(mergebotgithub.LandWrites) error
 	}{
 		{"post the merge-bot check", brokertokens.GITHUB_DISPATCH_CHECKS, func(w mergebotgithub.LandWrites) error {
-			_, err := w.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
+			_, err := w.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Conclusion: "success"}, nil)
 			return err
 		}},
 		{"merge a unit that changes no workflow", brokertokens.GITHUB_MERGE_BOT_LAND, func(w mergebotgithub.LandWrites) error {
@@ -70,11 +70,11 @@ func TestLandWritesTakeEachWritesProfile(t *testing.T) {
 			return err
 		}},
 		{"merge a stack that changes no workflow", brokertokens.GITHUB_MERGE_BOT_LAND, func(w mergebotgithub.LandWrites) error {
-			_, err := w.MergeStack(t.Context(), repo, 8, head, false)
+			_, err := w.MergeStack(t.Context(), repo, 8, head, "", false)
 			return err
 		}},
 		{"merge a stack that changes a workflow", brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS, func(w mergebotgithub.LandWrites) error {
-			_, err := w.MergeStack(t.Context(), repo, 8, head, true)
+			_, err := w.MergeStack(t.Context(), repo, 8, head, "", true)
 			return err
 		}},
 		{"read a stack merge", brokertokens.GITHUB_MERGE_BOT_LAND, func(w mergebotgithub.LandWrites) error {

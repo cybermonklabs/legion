@@ -8,7 +8,7 @@ SETTINGS_TLS_TESTS = [
 
 # keep
 REVIEW_PUBLIC_WRITE_TESTS = [
-    "TestReviewPublicWritePrivateNames",
+    "TestReviewPublicWriteSharedCheck",
     "TestReviewPublicWriteKeepsDestinationAndReplay",
     "TestReviewPublicWriteSetupFailure",
     "TestReviewPublicWriteUsesServingRepository",
@@ -19,7 +19,6 @@ REVIEW_PUBLIC_WRITE_TESTS = [
     "TestReviewPublicWriteCheckerHasNoDaemonCredentials",
     "TestReviewPublicWriteLogsOnlySetupFailures",
     "TestReviewPublicWriteAttemptStartsAfterChecks",
-    "TestReviewPublicWritePrivateAnswerEndsAtItsBound",
 ]
 
 # keep
@@ -46,7 +45,6 @@ go_library(
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
-        "//packages/daemon/internal/dispatch/blockref",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
@@ -174,6 +172,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/lockwaittest",
@@ -181,6 +180,7 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
     ],
@@ -200,7 +200,6 @@ go_test_part(
     services = ["postgres"],
     tags = ["x86_64"],
     tools = ["jj"],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/leakguard.roleStateBase": "review-role-state"},
 )
 
 # keep
@@ -286,7 +285,7 @@ go_srcs(
     name = "test_go_srcs",
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [":api_test"],
+    deps = [":api_test_shard_1"],
 )
 
 _CLI_CONTRACT_IDS = [

@@ -31,13 +31,14 @@ func TestTheListenerSweepTakesNoCutoffForACopyOfARole(t *testing.T) {
 	kept := keepUnended(t, client, role)
 	last := cutoff(contracts.CutoffRest)
 
-	walk, err := walkKeptCopies(ctx, client, first.Sequence, last)
-	if err != nil {
+	cfg := listenerDeliveryHandlerConfig{client: client, roleKeepDrains: newRoleKeepGuards()}
+	walk := beginKeptWalk(t, cfg)
+	if err := walkKeptCopies(ctx, cfg, walk, first.Sequence); err != nil {
 		t.Fatal(err)
 	}
 	copies := walk.lanes[role][0]
-	if walk.end != last || walk.copies != 1 || walk.last.Sequence != kept || len(walk.lanes) != 1 || len(copies) != 1 || copies[0].Sequence != kept {
-		t.Errorf("the walk ends at %+v with %d copies on the lanes %+v, want the end %+v and only the copy of %s at %d", walk.end, walk.copies, walk.lanes, last, role, kept)
+	if walk.through != last.Sequence || walk.copies != 1 || walk.last.Sequence != kept || len(walk.lanes) != 1 || len(copies) != 1 || copies[0].Sequence != kept {
+		t.Errorf("the walk ends at %d with %d copies on the lanes %+v, want the end %d and only the copy of %s at %d", walk.through, walk.copies, walk.lanes, last.Sequence, role, kept)
 	}
 	for _, at := range []bus.KeptPosition{first, last} {
 		if _, stands, err := client.KeptMessageAt(ctx, at); err != nil || !stands {

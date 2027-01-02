@@ -48,10 +48,10 @@ var ResultRecorded = declareEventPayload[CheckResultEventPayload]("result.record
 var ResultRetracted = declareEventPayload[CheckResultRetractedEventPayload]("result.retracted")
 
 // CheckResultSupersededEventPayload is `result.superseded`: the result that stands and the earlier
-// result of the same check that it supersedes.
+// result of the same check that it supersedes. It names the check and the two results alone, because
+// it does not say which issue recorded each.
 type CheckResultSupersededEventPayload struct {
 	CheckBlockID string `json:"check_block_id"`
-	CommitSHA    string `json:"commit_sha"`
 	ResultID     string `json:"result_id"`
 	Supersedes   string `json:"supersedes"`
 }
@@ -67,6 +67,19 @@ var StepRecorded = declareEventPayload[StepRecordedEventPayload](StepRecordedEve
 
 // PlanRecorded binds plan.recorded writers and readers to its payload type.
 var PlanRecorded = declareEventPayload[PlanRecordedEventPayload](PlanRecordedEventType)
+
+// MilestoneRecordedEventType signals that an issue's milestones changed.
+const MilestoneRecordedEventType = "milestone.recorded"
+
+// MilestoneRecordedEventPayload names the issue and milestone that changed or was removed.
+type MilestoneRecordedEventPayload struct {
+	Issue   string `json:"issue"`
+	ID      string `json:"id"`
+	Removed bool   `json:"removed"`
+}
+
+// MilestoneRecorded binds milestone.recorded writers and readers to its payload type.
+var MilestoneRecorded = declareEventPayload[MilestoneRecordedEventPayload](MilestoneRecordedEventType)
 
 // HandoffRecorded binds handoff.recorded writers and readers to its payload type.
 var HandoffRecorded = declareEventPayload[HandoffRecordedEventPayload]("handoff.recorded")

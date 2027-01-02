@@ -274,7 +274,7 @@ for (const width of [SPLIT_WIDTH, 390] as const) {
             `/api/v1/agents/${THREAD_SESSION.session_id}/messages`
       );
       const afterSend = inboxReadAfter(page, sent);
-      await pane.getByRole("textbox", { name: "Comment" }).fill("Tell me when it is warm.");
+      await pane.getByRole("textbox", { name: "Reply" }).fill("Tell me when it is warm.");
       await pane.getByRole("button", { name: "Send" }).click();
       expect((await sent).ok()).toBe(true);
       await afterSend;

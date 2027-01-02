@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -157,8 +158,27 @@ func TestCopiesAreReadWholeOrNotAtAll(t *testing.T) {
 			"a digest that is none":      changed(func(c *rolelease.CopyRecord) { c.Digest = "x" }),
 			"a lane with a wildcard":     changed(func(c *rolelease.CopyRecord) { c.NoticeTo = "notifications.>" }),
 			"projects out of order":      changed(func(c *rolelease.CopyRecord) { c.Projects = []string{"CORE", "ACME"} }),
+			"no form of a login's entry": changed(func(c *rolelease.CopyRecord) { c.Login = "CORE" }),
 			"a move above 2^53":          changed(func(c *rolelease.CopyRecord) { c.Move = 1 << 53 }),
 		})
+	for _, asked := range []string{"login:", "login:ACME,CORE"} {
+		m := message(fromSession, "CORE")
+		m.Login = native.LoginEntry(asked)
+		kept := copyOf(t, m)
+		raw, err := rolelease.EncodeCopy(kept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back, err := rolelease.DecodeCopy(raw); err != nil || back.Login != m.Login || !reflect.DeepEqual(back, kept) {
+			t.Errorf("a copy that asks %q comes back as %+v, %v\nfrom %s", asked, back, err, raw)
+		}
+		for _, damaged := range []string{"", "ACME", "login:CORE,ACME", "login:ACME,"} {
+			text := strings.Replace(string(raw), `"login":"`+asked+`"`, `"login":"`+damaged+`"`, 1)
+			if back, err := rolelease.DecodeCopy([]byte(text)); text == string(raw) || !errors.Is(err, rolelease.ErrUnreadable) {
+				t.Errorf("a copy that asks %q instead of %q is read as %+v, %v\nfrom %s", damaged, asked, back, err, text)
+			}
+		}
+	}
 }
 
 func TestOnlyACopyOfAMoverNamesAMove(t *testing.T) {
@@ -215,6 +235,36 @@ func TestWhoSeesACopy(t *testing.T) {
 		c.Placed = false
 		if got := rolelease.MaySee(c, row.by, answers(row.public)); got != rolelease.No {
 			t.Errorf("%s, and the copy could not be placed: %v", row.what, got)
+		}
+	}
+}
+
+func TestACopyAsksItsReadersLoginToNameAProject(t *testing.T) {
+	service := rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}
+	throughEdge := session("s1", "CORE")
+	throughEdge.Ceiling = rolelease.Visibility{Known: true, Projects: []string{"ACME"}}
+	for _, row := range []struct {
+		what  string
+		login native.LoginEntry
+		names []string
+		by    rolelease.Caller
+		want  rolelease.Answer
+	}{
+		{"the login names the public project", "login:CORE", nil, session("s1", "CORE"), rolelease.Yes},
+		{"the login names another project", "login:CORE", nil, session("s1", "ACME"), rolelease.No},
+		{"the login names no project", "login:CORE", nil, session("s1"), rolelease.No},
+		{"the login names one of the two", "login:CORE,ZED", nil, session("s1", "ZED"), rolelease.Yes},
+		{"no login is enough", "login:", nil, session("s1", "ACME", "CORE", "ZED"), rolelease.No},
+		{"an entry in no known form", "CORE", nil, session("s1", "CORE"), rolelease.No},
+		{"a private project beside the entry, and the login names the entry's alone", "login:CORE", []string{"HIDE"}, session("s1", "CORE"), rolelease.No},
+		{"a private project beside the entry, and the login names that one alone", "login:CORE", []string{"HIDE"}, session("s1", "HIDE"), rolelease.No},
+		{"a private project beside the entry, and the login names both", "login:CORE", []string{"HIDE"}, session("s1", "CORE", "HIDE"), rolelease.Yes},
+		{"a service that sees every project and names none", "login:CORE", nil, service, rolelease.No},
+		{"a project that the edge listener does not serve", "login:CORE", nil, throughEdge, rolelease.No},
+	} {
+		public := answers(map[string]rolelease.Answer{"ACME": rolelease.Yes, "CORE": rolelease.Yes, "ZED": rolelease.Yes, "HIDE": rolelease.No})
+		if got := rolelease.MaySee(rolelease.Mentions{Projects: row.names, Placed: true, Login: row.login}, row.by, public); got != row.want {
+			t.Errorf("%s: %v, want %v", row.what, got, row.want)
 		}
 	}
 }

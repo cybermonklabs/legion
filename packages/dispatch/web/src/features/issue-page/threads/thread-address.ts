@@ -1,4 +1,4 @@
-import type { MessageRead } from "../../../api/types";
+import type { MessageRead } from "@legion/contracts";
 import { isDaemon } from "../../dashboard/unread-replies";
 import { isThreadsOnly } from "../agents-only";
 import type { ContinuedFollowing } from "../slots/following";

@@ -1,4 +1,4 @@
-import type { NodeStateInput, PointerInput } from "../dispatch-api.generated";
+import type { PointerInput } from "../dispatch-api.generated";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MAX_ISSUE_COMPONENTS,
@@ -12,12 +12,12 @@ import {
   DISPATCH_BLOCK_UNITS,
   ISSUE_COMPONENTS_MODES,
   MAX_COMMENT_MENTIONS,
-  NODE_VISIBILITIES,
   PATH_KEEPS_BYTES,
   PRIORITY_SCHEDULING,
   PROJECT_KEY_PATTERN,
   uploadTypeFrom,
 } from "../dispatch-tools-constants";
+import { hasVisibleCharacter } from "../dispatch-verified-close";
 import { goBlankPattern, goTrimSpace } from "../go-blank";
 import { lazyList } from "../lazy-schema";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "../tool-schema";
@@ -88,7 +88,7 @@ const WRITE_REFUSAL_RETRY =
   "On OVERLOADED or EDIT_QUEUE_FULL with no uncertain outcome, wait for Retry-After before resending. Check any separate picture uploads before resending the whole command.";
 
 const WRITE_RECIPIENTS_RULE =
-  "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty. " +
+  "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty, among the events and recipients that you may see. " +
   "An unknown or missing audience does not mean nobody. Claims and routes may change before publication. Check the delivery record for the outcome.";
 
 const ASK_QUESTION_CONTRACT =
@@ -420,11 +420,17 @@ const ASK_RESPONDS_TO_RULE =
   "responds_to places the ask beside an earlier ask or comment of its issue's conversation tree: name no project, artifact or anchor with it.";
 const COMMENT_RESPONDS_TO_RULE =
   "responds_to places the comment beside an earlier ask or comment of its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const ASK_REFUSAL_RULE =
+  "Give refusal (--refusal) only with force (--force): it names the refusal that you read before you ask again.";
 const AFTER_RULE =
   "after goes with under: it names the node right above the new place among the nodes right under under's node, or the under address itself for the first place.";
 
 function afterHasUnder(input: Readonly<Record<string, unknown>>): boolean {
   return input["after"] === undefined || input["under"] !== undefined;
+}
+
+function refusalHasForce(input: Readonly<Record<string, unknown>>): boolean {
+  return input["refusal"] === undefined || input["force"] === true;
 }
 
 function standsUnderAlone(
@@ -451,10 +457,11 @@ function askProblem(value: unknown): string | undefined {
       ASK_RESPONDS_TO_RULE,
     ],
     [afterHasUnder(value as Readonly<Record<string, unknown>>), AFTER_RULE],
+    [refusalHasForce(value as Readonly<Record<string, unknown>>), ASK_REFUSAL_RULE],
   ]);
 }
 
-const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE}`;
+const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE} ${ASK_REFUSAL_RULE}`;
 
 const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => askProblem(value) === undefined,
@@ -555,12 +562,17 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event";
+  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
-  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path '/api/v2/issues/<child>?exclude=artifacts' and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
+  "A fold or an ended close requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path '/api/v2/issues/<child>?exclude=artifacts' and pass it as --expected-sequence. If a fold's reply is lost, repeat the same command with the original value. If an ended close's reply is lost, read the issue and run the command again only if it is not closed: each run sends a new request_id, so Dispatch answers a repeat of a close that took effect with CLOSE_REVISION_STALE.";
+const ISSUE_UPDATE_ENDED_RULE =
+  "ended goes with status done, reason and expected_sequence alone, and without folded_into";
+const ISSUE_UPDATE_ENDED_REFUSAL = `${ISSUE_UPDATE_ENDED_RULE}: an ended close sends one close request to Dispatch for work that was abandoned or superseded, and names no carrier. Use folded_into alone for a fold, and send other fields in a call of their own.`;
+const ISSUE_UPDATE_ENDED_REASON_REFUSAL =
+  "an ended close's reason needs a visible character, a letter, digit, punctuation mark or symbol: Dispatch records it on the cancelled close for the person who reads why the work ended.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -583,6 +595,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "assignee",
   "external_links",
   "folded_into",
+  "ended",
   "remove_external_link",
   "route",
   "parent",
@@ -597,7 +610,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 
 const ISSUE_UPDATE_OPTIONS_RULE =
   "Use include_children or unlink_children with status. Give reason for done. For other statuses you can give expected_sequence. Omit all other update fields.";
-const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. Outside a fold, ${ISSUE_UPDATE_FENCE_RULE}. A fold requires expected_sequence. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
+const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. Outside a fold or an ended close, ${ISSUE_UPDATE_FENCE_RULE}. A fold or an ended close requires expected_sequence. ${ISSUE_UPDATE_ENDED_RULE}. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
@@ -645,6 +658,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly status?: unknown;
     readonly reason?: unknown;
     readonly folded_into?: unknown;
+    readonly ended?: unknown;
     readonly expected_sequence?: unknown;
     readonly title?: unknown;
     readonly labels?: unknown;
@@ -664,19 +678,30 @@ function issueUpdateProblem(value: unknown): string | undefined {
   };
   const reasonProblem = issueReasonProblem(input);
   const optionsProblem = issueStatusOptionsProblem(value as Readonly<Record<string, unknown>>);
+  const ended = input.ended === true;
+  const fields = value as Readonly<Record<string, unknown>>;
+  const endedAlone =
+    ISSUE_UPDATE_PATCH_FIELDS.every((field) => field === "ended" || fields[field] === undefined) &&
+    issueStatusOptionsOf(fields).length === 0;
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
     [
       input.folded_into === undefined || input.status === "done",
       "folded_into goes only with status done.",
     ],
+    [!ended || (input.status === "done" && endedAlone), ISSUE_UPDATE_ENDED_REFUSAL],
     [
-      input.folded_into === undefined || input.expected_sequence !== undefined,
+      !ended || typeof input.reason !== "string" || hasVisibleCharacter(input.reason),
+      ISSUE_UPDATE_ENDED_REASON_REFUSAL,
+    ],
+    [
+      (input.folded_into === undefined && !ended) || input.expected_sequence !== undefined,
       ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL,
     ],
     [
       input.expected_sequence === undefined ||
         input.folded_into !== undefined ||
+        ended ||
         (input.reason === undefined && input.status !== "done"),
       ISSUE_UPDATE_FENCE_REFUSAL,
     ],
@@ -737,7 +762,11 @@ const READ_HISTORY_RULE = "For history, use ref to name one comment or issue mes
 const READ_VIEWS = ["plan", "conversation"] as const;
 const READ_VIEW_RULE =
   "Use view plan or conversation with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
-const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
+const READ_REFERENCE_DIRECTIONS = ["in", "out"] as const;
+const READ_MENTIONS_PAGE_LIMIT = 100;
+const READ_REFERENCES_RULE =
+  "Use references with issue alone, and offset only with references. Omit project, artifact, ref, message, comment, history, view, events, all_events and as_of.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_REFERENCES_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -761,20 +790,26 @@ function readProblem(value: unknown): string | undefined {
     readonly events?: unknown;
     readonly all_events?: unknown;
     readonly as_of?: unknown;
+    readonly references?: unknown;
+    readonly offset?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
-  const viewKept =
-    input.view === undefined ||
-    (typeof input.issue === "string" &&
-      input.project === undefined &&
-      input.artifact === undefined &&
-      input.ref === undefined &&
-      input.message === undefined &&
-      input.comment === undefined &&
-      input.history === undefined &&
-      input.events === undefined &&
-      input.all_events === undefined &&
-      input.as_of === undefined);
+  const issueAlone =
+    typeof input.issue === "string" &&
+    input.project === undefined &&
+    input.artifact === undefined &&
+    input.ref === undefined &&
+    input.message === undefined &&
+    input.comment === undefined &&
+    input.history === undefined &&
+    input.events === undefined &&
+    input.all_events === undefined &&
+    input.as_of === undefined;
+  const viewKept = input.view === undefined || issueAlone;
+  const referencesKept =
+    input.references === undefined
+      ? input.offset === undefined
+      : issueAlone && input.view === undefined;
   const conversation =
     typeof input.message === "string"
       ? { other: input.comment, rule: READ_MESSAGE_RULE }
@@ -786,6 +821,7 @@ function readProblem(value: unknown): string | undefined {
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
       [viewKept, READ_VIEW_RULE],
+      [referencesKept, READ_REFERENCES_RULE],
     ]);
   }
   const alone =
@@ -798,6 +834,7 @@ function readProblem(value: unknown): string | undefined {
     [alone, conversation.rule],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
+    [referencesKept, READ_REFERENCES_RULE],
   ]);
 }
 
@@ -1063,6 +1100,8 @@ const RESULT_RECORD_FIELDS = [
   "skipped",
   "excluded",
   "screenshots",
+  "request_id",
+  "ran",
 ] as const;
 const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
 
@@ -1076,6 +1115,8 @@ const RESULT_CARRY_REFUSED = [
   ["failed", "--failed"],
   ["skipped", "--skipped"],
   ["excluded", "--excluded"],
+  ["request_id", "--request-id"],
+  ["ran", "--ran"],
 ] as const;
 const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
 const RESULT_CARRY_RULE =
@@ -1201,6 +1242,9 @@ function resultProblem(value: unknown): string | undefined {
   if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
   }
+  if (input["ran"] === false && verdict === "pass") {
+    return "ran false records an attempt that did not run, which proves nothing: its verdict is fail.";
+  }
   if (reason !== undefined) {
     return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";
   }
@@ -1213,9 +1257,8 @@ function resultProblem(value: unknown): string | undefined {
 
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
-  "issue's Verification document. With project, it prints the results that CI jobs and " +
-  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
-  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
+  "issue's Verification document. With project, it prints stored spec-file check results at " +
+  "the commit.";
 
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
@@ -1226,17 +1269,14 @@ function resultsProblem(value: unknown): string | undefined {
   if (project !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
-      return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
+      return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
-    }
-    if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
+      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results.`;
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "reads"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
@@ -1245,6 +1285,8 @@ function resultsProblem(value: unknown): string | undefined {
 export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not a passage";
 
 export const SEARCH_KIND_DEPTH = 100;
+
+export const SEARCH_RANKED_WORDS_MAX = 150;
 
 export const SEARCH_TOTAL_CAP = 1000;
 
@@ -1355,25 +1397,7 @@ const BLOCK_INDEX_OWED_RULE =
   "Dispatch first checks document access and whether the command permits references from that issue or project. " +
   "If the newest version still needs indexing, a block reference without @vN can return BLOCK_INDEX_OWED, naming the document and version. " +
   "A visible decision or reading resolves if its state is not gone. Every other block ID returns BLOCK_INDEX_OWED, including hidden and unknown IDs. " +
-  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind. " +
-  "A write retried under the same Idempotency-Key returns the same refusal";
-
-const NODE_UNDER_ISSUE =
-  "the dispatch:// address of a node of the issue you may see: the issue itself " +
-  "(dispatch://KEY-1), a document (dispatch://KEY-1/spec) or one of its blocks " +
-  "(dispatch://KEY-1/spec#b-<id>), an ask, a comment or a message or one of their blocks, or a " +
-  "lens (dispatch://lens/<uuid>), a finding (dispatch://lens/<uuid>#b-<id>), a risk " +
-  "(dispatch://risk/<uuid>) or a constraint (dispatch://constraint/<uuid>) of the issue; any " +
-  "other node is 404 NOT_FOUND, but a block of a visible document of the issue whose block " +
-  "index is owed is 409 BLOCK_INDEX_OWED";
-
-const LENS_KIND_RULE =
-  "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
-  "botec (GET /api/v2/lens-kinds lists every kind); an id the catalogue " +
-  "does not hold is refused with 400 INVALID_POINTER";
-
-const REASONING_WRITE_RULE =
-  "The write adds no event and sends no notification. Readers see the change when they read the node. A refusal stores nothing.";
+  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind";
 
 export const POINTER_KINDS = [
   "has_kind",
@@ -1381,28 +1405,6 @@ export const POINTER_KINDS = [
   "constrained_by",
   "prevented_by",
 ] as const satisfies readonly PointerInput["kind"][];
-
-export const POINTER_ACTIONS = [
-  "append",
-  "retract",
-  "retarget",
-] as const satisfies readonly PointerInput["action"][];
-
-export const WRITABLE_NODE_STATES = [
-  "proposed",
-  "overtaken",
-  "live",
-  "gone",
-] as const satisfies readonly NodeStateInput["state"][];
-
-function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: string): E {
-  return z
-    .enum(NODE_VISIBILITIES)
-    .describe(
-      `Who ${what} for: project or author. Left out, it is the visibility of the node it is written under or on, and project where there is none; project under or on a node reserved for its author is refused with 400 VISIBILITY_WIDER_THAN_PARENT, naming both nodes. author keeps it to you alone and is refused with 403 AUTHOR_NAMES_NOBODY under the deployment's shared agent token, which proves no author.`
-    )
-    .optional();
-}
 
 const CONVERSATION_SOURCES =
   "an ask a person answered (dispatch://KEY/ask/<id>), a comment or message a person wrote, " +
@@ -1512,9 +1514,6 @@ function firstCheckArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<s
   );
 }
 
-const POINTER_FROM_RULE =
-  "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
-
 function configProblem(value: unknown): string | undefined {
   const input = value as {
     action?: unknown;
@@ -1569,9 +1568,7 @@ function configProblem(value: unknown): string | undefined {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       return "Expected a JSON object.";
     const fields: readonly string[] = entry.fields;
-    const strays = Object.keys(parsed).filter(
-      (key) => !fields.includes(key) && !entry.readOnlyFields.includes(key)
-    );
+    const strays = Object.keys(parsed).filter((key) => !fields.includes(key));
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (
@@ -1646,20 +1643,18 @@ export {
   ISSUE_UPDATE_RULE,
   imagesArgument,
   issueUpdateProblem,
-  LENS_KIND_RULE,
   lazyToolSpecs,
   MESSAGE_ARGUMENT,
   mergeBotDayProblem,
   messageValidation,
-  NODE_UNDER_ISSUE,
   OWNER_REFERENCE,
   PLAN_TASK_WRITE_RULES,
-  POINTER_FROM_RULE,
   PRIORITY_SCHEDULING,
   preconditionArgument,
   projectKeyValidation,
+  READ_MENTIONS_PAGE_LIMIT,
+  READ_REFERENCE_DIRECTIONS,
   READ_VIEWS,
-  REASONING_WRITE_RULE,
   RELATED_CHECK_RESULT,
   RELEASE_ASK_OPTIONS,
   RESULT_CARRY_REASON,
@@ -1667,7 +1662,6 @@ export {
   RESULT_SHAPE_RULE,
   RESULTS_OWNER_RULE,
   readValidation,
-  reasoningVisibility,
   resultProblem,
   resultsProblem,
   reviewValidation,

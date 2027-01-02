@@ -11,12 +11,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/meaningwork"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (p partitionedProject) settled(t *testing.T, stage string, want bool) {
 	t.Helper()
-	if got, err := p.db.MeaningVectorWorkSettled(t.Context()); err != nil || got != want {
+	if got, err := meaningwork.Settled(t.Context(), p.db.Pool, meaningwork.Conditions{
+		PartitionOwed: MeaningPartitionOwedSQL, PartitionMustGo: MeaningPartitionMustGoSQL, AwaitsGraph: MeaningPartitionAwaitsGraphSQL,
+	}); err != nil || got != want {
 		t.Errorf("%s: settled = %t (%v), want %t", stage, got, err, want)
 	}
 }
@@ -179,7 +182,7 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 				var waits bool
 				if err := db.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
 					and query ilike 'create index concurrently%' || $1 || '%' and $2 = any(pg_blocking_pids(pid)))`,
-					building.partition, writer.Conn().PgConn().PID()).Scan(&waits); err != nil {
+					building.partition, BackendPID(writer)).Scan(&waits); err != nil {
 					t.Fatal(err)
 				}
 				return waits, waits

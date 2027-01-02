@@ -1,6 +1,5 @@
 import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
-import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import {
   ApiError,
@@ -13,10 +12,9 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { askSignInAgain, invalidateWaitingForPaused } from "../../api/query-client";
+import { askSignInAgain, invalidateWaitingForPaused, signedInLogin } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import {
-  ACTION_BOUND_MS,
   holdHandOff,
   pressLive,
   pressOfWrite,
@@ -25,14 +23,13 @@ import {
 } from "../../components/focus-place";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
-import { watchClarificationLandings } from "../inbox/clarification-write";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
+  type Attempt,
   endedWithoutVerdict,
   endingOf,
   KEYED_SEND_ATTEMPT_MS,
-  type RetryWords,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   SendStoppedError,
@@ -42,15 +39,42 @@ import {
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
-import type { Shape } from "./tab-storage";
-import { type GroupPick, together, WriteGroups, type WritePick } from "./write-groups";
+import {
+  type Entry,
+  endingLeftOpen,
+  type From,
+  type InlineRefusal,
+  issueOfPath,
+  type Keeping,
+  keptOf,
+  keptState,
+  type NewRow,
+  newEntry,
+  resumedFrom,
+  rowOfKept,
+  type Turn,
+  type WriteEnd,
+} from "./write-entry";
+import { WriteGroups, type WritePick } from "./write-groups";
+import {
+  type AnyKind,
+  adoptedByItsKind,
+  everyKind,
+  kindNamed,
+  ofKind,
+  type WriteKind,
+} from "./write-kind";
+import {
+  baseOf,
+  firstPress,
+  type RefusedWrite,
+  type Write,
+  type WriteBase,
+  type WriteOutcome,
+} from "./write-rows";
 import {
   KEPT_SEND_RESUME_MS,
-  type KeptRefusal,
-  type KeptState,
   type KeptWrite,
-  keptRefusal,
-  keptRequest,
   type Presentation,
   refusalFrom,
   requestFrom,
@@ -60,163 +84,9 @@ import {
 } from "./write-storage";
 import { DEFAULT_MADE } from "./write-words";
 
-export type WriteState =
-  | { readonly status: "queued" }
-  | { readonly status: "sending" }
-  | { readonly status: "late"; readonly stopping: boolean }
-  | { readonly status: "refused"; readonly refusal: Error; readonly claimed: boolean }
-  | { readonly status: "made"; readonly answer: unknown };
+export type OnceAct = "for its body" | "for its refusal";
 
-export interface WriteBase<D = unknown> {
-  readonly id: number;
-  readonly key: string;
-  readonly pressedKey: string;
-  readonly kind: string;
-  readonly login: string | undefined;
-  readonly keyed: boolean;
-  readonly label: string;
-  readonly made: string;
-  readonly presentation: Presentation;
-  readonly subject: string | undefined;
-  readonly target: string | undefined;
-  readonly issue: string | undefined;
-  readonly pressedAt: number;
-  readonly joined: number;
-  readonly sent: boolean;
-  readonly uploaded: number | undefined;
-  readonly retried: boolean;
-  readonly resumed: boolean;
-  readonly signingOutElsewhere: boolean;
-  readonly stored: boolean;
-  readonly unseen: Unseen | undefined;
-  readonly detail: D;
-}
-
-export type Write<D = unknown> = WriteBase<D> & WriteState;
-
-export function isLive(write: Write): boolean {
-  return write.status === "queued" || write.status === "sending" || write.status === "late";
-}
-
-function baseOf<D>(write: Write<D>): WriteBase<D> {
-  const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
-  const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;
-  const { stored, subject, target, unseen, uploaded } = write;
-  return {
-    detail,
-    id,
-    issue,
-    joined,
-    key,
-    keyed,
-    kind,
-    label,
-    login,
-    made,
-    presentation,
-    pressedAt,
-    pressedKey,
-    resumed,
-    retried,
-    sent,
-    signingOutElsewhere,
-    stored,
-    subject,
-    target,
-    unseen,
-    uploaded,
-  };
-}
-
-export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
-
-export interface WriteKind<D, K = D> {
-  readonly name: string;
-  readonly kept: Shape<K>;
-  readonly keep?: (detail: D) => K;
-  readonly restore?: (kept: K) => D;
-  readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
-  readonly adopts?: (kept: KeptWrite) => KeptWrite | undefined;
-  readonly checksOnTakeUp?: (detail: D) => boolean;
-  readonly recoverInIndicator?: (detail: D) => boolean;
-  readonly named?: (detail: D) => readonly string[];
-  readonly destination?: (detail: D) => string | undefined;
-  readonly keptInIndicator?: (detail: D) => boolean;
-  readonly refusalOfAnotherBuild?: (detail: D, refusal: KeptRefusal) => boolean;
-  readonly fallback?: (
-    detail: D,
-    refusal: Error
-  ) => { readonly detail: D; readonly request: WriteRequest } | undefined;
-  readonly landed?: (
-    client: QueryClient,
-    write: Write<D>,
-    answer: unknown,
-    awaited: boolean
-  ) => Promise<void> | void;
-  readonly undone?: (client: QueryClient, write: Write<D>) => void;
-  readonly refused?: (client: QueryClient, write: Write<D>) => void;
-  readonly claims?: (client: QueryClient, write: Write<D>, refusal: ApiError) => boolean;
-  readonly draft?: (write: Write<D>) => string | undefined;
-  readonly supersedes?: (refused: Write<D>, unsent: Write<D>) => boolean;
-  readonly outdates?: (carrier: Write<D>, earlier: Write<D>) => boolean;
-  readonly reset?: () => void;
-  readonly opened?: (client: QueryClient, writes: Writes) => void;
-  readonly keepsMade?: boolean;
-  readonly started?: (
-    client: QueryClient,
-    write: Write<D>,
-    settled: Promise<unknown>,
-    late: boolean
-  ) => void;
-  readonly mayHaveLanded?: (refusal: Error) => boolean;
-  readonly alreadyDone?: (refusal: unknown) => boolean;
-  readonly retryWords?: RetryWords;
-  readonly refusalNote?: string;
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
-type AnyKind = WriteKind<any, any>;
-
-const kinds = new Map<string, AnyKind>();
-
-export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K> {
-  kinds.set(kind.name, kind);
-  return kind;
-}
-
-function adoptedByItsKind(kept: KeptWrite): KeptWrite {
-  for (const kind of kinds.values()) {
-    const adopted = kind.adopts?.(kept);
-    if (adopted !== undefined) return adopted;
-  }
-  return kept;
-}
-
-export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
-  return write.kind === kind.name ? (write as Write<D>) : undefined;
-}
-
-export function writeDraft(write: Write): string | undefined {
-  if (write.status !== "refused") return undefined;
-  const kind = kinds.get(write.kind);
-  if (!isConflict(write.refusal) && kind?.recoverInIndicator?.(write.detail) !== true) {
-    return undefined;
-  }
-  return kind?.draft?.(write);
-}
-
-export function retryWords(write: Write): RetryWords | undefined {
-  return kinds.get(write.kind)?.retryWords;
-}
-
-export function refusalNote(write: Write): string | undefined {
-  return kinds.get(write.kind)?.refusalNote;
-}
-
-export const plainWrite = defineWriteKind<null>({
-  kept: (value): value is null => value === null,
-  name: "write",
-});
+const FOR_ITS_REFUSAL: OnceAct = "for its refusal";
 
 export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
   WriteShown &
@@ -233,8 +103,6 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
       }
   );
 
-type InlineRefusal = boolean | ((refusal: Error) => boolean | "claim");
-
 type WriteShown =
   | {
       readonly presentation: "quiet";
@@ -249,6 +117,7 @@ interface WriteSpecBase<D, K> {
   readonly made?: string;
   readonly inline?: InlineRefusal;
   readonly subject?: string;
+  readonly about?: string;
   readonly refreshesUnanswered?: boolean;
   readonly rereads?: QueryKey;
   readonly target?: string;
@@ -259,6 +128,7 @@ interface WriteSpecBase<D, K> {
   readonly keyed?: false;
   readonly stored?: false;
   readonly takesPlaceOf?: number;
+  readonly onRow?: (id: number) => void;
   readonly press?: WritePress;
   readonly refused?: () => void;
   readonly unseen?: Unseen;
@@ -268,51 +138,6 @@ export interface UnsentClaimSpec<D, K>
   extends Pick<WriteSpecBase<D, K>, "detail" | "kind" | "label" | "target"> {
   readonly refusal: ApiError;
   readonly request: WriteRequest;
-}
-
-export type WriteOutcome =
-  | {
-      readonly kind: "landed";
-      readonly write: Write;
-      readonly answer: unknown;
-      readonly readBack?: Promise<void>;
-      readonly request?: WriteRequest;
-    }
-  | {
-      readonly kind: "refused";
-      readonly write: Write;
-      readonly refusal: Error;
-      readonly readBack?: Promise<void>;
-    }
-  | { readonly kind: "discarded"; readonly write: Write };
-
-export type IssueWritePhase = "out" | "landed" | "refused" | "discarded";
-
-export type IssueWriteListener = (
-  phase: IssueWritePhase,
-  write: Write,
-  refreshedAll: boolean
-) => void;
-
-export type WriteEnd =
-  | { readonly answer: unknown }
-  | { readonly refusal: unknown }
-  | { readonly letGo: true };
-
-export function openEndingBound(endedAt: number = Date.now()): number {
-  return endedAt + ACTION_BOUND_MS;
-}
-
-export function endingLeftOpen(
-  end: WriteEnd,
-  mayHaveLanded?: (refusal: Error) => boolean
-): boolean {
-  if ("answer" in end) return end.answer === null;
-  if (!("refusal" in end)) return false;
-  const { refusal } = end;
-  return (
-    endedWithoutVerdict(refusal) || (refusal instanceof Error && mayHaveLanded?.(refusal) === true)
-  );
 }
 
 const writesOfPresses = new WeakMap<
@@ -352,83 +177,7 @@ export function pressStillReaders(press: WritePress): boolean {
   return seen !== undefined && (seen.out > 0 || seen.mayHaveMade);
 }
 
-function issueOfPath(path: string | undefined): string | undefined {
-  const match = path === undefined ? null : /^\/api\/v[12]\/issues\/([^/?]+)/u.exec(path);
-  return match === null ? undefined : decodeURIComponent(match[1] ?? "");
-}
-
-type From = "late" | "sending" | "stopping";
-
-interface Settlement {
-  readonly promise: Promise<unknown>;
-  readonly resolve: (value: unknown) => void;
-  readonly reject: (reason: unknown) => void;
-}
-
-interface Turn {
-  readonly from: From;
-  readonly settled: Settlement;
-}
-
-interface Keeping {
-  readonly key: string;
-  readonly settled: Promise<void>;
-}
-
-interface Entry {
-  write: Write;
-  attempt: Attempt<unknown>;
-  request: WriteRequest | null;
-  stop: AbortController;
-  readonly file: File | undefined;
-  press: Settlement | undefined;
-  follows: ((end: WriteEnd) => void) | undefined;
-  readonly refused?: () => void;
-  readonly refreshesUnanswered?: boolean;
-  readonly rereads?: QueryKey;
-  turn: Turn | undefined;
-  expiry: ReturnType<typeof setTimeout> | undefined;
-  readonly endsAfterMs?: number;
-  held: boolean;
-  keeping: Keeping | undefined;
-  unkept: boolean;
-  readonly stored?: false;
-  outdated: boolean;
-  takenUpFrom: { readonly key: string; readonly detail: unknown } | undefined;
-  replaces: readonly string[];
-  readonly endsWithSession: boolean;
-  readonly inline: InlineRefusal;
-  out: boolean;
-}
-
-function picksOf(write: Write): GroupPick[] {
-  const picks: GroupPick[] = [
-    { id: write.id },
-    { key: write.key },
-    { pressedKey: write.pressedKey },
-    { kind: write.kind },
-  ];
-  if (write.subject !== undefined) picks.push({ subject: write.subject });
-  if (write.target !== undefined) picks.push({ target: write.target });
-  if (write.status === "late") picks.push({ late: true });
-  const kind = kinds.get(write.kind);
-  const destination = kind?.destination?.(write.detail);
-  if (destination !== undefined) picks.push({ destination });
-  const name = kind?.named?.(write.detail);
-  if (name !== undefined) {
-    picks.push({ named: name });
-    for (let length = 0; length <= name.length; length += 1) {
-      picks.push({ under: name.slice(0, length) });
-    }
-  }
-  return picks;
-}
-
-export function signedInLogin(client: QueryClient): string | undefined {
-  return client.getQueryData<AuthenticatedUser>(["whoami"])?.login;
-}
-
-let watcher: ((store: Writes) => void) | undefined;
+const watchers = new Set<(store: Writes) => void>();
 
 export class Writes {
   readonly #carried = new Map<string, SentRequest>();
@@ -436,9 +185,8 @@ export class Writes {
   readonly #kept: WriteStorage;
   readonly #files: KeptFiles;
   readonly #entries = new Map<number, Entry>();
-  readonly #groups = new WriteGroups(picksOf);
+  readonly #groups = new WriteGroups();
   readonly #outcomes = new Set<(outcome: WriteOutcome) => void>();
-  readonly #issueWrites = new Map<string, Set<IssueWriteListener>>();
   readonly #signedOut = new Set<(login: string) => void>();
   #ids = 0;
   #joins = 0;
@@ -458,9 +206,8 @@ export class Writes {
     this.#client = client;
     this.#kept = kept;
     this.#files = files;
-    watchClarificationLandings(this);
-    watcher?.(this);
-    for (const kind of kinds.values()) kind.opened?.(client, this);
+    for (const watch of watchers) watch(this);
+    for (const kind of everyKind()) kind.opened?.(client, this);
   }
 
   readonly rows = (): readonly Write[] => this.#groups.rows();
@@ -485,28 +232,6 @@ export class Writes {
     return () => this.#outcomes.delete(listener);
   };
 
-  readonly onIssueWrite = (issue: string, listener: IssueWriteListener): (() => void) => {
-    let listeners = this.#issueWrites.get(issue);
-    if (listeners === undefined) {
-      listeners = new Set();
-      this.#issueWrites.set(issue, listeners);
-    }
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-      if (listeners.size === 0 && this.#issueWrites.get(issue) === listeners)
-        this.#issueWrites.delete(issue);
-    };
-  };
-
-  writesOutOf(issue: string): readonly Write[] {
-    const out: Write[] = [];
-    for (const entry of this.#entries.values()) {
-      if (entry.out && entry.write.issue === issue) out.push(entry.write);
-    }
-    return out;
-  }
-
   readonly onSignedOut = (listener: (login: string) => void): (() => void) => {
     this.#signedOut.add(listener);
     return () => this.#signedOut.delete(listener);
@@ -524,68 +249,58 @@ export class Writes {
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
-    const replaces = spec.takesPlaceOf === undefined ? [] : this.#handOver(spec.takesPlaceOf, key);
+    const replaced =
+      spec.takesPlaceOf === undefined ? undefined : this.#handOver(spec.takesPlaceOf, key);
     if (spec.endsWithSession === true && login !== undefined) {
       this.#signingOut.add(login);
       this.#holdWritesOf(login);
     }
-    const entry: Entry = {
+    const entry = newEntry({
       attempt:
         request === undefined
           ? spec.write
           : (spec.write ?? ((bounds: WriteBounds) => api.send(request, bounds))),
       endsAfterMs: spec.endsAfterMs,
-      endsWithSession: spec.endsWithSession ?? false,
-      expiry: undefined,
+      endsWithSession: spec.endsWithSession,
       file: spec.file,
       follows: pressFollowsWrite(pressAtStart(spec.press), spec.kind.mayHaveLanded),
-      held: false,
-      inline: spec.inline ?? false,
-      keeping: undefined,
-      out: false,
-      outdated: false,
+      inline: spec.inline,
       press,
       refreshesUnanswered: spec.refreshesUnanswered,
       refused: spec.refused,
       rereads: spec.rereads,
-      replaces,
+      replaces: replaced?.keys,
       request: request ?? null,
-      stop: new AbortController(),
       stored: spec.stored,
-      takenUpFrom: undefined,
-      turn: undefined,
-      unkept: false,
       write: {
-        detail: spec.detail,
-        id: this.#nextId(),
-        issue: spec.issue ?? issueOfPath(request?.path),
-        joined: this.#nextJoin(),
-        key,
-        keyed:
-          spec.keyed ??
-          (request === undefined ? alwaysUnderKey(spec.method) : goesUnderKey(request)),
-        kind: spec.kind.name,
-        label: spec.label,
-        login,
-        made: spec.made ?? DEFAULT_MADE,
-        presentation: spec.presentation,
-        pressedAt: Date.now(),
-        pressedKey: key,
-        resumed: false,
-        retried: false,
-        sent: false,
-        signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
+        ...this.#newRow({
+          about: spec.about,
+          detail: spec.detail,
+          firstPressedAt: replaced?.firstPressedAt,
+          issue: spec.issue ?? issueOfPath(request?.path),
+          key,
+          keyed:
+            spec.keyed ??
+            (request === undefined ? alwaysUnderKey(spec.method) : goesUnderKey(request)),
+          kind: spec.kind.name,
+          label: spec.label,
+          login,
+          made: spec.made ?? DEFAULT_MADE,
+          presentation: spec.presentation,
+          pressedAt: Date.now(),
+          resumed: false,
+          sent: false,
+          subject: spec.subject,
+          target: spec.target,
+          unseen: spec.unseen,
+        }),
         status: "queued",
-        stored: false,
-        subject: spec.subject,
-        target: spec.target,
-        unseen: spec.unseen,
-        uploaded: undefined,
       },
-    };
+    });
     if (spec.file !== undefined && login !== undefined) {
       this.#keepFile(entry, key, login, spec.file, () => this.#update(entry, entry.write));
     }
+    spec.onRow?.(entry.write.id);
     this.#join(entry, "sending");
     return press.promise as Promise<T | null>;
   }
@@ -600,6 +315,20 @@ export class Writes {
 
   retry(id: number, press?: WritePress): void {
     this.#pressAgain(id, press, false);
+  }
+
+  awaitRetry<T>(id: number, press?: WritePress): Promise<T | null> | undefined {
+    const entry = this.#entries.get(id);
+    if (entry === undefined || entry.write.status === "made") return undefined;
+    if (
+      entry.write.status === "refused" &&
+      (!retriesUnderItsKey(entry.write.refusal) || entry.outdated || entry.keeping !== undefined)
+    ) {
+      return undefined;
+    }
+    entry.press ??= Promise.withResolvers<unknown>();
+    this.retry(id, press);
+    return entry.press.promise as Promise<T | null>;
   }
 
   pressAnew(id: number, press?: WritePress): void {
@@ -639,9 +368,10 @@ export class Writes {
 
   #retryUnder(entry: Entry, key: string, sent: boolean, press: WritePress): void {
     entry.stop = new AbortController();
-    entry.follows = pressFollowsWrite(press, kinds.get(entry.write.kind)?.mayHaveLanded);
+    entry.follows = pressFollowsWrite(press, kindNamed(entry.write.kind)?.mayHaveLanded);
     entry.write = {
       ...baseOf(entry.write),
+      firstPressedAt: firstPress(entry.write),
       joined: this.#nextJoin(),
       key,
       pressedAt: Date.now(),
@@ -680,12 +410,25 @@ export class Writes {
     entry.turn?.settled.reject(discarded);
     entry.turn = undefined;
     this.#remove(entry);
-    kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);
+    kindNamed(entry.write.kind)?.undone?.(this.#client, entry.write);
     this.#emit({ kind: "discarded", write: entry.write });
-    this.#settleOut(entry, "discarded");
     this.#advance(entry.write.target);
     this.#signOutEnded(entry);
     return true;
+  }
+
+  once(id: number, act: OnceAct): boolean {
+    const entry = this.#entries.get(id);
+    if (entry === undefined || entry.write.done?.includes(act) === true) return false;
+    this.#update(entry, { ...entry.write, done: [...(entry.write.done ?? []), act] });
+    return true;
+  }
+
+  refusedWith(refusal: unknown): RefusedWrite | undefined {
+    for (const { write } of this.#entries.values()) {
+      if (write.status === "refused" && write.refusal === refusal) return write;
+    }
+    return undefined;
   }
 
   supersede(id: number): boolean {
@@ -695,15 +438,21 @@ export class Writes {
     return true;
   }
 
-  #handOver(id: number, key: string): readonly string[] {
+  #handOver(
+    id: number,
+    key: string
+  ): { readonly firstPressedAt: number; readonly keys: readonly string[] } | undefined {
     const entry = this.#entries.get(id);
-    if (entry?.write.status !== "refused") return [];
+    if (entry?.write.status !== "refused") return undefined;
     clearTimeout(entry.expiry);
     this.#entries.delete(id);
     if (entry.file !== undefined) void this.#files.delete(entry.write.key);
     this.#publish([entry]);
     const kept = [entry.write.key, entry.takenUpFrom?.key, ...entry.replaces];
-    return kept.filter((name): name is string => name !== undefined && name !== key);
+    return {
+      firstPressedAt: firstPress(entry.write),
+      keys: kept.filter((name): name is string => name !== undefined && name !== key),
+    };
   }
 
   claim(id: number): boolean {
@@ -723,52 +472,32 @@ export class Writes {
     }
     const login = signedInLogin(this.#client);
     const key = newSendKey();
-    const entry: Entry = {
+    const entry = newEntry({
       attempt: (bounds) => api.send(request, bounds),
-      endsWithSession: false,
-      expiry: undefined,
-      file: undefined,
-      follows: undefined,
-      held: false,
-      inline: false,
-      keeping: undefined,
-      out: false,
-      outdated: false,
-      press: undefined,
-      replaces: [],
       request,
-      stop: new AbortController(),
-      takenUpFrom: undefined,
-      turn: undefined,
-      unkept: false,
       write: {
+        ...this.#newRow({
+          detail: spec.detail,
+          issue: issueOfPath(request.path),
+          key,
+          keyed: goesUnderKey(request),
+          kind: spec.kind.name,
+          label: spec.label,
+          login,
+          made: DEFAULT_MADE,
+          presentation: "indicator",
+          pressedAt: Date.now(),
+          resumed: false,
+          sent: false,
+          subject: undefined,
+          target: spec.target,
+          unseen: undefined,
+        }),
         claimed: true,
-        detail: spec.detail,
-        id: this.#nextId(),
-        issue: issueOfPath(request.path),
-        joined: this.#nextJoin(),
-        key,
-        keyed: goesUnderKey(request),
-        kind: spec.kind.name,
-        label: spec.label,
-        login,
-        made: DEFAULT_MADE,
-        presentation: "indicator",
-        pressedAt: Date.now(),
-        pressedKey: key,
         refusal,
-        resumed: false,
-        retried: false,
-        sent: false,
-        signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
         status: "refused",
-        stored: false,
-        subject: undefined,
-        target: spec.target,
-        unseen: undefined,
-        uploaded: undefined,
       },
-    };
+    });
     this.#entries.set(entry.write.id, entry);
     this.#update(entry, entry.write);
     return entry.write.id;
@@ -910,7 +639,7 @@ export class Writes {
   }
 
   #resetKinds(): void {
-    for (const kind of kinds.values()) kind.reset?.();
+    for (const kind of everyKind()) kind.reset?.();
   }
 
   resume(login: string): void {
@@ -924,7 +653,7 @@ export class Writes {
       if (kept.carried !== null) {
         this.#carried.set(kept.key, { method: kept.carried, path: kept.request?.path ?? "" });
       }
-      const kind = kinds.get(kept.kind);
+      const kind = kindNamed(kept.kind);
       if (kind === undefined || !kind.kept(kept.detail)) {
         this.#kept.forget(kept.key);
         continue;
@@ -964,55 +693,18 @@ export class Writes {
       return;
     }
     const key = checks ? newSendKey() : kept.key;
-    const entry: Entry = {
+    const entry = newEntry({
       attempt,
-      endsWithSession: false,
-      expiry: undefined,
       file,
-      follows: undefined,
-      held: false,
-      inline: false,
-      keeping: undefined,
-      out: false,
-      outdated: false,
-      press: undefined,
       request: checks ? null : request,
-      stop: new AbortController(),
-      replaces: [],
       takenUpFrom: checks ? { detail, key: kept.key } : undefined,
-      turn: undefined,
-      unkept: false,
       write: {
-        detail,
-        id: this.#nextId(),
-        issue: kept.issue ?? issueOfPath(request?.path),
-        joined: this.#nextJoin(),
-        key,
-        keyed: kept.keyed,
-        kind: kept.kind,
-        label: kept.label,
-        login: kept.login,
-        made: kept.made,
-        presentation:
-          kind.recoverInIndicator?.(detail) === true
-            ? "indicator"
-            : kept.presentation === "indicator" && kind.keptInIndicator?.(detail) === true
-              ? "composer"
-              : kept.presentation,
-        pressedAt: kept.pressedAt,
-        pressedKey: key,
-        resumed: true,
-        retried: false,
-        sent: checks ? false : kept.sent,
-        signingOutElsewhere: this.#signingOutElsewhere.has(kept.login),
+        ...this.#newRow(
+          rowOfKept(kept, kind, { detail, key, request, sent: checks ? false : kept.sent })
+        ),
         status: "queued",
-        stored: false,
-        subject: kept.subject,
-        target: kept.target ?? undefined,
-        unseen: kept.unseen,
-        uploaded: undefined,
       },
-    };
+    });
     if (onItsOwn) {
       this.#join(entry, checks ? "sending" : resumedFrom(kept.state));
       return;
@@ -1032,7 +724,6 @@ export class Writes {
 
   #join(entry: Entry, from: From): void {
     this.#entries.set(entry.write.id, entry);
-    this.#goOut(entry);
     const settled = Promise.withResolvers<unknown>();
     settled.promise.catch(() => {});
     entry.turn = { from, settled };
@@ -1048,9 +739,12 @@ export class Writes {
       );
     }
     this.#update(entry, entry.write);
-    kinds
-      .get(entry.write.kind)
-      ?.started?.(this.#client, entry.write, settled.promise, from !== "sending");
+    kindNamed(entry.write.kind)?.started?.(
+      this.#client,
+      entry.write,
+      settled.promise,
+      from !== "sending"
+    );
     this.#advance(entry.write.target);
   }
 
@@ -1122,7 +816,7 @@ export class Writes {
             }
           }, SEND_DEADLINE_MS)
         : undefined;
-    const alreadyDone = kinds.get(entry.write.kind)?.alreadyDone;
+    const alreadyDone = kindNamed(entry.write.kind)?.alreadyDone;
     const attempt: Attempt<unknown> = (bounds) =>
       alreadyDone === undefined
         ? entry.attempt(bounds)
@@ -1145,7 +839,6 @@ export class Writes {
           const { write } = entry;
           const told = write.sent && issue === write.issue && keyed === write.keyed;
           this.#update(entry, told ? write : { ...write, issue, keyed, sent: true });
-          this.#goOut(entry);
         },
         uploading: (loaded, total) => {
           if (!current() || total <= 0) return;
@@ -1203,7 +896,7 @@ export class Writes {
   }
 
   #fallBack(entry: Entry, refusal: Error): boolean {
-    const made = kinds.get(entry.write.kind)?.fallback?.(entry.write.detail, refusal);
+    const made = kindNamed(entry.write.kind)?.fallback?.(entry.write.detail, refusal);
     if (made === undefined) return false;
     const { detail, request } = made;
     this.#kept.forget(entry.write.key);
@@ -1226,7 +919,6 @@ export class Writes {
       press?.resolve(null);
       turn?.settled.resolve(null);
       this.#emit({ answer: null, kind: "landed", write: entry.write });
-      this.#settleOut(entry, "landed");
       return;
     }
     const { write } = entry;
@@ -1245,7 +937,7 @@ export class Writes {
 
   #landed(entry: Entry, answer: unknown): void {
     this.#ended(entry, { answer });
-    const kind = kinds.get(entry.write.kind);
+    const kind = kindNamed(entry.write.kind);
     const awaited = entry.press !== undefined;
     entry.press?.resolve(answer);
     entry.press = undefined;
@@ -1268,7 +960,6 @@ export class Writes {
       readBack === undefined ? { ...landed, ...request } : { ...landed, ...request, readBack }
     );
     if (refreshedAll) void this.#client.invalidateQueries();
-    this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
   }
 
@@ -1291,19 +982,21 @@ export class Writes {
       void askSignInAgain(this.#client);
       return;
     }
-    const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
+    const awaited = press !== undefined;
+    const inline =
+      typeof entry.inline === "function" ? entry.inline(refusal, awaited) : awaited && entry.inline;
     const stays = inline !== true && entry.write.presentation !== "quiet";
     const unseen = endedWithoutVerdict(refusal) ? entry.write.unseen : undefined;
-    entry.write = { ...entry.write, unseen };
+    const done = entry.write.done?.filter((act) => act !== FOR_ITS_REFUSAL);
+    entry.write = { ...entry.write, done, unseen };
     const refused: Write = { ...baseOf(entry.write), claimed: false, refusal, status: "refused" };
-    const claimed =
-      stays && ((inline === "claim" && press !== undefined) || this.#claimed(refused, refusal));
+    const claimed = stays && ((inline === "claim" && awaited) || this.#claimed(refused, refusal));
     const write = claimed ? { ...refused, claimed } : refused;
     if (stays) this.#update(entry, write);
     else this.#remove(entry);
     if (stays && isConflict(refusal)) this.#supersedeUnsent("all");
-    kinds.get(write.kind)?.undone?.(this.#client, write);
-    kinds.get(write.kind)?.refused?.(this.#client, write);
+    kindNamed(write.kind)?.undone?.(this.#client, write);
+    kindNamed(write.kind)?.refused?.(this.#client, write);
     const readBack = this.#reread(entry.rereads);
     this.#emit({
       kind: "refused",
@@ -1311,7 +1004,6 @@ export class Writes {
       write,
       ...(readBack === undefined ? {} : { readBack }),
     });
-    this.#settleOut(entry, "refused");
     this.#advance(write.target);
     this.#signOutEnded(entry);
   }
@@ -1324,7 +1016,7 @@ export class Writes {
 
   #claimed(write: Write, refusal: Error): boolean {
     if (!isConflict(refusal)) return false;
-    return kinds.get(write.kind)?.claims?.(this.#client, write, refusal) === true;
+    return kindNamed(write.kind)?.claims?.(this.#client, write, refusal) === true;
   }
 
   #supersedeUnsent(which: "all" | "unclaimed"): void {
@@ -1333,7 +1025,7 @@ export class Writes {
     );
     for (const entry of conflicts) {
       const unsent = entry.write;
-      const supersedes = kinds.get(unsent.kind)?.supersedes;
+      const supersedes = kindNamed(unsent.kind)?.supersedes;
       if (unsent.status !== "refused" || unsent.sent || supersedes === undefined) continue;
       if (which === "unclaimed" && unsent.claimed) continue;
       const carried = conflicts.some(
@@ -1344,7 +1036,7 @@ export class Writes {
   }
 
   #outdate(landed: Write): void {
-    const outdates = kinds.get(landed.kind)?.outdates;
+    const outdates = kindNamed(landed.kind)?.outdates;
     if (outdates === undefined) return;
     const reached = new Set<number>();
     const carriers = [landed];
@@ -1387,9 +1079,8 @@ export class Writes {
       entry.turn?.settled.reject(ended ?? new SendStoppedError());
       entry.turn = undefined;
       this.#forget(entry);
-      kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);
+      kindNamed(entry.write.kind)?.undone?.(this.#client, entry.write);
       endNamedWrite(entry.write.pressedKey);
-      this.#settleOut(entry, "discarded");
     }
     if (taken.length > 0) this.#publish(taken);
     return new Set(taken.map((entry) => entry.write.target));
@@ -1431,30 +1122,10 @@ export class Writes {
       if (write.stored !== standsFor) entry.write = { ...write, stored: standsFor };
       return;
     }
-    const kind = kinds.get(write.kind);
-    const kept = this.#kept.keep({
-      carried: this.#carried.get(write.key)?.method ?? null,
-      detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
-      issue: write.issue ?? null,
-      key: write.key,
-      keyed: write.keyed,
-      kind: write.kind,
-      label: write.label,
-      login: write.login,
-      made: write.made,
-      presentation:
-        write.presentation === "composer" && kind?.keptInIndicator?.(write.detail) === true
-          ? "indicator"
-          : write.presentation,
-      pressedAt: write.pressedAt,
-      request: entry.request === null ? null : keptRequest(entry.request),
-      sent: write.sent,
-      state,
-      ...(write.subject === undefined ? {} : { subject: write.subject }),
-      target: write.target ?? null,
-      ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
-    });
-    const stored = kept && (entry.request !== null || kind?.resume !== undefined);
+    const carried = this.#carried.get(write.key)?.method ?? null;
+    const kept = this.#kept.keep(keptOf(entry, { carried, login: write.login, state }));
+    const resumable = kindNamed(write.kind)?.resume !== undefined;
+    const stored = kept && (entry.request !== null || resumable);
     if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =
@@ -1489,25 +1160,19 @@ export class Writes {
     for (const listener of this.#outcomes) listener(outcome);
   }
 
-  #goOut(entry: Entry): void {
-    const { issue } = entry.write;
-    if (entry.out || issue === undefined) return;
-    entry.out = true;
-    for (const listener of this.#issueWrites.get(issue) ?? []) listener("out", entry.write, false);
-  }
-
-  #settleOut(entry: Entry, phase: Exclude<IssueWritePhase, "out">, refreshedAll = false): void {
-    const { issue } = entry.write;
-    if (!entry.out || issue === undefined) return;
-    entry.out = false;
-    for (const listener of this.#issueWrites.get(issue) ?? []) {
-      listener(phase, entry.write, refreshedAll);
-    }
-  }
-
-  #nextId(): number {
+  #newRow(given: NewRow): WriteBase {
+    const { key, login } = given;
     this.#ids += 1;
-    return this.#ids;
+    return {
+      ...given,
+      id: this.#ids,
+      joined: this.#nextJoin(),
+      pressedKey: key,
+      retried: false,
+      signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
+      stored: false,
+      uploaded: undefined,
+    };
   }
 
   #nextJoin(): number {
@@ -1516,85 +1181,6 @@ export class Writes {
   }
 }
 
-function resumedFrom(state: KeptState): From {
-  if (state.status === "late") return state.stopping ? "stopping" : "late";
-  return "sending";
-}
-
-function keptState(write: Write): KeptState | undefined {
-  switch (write.status) {
-    case "queued":
-    case "sending":
-      return { status: write.status };
-    case "late":
-      return { status: "late", stopping: write.stopping };
-    case "refused":
-      return { refusal: keptRefusal(write.refusal), status: "refused" };
-    case "made":
-      return undefined;
-  }
-}
-
-const stores = new WeakMap<QueryClient, Writes>();
-
-export function writesOf(client: QueryClient): Writes {
-  let store = stores.get(client);
-  if (store === undefined) {
-    store = new Writes(client);
-    stores.set(client, store);
-  }
-  return store;
-}
-
-export function watchWriteStores(watch: ((store: Writes) => void) | undefined): void {
-  watcher = watch;
-}
-
-export function useWrites(): Writes {
-  return writesOf(useQueryClient());
-}
-
-export function useWriteSelection<R>(
-  key: string,
-  picks: readonly WritePick[],
-  select: (rows: readonly Write[]) => R
-): R {
-  const store = useWrites();
-  const picked = hashKey(picks);
-  const subscribe = useCallback(
-    (listener: () => void) => store.subscribe(listener, JSON.parse(picked) as WritePick[]),
-    [picked, store]
-  );
-  const last = useRef<{
-    readonly key: string;
-    readonly picked: string;
-    readonly groups: readonly (readonly Write[])[];
-    readonly value: R;
-  }>(undefined);
-  const pick = useRef(select);
-  pick.current = select;
-  const read = (): R => {
-    const groups = picks.map((each) => store.picked(each));
-    const before = last.current;
-    if (
-      before !== undefined &&
-      before.key === key &&
-      before.picked === picked &&
-      groups.every((group, index) => group === before.groups[index])
-    ) {
-      return before.value;
-    }
-    const value = pick.current(together(groups));
-    const same =
-      before !== undefined &&
-      (Object.is(before.value, value) ||
-        (Array.isArray(before.value) &&
-          Array.isArray(value) &&
-          before.value.length === value.length &&
-          before.value.every((item, index) => Object.is(item, value[index]))));
-    const kept = same ? before.value : value;
-    last.current = { groups, key, picked, value: kept };
-    return kept;
-  };
-  return useSyncExternalStore(subscribe, read, read);
+export function watchWriteStores(watch: (store: Writes) => void): void {
+  watchers.add(watch);
 }

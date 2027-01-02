@@ -12,29 +12,64 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // RegisterModules mounts a test's server over the module list, as a deployment mounts it, and
-// answers the server it mounted.
+// answers the server it mounted. One with the test hooks serves testserver.MadeUpCases too.
 func RegisterModules(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
-	return app.MountForTest(mux, lifetime, deps)
+	if !deps.TestHooks.Enabled {
+		return app.MountForTest(mux, lifetime, deps)
+	}
+	return app.MountTableForTest(hookedRegistries())(mux, lifetime, deps)
 }
 
-func composedOver(hooks bool) []app.ComposedRoute {
-	composed, faults := app.Compose(app.Modules(), core.Deps{TestHooks: testHooks(hooks)})
+var hookedRegistries = sync.OnceValue(func() core.RouteRegistriesForTest {
+	return testserver.RegistriesWithRows(testserver.MadeUpCases()...)
+})
+
+// WithRows mounts a server as RegisterModules does, with the test hooks and rows beside the routes of
+// its table, and is that table too.
+func WithRows(rows ...func(*core.Server) core.RouteRow) (testserver.RegisterServer, []core.ApiRouteForTest) {
+	registries := testserver.RegistriesWithRows(slices.Concat(testserver.MadeUpCases(), rows)...)
+	return app.MountTableForTest(registries), tableOf(composedOf(app.ModulesForTest(registries), true))
+}
+
+func modules(hooks bool) []app.Module {
+	if !hooks {
+		return app.Modules()
+	}
+	return app.ModulesForTest(hookedRegistries())
+}
+
+func composedOver(hooks bool) []app.ComposedRoute { return composedOf(modules(hooks), hooks) }
+
+func composedOf(modules []app.Module, hooks bool) []app.ComposedRoute {
+	composed, faults := app.Compose(modules, core.Deps{TestHooks: core.TestHooks{Enabled: hooks}})
 	if len(faults) > 0 {
 		panic("the composition refused the module list: " + strings.Join(faults, "; "))
 	}
 	return composed
 }
 
+// Composed is every composed route, testserver.MadeUpCases among them with the test hooks.
+func Composed(hooks bool) []core.Route {
+	composed := composedOver(hooks)
+	routes := make([]core.Route, len(composed))
+	for index, route := range composed {
+		routes[index] = route.Route
+	}
+	return routes
+}
+
 // Table binds its routes to no server: a walk that runs a route's own handler takes
 // testserver.ServedRoutes in its place.
-func Table(hooks bool) []core.ApiRouteForTest {
-	composed := composedOver(hooks)
+func Table(hooks bool) []core.ApiRouteForTest { return tableOf(composedOver(hooks)) }
+
+func tableOf(composed []app.ComposedRoute) []core.ApiRouteForTest {
 	routes := make([]core.ApiRouteForTest, len(composed))
 	for index, route := range composed {
 		routes[index] = route.Route.Route
@@ -46,8 +81,16 @@ func Table(hooks bool) []core.ApiRouteForTest {
 // its own table, since the caller walk deals its lanes by position, and then each route that table
 // does not hold.
 func ReadOnlyTable() []core.ApiRouteForTest {
+	table := Table(true)
+	SortAsServed(table, api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	return table
+}
+
+// SortAsServed puts routes in the order of package api's own table on server. A route that table
+// does not hold comes last.
+func SortAsServed(routes []core.ApiRouteForTest, server *api.ServerForTest) {
 	own := map[string]int{}
-	for index, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: testHooks(true)}})) {
+	for index, route := range api.ServerRoutesForTest(server) {
 		own[RouteName(route)] = index
 	}
 	position := func(route core.ApiRouteForTest) int {
@@ -56,9 +99,19 @@ func ReadOnlyTable() []core.ApiRouteForTest {
 		}
 		return len(own)
 	}
-	table := Table(true)
-	slices.SortStableFunc(table, func(a, b core.ApiRouteForTest) int { return cmp.Compare(position(a), position(b)) })
-	return table
+	slices.SortStableFunc(routes, func(a, b core.ApiRouteForTest) int { return cmp.Compare(position(a), position(b)) })
+}
+
+// TableRoute is the composed route of name, as RouteName spells it, bound to no server.
+func TableRoute(t *testing.T, name string) core.ApiRouteForTest {
+	t.Helper()
+	for _, route := range Table(false) {
+		if RouteName(route) == name {
+			return route
+		}
+	}
+	t.Fatalf("the composition holds no route %s", name)
+	return core.ApiRouteForTest{}
 }
 
 // Visits is the routes a walk has reached.
@@ -74,6 +127,20 @@ type Visits struct {
 // check, so a route with no input counts as missed.
 func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
+	return visitsOf(t, hooks, func(route core.ApiRouteForTest) []core.ApiRouteForTest { return []core.ApiRouteForTest{route} }, inClass)
+}
+
+// VisitsOfEntries is VisitsOf for a walk over core.RoutesAndEntries: the class judges each entry of a
+// route with cases in the place of the route, and the walk adds the entry.
+func VisitsOfEntries(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
+	t.Helper()
+	return visitsOf(t, hooks, func(route core.ApiRouteForTest) []core.ApiRouteForTest {
+		return core.RoutesAndEntries([]core.ApiRouteForTest{route})
+	}, inClass)
+}
+
+func visitsOf(t *testing.T, hooks bool, judged func(core.ApiRouteForTest) []core.ApiRouteForTest, inClass func(core.ApiRouteForTest) bool) *Visits {
+	t.Helper()
 	walk := &Visits{reached: map[string]bool{}}
 	testcleanup.Add(t, func() {
 		if t.Skipped() {
@@ -87,8 +154,10 @@ func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool)
 		defer walk.mu.Unlock()
 		module := map[string]string{}
 		for _, route := range composedOver(hooks) {
-			if inClass(route.Route.Route) {
-				module[route.Key()] = route.Module
+			for _, one := range judged(route.Route.Route) {
+				if inClass(one) {
+					module[RouteName(one)] = route.Module
+				}
 			}
 		}
 		var missed, outside, ofModules []string

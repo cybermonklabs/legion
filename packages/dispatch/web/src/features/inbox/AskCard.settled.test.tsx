@@ -1,9 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Artifact, Ask, AskRead, Comment } from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
-import type { Artifact, Ask, AskRead, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
@@ -200,9 +200,9 @@ for (const [state, answer] of [
   ["open", null],
   ["answered", { ...answeredAsk().answer, selected: ["Approve"], text: null }],
 ] as const) {
-  test(`a framed card's ${state} approval of two documents links each at its own page`, async () => {
+  test(`a framed card's ${state} approval of two documents links each at the version it names`, async () => {
     const screenIs = installIntersectionObserver(() => ({}));
-    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+    const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
       id: "artifact-2",
       issue_key: "CORE-1",
       primary: false,
@@ -231,24 +231,25 @@ for (const [state, answer] of [
       <AskCard ask={ask} headFrame={AskCardHeadFrame} head={HEAD} initialThread={thread(ask)} />
     );
     try {
+      const named = state === "open" ? [", version 12", ", version 3"] : ["\u00a0v12", "\u00a0v3"];
       const links = await waitFor(() => {
         const drawn = [...view.container.querySelectorAll("a")].filter((link) =>
-          link.textContent?.includes(", version ")
+          named.some((version) => link.textContent?.endsWith(version))
         );
         expect(drawn).toHaveLength(2);
         return drawn;
       });
       expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
-        ["spec.md, version 12", "/issues/CORE-1/spec?ask=ask-1"],
-        ["verification.md, version 3", "/issues/CORE-1/artifacts/verification-md?ask=ask-1"],
+        [`spec.md${named[0]}`, "/issues/CORE-1/artifacts/spec-md?v=12&ask=ask-1"],
+        [`verification.md${named[1]}`, "/issues/CORE-1/artifacts/verification-md?v=3&ask=ask-1"],
       ]);
       expect(links[0]?.parentElement).toHaveTextContent(
-        "spec.md, version 12 and verification.md, version 3"
+        `spec.md${named[0]} and verification.md${named[1]}`.replaceAll("\u00a0", " ")
       );
     } finally {
       view.unmount();
       screenIs.restore();
-      getArtifact.mockRestore();
+      getArtifactWithVersions.mockRestore();
     }
   });
 }

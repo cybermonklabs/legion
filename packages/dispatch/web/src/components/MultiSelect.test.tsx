@@ -935,6 +935,7 @@ test("a single pick's trigger is named for its list and then for what it shows",
         open={false}
         options={["acme/widgets"]}
         searchLabel="Search repositories"
+        triggerClassName="flex"
         value="acme/widgets"
       >
         <span aria-hidden="true">acme/widgets</span>
@@ -1487,6 +1488,25 @@ test.each([
   }
 });
 
+test.each(["Alt", "Control", "Meta"])(
+  "an arrow or Enter with %s is left to the text box of the open list",
+  async (modifier) => {
+    const user = userEvent.setup();
+    const view = render(<SingleHost initial="docs" options={["api", "docs", "frontend"]} />);
+    try {
+      await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
+      for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
+        await user.keyboard(`{${modifier}>}{${key}}{/${modifier}}`);
+        openedAsClicked("docs");
+      }
+      await user.keyboard("{ArrowDown}");
+      openedAsClicked("frontend");
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("a character typed on the closed trigger opens the list with it in the search, the options narrowed by it", async () => {
   const user = userEvent.setup();
   const queries: string[] = [];
@@ -1921,9 +1941,9 @@ test("a single pick tells its host where a focus arriving on its trigger came fr
   }
 });
 
-test("on the new issue page an open list stands on that page's ground, and its ticks keep the app's colours", async () => {
+test("on the new issue page an open list and each of its parts take that page's colours", async () => {
   const user = userEvent.setup();
-  const seen: Record<string, (string | null | undefined)[]> = {};
+  const seen: Record<string, Record<string, boolean | string | null | undefined>> = {};
   for (const page of ["the issue page", "another page"]) {
     const view = render(
       page === "the issue page" ? (
@@ -1936,31 +1956,47 @@ test("on the new issue page an open list stands on that page's ground, and its t
     );
     try {
       await user.click(screen.getByRole("button", { name: /^Labels/ }));
+      const row = screen.getByRole("option", { name: "Bug" });
+      await user.click(row);
       const list = screen.getByRole("listbox");
+      const search = screen.getByRole("combobox");
+      const clear = screen.getByRole("button", { name: /^Clear/ });
       const panel = list.closest("[data-anchored-panel]");
-      seen[page] = [
-        panel?.getAttribute("data-palette"),
-        list.closest("[data-palette]") === panel ? "the panel alone" : "none",
-        String(panel?.querySelector("[data-palette]")),
-        [...(panel?.children ?? [])].includes(list) ? "in the panel itself" : "in a box of its own",
-      ];
+      const head = search.closest("label");
+      const foot = clear.parentElement;
+      const parts = { clear, foot, head, panel, row, search, tick: row.firstElementChild };
+      seen[page] = {
+        ...Object.fromEntries(
+          Object.entries(parts).map(([name, part]) => [name, part?.getAttribute("data-palette")])
+        ),
+        inThePanelItself: [head, list, foot].every((part) => part?.parentElement === panel),
+      };
     } finally {
       view.unmount();
     }
   }
-  expect(seen).toEqual({
-    "another page": [null, "none", "null", "in the panel itself"],
-    "the issue page": ["page", "the panel alone", "null", "in the panel itself"],
+  const allTake = (palette: string | null) => ({
+    clear: palette,
+    foot: palette,
+    head: palette,
+    inThePanelItself: true,
+    panel: palette,
+    row: palette,
+    search: palette,
+    tick: palette,
   });
+  expect(seen).toEqual({ "another page": allTake(null), "the issue page": allTake("page") });
 });
 
 const LEVEL_KEYS: Readonly<Record<string, string>> = { low: "2", mid: "1", top: "0" };
 
 function KeyedMenu({
+  follows = () => true,
   givesClose,
   onPick = () => undefined,
   restore,
 }: {
+  follows?: (open: boolean) => boolean;
   givesClose?: (close: () => void) => void;
   onPick?: (value: string) => void;
   restore?: (card: HTMLElement | null) => HTMLElement | false | null;
@@ -1977,7 +2013,9 @@ function KeyedMenu({
         menuKeys
         label="Level"
         mode="single"
-        onOpenChange={setOpen}
+        onOpenChange={(next) => {
+          if (follows(next)) setOpen(next);
+        }}
         onPick={(picked) => {
           onPick(picked);
           setValue(picked);
@@ -2047,9 +2085,9 @@ test("a held key picks once, and neither the control nor the page hears its repe
   const { picks, trigger, user } = keyedMenu();
   const heard: string[] = [];
   const onPage = ({ key }: KeyboardEvent) => heard.push(key);
-  const repeats = (key: string) => {
+  const repeats = (key: string, code = `Digit${key}`) => {
     for (let at = 0; at < 4; at += 1) {
-      fireEvent.keyDown(document.activeElement as Element, { key, repeat: true });
+      fireEvent.keyDown(document.activeElement as Element, { code, key, repeat: true });
     }
   };
   await user.click(trigger);
@@ -2057,6 +2095,7 @@ test("a held key picks once, and neither the control nor the page hears its repe
   try {
     await user.keyboard("{0>}");
     repeats("0");
+    repeats(")", "Digit0");
     expect(picks).toEqual(["top"]);
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
@@ -2084,7 +2123,7 @@ test("a held key that has picked types nothing into the text box that gets the f
   const box = document.createElement("input");
   document.body.append(box);
   const passes = (key: string, repeat: boolean) =>
-    fireEvent.keyDown(document.activeElement as Element, { key, repeat });
+    fireEvent.keyDown(document.activeElement as Element, { code: `Digit${key}`, key, repeat });
   try {
     const { picks, trigger, user } = keyedMenu({ restore: () => box });
     await user.click(trigger);
@@ -2251,6 +2290,42 @@ function PageWithOpener({ opened }: { opened: () => void }) {
   ]);
   return <KeyedMenu />;
 }
+
+test.each(["2", "l"])(
+  "a page that does not open the list for %s finds it on its value when it opens it later",
+  async (key) => {
+    let refuses = true;
+    const { trigger, user } = keyedMenu({ follows: () => !refuses });
+    act(() => trigger.focus());
+    await user.keyboard(key);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    refuses = false;
+    await user.click(screen.getByRole("button", { name: "Open by key" }));
+    expect(levelBox()).toHaveValue("");
+    expect(markedLevel()).toBe(screen.getByRole("option", { name: "mid" }));
+  }
+);
+
+test("a list that the page keeps open after a pick keeps the focus, and gives it back once the page closes it", async () => {
+  let closes: () => void = () => undefined;
+  const { card, picks, user } = keyedMenu({
+    follows: (next) => next,
+    givesClose: (close) => {
+      closes = close;
+    },
+    restore: (named) => named,
+  });
+  await user.click(screen.getByRole("button", { name: "Open by key" }));
+  await user.keyboard("0");
+  expect(picks).toEqual(["top"]);
+  expect(levelBox()).toHaveFocus();
+  await user.keyboard("2");
+  expect(picks).toEqual(["top", "low"]);
+  expect(levelBox()).toHaveFocus();
+  act(() => closes());
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  expect(card).toHaveFocus();
+});
 
 test("a page's key that acts on a list's control reaches the page there, and every other letter opens the list with it", async () => {
   let opened = 0;

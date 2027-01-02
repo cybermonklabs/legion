@@ -56,7 +56,7 @@ async function saveFrom(page: Page, link: Locator) {
 }
 
 function versionAddress(id: string, number: number, download = false): string {
-  return `/api/v1/artifacts/${id}/versions/${number}${download ? "?download=true" : ""}`;
+  return `/api/v2/artifacts/${id}/versions/${number}${download ? "?download=true" : ""}`;
 }
 
 async function openArtifactsTab(page: Page, issueKey: string): Promise<void> {
@@ -275,14 +275,15 @@ test("an older version of a document saves with its number and its own Markdown 
   expect(await readFile(await saved.path(), "utf8")).toBe(first.markdown);
 });
 
-// SLOW(>=2s): two cold page loads, a project's file and a conversation's, and the three
+// SLOW(>=2s): three cold page loads, a project's file and a conversation's two versions, and the three
 test("a project's file and a conversation's file save under their own names, an older version with its number @webkit @firefox", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const brief = await upload(page, "/api/v1/projects/CORE/artifacts", pdf("brief.pdf", "brief"));
   await page.goto(`/projects/CORE/documents/${brief.slug}`);
-  const projectFile = await saveFrom(page, page.getByRole("link", { name: "Download version 1" }));
+  const downloadLink = page.getByTestId("artifact-header").getByRole("link", { name: "Download" });
+  const projectFile = await saveFrom(page, downloadLink);
   expect(projectFile.suggestedFilename()).toBe("brief.pdf");
 
   const planner = { session_id: sessionIds.planner, title: "Planner" };
@@ -291,11 +292,11 @@ test("a project's file and a conversation's file save under their own names, an 
   const trace = await upload(page, conversation, pdf("trace.pdf", "first run"));
   await upload(page, conversation, pdf("trace.pdf", "second run"));
   await page.goto(`/agents/${planner.session_id}/artifacts/${trace.slug}`);
-  const shown = page.getByRole("region", { exact: true, name: "trace.pdf version 2" });
-  const current = await saveFrom(page, shown.getByRole("link", { name: "Download version 2" }));
+  await expect(page.getByRole("region", { name: "trace.pdf version 2" })).toBeVisible();
+  const current = await saveFrom(page, downloadLink);
   expect(current.suggestedFilename()).toBe("trace.pdf");
-  const versions = page.getByRole("region", { exact: true, name: "Versions for trace.pdf" });
-  await versions.getByRole("button", { name: "Show all versions" }).click();
-  const older = await saveFrom(page, versions.getByRole("link", { name: "Download version 1" }));
+  await page.goto(`/agents/${planner.session_id}/artifacts/${trace.slug}?v=1`);
+  await expect(page.getByRole("region", { name: "trace.pdf version 1" })).toBeVisible();
+  const older = await saveFrom(page, downloadLink);
   expect(older.suggestedFilename()).toBe("trace-v1.pdf");
 });

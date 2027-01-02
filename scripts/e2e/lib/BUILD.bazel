@@ -139,21 +139,35 @@ tool_harness_test(
 )
 
 harness_test(
-    name = "parent_waits_junit_test",
+    name = "driver_junit_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/e2e/lib",
-        "parent_waits_junit_test",
+        "driver_junit_test",
     ],
     data = [
-        "parent-waits-junit.py",
-        "parent_waits_junit_test.py",
+        "driver-junit.py",
+        "driver_junit_test.py",
+    ],
+)
+
+harness_test(
+    name = "sign_in_waves_judge_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "sign_in_waves_judge_test",
+    ],
+    data = [
+        "sign-in-waves-judge.py",
+        "sign_in_waves_judge_test.py",
     ],
 )
 
 exports_files(
-    ["parent-waits-junit.py"],
+    ["driver-junit.py"],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -208,6 +222,16 @@ harness_test(
 )
 
 bun_test(
+    name = "bun_test_agent_run",
+    size = "small",
+    srcs = ["agent-run.test.ts"],
+    bun_args = ["scripts/e2e/lib/agent-run.test.ts"],
+    data = ["agent-run.sh"],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_dispatch_log",
     size = "small",
     srcs = ["dispatch-log.test.ts"],
@@ -243,6 +267,20 @@ bun_test(
     ],
     directory = "",
     install = False,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_dispatch_thread_pages",
+    size = "small",
+    srcs = ["dispatch-thread-pages.test.ts"],
+    bun_args = ["scripts/e2e/lib/dispatch-thread-pages.test.ts"],
+    data = [
+        "dispatch-thread-pages.ts",
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
     script = None,
 )
 
@@ -290,6 +328,75 @@ bun_test(
     bun_args = ["scripts/e2e/lib/github-relay.test.ts"],
     data = [
         "github-relay.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_leftovers",
+    size = "small",
+    srcs = ["leftovers.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/leftovers.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_containers",
+    size = "small",
+    srcs = ["rig-containers.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-containers.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_docker",
+    size = "small",
+    srcs = ["rig-docker.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-docker.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = None,
+    tools = ["loopback_libpq"],
+)
+
+bun_test(
+    name = "bun_test_rig_services",
+    size = "small",
+    srcs = ["rig-services.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-services.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/internal/testnats:nats.go",
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
@@ -399,6 +506,23 @@ _CHECKOUT_ROWS = "every start of an e2e script keeps its secrets out of its argu
 ]
 
 bun_test(
+    name = "bun_test_single_node_docker",
+    size = "small",
+    srcs = ["single-node-docker.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/single-node-docker.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_worker_tar",
     size = "small",
     srcs = ["worker-tar.test.ts"],
@@ -442,6 +566,7 @@ tool_harness_test(
         "git",
         "jq",
         "pyyaml",
+        "tar",
     ],
 )
 
@@ -509,6 +634,7 @@ bun_script_test(
         "scripts/e2e/lib",
     ],
     data = glob(["**"]) + [
+        "//packages/claude-envoy:owner_client",
         "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
@@ -516,6 +642,7 @@ bun_script_test(
         "//packages/dispatch:e2e_files",
         "//packages/pi-envoy:package.json",
         "//packages/pi-envoy:reads_scripts_e2e_lib",
+        "//packages/pi-legion:owner_client",
         "//packages/pi-legion:package.json",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/pi-shared:test_support",
@@ -562,6 +689,20 @@ filegroup(
 )
 
 filegroup(
+    name = "bounded_docker_runner",
+    srcs = [
+        "docker-call.py",
+        "docker-call.sh",
+        "docker-path/docker",
+        "docker-path/docker-compose",
+    ],
+    visibility = [
+        "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+filegroup(
     name = "dispatch_credential_settings",
     srcs = ["dispatch-compose-credential.sh"],
     visibility = ["//scripts:__pkg__"],
@@ -592,6 +733,20 @@ filegroup(
         "process-tree.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "sign_in_files",
+    testonly = True,
+    srcs = [
+        "dispatch-read.sh",
+        "model-endpoint.sh",
+        "operator-dispatch.sh",
+        "role-namespaces.sh",
+        "tmux-deployment.sh",
+        "tmux-proof.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
@@ -700,6 +855,11 @@ filegroup(
     name = "reads_judge_policy",
     testonly = True,
     srcs = [
+        "anthropic-key.sh",
+        "docker-call.py",
+        "docker-call.sh",
+        "docker-path/docker",
+        "docker-path/docker-compose",
         "install-key-file-model-route.sh",
         "loopback-dsn.sh",
         "model-endpoint.sh",
@@ -751,6 +911,7 @@ exports_files(
     [
         "dispatch-read.sh",
         "host-tools.sh",
+        "operator-dispatch.sh",
         "pack-plugin.sh",
         "plugin_pack.bzl",
         "step-models-check.ts",

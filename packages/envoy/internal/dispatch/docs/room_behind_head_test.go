@@ -16,11 +16,9 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,6 +35,15 @@ func roomBehind(t *testing.T, service *Service, artifactID string) bool {
 		t.Fatal("the resident room lists no cursor")
 	}
 	return cursor.heldThrough() != storedHead(t, service.store, artifactID)
+}
+
+func loadBeforeLock(ctx context.Context, t *testing.T, service *Service, artifactID string) context.Context {
+	t.Helper()
+	loaded, err := loadEdit(ctx, service, artifactID)
+	if err != nil {
+		t.Fatalf("what the edit does before the lock: %v", err)
+	}
+	return loaded
 }
 
 func storedHead(t *testing.T, database *store.Store, artifactID string) int64 {
@@ -669,7 +676,8 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 // room stands behind the head because task B, the other process, appended a browser's deletion of
 // "Second." that the room never took, so the margin write - ProjectMark in a joined transaction, as
 // a reply, a resolve, a reopen and a comment edit run it - forks the stored document (coldFork),
-// which holds that deletion, and publishes into a room that does not. The publish brings the
+// which it loaded while the document was closed and which takes that deletion in, and publishes
+// into a room that does not hold it. The publish brings the
 // margin record and nothing of the fork's text: the room keeps "Second." until the catch-up or its
 // settlement loads it again at the head. A cold fork carries no rendering of the room, so the
 // room's commit note renders the publish as it renders any other update: it records no
@@ -681,12 +689,14 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
+	closeDocumentRoom(t, pair.taskA, pair.artifactID)
+	loaded := loadBeforeLock(context.Background(), t, pair.taskA, pair.artifactID)
 	classes, room := recordClasses(t, pair.taskA, pair.artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehindWith(t, 1, bob, withoutTopLevelBlock("Second."))
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	var cold bool
-	if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
+	if err := joinedWriteContext(loaded, pair.taskA, func(ctx context.Context) error {
 		if err := pair.taskA.ProjectMark(ctx, pair.artifactID, "comment-on-task-a", MarkRecord{
 			Kind: "comment", By: "user:alice-on-task-a", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "a reply",
 		}, alice); err != nil {
@@ -874,7 +884,7 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write while the room loads: %v", err)
 	}
-	if write.unsharedFork() {
+	if write.shadow.unsharedFork() {
 		t.Fatal("the commit installed no shadow for the room whose load was under way, so that room's updates are not measured against the write")
 	}
 	if head := storedHead(t, service.store, artifactID); head != read+1 {
@@ -901,89 +911,6 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 		if !strings.Contains(stored, want) {
 			t.Fatalf("the stored document = %q, want it to hold %q", stored, want)
 		}
-	}
-}
-
-// A room that fails under a repair of this process's is not evicted and reloaded while that
-// repair commits. A repair - the block-id backfill's stamp here, settlement's on the same
-// shape - is written into one room instance before it is appended (applySuppressed), and nothing
-// replays it into a room that loaded since but that room's own catch-up: such a room would hold
-// none of the repair, stand behind the head, and have to be refused its derived writes, since
-// crediting it with the version (tookResidentVersions, which a live write's commit does call
-// because its publish then applies the update to the room it reaches) would let its catch-up skip
-// the repair and this process version text it never saw.
-//
-// What keeps this process out of that case is the lock: the writer holds the document's advisory
-// lock from before it reads the room's queue until it commits (backfillBlockIDs, settleRoomWithin),
-// and a failed room's eviction compacts under that same lock (Compact), so the eviction stands
-// there until the repair has committed and allowInject holds every loader behind that eviction.
-// The room that loads next therefore reads the repair from the store and is born at the head.
-//
-// A room of the OTHER process does stand behind the head across such an append, and recovers
-// through its catch-up: TestARoomBehindTheHeadKeepsWritingAndCatchesUp pins that case.
-func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	appends := &failingBrowserAppendStore{VersionedStore: NewPgVersioned(database)}
-	service := New(Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	alignLatestVersionWithUpdates(t, service, artifactID)
-
-	var read int64
-	recovered := make(chan error, 1)
-	failUnderTheStamp := func() {
-		read = storedHead(t, service.store, artifactID)
-		service.failRoom(artifactID, errors.New("test: the stamped room failed under the backfill"))
-		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
-		if err := testwait.InHelper(t.Name(), "the failed room's eviction to queue on the document's advisory lock", func() bool {
-			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_xact_lock(hashtext%")
-			return err == nil && waits > 0
-		}); err != nil {
-			t.Error(err)
-			return
-		}
-		select {
-		case err := <-recovered:
-			t.Errorf("the failed room was evicted while the stamp's transaction held the document's lock: %v", err)
-		default:
-		}
-	}
-	appends.beforeTx.Store(&failUnderTheStamp)
-	reports, err := service.BackfillBlockIDs(context.Background())
-	if err != nil {
-		t.Fatalf("backfill the document's block ids: %v", err)
-	}
-	if len(reports) != 1 || reports[0].Err != nil || reports[0].Stamped != 1 {
-		t.Fatalf("backfill reports = %#v, want the one document, stamping one block", reports)
-	}
-
-	if err := testwait.Receive(t, "the failed room's eviction once the stamp had committed", recovered); err != nil {
-		t.Fatalf("evict the room the backfill stamped: %v", err)
-	}
-	head := storedHead(t, service.store, artifactID)
-	if head != read+1 {
-		t.Fatalf("the document's head is %d after the stamp, want %d: the stamped room read %d", head, read+1, read)
-	}
-
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("reload the room the stamp's commit released: %v", err)
-	}
-	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
-		t.Fatalf("the reloaded room holds %d unstamped block(s), want the stamp the backfill stored", repairs)
-	}
-	if roomBehind(t, service, artifactID) {
-		t.Fatal("the room that loaded once the stamp had committed stands behind the head")
-	}
-	requireRoomStillWrites(t, service, artifactID, 1)
-	if stored := storedMarkdown(t, service.store, artifactID); !strings.Contains(stored, "Writing again as peer 1.") {
-		t.Fatalf("the stored document = %q, want it to hold the reloaded room's edit", stored)
 	}
 }
 

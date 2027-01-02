@@ -25,15 +25,16 @@ export interface WriteRoute {
 }
 
 const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
-  { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
+  { method: "POST", pattern: "/api/v2/issues", commands: ["issue"] },
   {
     method: "PATCH",
-    pattern: "/api/v1/issues/{key}",
-    commands: ["issue-update", "issue blocker add", "issue blocker remove"],
+    pattern: "/api/v2/issues/{key}",
+    commands: ["issue-update", "issue blocker add", "issue blocker remove", "milestone"],
+    showAllProxyCommands: true,
   },
-  { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
-  { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/close", commands: ["issue-update"] },
+  { method: "PUT", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
+  { method: "DELETE", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/asks", commands: ["ask"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/asks", commands: ["ask"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/asks", commands: ["ask"] },
@@ -108,27 +109,14 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/issues/{key}/result-carries/dry-run", commands: ["result"] },
   { method: "PUT", pattern: "/api/v2/results/{id}/state", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/reviews", commands: ["review"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/spec-check-results", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/lenses", commands: ["lens"] },
-  { method: "POST", pattern: "/api/v2/issues/{key}/lenses", commands: ["lens"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/constraints", commands: ["constraint"] },
   {
     method: "POST",
     pattern: "/api/v2/issues/{key}/node-operations",
     commands: ["requirement", "check"],
     showAllProxyCommands: true,
-  },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },
-  {
-    method: "POST",
-    pattern: "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
-    commands: ["premortem-convert"],
   },
   { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/artifacts", commands: ["artifact"] },
@@ -143,7 +131,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/artifacts/{id}/restores", commands: ["artifact-restore"] },
   { method: "POST", pattern: "/api/v2/markdown-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v2/markdown-file-round-trips", commands: ["artifact"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/related-searches", commands: ["related"] },
   { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
@@ -183,7 +171,16 @@ const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
   methods.map((method) => ({ method, pattern, commands: ["config"] }))
 );
 
-const V1_PROJECT_WRITE_ROUTES: readonly WriteRoute[] = [
+const V1_WRITE_ROUTES: readonly WriteRoute[] = [
+  { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
+  {
+    method: "PATCH",
+    pattern: "/api/v1/issues/{key}",
+    commands: ["issue-update", "issue blocker add", "issue blocker remove"],
+  },
+  { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
+  { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
   {
     method: "POST",
@@ -200,9 +197,6 @@ const V1_PROJECT_WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
   },
-];
-
-const V1_MESSAGE_WRITE_ROUTES: readonly WriteRoute[] = [
   {
     method: "POST",
     pattern: "/api/v1/issues/{key}/messages",
@@ -211,13 +205,14 @@ const V1_MESSAGE_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
   { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
   { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
 ];
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [
   ...SETTING_WRITE_ROUTES,
   ...V1_SETTING_WRITE_ROUTES,
-  ...V1_PROJECT_WRITE_ROUTES,
-  ...V1_MESSAGE_WRITE_ROUTES,
+  ...V1_WRITE_ROUTES,
   ...NAMED_WRITE_ROUTES,
 ];
 

@@ -24,19 +24,35 @@ type step struct {
 	Action string
 	Now    world
 	Acts   []act
+	Movers []mover
 	Said   string
 	Asked  question
 }
 
 type world struct {
+	Setting     struct{ Loses []string }
 	Note, Quiet note
 	Last        byName[uint64]
-	Lost        bool
+	Lost, Apart bool
 	Place       uint64
 	MailCut     byName[cutoff]
 	RoleCut     byName[[]value]
 	Box         byName[[]entry]
 	Ended       []string
+	Stored      []string
+	Holder      byName[holder]
+}
+
+type mover struct {
+	Number            uint64
+	Leaves, At, Phase string
+	Carries           holder
+	Over              value
+}
+
+type holder struct {
+	Who   string
+	Epoch uint64
 }
 
 type note struct {
@@ -51,7 +67,8 @@ type cutoff struct {
 }
 
 type value struct {
-	Number uint64
+	Number  uint64
+	By, Nth int64
 }
 
 type entry struct {
@@ -132,6 +149,18 @@ func (w world) roleCutoff(side string) uint64 {
 	return values[len(values)-1].Number
 }
 
+// keepsOne says whether one value of a cutoff of the holders stands for all that the store keeps. The model writes each of
+// them only where one can be lost.
+func (w world) keepsOne() bool { return !slices.Contains(w.Setting.Loses, "roles") }
+
+func (w world) newest(side string) value {
+	values := w.RoleCut[side]
+	if len(values) == 0 {
+		return value{}
+	}
+	return values[len(values)-1]
+}
+
 func (n note) facts(atLeader bool) rolelease.GroupNote {
 	g := rolelease.GroupNote{Side: rolelease.Side(n.Side), Number: n.Number, Unfinished: n.Started, AtLeader: atLeader}
 	if n.Side == moving {
@@ -164,5 +193,8 @@ const eachCutoff = 1000
 func numbered(era uint64, i int) uint64 { return era*eachCutoff + uint64(i) + 1 }
 
 func placed(before uint64, void ...string) rolelease.Place {
+	if before == 0 {
+		return rolelease.Place{Void: void}
+	}
 	return rolelease.Place{Number: before * eachCutoff, At: stored, Void: void}
 }

@@ -355,12 +355,12 @@ func readPastOwnRowsClock(t *testing.T, m *Machine, list listUnderTest, stall *s
 }
 
 // requireOwnRowsClockInsideListWindow fails t unless the list's clock for its reader's own rows
-// (listOwnRowsBound) ends at least 500 ms inside the time Dispatch gives a list
-// (dispatchListWindow).
+// (listOwnRowsBound), with its reads of the stored answers (listStoredBound), ends at least 500 ms
+// inside the time Dispatch gives a list (dispatchListWindow).
 func requireOwnRowsClockInsideListWindow(t *testing.T) {
 	t.Helper()
-	if listOwnRowsBound > dispatchListWindow-500*time.Millisecond {
-		t.Fatalf("listOwnRowsBound is %s; want at most %s, inside the %s Dispatch gives a list", listOwnRowsBound, dispatchListWindow-500*time.Millisecond, dispatchListWindow)
+	if ends := listOwnRowsBound + listStoredBound; ends > dispatchListWindow-500*time.Millisecond {
+		t.Fatalf("the clocks of a list's own rows end after %s; want at most %s, inside the %s Dispatch gives a list", ends, dispatchListWindow-500*time.Millisecond, dispatchListWindow)
 	}
 }
 

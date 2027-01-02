@@ -1,7 +1,7 @@
 name: Release Packages
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' &&
-      format('{0} images · {1}{2}{3}', inputs.images == 'dispatch' && 'Dispatch' || 'Test', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '',
+      format('{0} images · {1}{2}{3}', inputs.images == 'dispatch' && 'Dispatch' || inputs.images == 'loadtest' && 'Loadtest' || 'Test', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '',
         inputs.rollback_target && format(' · checked against {0}', inputs.rollback_target) || '') || '' }}
 on:
   push:
@@ -15,9 +15,10 @@ on:
       images:
         description: >-
           `all` builds every test image. `dispatch` builds and publishes Dispatch's two images alone, the server's and
-          the merge window worker's, without the daemon's rollback check, which says nothing about them.
+          the merge window worker's. `loadtest` builds and publishes the load test's image alone, and fails for a commit
+          without its Dockerfile. Both skip the daemon's rollback check, which says nothing about these images.
         type: choice
-        options: [all, dispatch]
+        options: [all, dispatch, loadtest]
         default: all
       request_id:
         description: Optional identifier to find this run.
@@ -52,7 +53,7 @@ jobs:
       contents: write
 
   image_source:
-    needs: plan_and_reserve
+    needs: &needs_plan plan_and_reserve
     if: >-
       always() && !cancelled() &&
       (github.event_name == 'workflow_dispatch' ||
@@ -86,26 +87,26 @@ jobs:
 
   daemon_rollback:
     name: daemon_rollback
-    needs: [plan_and_reserve, image_source]
+    needs: &needs_pi [plan_and_reserve, image_source]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch') ||
+      ((github.event_name == 'workflow_dispatch' && inputs.images == 'all') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_state == 'reserved' || needs.plan_and_reserve.outputs.legion_state == 'skipped') &&
       fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready))
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     cache-mode: read
-    permissions:
+    permissions: &read_permissions
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: &checkout_action actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: *checkout_action
         with:
           ref: ${{ needs.image_source.outputs.commit }}
           path: .rollback-source
@@ -119,7 +120,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ROLLBACK_TARGET: ${{ inputs.rollback_target }}
         run: .github/scripts/release-rollback-target.sh legion-v .rollback-source "$ROLLBACK_TARGET"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - &daemon_go_setup
+        uses: &setup_go_action actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -128,12 +130,13 @@ jobs:
       - name: Check daemon migration rollback compatibility
         working-directory: .rollback-source
         env:
-          PREVIOUS_VERSION: ${{ github.event_name == 'workflow_dispatch' && steps.previous.outputs.version || fromJSON(needs.plan_and_reserve.outputs.plan).legion.previous }}
+          PREVIOUS_VERSION: ${{ github.event_name == 'push' && fromJSON(needs.plan_and_reserve.outputs.plan).legion.previous || steps.previous.outputs.version }}
           CANDIDATE: ${{ needs.image_source.outputs.commit }}
           RESERVED_TAG: ${{ needs.plan_and_reserve.outputs.legion_state == 'reserved' && fromJSON(needs.plan_and_reserve.outputs.plan).legion.tag || '' }}
           TMPDIR: ${{ runner.temp }}
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-check-daemon-rollback.sh" "$PREVIOUS_VERSION" "$CANDIDATE" "$RESERVED_TAG"'
-      - name: Check this job holds no credential
+      - &credential_check
+        name: Check this job holds no credential
         run: .github/scripts/release-push.sh no-credential
 
   legion_build:
@@ -149,21 +152,17 @@ jobs:
         target: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_targets }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    permissions:
-      contents: read
+    permissions: *read_permissions
     steps:
       # GitHub's expression equality ignores case.
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &ref_check
+        run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - &plugin_checkout
+        uses: *checkout_action
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+      - *daemon_go_setup
       - name: Build legion
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
@@ -181,7 +180,7 @@ jobs:
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
           LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
         run: .github/scripts/release-smoke-legion.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: &upload_archive_action actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: legion-assets-${{ strategy.job-index }}
           path: assets/
@@ -189,221 +188,344 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-
   pi_envoy_build:
-    needs: plan_and_reserve
+    needs: *needs_plan
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_envoy_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
+    permissions: *read_permissions
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Install dependencies
+      - *ref_check
+      - *plugin_checkout
+      - &setup_bun
+        uses: ./.github/actions/setup-bun
+      - &plugin_install
+        name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
-
       - name: Set release version
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.version }}
         run: .github/scripts/release-pi-envoy-version.sh
-
       - name: Point extensions at the packed bundle
         run: .github/scripts/release-pi-envoy-extensions.sh
-
       - name: Point the manifest at the publishing repository
         run: .github/scripts/release-pi-envoy-manifest-repository.sh
-
       - name: Pack extension
-        run: rm -f ./*.tgz && bun pm pack
+        run: &bun_pack rm -f ./*.tgz && bun pm pack
         working-directory: packages/pi-envoy
-
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh packages/pi-envoy
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: pi-envoy-tarball
           path: packages/pi-envoy/*.tgz
           if-no-files-found: error
-
-      - name: Check this job holds no credential (tripwire)
+      - &credential_tripwire
+        name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
   pi_legion_build:
-    needs: plan_and_reserve
+    needs: *needs_plan
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_legion_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
+    permissions: *read_permissions
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
-
+      - *ref_check
+      - *plugin_checkout
+      - *setup_bun
+      - *plugin_install
       - name: Set release version
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.version }}
         run: .github/scripts/release-pi-legion-version.sh
-
       - name: Point extensions at the packed bundle
         run: .github/scripts/release-pi-legion-extensions.sh
-
       - name: Point the manifest at the publishing repository
         run: .github/scripts/release-pi-legion-manifest-repository.sh
-
       - name: Pack extension
-        run: rm -f ./*.tgz && bun pm pack
+        run: *bun_pack
         working-directory: packages/pi-legion
-
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh packages/pi-legion
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: pi-legion-tarball
           path: packages/pi-legion/*.tgz
           if-no-files-found: error
-
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   pi_dispatch_build:
-    needs: plan_and_reserve
+    needs: *needs_plan
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_dispatch_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
+    permissions: *read_permissions
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
-
+      - *ref_check
+      - *plugin_checkout
+      - *setup_bun
+      - *plugin_install
       - name: Write the release into the manifest
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch.version }}
         run: .github/scripts/release-pi-dispatch-manifest.sh
-
       - name: Pack plugin
-        run: rm -f ./*.tgz && bun pm pack
+        run: *bun_pack
         working-directory: plugins/pi-dispatch
-
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh plugins/pi-dispatch
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: pi-dispatch-tarball
           path: plugins/pi-dispatch/*.tgz
           if-no-files-found: error
-
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
-
+      - *credential_tripwire
 
   claude_envoy_build:
-    needs: plan_and_reserve
+    needs: *needs_plan
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_envoy_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    permissions:
-      contents: read
+    permissions: *read_permissions
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
-
+      - *ref_check
+      - *plugin_checkout
+      - *setup_bun
+      - *plugin_install
       - name: Set release version
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
         run: .github/scripts/release-claude-envoy-version.sh
-
       - name: Point the manifest at the publishing repository
         run: .github/scripts/release-claude-envoy-manifest-repository.sh
-
       - name: Build, check and pack the plugin
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
         working-directory: packages/claude-envoy
-
       - name: Put the checked build into the checkout
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
-
       - name: Pack plugin
-        run: rm -f ./*.tgz && bun pm pack
+        run: *bun_pack
         working-directory: packages/claude-envoy
-
       - name: Check the packed tarball names the publishing repository and the release, and holds the build and the skills
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
         run: .github/scripts/release-claude-envoy-check-packed.sh
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: claude-envoy-tarball
           path: packages/claude-envoy/*.tgz
           if-no-files-found: error
+      - *credential_tripwire
 
+  codex_envoy_build:
+    needs: *needs_plan
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_envoy_state == 'reserved'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: *read_permissions
+    steps:
+      - *ref_check
+      - *plugin_checkout
+      - *setup_bun
+      - *plugin_install
+      - name: Set release version
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_envoy.version }}
+        run: .github/scripts/release-claude-envoy-version.sh
+      - name: Point the manifest at the publishing repository
+        run: .github/scripts/release-claude-envoy-manifest-repository.sh
+      - name: Build, check and pack the plugin
+        run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
+        working-directory: packages/claude-envoy
+      - name: Put the checked build into the checkout
+        run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
       - name: Build and pack the Codex plugin
         run: |
           bun scripts/build.ts --codex-out "$RUNNER_TEMP/codex-envoy" --dist dist
           mkdir "$RUNNER_TEMP/codex-envoy-tarball"
           cd "$RUNNER_TEMP/codex-envoy" && bun pm pack --destination "$RUNNER_TEMP/codex-envoy-tarball"
         working-directory: packages/claude-envoy
-
       - name: Check the packed Codex tarball names the publishing repository and the release, and holds the build and the skills
         env:
-          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_envoy.version }}
         run: .github/scripts/release-codex-envoy-check-packed.sh
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: codex-envoy-tarball
           path: ${{ runner.temp }}/codex-envoy-tarball/*.tgz
           if-no-files-found: error
+      - *credential_tripwire
 
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+  pi_cipher_build:
+    needs: *needs_plan
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_cipher_state == 'reserved'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: *read_permissions
+    steps:
+      - *ref_check
+      - *plugin_checkout
+      - *setup_bun
+      - *plugin_install
+      - name: Write the release into the manifest
+        env:
+          PACKAGE: plugins/pi-cipher
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_cipher.version }}
+        run: .github/scripts/release-cipher-manifest.sh
+      - name: Pack plugin
+        run: *bun_pack
+        working-directory: plugins/pi-cipher
+      - name: Check the packed tarball names the publishing repository
+        run: .github/scripts/release-check-packed-repository.sh plugins/pi-cipher
+      - uses: *upload_archive_action
+        with:
+          name: pi-cipher-tarball
+          path: plugins/pi-cipher/*.tgz
+          if-no-files-found: error
+      - *credential_tripwire
 
+  claude_code_cipher_build:
+    needs: *needs_plan
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_code_cipher_state == 'reserved'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: *read_permissions
+    steps:
+      - *ref_check
+      - *plugin_checkout
+      - *setup_bun
+      - *plugin_install
+      - name: Write the release into the manifest
+        env:
+          PACKAGE: plugins/claude-code-cipher
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_code_cipher.version }}
+        run: .github/scripts/release-cipher-manifest.sh
+      - name: Pack plugin
+        run: *bun_pack
+        working-directory: plugins/claude-code-cipher
+      - name: Check the packed tarball
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_code_cipher.version }}
+        run: |
+          .github/scripts/release-check-packed-repository.sh plugins/claude-code-cipher
+          tar -xzOf plugins/claude-code-cipher/*.tgz package/.claude-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
+      - uses: *upload_archive_action
+        with:
+          name: claude-code-cipher-tarball
+          path: plugins/claude-code-cipher/*.tgz
+          if-no-files-found: error
+      - *credential_tripwire
 
+  codex_cipher_build:
+    needs: *needs_plan
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_cipher_state == 'reserved'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: *read_permissions
+    steps:
+      - *ref_check
+      - *plugin_checkout
+      - *setup_bun
+      - *plugin_install
+      - name: Write the release into the manifest
+        env:
+          PACKAGE: plugins/codex-cipher
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_cipher.version }}
+        run: .github/scripts/release-cipher-manifest.sh
+      - name: Pack plugin
+        run: *bun_pack
+        working-directory: plugins/codex-cipher
+      - name: Check the packed tarball
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_cipher.version }}
+        run: |
+          .github/scripts/release-check-packed-repository.sh plugins/codex-cipher
+          tar -xzOf plugins/codex-cipher/*.tgz package/.codex-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
+      - uses: *upload_archive_action
+        with:
+          name: codex-cipher-tarball
+          path: plugins/codex-cipher/*.tgz
+          if-no-files-found: error
+      - *credential_tripwire
 
+  claude_code_dispatch_build:
+    needs: *needs_plan
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_code_dispatch_state == 'reserved'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: *read_permissions
+    steps:
+      - *ref_check
+      - *plugin_checkout
+      - *setup_bun
+      - *plugin_install
+      - name: Write the release into the manifest
+        env:
+          PACKAGE: packages/claude-code-dispatch
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_code_dispatch.version }}
+        run: .github/scripts/release-dispatch-host-manifest.sh
+      - name: Build dist
+        run: bun scripts/build.ts
+        working-directory: packages/claude-code-dispatch
+      - name: Pack plugin
+        run: *bun_pack
+        working-directory: packages/claude-code-dispatch
+      - name: Check the packed tarball names the publishing repository and the host descriptor
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_code_dispatch.version }}
+        run: |
+          .github/scripts/release-check-packed-repository.sh packages/claude-code-dispatch
+          tar -xzOf packages/claude-code-dispatch/*.tgz package/.claude-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
+      - uses: *upload_archive_action
+        with:
+          name: claude-code-dispatch-tarball
+          path: packages/claude-code-dispatch/*.tgz
+          if-no-files-found: error
+      - *credential_tripwire
 
+  codex_dispatch_build:
+    needs: *needs_plan
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_dispatch_state == 'reserved'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: *read_permissions
+    steps:
+      - *ref_check
+      - *plugin_checkout
+      - *setup_bun
+      - *plugin_install
+      - name: Write the release into the manifest
+        env:
+          PACKAGE: plugins/codex-dispatch
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_dispatch.version }}
+        run: .github/scripts/release-dispatch-host-manifest.sh
+      - name: Build dist
+        run: bun run build
+        working-directory: plugins/codex-dispatch
+      - name: Pack plugin
+        run: *bun_pack
+        working-directory: plugins/codex-dispatch
+      - name: Check the packed tarball names the publishing repository and the host descriptor
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_dispatch.version }}
+        run: |
+          .github/scripts/release-check-packed-repository.sh plugins/codex-dispatch
+          tar -xzOf plugins/codex-dispatch/*.tgz package/.codex-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
+      - uses: *upload_archive_action
+        with:
+          name: codex-dispatch-tarball
+          path: plugins/codex-dispatch/*.tgz
+          if-no-files-found: error
+      - *credential_tripwire
 
   worker_image:
     needs: [plan_and_reserve, image_source, daemon_rollback]
@@ -416,8 +538,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     cache-mode: write
-    permissions:
-      contents: read
+    permissions: *read_permissions
     defaults: &worker_source_defaults
       run:
         working-directory: .release-source
@@ -429,25 +550,24 @@ jobs:
       digest: ${{ steps.archive.outputs.digest }}
     steps: &worker_image_steps
       - &worker_workflow_checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *checkout_action
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.bazelversion
+            /.bun-version
             /.github/actions/install-changie/
             /.github/actions/remote-cache-drain/
             /.github/actions/setup-bazel/
+            /.github/actions/setup-bun/
             /.github/actions/worker-notice-sources/
             /.github/ci-tools.yaml
             /.github/release-version-args.json
-            /.github/scripts/ci-tools.sh
-            /.github/scripts/release-bump.sh
-            /.github/scripts/release-plan.sh
-            /.github/scripts/release-version-args.jq
+            /.github/scripts/
       - &worker_source_checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *checkout_action
         with:
           ref: ${{ env.RELEASE_SHA }}
           path: .release-source
@@ -455,6 +575,8 @@ jobs:
           filter: ${{ github.event_name == 'workflow_dispatch' && 'blob:none' || '' }}
           persist-credentials: false
       - uses: ./.github/actions/install-changie
+        if: github.event_name == 'workflow_dispatch'
+      - uses: ./.github/actions/setup-bun
         if: github.event_name == 'workflow_dispatch'
       - uses: ./.github/actions/worker-notice-sources
         id: worker_notices
@@ -465,27 +587,21 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          raw=$(jq -er --arg family legion -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json")
-          mapfile -t args <<< "$raw"
-          "$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" legion-v packages/daemon "$RUNNER_TEMP/release-notes.md" "${args[@]}" >> "$GITHUB_OUTPUT"
+        run: >-
+          "$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh"
+          legion legion-v packages/daemon "$RUNNER_TEMP/release-notes.md"
+          >> "$GITHUB_OUTPUT"
       - name: Plan the test image's plugin versions
         id: plugins
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          resolved() {
-            local family=$1 prefix=$2 package=$3 raw plan
-            local -a args=()
-            raw=$(jq -er --arg family "$family" -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json") || return 1
-            mapfile -t args <<< "$raw" || return 1
-            plan=$("$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" "$prefix" "$package" /dev/null "${args[@]}") || return 1
-            awk -F= '$1=="version" {v=$2} $1=="previous" {p=$2} END {print v != "" ? v : p}' <<< "$plan"
-          }
-          pi_envoy=$(resolved pi_envoy pi-envoy-v packages/pi-envoy)
-          pi_legion=$(resolved pi_legion pi-legion-v packages/pi-legion)
-          pi_dispatch=$(resolved pi_dispatch pi-dispatch-v plugins/pi-dispatch)
+          export RELEASE_SOURCE_ROOT="$GITHUB_WORKSPACE/.release-source"
+          resolve="$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh"
+          pi_envoy=$("$resolve" --resolved pi_envoy pi-envoy-v packages/pi-envoy) || exit 1
+          pi_legion=$("$resolve" --resolved pi_legion pi-legion-v packages/pi-legion) || exit 1
+          pi_dispatch=$("$resolve" --resolved pi_dispatch pi-dispatch-v plugins/pi-dispatch) || exit 1
           printf 'pi_envoy=%s\npi_legion=%s\npi_dispatch=%s\n' "$pi_envoy" "$pi_legion" "$pi_dispatch" >> "$GITHUB_OUTPUT"
       - name: Read the worker image versions
         id: image
@@ -497,8 +613,7 @@ jobs:
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
           omp_pin=$(<.omp-pin)
-          printf 'omp_version=%s\n' "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
-          printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${RELEASE_SHA::12}}" >> "$GITHUB_OUTPUT"
+          printf 'omp_version=%s\nname=%s\nlabel=%s\n' "${omp_pin##*@}" "$image" "${VERSION:-sha-${RELEASE_SHA::12}}" >> "$GITHUB_OUTPUT"
           printf 'pi_legion=%s\npi_envoy=%s\npi_dispatch=%s\n' "$PI_LEGION" "$PI_ENVOY" "$PI_DISPATCH" >> "$GITHUB_OUTPUT"
       - name: Read the contract rank
         id: contract_order
@@ -506,14 +621,14 @@ jobs:
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: &buildx_setup docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           cleanup: false
-          driver-opts: |
+          driver-opts: &buildkit_driver_opts |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
+      - uses: &docker_build_push docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env: &docker_summary_off
           DOCKER_BUILD_SUMMARY: 'false'
         with:
           context: .release-source
@@ -537,13 +652,24 @@ jobs:
           digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
             jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *checkout_action
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: |
+            .github/scripts/worker-image-check.sh
+            packages/daemon/docker/tool-namespace-check.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check tool shutdown in the worker image
+        working-directory: .release-workflow
+        run: .github/scripts/worker-image-check.sh "$RUNNER_TEMP/worker.oci.tar"
+      - uses: *upload_archive_action
         with:
           name: worker-oci
           path: ${{ runner.temp }}/worker.oci.tar
           if-no-files-found: error
-      - name: Check this job holds no credential
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_check
 
   worker_image_test:
     if: >-
@@ -553,8 +679,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     cache-mode: read
-    permissions:
-      contents: read
+    permissions: *read_permissions
     defaults: *worker_source_defaults
     env:
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
@@ -577,8 +702,7 @@ jobs:
       fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: read
+    permissions: *read_permissions
     cache-mode: read
     defaults: *worker_source_defaults
     env:
@@ -614,17 +738,14 @@ jobs:
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: *buildx_setup
         if: *has_dist_recipe
         with:
-          driver-opts: |
-            provenance-add-gha=false
-            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          driver-opts: *buildkit_driver_opts
       - name: Export the worker payload
         if: *has_dist_recipe
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          DOCKER_BUILD_SUMMARY: 'false'
+        uses: *docker_build_push
+        env: *docker_summary_off
         with:
           context: .release-source
           file: .release-source/packages/daemon/docker/worker.Dockerfile
@@ -652,21 +773,20 @@ jobs:
             jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
           image=$(.github/scripts/repo-paths.sh dist_image)
           printf 'image=%s\ndigest=%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         if: *has_dist_recipe
         with:
           name: ${{ github.event_name == 'workflow_dispatch' && 'legion-dist-oci' || 'legion-dist' }}
           path: ${{ runner.temp }}/dist.oci.tar
           if-no-files-found: error
           compression-level: 0
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         if: *has_dist_recipe
         with:
           name: legion-dist-inventory
           path: ${{ runner.temp }}/dist-files.txt
           if-no-files-found: error
-      - name: Check this job holds no credential
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_check
 
   envoy_image_build:
     needs: [plan_and_reserve, image_source]
@@ -674,7 +794,33 @@ jobs:
       always() && !cancelled() && github.event_name == 'push' &&
       needs.image_source.result == 'success' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')
-    name: Listener binary and image (${{ matrix.arch }})
+    uses: ./.github/workflows/release-envoy-image.yaml
+    cache-mode: write
+    permissions:
+      contents: read
+    with:
+      commit: ${{ needs.image_source.outputs.commit }}
+      name: Listener binary and image
+
+  envoy_image_test:
+    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.images == 'all' || inputs.images == 'dispatch') && needs.image_source.result == 'success'
+    needs: image_source
+    uses: ./.github/workflows/release-envoy-image.yaml
+    cache-mode: read
+    permissions:
+      contents: read
+    with:
+      commit: ${{ needs.image_source.outputs.commit }}
+      name: Listener test image
+
+  merge_window_docker:
+    needs: [plan_and_reserve, image_source]
+    if: >-
+      always() && !cancelled() && needs.image_source.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.images == 'all' || inputs.images == 'dispatch')) ||
+      (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
+      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
+    name: merge window docker (${{ matrix.arch }})
     strategy: &image_platforms
       fail-fast: true
       matrix:
@@ -684,24 +830,21 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 80
-    cache-mode: write
+    timeout-minutes: 20
+    cache-mode: read
     permissions:
       contents: read
-    env: &envoy_image_env
+    env:
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
-      OCI_ARCHIVE: envoy
-      OCI_ARTIFACT: envoy-image-oci
-      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ needs.image_source.outputs.commit }}
-      # The runner VM is discarded. Ryuk adds another image pull to the smoke test.
-      TESTCONTAINERS_RYUK_DISABLED: "true"
-    steps: &envoy_image_steps
+      OCI_ARCHIVE: envoy-merge-window
+      OCI_ARTIFACT: merge-window-image-oci
+    steps:
       - &image_checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *checkout_action
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
-      - &image_revision
+      - &require_commit
         name: Require the commit itself, not a tag's id
         run: |
           revision=$(git rev-parse HEAD)
@@ -717,104 +860,20 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Generate Go contracts
-        run: |
-          generation=$(bun -e '
-            const { scripts } = await Bun.file("package.json").json();
-            process.stdout.write("gen:go:envoy-web" in scripts ? "gen:go:envoy-web" : "gen:go");
-          ')
-          bun run "$generation"
-        working-directory: packages/contracts
-      - name: Build the Listener archive
-        if: github.event_name == 'push'
-        env:
-          SHA: ${{ env.RELEASE_SHA }}
-          GOOS: linux
-          GOARCH: ${{ matrix.arch }}
-        run: |
-          mkdir -p out
-          go build -buildvcs=false -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
-            -o out/envoy-listener ./cmd/listener
-          go version -m out/envoy-listener | grep -F -- "buildversion.commit=$SHA" >/dev/null
-          ../../scripts/go-third-party-notices.sh out/THIRD_PARTY_NOTICES ./cmd/listener
-          tar czf "legion-envoy-$GOARCH.tar.gz" -C out envoy-listener THIRD_PARTY_NOTICES
-        working-directory: packages/envoy
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
-        with:
-          name: legion-envoy-${{ matrix.arch }}
-          path: packages/envoy/legion-envoy-${{ matrix.arch }}.tar.gz
-          if-no-files-found: error
-      - name: Build the merge-bot-check archive
-        if: github.event_name == 'push'
-        env:
-          SHA: ${{ env.RELEASE_SHA }}
-          GOOS: linux
-          GOARCH: ${{ matrix.arch }}
-          CGO_ENABLED: "0"
-        run: |
-          mkdir -p out/merge-bot-check
-          go build -buildvcs=false -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
-            -o out/merge-bot-check/merge-bot-check ./cmd/merge-bot-check
-          go version -m out/merge-bot-check/merge-bot-check | grep -F -- "buildversion.commit=$SHA" >/dev/null
-          for command in failed-targets executed-inputs; do
-            if ! help=$(out/merge-bot-check/merge-bot-check "$command" --help 2>&1); then
-              printf '%s\n' "$help" >&2
-              exit 1
-            fi
-          done
-          ../../scripts/go-third-party-notices.sh out/merge-bot-check/THIRD_PARTY_NOTICES ./cmd/merge-bot-check
-          tar czf "merge-bot-check-$GOARCH.tar.gz" -C out/merge-bot-check merge-bot-check THIRD_PARTY_NOTICES
-        working-directory: packages/envoy
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
-        with:
-          name: legion-envoy-merge-bot-check-${{ matrix.arch }}
-          path: packages/envoy/merge-bot-check-${{ matrix.arch }}.tar.gz
-          if-no-files-found: error
-      - name: Build the listener image the smoke test runs against
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
+      - name: Build the merge window worker
+        uses: *docker_build_push
+        env: &docker_build_quiet
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
         with:
           context: .
-          file: packages/envoy/docker/Dockerfile
-          load: true
-          provenance: false
-          build-args: |
-            LEGION_COMMIT=${{ env.RELEASE_SHA }}
-          tags: ${{ env.ENVOY_SMOKE_IMAGE }}
-      - name: Container smoke test (testcontainers)
-        # The test reads GITHUB_SHA to check the revision embedded in the image.
-        run: |
-          # shellcheck disable=SC2046
-          GITHUB_SHA="$RELEASE_SHA" go test $(scripts/nats-server-stamp.sh) -tags smoke,testhooks -v -timeout 5m ./internal/smoke/
-        working-directory: packages/envoy
-      - id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
-        # Do not import registry cache into the attested build.
-        with:
-          context: .
-          file: packages/envoy/docker/Dockerfile
+          file: packages/envoy/docker/merge-window.Dockerfile
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min
-          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
-          build-args: |
-            LEGION_COMMIT=${{ env.RELEASE_SHA }}
+          outputs: &oci_matrix_output type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+          build-args: &legion_commit_arg LEGION_COMMIT=${{ env.RELEASE_SHA }}
       - &upload_archive
-        uses: &upload_archive_action actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        uses: *upload_archive_action
         with: &upload_archive_inputs
           name: ${{ env.OCI_ARTIFACT }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
@@ -823,58 +882,8 @@ jobs:
         name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  envoy_image_test:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.image_source.result == 'success'
-    needs: image_source
-    name: Listener test image (${{ matrix.arch }})
-    strategy: *image_platforms
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 80
-    cache-mode: read
-    permissions:
-      contents: read
-    env: *envoy_image_env
-    steps: *envoy_image_steps
-
-  merge_window_docker:
-    needs: [plan_and_reserve, image_source]
-    if: >-
-      always() && !cancelled() && needs.image_source.result == 'success' &&
-      (github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
-      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
-    name: merge window docker (${{ matrix.arch }})
-    strategy: *image_platforms
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    cache-mode: read
-    permissions:
-      contents: read
-    env:
-      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
-      OCI_ARCHIVE: envoy-merge-window
-      OCI_ARTIFACT: merge-window-image-oci
-    steps:
-      - *image_checkout
-      - *image_revision
-      - *image_buildx
-      - name: Build the merge window worker
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
-        with:
-          context: .
-          file: packages/envoy/docker/merge-window.Dockerfile
-          platforms: linux/${{ matrix.arch }}
-          provenance: mode=min
-          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
-          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
-      - *upload_archive
-      - *image_credential_tripwire
-
   merge_proofs_docker:
-    needs: [plan_and_reserve, image_source]
+    needs: *needs_pi
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.image_source.result == 'success' && needs.plan_and_reserve.result == 'success' &&
@@ -883,8 +892,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     cache-mode: read
-    permissions:
-      contents: read
+    permissions: *read_permissions
     env:
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
       OCI_ARCHIVE: envoy-merge-proofs
@@ -893,17 +901,15 @@ jobs:
       - *image_checkout
       - *image_buildx
       - name: Export the merge proofs image with provenance
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
+        uses: *docker_build_push
+        env: *docker_build_quiet
         with:
           context: .
           file: packages/envoy/docker/merge-proofs.Dockerfile
           platforms: linux/amd64
           provenance: mode=min
           outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-amd64.oci.tar
-          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+          build-args: *legion_commit_arg
       - uses: *upload_archive_action
         with:
           name: ${{ env.OCI_ARTIFACT }}-amd64
@@ -912,10 +918,10 @@ jobs:
       - *image_credential_tripwire
 
   intake_receiver_docker:
-    needs: [plan_and_reserve, image_source]
+    needs: *needs_pi
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch') ||
+      ((github.event_name == 'workflow_dispatch' && inputs.images == 'all') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
     name: intake receiver docker (${{ matrix.arch }})
@@ -923,34 +929,31 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     cache-mode: read
-    permissions:
-      contents: read
+    permissions: *read_permissions
     env:
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
       OCI_ARCHIVE: envoy-intake-receiver
       OCI_ARTIFACT: intake-receiver-image-oci
       INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ needs.image_source.outputs.commit }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: *checkout_action
         with:
           ref: ${{ env.RELEASE_SHA }}
           path: .release-source
           persist-credentials: false
       - *image_buildx
       - name: Build the receiver image for its smoke check
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
+        uses: *docker_build_push
+        env: *docker_build_quiet
         with:
           context: .release-source
           file: .release-source/packages/envoy/docker/intake-receiver.Dockerfile
           load: true
           provenance: false
-          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+          build-args: *legion_commit_arg
           tags: ${{ env.INTAKE_RECEIVER_IMAGE }}
       # The selected commit supplies the image, not the code and tools that judge it.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: *checkout_action
         with:
           ref: ${{ github.workflow_sha }}
           path: .release-workflow
@@ -963,7 +966,7 @@ jobs:
             /packages/envoy/go.sum
             /packages/envoy/intake_inventory_test.go
             /packages/envoy/internal/testimage/
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: *setup_go_action
         with:
           go-version-file: .release-workflow/packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -985,38 +988,35 @@ jobs:
             -args -intake-image-archive "$work/receiver.tar"
           docker run --rm "$INTAKE_RECEIVER_IMAGE" --help
       - name: Export the tested receiver image with provenance
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
+        uses: *docker_build_push
+        env: *docker_build_quiet
         with:
           context: .release-source
           file: .release-source/packages/envoy/docker/intake-receiver.Dockerfile
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min
-          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
-          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+          outputs: *oci_matrix_output
+          build-args: *legion_commit_arg
       - *upload_archive
       - name: Check this job holds no credential (tripwire)
         working-directory: .release-source
         run: .github/scripts/release-push.sh no-credential
 
   envoy_archive_build:
-    needs: plan_and_reserve
+    needs: *needs_plan
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' &&
       needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    permissions:
-      contents: read
+    permissions: *read_permissions
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: *checkout_action
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: *setup_go_action
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -1026,7 +1026,7 @@ jobs:
         env:
           TAG: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.tag }}
         run: .github/scripts/release-build-agent-secrets.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: agent-secrets-assets
           path: agent-secrets-assets/
@@ -1036,33 +1036,32 @@ jobs:
           go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"
           go run -buildvcs=false ./cmd/dispatch-grant -listeners "$RUNNER_TEMP/listener-grant.json"
         working-directory: packages/envoy
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: legion-envoy-dispatch-grant
           path: ${{ runner.temp }}/dispatch-grant.json
           if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: legion-envoy-listener-grant
           path: ${{ runner.temp }}/listener-grant.json
           if-no-files-found: error
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   infra_check:
-    needs: plan_and_reserve
+    needs: *needs_plan
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' &&
       needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    permissions:
-      contents: read
+    permissions: *read_permissions
     outputs:
       provider_version: ${{ steps.provider.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &release_checkout
+        uses: *checkout_action
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
@@ -1070,7 +1069,8 @@ jobs:
         run: |
           version=$(jq -er .version packages/envoy/infra/aws-provider/pins.json)
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - &infra_go_setup
+        uses: *setup_go_action
         with:
           go-version-file: packages/envoy/infra/go.mod
           go-download-base-url: https://go.dev/dl
@@ -1082,11 +1082,10 @@ jobs:
         run: |
           # shellcheck disable=SC2046
           go -C packages/envoy/infra test $(packages/envoy/scripts/nats-server-stamp.sh) ./...
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   infra_build:
-    needs: plan_and_reserve
+    needs: *needs_plan
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' &&
@@ -1097,19 +1096,10 @@ jobs:
         target: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).infra_targets }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    permissions:
-      contents: read
+    permissions: *read_permissions
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: packages/envoy/infra/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+      - *release_checkout
+      - *infra_go_setup
       - uses: ./.github/actions/install-pulumi
         if: matrix.target == 'linux/amd64'
       - name: Build the infrastructure archives
@@ -1122,35 +1112,30 @@ jobs:
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
         run: .github/scripts/release-smoke-envoy-infra.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: envoy-infra-assets-${{ strategy.job-index }}
           path: assets/
           if-no-files-found: error
           compression-level: 0
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   nats_hub_build:
-    needs: [plan_and_reserve, image_source]
+    needs: *needs_pi
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch') ||
+      ((github.event_name == 'workflow_dispatch' && inputs.images == 'all') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     cache-mode: read
-    permissions:
-      contents: read
-    env:
+    permissions: *read_permissions
+    env: &release_sha_env
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
     outputs:
       digest: ${{ steps.archive.outputs.digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
+      - *release_checkout
       - uses: ./.github/actions/setup-bazel
         with:
           restore-repository-cache: 'false'
@@ -1172,24 +1157,21 @@ jobs:
           tar -C "$layout" --dereference --mode=u+w -cf "$RUNNER_TEMP/nats-hub.oci.tar" .
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "nats-hub image index: $digest"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: nats-hub-oci
           path: ${{ runner.temp }}/nats-hub.oci.tar
           if-no-files-found: error
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   postgres_fixture_test:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch' && needs.image_source.result == 'success'
+    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.images == 'all' && needs.image_source.result == 'success'
     needs: image_source
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     cache-mode: read
-    permissions:
-      contents: read
-    env:
-      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
+    permissions: *read_permissions
+    env: *release_sha_env
     steps:
       - *image_checkout
       - name: Check the selected commit for the PostgreSQL fixture
@@ -1217,7 +1199,7 @@ jobs:
           digest=$(jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$layout/index.json")
           tar -C "$layout" --dereference --mode=u+w -cf "$RUNNER_TEMP/postgres-fixture.oci.tar" .
           printf 'PostgreSQL fixture image index: %s\n' "$digest"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         if: *has_postgres_recipe
         with:
           name: postgres-fixture-oci
@@ -1226,15 +1208,14 @@ jobs:
       - *image_credential_tripwire
 
   loadtest_image_build:
-    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch' && needs.image_source.result == 'success'
+    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.images == 'all' || inputs.images == 'loadtest') && needs.image_source.result == 'success'
     needs: image_source
     name: Loadtest image (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     cache-mode: none
-    permissions:
-      contents: read
+    permissions: *read_permissions
     env:
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
       OCI_ARCHIVE: loadtest
@@ -1243,12 +1224,18 @@ jobs:
       LOADTEST_SMOKE_IMAGE: legion-loadtest:smoke
     steps:
       - *image_checkout
+      - *require_commit
       - name: Check the selected commit for a loadtest Dockerfile
         id: loadtest_recipe
         shell: bash
+        env:
+          IMAGES: ${{ inputs.images }}
         run: |
           if [[ -e $LOADTEST_DOCKERFILE || -L $LOADTEST_DOCKERFILE ]]; then
             echo 'present=true' >> "$GITHUB_OUTPUT"
+          elif [[ $IMAGES == loadtest ]]; then
+            echo "::error::images=loadtest builds the load test's image alone, and the selected commit has no $LOADTEST_DOCKERFILE." >&2
+            exit 1
           else
             echo 'present=false' >> "$GITHUB_OUTPUT"
             echo 'Skipping loadtest: the selected commit has no loadtest Dockerfile.'
@@ -1256,10 +1243,9 @@ jobs:
       - if: &has_loadtest_recipe steps.loadtest_recipe.outputs.present == 'true'
         uses: *buildx_action
         with: *buildx_inputs
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: *docker_build_push
         if: *has_loadtest_recipe
-        env:
-          DOCKER_BUILD_SUMMARY: 'false'
+        env: *docker_summary_off
         with:
           context: .
           file: ${{ env.LOADTEST_DOCKERFILE }}
@@ -1268,10 +1254,10 @@ jobs:
           provenance: false
           load: true
           tags: ${{ env.LOADTEST_SMOKE_IMAGE }}
-          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
-          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+          outputs: *oci_matrix_output
+          build-args: *legion_commit_arg
       # The selected source may predate the workflow's smoke test.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: *checkout_action
         if: *has_loadtest_recipe
         with:
           ref: ${{ github.workflow_sha }}
@@ -1287,19 +1273,16 @@ jobs:
         with: *upload_archive_inputs
       - *image_credential_tripwire
 
-
   postgres_fixture_build:
-    needs: [plan_and_reserve, image_source]
+    needs: *needs_pi
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' &&
       needs.image_source.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
+    permissions: *read_permissions
+    env: *release_sha_env
     outputs:
       digest: ${{ steps.archive.outputs.digest }}
     steps:
@@ -1309,10 +1292,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
           test "$RELEASE_SHA" = "$GITHUB_SHA"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
+      - *release_checkout
       - uses: ./.github/actions/setup-bazel
       - name: Test PostgreSQL bootstrap and both extensions
         run: |
@@ -1333,9 +1313,7 @@ jobs:
           name: postgres-fixture-oci
           path: ${{ runner.temp }}/postgres-fixture.oci.tar
           if-no-files-found: error
-      - name: Check this job holds no credential
-        run: .github/scripts/release-push.sh no-credential
-
+      - *credential_check
 
   envoy_publish:
     needs: [plan_and_reserve, envoy_image_build, merge_window_docker, merge_proofs_docker, intake_receiver_docker, envoy_archive_build]
@@ -1347,8 +1325,6 @@ jobs:
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped' ||
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' && needs.envoy_archive_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-listener.yaml
-    secrets:
-      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       actions: read
       contents: write
@@ -1358,7 +1334,6 @@ jobs:
     with:
       version: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.version }}
       notes: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.notes == 'true' }}
-
 
   infra_publish:
     needs: [plan_and_reserve, infra_check, infra_build, nats_hub_build, postgres_fixture_build]
@@ -1381,9 +1356,8 @@ jobs:
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
       postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}
 
-
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image, dist_build]
+    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, codex_envoy_build, pi_cipher_build, claude_code_cipher_build, codex_cipher_build, claude_code_dispatch_build, codex_dispatch_build, worker_image, dist_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' &&

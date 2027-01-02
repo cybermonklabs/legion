@@ -107,15 +107,6 @@ function dispatch(
       const body: unknown = JSON.parse(String(init.body));
       const named =
         typeof body === "object" && body !== null && "delete_count" in body ? body.delete_count : 0;
-      if (typeof named === "number" && count !== undefined && named > count) {
-        return json(
-          {
-            code: "DELETE_COUNT_NOT_READ",
-            error: `This change names delete_count ${named}, but the document's count of deletes is ${count}`,
-          },
-          400
-        );
-      }
       if (named !== count) {
         return json(
           {
@@ -127,11 +118,13 @@ function dispatch(
       }
     }
     switch (request) {
-      case "GET /api/v1/issues/DSP-42":
+      case "GET /api/v2/issues/DSP-42":
         return json({
           key: "DSP-42",
           primary_artifact_id: "doc-spec",
-          artifacts: [{ id: "doc-spec", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "doc-spec", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
         });
       case "GET /api/v1/issues/DSP-42/comments":
       case "GET /api/v1/issues/DSP-42/asks":
@@ -250,7 +243,7 @@ const WRITES: ContentWrite[] = [
       artifact: "spec",
       ops: [{ op: "replace", find: "Spec", with: "The spec" }],
     },
-    before: ["GET /api/v1/issues/DSP-42"],
+    before: ["GET /api/v2/issues/DSP-42"],
     read: "GET /api/v1/artifacts/doc-spec/text",
     write: "POST /api/v1/artifacts/doc-spec/edits",
   },
@@ -289,7 +282,7 @@ describe("a command that writes a document's content names the count of deletes 
     await run(row.tool, row.args, fetchImpl);
 
     expect(sent.map((one) => one.request)).toEqual([...row.before, row.read, row.write]);
-    expect(bodyOf(sent, row.write).delete_count).toBe(3);
+    expect(bodyOf(sent, row.write)["delete_count"]).toBe(3);
   });
 
   test.each(WRITES)("$command sends none where the text read answers no count", async (row) => {
@@ -377,7 +370,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts").delete_count).toBe(2);
+    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")["delete_count"]).toBe(2);
   });
 
   test("artifact --force over a document outside the Proof schema sends none where an older Dispatch's refusal names no count", async () => {
@@ -475,7 +468,7 @@ describe("a command that writes a document's content names the count of deletes 
       "GET /api/v1/artifacts/doc-spec/text",
       `PATCH /api/v2/asks/${BLOCK_ASK}`,
     ]);
-    expect(bodyOf(sent, `PATCH /api/v2/asks/${BLOCK_ASK}`).delete_count).toBe(3);
+    expect(bodyOf(sent, `PATCH /api/v2/asks/${BLOCK_ASK}`)["delete_count"]).toBe(3);
   });
 });
 
@@ -502,22 +495,6 @@ describe("a command that names the count its content was made at", () => {
     expect(refused).toMatchObject(STALE);
     expect(sent.map((one) => one.request)).toEqual([...DOC_EDIT.before, DOC_EDIT.write]);
     expect(bodyOf(sent, DOC_EDIT.write)).toMatchObject({ precondition: EARLIER, delete_count: 0 });
-  });
-
-  test("doc-edit naming the deletes of its own change as its count reports DELETE_COUNT_NOT_READ, not a delete since the read", async () => {
-    const { sent, fetchImpl } = dispatch(0, undefined, { fenced: true });
-
-    const refused = await refusal(
-      run(
-        "dispatch_doc_edit",
-        { ...DOC_EDIT.args, precondition: EARLIER, delete_count: 1 },
-        fetchImpl
-      )
-    );
-
-    expect(refused).toMatchObject({ code: "DELETE_COUNT_NOT_READ", status: 400 });
-    expect(sent.map((one) => one.request)).toEqual([...DOC_EDIT.before, DOC_EDIT.write]);
-    expect(bodyOf(sent, DOC_EDIT.write)).toMatchObject({ precondition: EARLIER, delete_count: 1 });
   });
 
   test.each([
@@ -567,7 +544,7 @@ describe("a command that names the count its content was made at", () => {
       DOC_EDIT.read,
       DOC_EDIT.write,
     ]);
-    expect(bodyOf(sent, DOC_EDIT.write).delete_count).toBe(1);
+    expect(bodyOf(sent, DOC_EDIT.write)["delete_count"]).toBe(1);
   });
 
   test.each([
@@ -593,7 +570,7 @@ describe("a command that names the count its content was made at", () => {
 
     expect(refused).toMatchObject(STALE);
     expect(sent.map((one) => one.request)).toEqual([...row.reads, row.write]);
-    expect(bodyOf(sent, row.write).delete_count).toBe(0);
+    expect(bodyOf(sent, row.write)["delete_count"]).toBe(0);
   });
 
   test.each([-1, 1.5])("a count of %p is refused before any request", async (count) => {

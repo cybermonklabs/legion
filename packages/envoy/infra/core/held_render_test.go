@@ -207,8 +207,8 @@ func TestWithoutHeldTheRenderIsUnchanged(t *testing.T) {
 			t.Parallel()
 			plain, kinded := defaultRenderInput(t), kindedRenderInput(t)
 			if step != natslayout.StepNone {
-				plain.Layout, plain.EdgeMachines = step, []string{stepEdgeMachine}
-				kinded.Layout, kinded.EdgeMachines = step, []string{stepEdgeMachine}
+				plain.Layout, plain.EdgeMachines, plain.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
+				kinded.Layout, kinded.EdgeMachines, kinded.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
 			}
 			require.False(t, kinded.Held)
 			text, err := kinded.Render(hubHeader)
@@ -251,7 +251,7 @@ func TestTheHeldRenderRollsThePods(t *testing.T) {
 	rows := map[string]row{"default": {heldRenderInput(t), true}, "marker-alone": {markerAlone(t), false}, "ack-writer": {ackWriter, true}}
 	for _, step := range layoutSteps {
 		a := markerAlone(t)
-		a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
+		a.Layout, a.EdgeMachines, a.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
 		rows[string(step)] = row{a, false}
 	}
 	denies := func(t *testing.T, text string) map[string][2][]string {
@@ -315,7 +315,7 @@ func TestStaticPublishDenyReachesEveryUserOfEachRender(t *testing.T) {
 					a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
 				}
 				a.Held = held
-				a.StaticPublishDeny = []string{deny}
+				a.StaticPublishDeny = append([]string{deny}, fanoutDenies...)
 				text, err := a.Render(hubHeader)
 				require.NoError(t, err)
 				users, err := core.ConfUsers([]byte(text))

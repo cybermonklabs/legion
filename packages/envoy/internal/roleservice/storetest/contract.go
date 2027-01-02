@@ -3,9 +3,12 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 // Record is a value that a store takes for one of the service's own, since it has a version.
@@ -13,7 +16,22 @@ func Record(text string) []byte { return fmt.Appendf(nil, `{"v":1,"text":%q}`, t
 
 const bucketKey = "ACME.reviewer"
 
+func givenBack(t *testing.T, key, text string) []byte {
+	t.Helper()
+	role, err := rolelease.ParseRole(key)
+	epoch := 1 + slices.Index([]string{"one", "two", "three", "four"}, text)
+	if err != nil || epoch == 0 {
+		t.Fatalf("the contract has no lease %q of %s (%v)", text, key, err)
+	}
+	raw, err := rolelease.EncodeLease(rolelease.Lease{Role: role, Epoch: uint64(epoch), ReleasedAt: time.UnixMilli(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 // TestBucket runs the cases of a bucket whose records are only written. open gives an empty one for each case.
+// Each record is a lease that was given back long ago, since a store can refuse that any other one is gone.
 func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket) {
 	const key = bucketKey
 	runBucket(t, open, map[string]func(*bucketCase){
@@ -125,7 +143,7 @@ func (c *bucketCase) reads(key, want string) uint64 {
 	record, err := c.bucket.Read(c.ctx, key)
 	value := ""
 	if want != "" {
-		value = string(Record(want))
+		value = string(givenBack(c.t, key, want))
 	}
 	if err != nil || record.Found != (want != "") || string(record.Value) != value {
 		c.t.Fatalf("Read(%s) = %+v (%v), want %q", key, record, err, value)
@@ -135,7 +153,7 @@ func (c *bucketCase) reads(key, want string) uint64 {
 
 func (c *bucketCase) write(key, value string, read uint64, want bool) {
 	c.t.Helper()
-	if landed, err := c.bucket.Write(c.ctx, key, Record(value), read); err != nil || landed != want {
+	if landed, err := c.bucket.Write(c.ctx, key, givenBack(c.t, key, value), read); err != nil || landed != want {
 		c.t.Fatalf("Write(%s, %q, %d) = %t (%v), want %t", key, value, read, landed, err, want)
 	}
 }

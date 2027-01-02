@@ -1,3 +1,4 @@
+import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
@@ -21,7 +22,7 @@ import {
   rowType,
   rowUrgency,
 } from "./list-row";
-import { INBOX_SECTIONS, type InboxSection, sectionOf, UNASSIGNED_FILTER_VALUE } from "./sections";
+import { INBOX_SECTIONS, type InboxSection, sectionOf } from "./sections";
 import { isSnoozed } from "./snooze";
 
 export interface InboxGroup {
@@ -65,6 +66,7 @@ export function dimensionValue(
 
 export const TYPE_LABELS: Record<InboxFilterType, string> = {
   approval: "Approval",
+  "check-in": "Check-ins",
   decision: "Decision",
   question: "Question",
   reply: "Threads",
@@ -138,7 +140,9 @@ function bandLabel(
 ): string | undefined {
   if (by === "none") return undefined;
   if (by === "waiting-on") return titles[key as InboxSection] ?? key;
-  if (by === "type" && key !== "reply") return `${dimensionValueLabel(by, key)}s`;
+  if (by === "type" && key !== "reply" && key !== "check-in") {
+    return `${dimensionValueLabel(by, key)}s`;
+  }
   return dimensionValueLabel(by, key);
 }
 

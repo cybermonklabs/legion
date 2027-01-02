@@ -1,0 +1,14 @@
+# nats-lists-open-session-counts-as-compared: a session that the comparison has left open counts as compared, so it hears that it has no list.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionThatWasLeftOpenWaitsAndANewOneDoesNot
+--- a/packages/envoy/internal/catchup/lists/last.go
++++ b/packages/envoy/internal/catchup/lists/last.go
+@@ -47,7 +47,7 @@
+ 		return nil, k.failed(session, "the comparison of the lists was not read", err)
+ 	}
+ 	now := stores.Compared{LogID: log.Name, RecordsID: records}
+-	open := slices.Contains(duty.Open, session)
++	open := slices.Contains(duty.Open, "")
+ 	facts := &dutyFacts{
+ 		done:         done.SameStores(now) && !open,
+ 		uncopiedDone: uncopied.SameStores(now) && !open,

@@ -8,13 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 // KeptValues is how many values of each key the leases, the links and the groups keep, so that a good one
@@ -33,9 +34,21 @@ type Bucket struct {
 	kv      bus.KeyValue
 	signals *roleservice.Signals
 	logger  *slog.Logger
-	ask     func(key string) (judge func(revision uint64, value []byte) error)
-	looks   bool
+	memory  memory
 }
+
+type memory interface {
+	ask(key string) (judge func(revision uint64, value []byte) error)
+	lostAt(key string) time.Time
+}
+
+type noMemory struct{}
+
+func (noMemory) ask(string) func(uint64, []byte) error {
+	return func(uint64, []byte) error { return nil }
+}
+
+func (noMemory) lostAt(string) time.Time { return time.Time{} }
 
 func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *roleservice.Signals, logger *slog.Logger) (*Bucket, error) {
 	kv, err := atLeader(ctx, func(ctx context.Context) (bus.KeyValue, error) {
@@ -54,10 +67,8 @@ func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *ro
 	if err != nil {
 		return nil, fmt.Errorf("open bucket %s: %w", bucket, err)
 	}
-	return &Bucket{conn: conn, kv: kv, signals: signals, logger: logger, ask: believesAll}, nil
+	return &Bucket{conn: conn, kv: kv, signals: signals, logger: logger, memory: noMemory{}}, nil
 }
-
-func believesAll(string) func(uint64, []byte) error { return func(uint64, []byte) error { return nil } }
 
 func (b *Bucket) stream() string { return "KV_" + b.kv.Bucket() }
 
@@ -69,24 +80,24 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 // none. That write expects the spoiled revision, so a read that asks again after a lost answer does nothing
 // twice. It puts back nothing that is older than this process has seen, and does not answer with it.
 //
-// What was seen is asked for first, and anew before each try: a write that came in between would make a right
-// answer look old, and what another call has learned since makes an old one look right.
-//
-// With an error that says that the values are spoiled or older, the answer has the newest revision, for a write
-// of a record from elsewhere, and the older value.
+// What was seen is asked for first, and anew before each try and before the write: a write that came in between
+// would make a right answer look old, and what another call has learned since makes an old one look right.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
 	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
 		for {
-			judge := b.ask(key)
-			last, newest, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
+			judge := b.memory.ask(key)
+			last, newest, err := b.kv.LastGood(ctx, key, func(e bus.LeaderEntry) bool { return b.ours(key, e.Value) })
 			if err == nil {
 				err = judge(last.Revision, last.Value)
 			}
 			if err != nil {
-				return roleservice.Record{Value: last.Value, Revision: newest}, err
+				return roleservice.Record{}, err
 			}
-			if last.Revision == newest || b.looks {
-				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}, nil
+			if last.Revision == newest {
+				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest, LostAt: b.memory.lostAt(key)}, nil
+			}
+			if err := b.memory.ask(key)(last.Revision, last.Value); err != nil {
+				return roleservice.Record{}, err
 			}
 			var landed bool
 			if last.Kind == bus.LeaderPut {
@@ -107,12 +118,14 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 		b.logger.ErrorContext(ctx, "a stored record cannot be read", "bucket", b.kv.Bucket(), "key", key, "error", err)
 		b.signals.UnreadableRecord()
 	}
+	if errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) {
+		err = fmt.Errorf("%w: %w", rolelease.ErrUnreadable, err)
+	}
 	return record, err
 }
 
 func nobodyKnows(err error) bool {
-	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) ||
-		errors.Is(err, errOlder) || errors.Is(err, roles.ErrOlderGroup)
+	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, errOlder)
 }
 
 func (b *Bucket) ours(key string, value []byte) bool {
@@ -142,7 +155,7 @@ func (b *Bucket) Keys(ctx context.Context, filter string) ([]string, error) {
 func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
-	judge := b.ask(key)
+	judge := b.memory.ask(key)
 	revision, err := b.kv.UpdateWithin(ctx, key, value, read)
 	if err == nil {
 		err = judge(revision, value)

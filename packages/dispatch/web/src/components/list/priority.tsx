@@ -1,9 +1,8 @@
+import type { IssuePriority } from "@legion/contracts";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
 import { type HTMLAttributes, type ReactNode, useContext, useId } from "react";
 import { createPortal } from "react-dom";
-
-import type { IssuePriority } from "../../api/types";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -48,12 +47,15 @@ export const PRIORITY_TRIGGER_SELECTOR = `[${PRIORITY_TRIGGER_ATTRIBUTE}]`;
 
 export type PriorityUrgentMark = "square" | "bars";
 
+type PrioritySourcePlace = "row" | "hover";
+
 export function PriorityControl({
   chevron = true,
   compact = false,
   disabled,
   issueKey,
   priority,
+  source,
   urgentMark,
   variant,
   ...menu
@@ -63,6 +65,7 @@ export function PriorityControl({
   disabled?: boolean;
   issueKey: string;
   priority: PriorityView;
+  source?: PrioritySourcePlace;
   urgentMark?: PriorityUrgentMark;
   variant?: "badge" | "design";
 }): ReactNode {
@@ -73,6 +76,7 @@ export function PriorityControl({
       compact={compact}
       disabled={disabled}
       issueKey={issueKey}
+      source={source}
       urgentMark={urgentMark}
       variant={variant}
       write={write}
@@ -86,6 +90,7 @@ export function PriorityEditor({
   compact = false,
   disabled = false,
   issueKey,
+  source = "row",
   urgentMark = "square",
   variant = "badge",
   write,
@@ -95,6 +100,7 @@ export function PriorityEditor({
   compact?: boolean;
   disabled?: boolean;
   issueKey: string;
+  source?: PrioritySourcePlace;
   urgentMark?: PriorityUrgentMark;
   variant?: "badge" | "design" | "header";
   write: IssuePriorityWrite;
@@ -122,17 +128,14 @@ export function PriorityEditor({
       : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
   const sourceId = useId();
+  const sourceWords =
+    priority === null || from === null
+      ? undefined
+      : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
   const levelWords =
     priority === null
       ? null
-      : [
-          from === null
-            ? null
-            : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from),
-          PRIORITY_SCHEDULING.trim(),
-        ]
-          .filter((words) => words !== null)
-          .join(". ");
+      : [sourceWords, PRIORITY_SCHEDULING.trim()].filter((words) => words !== undefined).join(". ");
   const message = write.error ?? `Could not update the priority of ${issueKey}.`;
   const refusal = !write.failed ? null : errorTarget === null || write.discard === undefined ? (
     <QueryError message={message} onRetry={write.retry} retrying={write.pending} />
@@ -150,10 +153,11 @@ export function PriorityEditor({
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
         data-list-part="priority"
         data-list-form={variant === "badge" ? "control" : variant}
         data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
+        title={source === "hover" ? sourceWords : undefined}
         {...badgeReachHandlers()}
       >
         <MultiSelect
@@ -218,10 +222,12 @@ export function PriorityEditor({
             </span>
           )}
         </MultiSelect>
-        <PrioritySource
-          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm"}`}
-          from={from}
-        />
+        {source === "hover" ? null : (
+          <PrioritySource
+            className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm"}`}
+            from={from}
+          />
+        )}
         {levelWords === null ? null : (
           <span className="sr-only" id={sourceId}>
             {levelWords}
@@ -254,13 +260,17 @@ function DesignPriorityFace({
     >
       {priority === 0 && urgentMark === "square" ? (
         <UrgentSquare />
+      ) : priority === null && compact ? (
+        <span aria-label="No priority" className="inline-flex shrink-0" role="img">
+          <PriorityBars priority={null} />
+        </span>
       ) : (
         <PriorityBars priority={priority} />
       )}
       {priority === null ? (
-        <span className={compact ? "hidden" : undefined} {...page?.pageChrome}>
-          No priority
-        </span>
+        compact ? null : (
+          <span {...page?.pageChrome}>No priority</span>
+        )
       ) : (
         <span {...page?.authorText}>{label}</span>
       )}
@@ -321,6 +331,7 @@ function PrioritySource({
   return (
     <span
       className={`${className} ${page === null ? textMutedOnSurface : pageQuietText}`}
+      data-priority-source=""
       {...page?.pageChrome}
     >
       {" · "}

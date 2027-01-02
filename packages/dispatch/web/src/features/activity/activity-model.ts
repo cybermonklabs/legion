@@ -9,12 +9,15 @@ import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delive
 import {
   blockInvalidDescription,
   checkStateSentence,
+  closedAs,
   nodeChangeSentence,
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
 import { unsubscribeEventLine } from "../issue/unsubscribe-words";
-import { sessionPart } from "../refs/AgentName";
+import { statusText } from "../project/board-model";
+import { type AgentPart, sessionPart } from "../refs/AgentName";
+import { sessionOfAddress } from "../refs/party-mention";
 import { textSourceOf } from "../refs/text-references";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
 
@@ -71,6 +74,51 @@ export function shownEvents(events: readonly DispatchEvent[]): DispatchEvent[] {
 export function activityDescription(event: DispatchEvent, previousStatus?: string): SentencePart[] {
   const description = describe(event, previousStatus);
   return typeof description === "string" ? [description] : description;
+}
+
+export interface EventLine {
+  readonly description: SentencePart[];
+  readonly event: DispatchEvent;
+}
+
+export function eventLines(events: readonly DispatchEvent[]): EventLine[] {
+  const lines: EventLine[] = [];
+  let previousStatus: string | undefined;
+  for (const event of shownEvents(events).sort((left, right) => left.seq - right.seq)) {
+    lines.push({ description: activityDescription(event, previousStatus), event });
+    if (
+      event.type === "issue.created" ||
+      event.type === "issue.updated" ||
+      event.type === "issue.closed"
+    ) {
+      previousStatus = event.payload.status;
+    }
+  }
+  return lines;
+}
+
+export function recipient(
+  sessionId: string | null,
+  title: string | undefined,
+  target: string | undefined
+): AgentPart {
+  const reached = sessionId === null || sessionId === "" ? undefined : sessionId;
+  const session = reached ?? (target === undefined ? undefined : sessionOfAddress(target));
+  if (session === undefined || session === "") return "an agent";
+  return {
+    sessionId: session,
+    storedTitle: reached === undefined || title === undefined || title === "" ? undefined : title,
+  };
+}
+
+function deliveredTo(
+  sessionId: string | null,
+  title: string | undefined,
+  target: string | undefined
+): AgentPart {
+  return target !== undefined && keptForRole(target, sessionId)
+    ? target
+    : recipient(sessionId, title, target);
 }
 
 function describe(
@@ -130,10 +178,10 @@ function describe(
       return "created the issue";
     case "issue.updated":
       return previousStatus === "done" && event.payload.status !== "done"
-        ? `reopened the issue into ${event.payload.status}`
+        ? `reopened the issue into ${statusText(event.payload.status)}`
         : "updated the issue";
     case "issue.closed":
-      return "closed the issue";
+      return `closed the issue${closedAs(event.payload.close)}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "claimed the issue"
@@ -163,6 +211,13 @@ function describe(
       return event.payload.holders.length === 0
         ? "cleared the role holders"
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
+    case "issue.role_failed": {
+      const { cause, kind, launch, role, task } = event.payload;
+      const of = task === undefined ? `the ${role}` : `the ${role} of task ${task}`;
+      return kind === "start_failed"
+        ? `recorded that ${of} failed to start, launch ${launch} (${cause})`
+        : `recorded that ${of} lost its process, launch ${launch} (${cause})`;
+    }
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "marked the issue ready to start"
@@ -220,21 +275,22 @@ function describe(
     }
     case "comment.answered":
       return "answered a comment";
-    case "comment.delivery":
+    case "comment.delivery": {
+      const to = deliveredTo(event.payload.session_id, undefined, event.payload.target);
       if (event.payload.state === "queued") {
         return keptForRole(event.payload.target, event.payload.session_id)
-          ? `kept a comment mention for ${event.payload.target}; ${keptForRoleWait}`
-          : `queued a comment mention for ${event.payload.target}, which ${queuedWait}`;
+          ? ["kept a comment mention for ", to, `; ${keptForRoleWait}`]
+          : ["queued a comment mention for ", to, `, which ${queuedWait}`];
       }
-      if (event.payload.duplicate === true) {
-        return `already sent a comment mention to ${event.payload.target}`;
-      }
-      if (event.payload.state !== "failed") {
-        return `sent a comment mention to ${event.payload.target}`;
-      }
-      return event.payload.error === DELETED_POST_DELIVERY_ERROR
-        ? `the post's delete ended a comment mention to ${event.payload.target}`
-        : `could not deliver a comment mention to ${event.payload.target}`;
+      if (event.payload.duplicate === true) return ["already sent a comment mention to ", to];
+      if (event.payload.state !== "failed") return ["sent a comment mention to ", to];
+      return [
+        event.payload.error === DELETED_POST_DELIVERY_ERROR
+          ? "the post's delete ended a comment mention to "
+          : "could not deliver a comment mention to ",
+        to,
+      ];
+    }
     case "comment.resolved":
       return `resolved a comment on ${event.payload.artifact_name}`;
     case "comment.anchor_refreshed":
@@ -300,18 +356,19 @@ function describe(
     case "message.created":
       return "sent a message";
     case "message.delivery": {
-      const target = event.payload.target ?? `session:${event.payload.session_id}`;
+      if (event.payload.state === "failed") {
+        const target = event.payload.target ?? `session:${event.payload.session_id}`;
+        return event.payload.error === DELETED_POST_DELIVERY_ERROR
+          ? `the post's delete ended a message to ${target}`
+          : `could not deliver a message to ${target}`;
+      }
+      const to = deliveredTo(event.payload.session_id, event.payload.title, event.payload.target);
       if (event.payload.state === "queued") {
         return keptForRole(event.payload.target, event.payload.session_id)
-          ? `kept a message for ${event.payload.target}; ${keptForRoleWait}`
-          : `queued a message for ${target}, which ${queuedWait}`;
+          ? ["kept a message for ", to, `; ${keptForRoleWait}`]
+          : ["queued a message for ", to, `, which ${queuedWait}`];
       }
-      if (event.payload.state !== "failed") {
-        return `sent a message to ${target}`;
-      }
-      return event.payload.error === DELETED_POST_DELIVERY_ERROR
-        ? `the post's delete ended a message to ${target}`
-        : `could not deliver a message to ${target}`;
+      return ["sent a message to ", to];
     }
     case "message.accepted":
       return "took a message as its own turn";
@@ -398,8 +455,11 @@ function describe(
       return "acknowledged a workflow wait";
     case "workflow.wait.declared":
       return "declared a workflow wait";
+    case "check_in.changed":
+    case "check_in.reminded":
     case "step.recorded":
     case "plan.recorded":
+    case "milestone.recorded":
       return `recorded event ${event.type}`;
   }
 }
@@ -424,27 +484,17 @@ export interface ActivityInput {
 }
 
 export function buildActivityItems({ events, lastReadSeq, today }: ActivityInput): ActivityItem[] {
-  const lines: Extract<ActivityItem, { kind: "event" }>[] = [];
-  let previousIssueStatus: string | undefined;
-
-  for (const event of shownEvents(events).sort((left, right) => left.seq - right.seq)) {
-    lines.push({
+  const lines = eventLines(events).map(
+    ({ description, event }): Extract<ActivityItem, { kind: "event" }> => ({
       kind: "event",
       id: `activity:${event.id}`,
       at: event.created_at,
       author: event.actor,
-      description: activityDescription(event, previousIssueStatus),
+      description,
       event,
       seq: event.seq,
-    });
-    if (
-      event.type === "issue.created" ||
-      event.type === "issue.updated" ||
-      event.type === "issue.closed"
-    ) {
-      previousIssueStatus = event.payload.status;
-    }
-  }
+    })
+  );
 
   let unreadPlaced = !(
     lines.some((line) => line.seq <= lastReadSeq) && lines.some((line) => line.seq > lastReadSeq)

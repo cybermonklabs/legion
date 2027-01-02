@@ -3,10 +3,10 @@
 # must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_role-storage
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -264,5 +264,5 @@
+@@ -325,5 +325,5 @@
  	switch kind {
 -	case config.NATSRoleService, config.NATSRoleStorage, config.NATSCatchupStore, config.NATSCatchupAnswer:
 +	case config.NATSRoleService, config.NATSCatchupStore, config.NATSCatchupAnswer:
  		return natsgrant.MailLoginLife
- 	default:
- 		return longestServiceToken
+ 	case config.NATSFanout, config.NATSFanoutAnswer:
+ 		return natsgrant.MailLoginLife

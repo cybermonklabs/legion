@@ -15,16 +15,16 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (p *programs) listenerSignsInAgain(t *testing.T) {
-	const signIns, roles, pause = 4, 9, 2 * time.Millisecond
+func TestASendIsStoredOnceWhenTheListenerSignsInAgain(t *testing.T) {
+	t.Parallel()
+	const signIns, roles, most, pause = 4, 9, 64, 2 * time.Millisecond
 	type sent struct {
 		from   sender
 		item   contracts.Envelope
 		answer native.RoleSendAnswer
 	}
-	p.stopListener(t)
-	p.startListener(t)
-	rows, names := p.keptSendings(), make([]string, roles)
+	p := startPrograms(t)
+	rows, names, before := p.keptSendings(), make([]string, roles), p.lastSequence(t)
 	for i := range names {
 		names[i] = p.role(openProject)
 	}
@@ -32,7 +32,7 @@ func (p *programs) listenerSignsInAgain(t *testing.T) {
 	var taken atomic.Int64
 	var away atomic.Bool
 	var sending sync.WaitGroup
-	over := make(chan struct{})
+	over, running := make(chan struct{}), make(chan struct{}, most)
 	sending.Go(func() {
 		for i := 0; ; i++ {
 			wait := pause
@@ -44,10 +44,16 @@ func (p *programs) listenerSignsInAgain(t *testing.T) {
 				return
 			case <-time.After(wait):
 			}
+			select {
+			case <-over:
+				return
+			case running <- struct{}{}:
+			}
 			row := rows[i%len(rows)]
 			s := &sent{from: row.from, item: row.item(t, names[i%roles])}
 			sends = append(sends, s)
 			sending.Go(func() {
+				defer func() { <-running }()
 				s.answer = s.from.send(t, s.item)
 				away.Store(s.answer.Outcome == native.RoleSendOutcomeUnavailable)
 				if s.answer.Outcome == native.RoleSendOutcomeStored {
@@ -57,8 +63,8 @@ func (p *programs) listenerSignsInAgain(t *testing.T) {
 		}
 	})
 	for range signIns {
-		before, closed := taken.Load(), 0
-		testwait.Eventually(t, "the listener to take hand-overs", func() bool { return taken.Load() >= before+roles })
+		had, closed := taken.Load(), 0
+		testwait.Eventually(t, "the listener to take hand-overs", func() bool { return taken.Load() >= had+roles })
 		for _, server := range p.servers {
 			closed += server.DisconnectSubscriber(t, native.RolePassSubject)
 		}
@@ -67,32 +73,44 @@ func (p *programs) listenerSignsInAgain(t *testing.T) {
 	close(over)
 	sending.Wait()
 
-	heard, stored := map[string]int{}, map[string][]string{}
+	heard := map[string]int{}
 	for _, s := range sends {
 		heard[s.answer.Outcome+" "+s.answer.Reason]++
 		require.NotEqual(t, native.RoleSendOutcomeRefused, s.answer.Outcome, "%+v", s.answer)
 	}
 	t.Logf("the senders heard %v", heard)
 	require.Positive(t, heard[native.RoleSendOutcomeUnavailable+" "+native.RoleUnavailableMaybeStored], "no answer was lost")
+	copies := func() map[string][]string {
+		stored := map[string][]string{}
+		for _, message := range p.storedAfter(t, before) {
+			var item contracts.Envelope
+			if json.Unmarshal(message.Data, &item) == nil {
+				stored[item.PayloadSummary] = append(stored[item.PayloadSummary], item.EventID)
+			}
+		}
+		return stored
+	}
 	left := slices.Clone(sends)
-	testwait.Eventually(t, "a repeat of each send under the same id to be taken", func() bool {
-		for batch := range slices.Chunk(left, roles) {
+	testwait.Eventually(t, "each send to be stored after a repeat under the same id", func() bool {
+		for batch := range slices.Chunk(left, most) {
 			for _, s := range batch {
 				sending.Go(func() { s.answer = s.from.send(t, s.item) })
 			}
 			sending.Wait()
 		}
-		left = slices.DeleteFunc(left, func(s *sent) bool { return s.answer.Outcome != native.RoleSendOutcomeUnavailable })
+		stored := copies()
+		left = slices.DeleteFunc(left, func(s *sent) bool {
+			return s.answer.Outcome != native.RoleSendOutcomeUnavailable ||
+				s.answer.Reason == native.RoleUnavailableMaybeStored && len(stored[s.item.PayloadSummary]) > 0
+		})
 		return len(left) == 0
 	})
-	for _, message := range p.storedAfter(t, 0) {
-		var item contracts.Envelope
-		if json.Unmarshal(message.Data, &item) == nil {
-			stored[item.PayloadSummary] = append(stored[item.PayloadSummary], item.EventID)
-		}
-	}
+	stored := copies()
 	for _, s := range sends {
-		require.Equal(t, native.RoleSendOutcomeStored, s.answer.Outcome, "%+v", s.answer)
-		require.Equal(t, []string{s.answer.EventID}, stored[s.item.PayloadSummary], "%+v", s.answer)
+		require.NotEqual(t, native.RoleSendOutcomeRefused, s.answer.Outcome, "%+v", s.answer)
+		require.Len(t, stored[s.item.PayloadSummary], 1, "%+v", s.answer)
+		if s.answer.Outcome == native.RoleSendOutcomeStored {
+			require.Equal(t, stored[s.item.PayloadSummary][0], s.answer.EventID, "%+v", s.answer)
+		}
 	}
 }

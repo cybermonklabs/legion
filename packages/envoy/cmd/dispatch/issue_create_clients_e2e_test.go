@@ -164,7 +164,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		"DISPATCH_AGENT_SECRETS_URL": brokerProxy.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": apiFile,
 		"DISPATCH_SERVER_URL": proxy.URL,
 	}
-	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
+	without := append(hookSettingNames(), "DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED")
 	start := func(build dispatchOptions, setting, name, web string) *dispatchProcess {
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = setting
 		omit := append([]string(nil), without...)
@@ -186,24 +186,17 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	run := func(mode string) {
 		issueCreateClient(t, script, config.Private, &config, mode)
 	}
-	migration := func(want bool) {
-		if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied != want {
-			t.Fatal("client migration prerequisite: wrong producer/receiver migration state")
-		}
-	}
 	old := start(dispatchOptions{Binary: base, EarlierBuild: true}, "unset", "producer", "")
-	migration(false)
 	cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
 	config.Cookie = cookie.Name + "=" + cookie.Value
 	run("seed")
 	before := receiverTokenScopes(t, conn)
 	if len(before) != 5 {
-		t.Fatal("client producer must mint every old writing-token scope set through its API")
+		t.Fatal("client producer must mint every writing-token scope set without issue-create through its API")
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
 	receiverStop(t, old.Process)
 	off := start(dispatchOptions{Binary: head}, "off", "receiver-off", "")
-	migration(true)
 	after := receiverTokenScopes(t, conn)
 	receiverEvidence(t, evidence, "token-scopes-after.json", after)
 	if !reflect.DeepEqual(before, after) {

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -18,6 +20,8 @@ var ErrInvalidSend = errors.New("the send cannot be taken")
 
 const daemonNotices = "notifications.envoy.kept.daemon."
 
+var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
 type message struct {
 	id      string
 	eventID string
@@ -27,7 +31,7 @@ type message struct {
 	record  rolelease.CopyRecord
 }
 
-func (e *Engine) message(by rolelease.Caller, role rolelease.Role, public rolelease.Public, ask SendRequest) (message, error) {
+func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Public, ask SendRequest, now time.Time) (message, error) {
 	var stated contracts.Envelope
 	if err := json.Unmarshal(native.StatedEnvelope(ask.Envelope), &stated); err != nil {
 		return message{}, fmt.Errorf("%w: its envelope cannot be read: %w", ErrInvalidSend, err)
@@ -37,7 +41,7 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, public rolele
 		from = rolelease.Sender{Kind: by.Kind, Session: by.Session}
 	}
 	m := message{id: rolelease.CopyID(from, ask.ID, role)}
-	item, body, err := e.text(by, m.id, stated, ask.Envelope)
+	item, body, err := textOf(by, m.id, stated, ask.Envelope, now)
 	if err != nil {
 		return message{}, fmt.Errorf("%w: its envelope: %w", ErrInvalidSend, err)
 	}
@@ -50,10 +54,9 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, public rolele
 		}
 		lane = daemonNotices + project + "." + role.Key()
 	}
-	projects, placed := projectsOf(ask.Origin, body)
 	m.record, err = rolelease.NewCopy(rolelease.Message{
 		To: role, Public: public, From: from,
-		ID: ask.ID, Origin: ask.Origin, Mentions: rolelease.Mentions{Projects: projects, Placed: placed},
+		ID: ask.ID, Origin: ask.Origin, Mentions: mentionsOf(ask.Origin, body),
 		NoticeID: id.New(), NoticeEventID: id.New(), DaemonLane: lane,
 	})
 	if err != nil {
@@ -62,7 +65,7 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, public rolele
 	return m, nil
 }
 
-func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelope, sent []byte) (contracts.Envelope, []byte, error) {
+func textOf(by rolelease.Caller, copyID string, item contracts.Envelope, sent []byte, now time.Time) (contracts.Envelope, []byte, error) {
 	if by.Kind == rolelease.CallerDispatch {
 		return item, sent, item.Validate()
 	}
@@ -71,7 +74,7 @@ func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelop
 		if strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) || strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) {
 			return item, nil, fmt.Errorf("the dedupe key %q is a listener's", item.DedupeKey)
 		}
-		item = e.sessionText(by.Session, item)
+		item = sessionText(by.Session, item, now)
 		item.SourceEventID, item.TraceID = eventID, eventID
 	}
 	item.EventID = eventID
@@ -82,7 +85,7 @@ func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelop
 	return item, body, err
 }
 
-func (e *Engine) sessionText(session string, stated contracts.Envelope) contracts.Envelope {
+func sessionText(session string, stated contracts.Envelope, now time.Time) contracts.Envelope {
 	said := contracts.Message{
 		Source: stated.Source, SourceSession: session, Text: stated.PayloadSummary, InReplyTo: stated.InReplyTo,
 		Supersedes: stated.Supersedes, Urgency: stated.Urgency, ExpectsReply: stated.ExpectsReply, ExpiresAt: stated.ExpiresAt,
@@ -91,7 +94,7 @@ func (e *Engine) sessionText(session string, stated contracts.Envelope) contract
 		said.Payload = &stated.Payload
 	}
 	item := contracts.MessageEnvelope(said, stated.Topic, stated.DedupeKey)
-	item.IssuedAt = e.now().UnixMilli()
+	item.IssuedAt = now.UnixMilli()
 	if session != "" {
 		item.Sender = &contracts.EnvelopeSender{SessionID: session}
 	}
@@ -106,12 +109,26 @@ func wordsOf(role rolelease.Role, text []byte) string {
 	return rolelease.WordsOf(role, item.PayloadSummary, item.Payload)
 }
 
+func storedText(body []byte) (item contracts.Envelope, err error) {
+	text := native.StatedEnvelope(body)
+	if text == nil {
+		text = body
+	}
+	return item, json.Unmarshal(text, &item)
+}
+
 func deliveryOf(payload string) rolelease.Delivery {
 	mode, err := native.DeliveryMode(payload)
 	return rolelease.Delivery{Asked: mode != "" || err != nil, Mode: mode}
 }
 
-func projectsOf(origin string, text []byte) (projects []string, placed bool) {
-	named, err := frameprojects.Read(text).Projects()
-	return append(named, contracts.SubjectProjects(origin)...), err == nil
+func mentionsOf(origin string, text []byte) rolelease.Mentions {
+	read := frameprojects.Read(text)
+	named, err := read.Projects()
+	for _, project := range read.Undelivered {
+		if projectKey.MatchString(project) {
+			named = append(named, project)
+		}
+	}
+	return rolelease.Mentions{Projects: append(named, contracts.SubjectProjects(origin)...), Placed: err == nil, Login: read.Login}
 }

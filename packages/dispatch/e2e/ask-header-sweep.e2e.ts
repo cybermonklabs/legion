@@ -16,6 +16,7 @@ import {
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
 } from "../web/src/features/margin/margin-width";
+import { expectAgentNamed } from "./agent-name";
 import {
   answerAsk,
   createAsk,
@@ -39,8 +40,8 @@ import {
   WIDEST,
 } from "./ask-header-reader";
 import {
-  ANSWERED_BLOCK,
   ASK_BODY_WIDE,
+  answeredBlockLayout,
   asker,
   BYLINE,
   CARD_HEADER,
@@ -579,7 +580,7 @@ test("a decision block's narrow headers hold their layout, open, answered, decli
     await expect(resolvedBlock.getByTestId("ask-resolution-badge")).toBeVisible();
     await holdsNarrow([
       {
-        drawn: ANSWERED_BLOCK,
+        drawn: await answeredBlockLayout(page),
         header: answeredBlock.locator("header[data-ask-header]"),
         what: "a closed issue's answered block",
       },
@@ -638,8 +639,13 @@ async function failCopies(page: Page): Promise<void> {
 
 const FAILED_COPY = '[data-copy-status="failed"]';
 
+function expectPlannerNamed(header: Locator, what: string): Promise<void> {
+  return expectAgentNamed(header, planner.session_id, planner.title, `${what}: the asker's name`);
+}
+
 async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
+  await expectPlannerNamed(header, what);
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
   await header.locator("[data-copy-ref] button").first().click();
   const words = header.locator(FAILED_COPY);
@@ -829,8 +835,7 @@ async function holdsCopiedInMore(card: Locator, issueKey: string, what: string):
   }
 }
 
-// SLOW(>=2s): six asks and two issues of decision blocks seeded, the Inbox, three issue pages and
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): seeds ask states and reads copy failures on the Inbox and three issue pages.
 test("a failed copy's words stand on a line of their own under the header's first line, inside the header, with the reference selectable, in the Inbox card, the margin card, a decision block and the records @phone", async ({
   browser,
 }, testInfo) => {
@@ -864,7 +869,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
     const answeredBlock = await loadedAnsweredBlock(page);
     await holdsFailedCopy(
       answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
+      await answeredBlockLayout(page),
       "a closed issue's answered block"
     );
 
@@ -898,6 +903,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
     expect.soft(host.failures, `${what}, ${when}, at its host's width`).toEqual([]);
     return [host, ...(await holdsAt(header, drawn, widths, `${what}, ${when}`))];
   };
+  if (drawn !== PERSON_CARD) await expectPlannerNamed(header, what);
   const before = await read("before its copy");
   await header.locator("[data-copy-ref] button").first().click();
   const status = header.locator('[data-copy-status="copied"]');
@@ -940,8 +946,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
   }
 }
 
-// SLOW(>=2s): six asks, a person's ask and two issues of decision blocks seeded, the Inbox,
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): seeds ask states and reads successful copies on the Inbox and three issue pages.
 test("a press of the copy control changes no line of the header and moves no part of it, and confirms in the control's own box, in the Inbox card, the margin card, a decision block and the records, for a person and an agent asker @phone", async ({
   browser,
 }, testInfo) => {
@@ -997,7 +1002,7 @@ test("a press of the copy control changes no line of the header and moves no par
     const answeredBlock = await loadedAnsweredBlock(page);
     await holdsCopied(
       answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
+      await answeredBlockLayout(page),
       "a closed issue's answered block"
     );
 

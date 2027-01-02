@@ -1,0 +1,15 @@
+# nats-role-mail-barrier-unwritable: the held operator is denied the barriers of the role mail streams, so a hold cannot mark them.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestLoginLevelRecordNewest
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -120,7 +120,7 @@
+ 		family(native.MailboxFencePrefix+">", writerFanout),
+ 		family(bus.MailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
+ 		family(native.SessionMailboxPrefix+">", writerFanout),
+-		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
++		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove),
+ 		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
+ 		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
+ 		family(levelFourRoleBarrier, writerHeldOperator, writerStoreOperator),

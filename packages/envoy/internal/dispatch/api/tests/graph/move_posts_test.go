@@ -247,6 +247,29 @@ func TestAMoveOfAnAskWithARevisionThatIsNotItsCurrentOneIsRefused(t *testing.T) 
 	rig.wantOrder("the question is a root again, after every root", issue, root, question)
 }
 
+func TestALinkToAFollowerChangesTheRevisionOfAQuestionAndNotOfAComment(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	issue := "dispatch://" + rig.issue
+	question := rig.ask(issue, "")
+	comment := rig.post("A thought of its own.", "", "")
+	above := rig.post("The thought above.", "", "")
+	questionMoved := rig.write("move the question", "alice", moveOp(question, above))
+	commentMoved := rig.write("move the comment", "alice", moveOp(comment, above))
+	for _, followed := range []string{question, comment} {
+		apitest.SeedExec(t, rig.database, "link "+followed+" to its follower", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ($1, $2, $3, $4, 'session-follower', now(), '{"kind":"user","id":"alice"}', 0)`,
+			addressedNode(followed).Kind, addressedNode(followed).ID, graphstore.TupleFollowedBy, graphstore.KindSession)
+	}
+	rig.write("move the comment back with the revision from before the link", "alice",
+		moveOp(comment, issue, "revision", commentMoved[0].Revision))
+	rig.refused("move the comment again with the revision that its move back replaced",
+		rig.send("alice", moveOp(comment, above, "revision", commentMoved[0].Revision)), http.StatusConflict, "NODE_CHANGED")
+	rig.refused("move the question back with the revision from before the link",
+		rig.send("alice", moveOp(question, issue, "revision", questionMoved[0].Revision)), http.StatusConflict, "NODE_CHANGED")
+}
+
 // Only a move takes an ask or a comment: the ops that write a requirement's or a check's words or
 // state name no post, and a move of a post that names what only a requirement or a check holds is
 // refused rather than taken without it.

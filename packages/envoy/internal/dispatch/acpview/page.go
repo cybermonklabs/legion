@@ -32,10 +32,22 @@ type shownMessage struct {
 	Parts           []any          `json:"parts"`
 	Streaming       bool           `json:"streaming"`
 	DeliveryID      string         `json:"dispatchMessageId,omitempty"`
-	Sender          string         `json:"sender,omitempty"`
+	Author          *shownAuthor   `json:"author,omitempty"`
+	State           *sendState     `json:"state,omitempty"`
 	Model           string         `json:"model,omitempty"`
 	Pictures        []shownPicture `json:"images,omitempty"`
 	PicturesOmitted int            `json:"imagesOmitted,omitempty"`
+}
+
+type shownAuthor struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+type sendState struct {
+	At     int64  `json:"at"`
+	Name   string `json:"name"`
+	Reason string `json:"reason,omitempty"`
 }
 
 type shownText struct {
@@ -213,7 +225,7 @@ func (f *fold) rowFrame(r *row) json.RawMessage {
 func (f *fold) shownRow(r *row, limit int) messageFrame {
 	message := shownMessage{
 		ID: r.id, Role: "assistant", At: r.at, HistoryTie: fmt.Sprintf("%042dA", r.first), Parts: make([]any, 0, len(r.parts)),
-		Streaming: r.streaming, DeliveryID: r.deliveryID, Sender: r.sender, Model: r.model,
+		Streaming: r.streaming, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model,
 	}
 	if r.user {
 		message.Role = "user"

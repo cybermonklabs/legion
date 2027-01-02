@@ -4,10 +4,13 @@ package natscallout
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -42,6 +45,12 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		}
 		return subjects
 	}
+	dispatchsLane := []string{"notifications.dispatch.issue.INFRA-1.comment"}
+	for _, family := range append(contracts.SubjectProjectFamilies(), natsgrant.DaemonEngineSubjects) {
+		if prefix := strings.TrimSuffix(family, ">"); strings.HasPrefix(prefix, bus.DispatchTopicPrefix) && prefix != native.DispatchAgentPrefix {
+			dispatchsLane = append(dispatchsLane, prefix+"a", prefix+"a.b", prefix+"a.b.c")
+		}
+	}
 	for _, row := range []struct {
 		name          string
 		subjects      []string
@@ -59,11 +68,14 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"notifications.envoy.takeover.INFRA.controller.ses_a.ses_b",
 		}, true, true},
 		{"legion-wakes-and-reports", []string{"notifications.legion.wake", "notifications.legion.INFRA.wake", "notifications.legion.INFRA.reports"}, true, true},
+		{"dispatchs-copy-for-one-session", []string{"notifications.dispatch.agent.INFRA.ses_a", "notifications.dispatch.agent._.ses_a"}, true, true},
 		{"the-origin-of-a-direct-send", []string{"envoy.private.direct_send.origin.ses_a.message.1"}, true, true},
 		{"the-stream", append(calls("ENVOY_NOTIFICATIONS", "INFO", "CREATE", "UPDATE", "MSG.GET"),
 			"$JS.API.INFO", "$JS.API.STREAM.NAMES", "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"), true, true},
 		{"the-listeners-own-reader", reader("ENVOY_NOTIFICATIONS", "listener-example-dispatch", "INFO", "CREATE"), true, true},
 		{"the-delivery-lease", append(calls("KV_envoy_listener", "INFO", "CREATE", "UPDATE"), "$KV.envoy_listener.lease.listener-example-dispatch"), true, true},
+		{"the-last-seen-records", append(calls("KV_envoy_last_seen", "INFO", "UPDATE"),
+			"$KV.envoy_last_seen.seen.ses_a", "$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a"), true, true},
 		{"the-copied-buckets", slices.Concat(
 			calls("KV_envoy_interests", "INFO", "UPDATE", "PURGE"), keys("envoy_interests"),
 			calls("KV_envoy_roles", "INFO", "UPDATE"), keys("envoy_roles"),
@@ -77,20 +89,21 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"the-reads-of-the-private-projects", append(calls("KV_envoy_private_projects", "INFO", "MSG.GET"),
 			"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.w1.$KV.envoy_private_projects.>", "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.w1", "$JS.FC.KV_envoy_private_projects.w1.1",
 		), true, true},
-		{"the-reads-of-the-privacy-answer", calls("KV_envoy_privacy_answer", "INFO", "MSG.GET"), true, true},
 
-		{"dispatchs-lane", []string{"notifications.dispatch.issue.INFRA-1.comment"}, true, false},
+		{"dispatchs-lane", dispatchsLane, true, false},
+		{"dispatchs-lane-in-no-form-of-a-known-family", []string{
+			"notifications.dispatch.agent", "notifications.dispatch.agent.ses_a", "notifications.dispatch.agent.INFRA.ses_a.more",
+			"notifications.dispatch.unknown", "notifications.dispatch.unknown.a", "notifications.dispatch.unknown.a.b.c",
+		}, true, false},
+		{"dispatchs-lane-in-a-family-that-nobody-names-with-the-tokens-of-a-copy", []string{"notifications.dispatch.unknown.a.b"}, true, true},
 		{"githubs-lane", []string{"notifications.github.acme.widgets.ci.repair"}, true, false},
 		{"the-ci-lane", []string{"notifications.ci.acme.widgets.1"}, true, false},
 		{"dispatchs-voice-at-the-role-service", []string{
 			"envoy.roles.v1.send.dispatch.example-dispatch", "envoy.roles.v1.read.dispatch.example-dispatch", "envoy.roles.v1.holders.dispatch.example-dispatch",
 		}, true, false},
 		{"the-write-of-the-private-projects", []string{"$KV.envoy_private_projects.INFRA"}, true, false},
-		{"the-write-of-the-privacy-answer", []string{"$KV.envoy_privacy_answer.answer"}, true, false},
 		{"the-document-rooms", []string{"dispatch.rooms.doc-1.relay"}, true, false},
 		{"the-live-view-of-agents", []string{"agentstream.ses_a.control"}, true, false},
-		{"the-answers-about-a-sessions-rights", []string{"_INBOX_envoy._session_access.x", "_INBOX_envoy._session_access_edge.example-edge.x"}, true, false},
-		{"the-question-about-a-sessions-rights", []string{"dispatch.session-access.v1"}, true, false},
 		{"dispatchs-readers", slices.Concat(
 			reader("ENVOY_NOTIFICATIONS", "delivery-events", "INFO", "CREATE", "DELETE"),
 			reader("ENVOY_NOTIFICATIONS", "delivery-jobs", "INFO", "DELETE"),
@@ -103,12 +116,12 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		), true, false},
 		{"the-merge-bots-reader", reader("ENVOY_NOTIFICATIONS", "merge-bot-runner-events", "INFO", "CREATE", "MSG.NEXT"), true, false},
 		{"the-webhook-redelivery-sweep", append(calls("KV_envoy_webhook_redelivery", "INFO", "CREATE", "UPDATE"), keys("envoy_webhook_redelivery")...), true, false},
-		{"the-control-store", calls("ENVOY_CONTROL", "INFO", "MSG.GET"), true, false},
-		{"the-reads-of-presence", append(calls("KV_envoy_presence", "INFO", "MSG.GET"), "$JS.API.DIRECT.GET.KV_envoy_presence"), true, false},
+		{"the-reads-of-presence", calls("KV_envoy_presence", "INFO", "MSG.GET"), true, true},
+		{"the-direct-read-of-presence", []string{"$JS.API.DIRECT.GET.KV_envoy_presence"}, true, false},
 		{"the-records-of-ci-and-merges", slices.Concat(keys("envoy_ci_state"), keys("envoy_merge_state")), true, false},
 		{"the-spent-proofs", keys("envoy_dpop_proofs"), true, false},
 		{"the-refusal-history", append(calls("KV_envoy_refusals", "INFO", "CREATE", "UPDATE"), "$KV.envoy_refusals.refusal.listener-example-dispatch.digest.ses_a"), true, false},
-		{"the-last-seen-records", append(calls("KV_envoy_last_seen", "INFO", "CREATE", "UPDATE"), "$KV.envoy_last_seen.seen.ses_a"), true, false},
+		{"the-create-of-the-last-seen-records", calls("KV_envoy_last_seen", "CREATE"), true, false},
 
 		{"a-listeners-calls-to-the-role-service", []string{
 			"envoy.roles.v1.send.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.claim.listener.example-dispatch." + dispatchListenerContext,
@@ -140,13 +153,10 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"answers", "_INBOX.>", "", "_INBOX.reply", true, true},
 		{"the-role-lane-of-its-machine", "notifications.role.>", "envoy-listener-example-dispatch", "notifications.role.INFRA.controller", true, true},
 		{"the-role-lane-of-all-listeners", "notifications.role.>", "envoy-roles", "notifications.role.INFRA.controller", true, true},
-		{"the-privacy-answer", "_INBOX_envoy._privacy_answer.>", "", "_INBOX_envoy._privacy_answer.reply", true, true},
 
 		{"dispatchs-replies", "_INBOX_envoy.dispatch.example-dispatch.>", "", "_INBOX_envoy.dispatch.example-dispatch.outbox.reply", true, false},
 		{"the-document-rooms", "dispatch.rooms.>", "", "dispatch.rooms.doc-1.relay", true, false},
 		{"the-live-view-of-agents", "agentstream.*.frames", "", "agentstream.ses_a.frames", true, false},
-		{"the-questions-about-a-sessions-rights", "dispatch.session-access.>", "dispatch-session-access", "dispatch.session-access.v1", true, false},
-		{"the-answers-about-a-sessions-rights", "_INBOX_envoy._session_access.>", "", "_INBOX_envoy._session_access.x", true, false},
 
 		{"a-listeners-replies-from-the-role-service", replies + ".>", "", replies + ".reply", false, true},
 

@@ -1,4 +1,4 @@
-import type { InboxRow } from "../../api/types";
+import type { InboxRow } from "@legion/contracts";
 
 const HOUR_MS = 60 * 60 * 1000;
 

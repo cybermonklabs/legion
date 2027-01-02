@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -78,21 +78,16 @@ func TestTheRoleServiceServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
 	base, _ := startServer(t, "nats://"+testport.Refused(t))
 	awaitReady(t, base, http.StatusServiceUnavailable)
-	var served []string
-	for line := range strings.Lines(scrape(t, base)) {
-		if strings.HasPrefix(line, "# TYPE ") {
-			served = append(served, line)
-		}
-	}
-	slices.Sort(served)
+	served, err := metricstest.ServedSeries(scrape(t, base))
+	require.NoError(t, err)
 	file := filepath.Join("testdata", "served-series.txt")
 	if *update {
-		require.NoError(t, os.WriteFile(file, []byte(strings.Join(served, "")), 0o644))
+		require.NoError(t, os.WriteFile(file, []byte(strings.Join(served, "\n")+"\n"), 0o644))
 		return
 	}
 	listed, err := os.ReadFile(file)
 	require.NoError(t, err)
-	require.Equal(t, string(listed), strings.Join(served, ""), "go test ./internal/roleservice/server/ -run '^%s$' -update writes %s again", t.Name(), file)
+	require.Equal(t, string(listed), strings.Join(served, "\n")+"\n", "go test ./internal/roleservice/server/ -run '^%s$' -update writes %s again", t.Name(), file)
 }
 
 func TestEachSendIsCountedByItsCallersKindAndTheReasonThatTheServiceDecided(t *testing.T) {

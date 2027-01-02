@@ -33,9 +33,10 @@ type Stores struct {
 // Bucket holds one record for each key. The leader of its stream answers each read.
 //
 // Read finds no record only if the leader's index names none: a record that is there and cannot be read is an
-// error. Write lands only if the key is still as a read saw it, and Delete only if this call deletes the record
-// and no newer one is there. Their error says nothing about whether they landed. Keys can name a key under which
-// Read finds no record.
+// error, and it is rolelease.ErrUnreadable while no value of the key that the store keeps can be read. Write
+// lands only if the key is still as a read saw it, and Delete only if this call deletes the record and no newer
+// one is there. Their error says nothing about whether they landed. Keys can name a key under which Read finds
+// no record.
 type Bucket interface {
 	Read(ctx context.Context, key string) (Record, error)
 	Write(ctx context.Context, key string, value []byte, read uint64) (bool, error)
@@ -44,11 +45,13 @@ type Bucket interface {
 }
 
 // Record is what a read saw of a key. A key without a record has the revision 0, for the write that makes
-// the record.
+// the record. LostAt is the last loss of the leases that the process has read of when it gives a lease, which can
+// be later than the one in the group's record that an act goes by.
 type Record struct {
 	Found    bool
 	Value    []byte
 	Revision uint64
+	LostAt   time.Time
 }
 
 // HeldLeases is a copy of the bucket of the leases, of whatever kind each record is. It is an error while the
@@ -57,11 +60,11 @@ type HeldLeases interface {
 	All(ctx context.Context) (map[string][]byte, error)
 }
 
-// GroupRecords says who serves the roles. A record that is missing says SideMissing. Without the small group's
-// nobody knows which roles are in it, so the rest is SideMissing too.
+// GroupRecords says who serves the roles. Without the small group's record nobody knows which roles are in it, so the
+// rest is SideMissing too.
 //
 // The records can lie in more than one place, so that a loss of one stops no role. Each minute pass asks
-// MakeWhole to repair such a loss. It changes nothing that Read says, and writes no record that is nowhere left.
+// MakeWhole to repair such a loss. It changes nothing that Read says, and only copies what one of the places has.
 type GroupRecords interface {
 	Read(ctx context.Context) (Groups, error)
 	MakeWhole(ctx context.Context) error
@@ -71,7 +74,8 @@ type GroupRecords interface {
 type Side uint8
 
 const (
-	// SideMissing is a group without a record that this service may follow. Nobody serves it.
+	// SideMissing is a group without a record that counts, so nobody serves it: it has none, it is older than one that
+	// was read, another one contradicts it, or a later release wrote it.
 	SideMissing Side = iota
 	// SideMoving is a group that nobody serves now.
 	SideMoving

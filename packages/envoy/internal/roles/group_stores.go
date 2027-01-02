@@ -15,7 +15,7 @@ const (
 	GroupGood
 	// GroupSpoiled is a store with values of the key of which none is a record.
 	GroupSpoiled
-	// GroupUnread is a store that gave no answer.
+	// GroupUnread is a store that gave no answer, or that failed after it gave one.
 	GroupUnread
 	// GroupOlder is a store whose answer is ErrOlderGroup.
 	GroupOlder
@@ -23,75 +23,73 @@ const (
 	GroupNewer
 )
 
-// GroupAnswer is what one store says of a group. Group is set for GroupGood alone.
+// GroupAnswer is what one store says of a group. Group is its record, for GroupGood and GroupOlder, and empty for any
+// other. Read is the record with the highest number that the same read gave, whatever the store said at its end.
 type GroupAnswer struct {
 	Said  GroupSaid
 	Group Group
+	Read  Group
 }
 
-// JoinedGroup is what both stores say of a group together. Group is the record that counts, and without a Side
-// nobody serves the group. Whole says that both stores hold that record alike, or both none. Unread says that no
-// record counts, and that a store can hold one that nobody can read.
+// GroupStop is why nobody serves a group now, and empty if somebody does or its record says GroupMoving. Whoever asks
+// about a role of a stopped group hears that he can try again.
+type GroupStop string
+
+const (
+	// StopMissing says that neither store has a record, and that this process has read none.
+	StopMissing GroupStop = "missing"
+	// StopOlder says that both stores have a lower number than this process has read, or no record any more.
+	StopOlder GroupStop = "older"
+	// StopContradicted says that this process has read two records under the highest number. A record with a higher
+	// one ends it.
+	StopContradicted GroupStop = "contradicted"
+	// StopNewer says that a later release wrote one of the records, which can say that the group has moved.
+	StopNewer GroupStop = "later_release"
+	// StopUnread says that no record counts, and that a store that is spoiled, failed or gave no answer can have the
+	// one that does.
+	StopUnread GroupStop = "unread"
+)
+
+// JoinedGroup is what both stores say of a group together. Group is the record that counts, and empty with a Stop.
+// Whole says that both stores hold that record, or neither has one. GroupAsk.Join also gives Said, what each store
+// said beside what this process has read, and Remembered, the highest number that it has read, 0 for none.
 type JoinedGroup struct {
-	Group  Group
-	Whole  bool
-	Unread bool
+	Group      Group
+	Stop       GroupStop
+	Whole      bool
+	Said       [2]GroupAnswer
+	Remembered uint64
 }
 
-// JoinGroup says what counts of the answers of both stores. Each reader of the groups' records has to ask it, so
-// that the listener and the role service never both serve a role.
+// JoinGroup says what counts of the answers of both stores. Each reader of the groups' records goes by it, so that
+// the listener and the role service never both serve a role.
 //
-// Of two good records the one with the higher number counts, with the later loss and the later restore of both.
-// A writer writes the first store first. So the first store's record counts where both have one number and one
-// side, and no move is under way, with the lower place of both (rolelease.Place.Lower). Nobody serves the group
-// where nobody can know which record is the later one: two with one number that differ otherwise, and a first one
-// without a number beside another one with a number that says something else.
-//
-// A store without a good record takes nothing from the other one, except by a record of a later release: that
-// one can say that the group has moved.
+// The record with the higher number is the newer one, and nothing else orders two records. Two under one number count
+// if they are the same. A store without a good record takes nothing from the other one, except by a record of a later
+// release.
 func JoinGroup(first, second GroupAnswer) JoinedGroup {
+	a, b := first.Group, second.Group
 	switch {
 	case first.Said == GroupNewer || second.Said == GroupNewer:
-		return JoinedGroup{}
-	case first.Said == GroupGood && second.Said == GroupGood:
-		return joinRecords(first.Group, second.Group)
-	case first.Said == GroupGood:
-		return JoinedGroup{Group: first.Group}
+		return JoinedGroup{Stop: StopNewer}
+	case first.Said == GroupGood && second.Said == GroupGood && a.Number == b.Number:
+		if !a.Equal(b) {
+			return JoinedGroup{Stop: StopContradicted}
+		}
+		return JoinedGroup{Group: a, Whole: true}
+	case first.Said == GroupGood && (second.Said != GroupGood || a.Number > b.Number):
+		return JoinedGroup{Group: a}
 	case second.Said == GroupGood:
-		return JoinedGroup{Group: second.Group}
+		return JoinedGroup{Group: b}
+	case first.hides() || second.hides():
+		return JoinedGroup{Stop: StopUnread}
+	case first.Said == GroupOlder || second.Said == GroupOlder:
+		return JoinedGroup{Stop: StopOlder}
 	}
-	return JoinedGroup{
-		Whole:  first.Said == GroupAbsent && second.Said == GroupAbsent,
-		Unread: first.hides() || second.hides(),
-	}
+	return JoinedGroup{Stop: StopMissing, Whole: true}
 }
 
 func (a GroupAnswer) hides() bool { return a.Said == GroupSpoiled || a.Said == GroupUnread }
-
-func joinRecords(first, second Group) JoinedGroup {
-	if first.Equal(second) {
-		return JoinedGroup{Group: first, Whole: true}
-	}
-	lower, counts := second, first
-	if second.Number > first.Number {
-		lower, counts = first, second
-	}
-	oneNumber := lower.Number == counts.Number
-	lower.Number = counts.Number
-	switch alike := lower.Equal(counts); {
-	case alike:
-	case first.Number == 0 && second.Number > 0:
-		return JoinedGroup{}
-	case oneNumber && (first.Side != second.Side || !first.StartedAt.IsZero() || !second.StartedAt.IsZero()):
-		return JoinedGroup{}
-	}
-	if oneNumber {
-		counts.Place = first.Place.Lower(second.Place)
-	}
-	counts.LeasesLostAt = rolelease.Latest(first.LeasesLostAt, second.LeasesLostAt)
-	counts.RestoredAt = rolelease.Latest(first.RestoredAt, second.RestoredAt)
-	return JoinedGroup{Group: counts}
-}
 
 // Equal says whether both records say the same, under one number.
 func (g Group) Equal(other Group) bool {

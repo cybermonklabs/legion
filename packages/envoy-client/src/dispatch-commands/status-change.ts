@@ -1,6 +1,5 @@
 import type {
   ISSUE_STATUS_OPTIONS,
-  IssueDetails,
   StatusChangeAnswer,
   StatusChangeEntry,
   StatusChangeInput,
@@ -10,6 +9,8 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  type IssueWith,
+  type StatusChangeOfTree,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
 import {
@@ -35,10 +36,15 @@ interface IssueBefore {
   readonly parent: string | null;
 }
 
+interface ChildrenChange {
+  readonly option: IssueStatusOption;
+  readonly issuesBefore: ReadonlyMap<string, IssueBefore>;
+}
+
 export async function issuesBeforeStatusChange(
   client: DispatchClient,
-  before: IssueDetails,
-  options: readonly IssueStatusOption[]
+  before: IssueWith & Partial<IssueWith<"children">>,
+  option: IssueStatusOption
 ): Promise<ReadonlyMap<string, IssueBefore>> {
   const issues = new Map<string, IssueBefore>([
     [before.key, { status: before.status, parent: before.parent ?? null }],
@@ -46,7 +52,7 @@ export async function issuesBeforeStatusChange(
   for (const child of before.children ?? []) {
     issues.set(child.key, { status: child.status, parent: before.key });
   }
-  if (options.includes("include_children")) {
+  if (option === "include_children") {
     try {
       for (const row of await client.listAllIssues({ project: before.project })) {
         issues.set(row.key, { status: row.status, parent: row.parent ?? null });
@@ -58,28 +64,32 @@ export async function issuesBeforeStatusChange(
   return issues;
 }
 
-function statusChangeInput(
-  context: CommandContext,
-  options: readonly IssueStatusOption[]
-): StatusChangeInput {
-  const { args, actor } = context;
+function statusChangeInput({ args, actor }: CommandContext): StatusChangeInput {
   return {
     status: stringArg(args, "status"),
-    ...(options.includes("include_children") ? { include_children: true } : {}),
-    ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
     ...defined("expected_sequence", optionalNumber(args, "expected_sequence")),
     actor,
   };
 }
 
+function statusChangeOfTree(
+  context: CommandContext,
+  option: IssueStatusOption
+): StatusChangeOfTree {
+  const change = statusChangeInput(context);
+  return option === "include_children"
+    ? { ...change, include_children: true }
+    : { ...change, unlink_children: true };
+}
+
 export async function checkStatusChange(
   context: CommandContext,
-  options: readonly IssueStatusOption[],
+  option: IssueStatusOption | undefined,
   basis: Pick<StatusChangeInput, "external_links" | "repo" | "parent">
 ): Promise<void> {
   try {
     await context.client.dryRunStatusChange(context.issue(), {
-      ...statusChangeInput(context, options),
+      ...(option === undefined ? statusChangeInput(context) : statusChangeOfTree(context, option)),
       ...basis,
     });
   } catch (error) {
@@ -93,9 +103,8 @@ export async function checkStatusChange(
 
 export async function statusChangeCommand(
   context: CommandContext,
-  before: IssueDetails,
-  options: readonly IssueStatusOption[],
-  issuesBefore: ReadonlyMap<string, IssueBefore>,
+  before: IssueWith,
+  { option, issuesBefore }: ChildrenChange,
   closingNote: ClosingNote | undefined
 ): Promise<DispatchToolResult> {
   const { client, input, issue } = context;
@@ -110,7 +119,7 @@ export async function statusChangeCommand(
   };
   let answer: StatusChangeAnswer;
   try {
-    answer = await client.changeIssueStatus(issue(), statusChangeInput(context, options));
+    answer = await client.changeIssueStatus(issue(), statusChangeOfTree(context, option));
   } catch (error) {
     if (error instanceof DispatchWriteLandedError) throw error;
     // The write commits steps before Dispatch decides the named issue's close, so a 503 close

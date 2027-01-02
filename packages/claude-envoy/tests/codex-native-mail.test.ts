@@ -1,0 +1,134 @@
+import { beforeEach, expect, test } from "bun:test"
+import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { wordsOf } from "./agent-mail"
+import {
+  cardTo,
+  give,
+  NATIVE,
+  NATIVE_ROW_MS,
+  runNext,
+  SEND,
+  THREAD,
+  writeRow,
+} from "./codex-native-session"
+import {
+  codexConversations,
+  hookContextRow,
+  turnInterrupted,
+  turnStarted,
+} from "./codex-record-fixture"
+import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
+
+const open = codexConversations()
+beforeEach(() => useRowGuard(NATIVE_ROW_MS))
+
+test("a card and a person's message of the native path show once each, also after a kill", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  const mail = [
+    ["m-1", cardTo(THREAD, "card-1")],
+    ["m-2", run.person(SEND, "Ship it.").payload],
+  ] as const
+  for (const [id, raw] of mail) {
+    const given = give(run, THREAD, id, raw)
+    await runNext(run, journal)
+    expect(await given.word()).toBe("handled")
+    expect(await give(run, THREAD, id, raw).word()).toBe("handled-before")
+  }
+  const { libraries } = await run.native.look()
+  expect(libraries.map(({ capabilities }) => capabilities)).toEqual([[...DELIVERY_CAPABILITIES]])
+  await run.kill()
+
+  await run.start(journal, { native: NATIVE })
+  for (const [id, raw] of mail) {
+    expect(await give(run, THREAD, id, raw).word()).toBe("handled-before")
+  }
+  expect(run.queuedRuns()).toBe(2)
+  expect(run.dispatch.accepts).toEqual([`${SEND}#1`])
+})
+
+test.each([
+  { what: "a command", body: "/compact", mode: "steer", answer: "command_outcome" },
+  { what: "a side question", body: "which file?", mode: "btw", answer: "error" },
+] as const)("$what is answered once on the native path, also when Envoy repeats it", async (row) => {
+  const run = open(THREAD, { signsIn: true })
+  await run.start(run.rollout({ made: 1 }), { native: NATIVE })
+  const raw = run.person(SEND, row.body, { mode: row.mode, issuedAt: Date.now() }).payload
+  expect(await give(run, THREAD, "m-1", raw).wordOrRun()).toBe("handled")
+  expect(await give(run, THREAD, "m-1", raw).wordOrRun()).toBe("handled-before")
+  await run.until("the answer to reach Dispatch", () => run.dispatch.replies.length > 0)
+  expect(run.dispatch.replies.map(({ body }) => Object.keys(body))).toEqual([
+    expect.arrayContaining([row.answer]),
+  ])
+  expect(run.queuedRuns()).toBe(0)
+})
+
+test("a person's message that Codex holds while its turn is interrupted is read once, and nobody hears of a Stop", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  const raw = run.person(SEND, "Ship it.").payload
+  const given = give(run, THREAD, "m-1", raw)
+  const queued = await run.nextRun()
+  journal.append(turnStarted, turnInterrupted)
+  queued.end()
+  writeRow(journal, queued)
+  expect(await given.word()).toBe("handled")
+  expect(await give(run, THREAD, "m-1", raw).word()).toBe("handled-before")
+  expect(run.queuedRuns()).toBe(1)
+  expect(run.dispatch.replies).toEqual([])
+})
+
+test("two cards that one hook context shows are answered each", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted)
+  await run.start(journal, { native: NATIVE })
+  const given = ["card-1", "card-2"].map((name) => give(run, THREAD, name, cardTo(THREAD, name)))
+  await run.until("both cards to wait for the hook", () => run.waiting() === 2)
+  const context = await run.postToolUse()
+  for (const name of ["card-1", "card-2"]) expect(context).toContain(wordsOf(name))
+  journal.append(hookContextRow(context))
+  for (const card of given) expect(await card.word()).toBe("handled")
+  expect(run.queuedRuns()).toBe(0)
+})
+
+test("sixteen messages that another session handled leave an idle agent room for a direct message, and start no turn", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  const names = Array.from({ length: 16 }, (_, index) => `quiet-${index + 10}`)
+  const item = { mail: { handled_elsewhere: "yes" } } as const
+  const given = names.map((name) => give(run, THREAD, name, cardTo(THREAD, name), item))
+  for (const quiet of given.slice(4)) expect(await quiet.word()).toBe("handled")
+  await run.until("each of them to reach Codex", () => run.waiting() === names.length)
+  expect(run.queuedRuns()).toBe(0)
+
+  const direct = give(run, THREAD, "m-1", cardTo(THREAD, "card-1"))
+  const queued = await runNext(run, journal)
+  expect(await direct.word()).toBe("handled")
+  expect(queued.message).toContain(wordsOf("card-1"))
+  expect(queued.message).not.toContain("quiet-")
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain(wordsOf("quiet-10"))
+  expect(run.queuedRuns()).toBe(1)
+})
+
+test("a line of Envoy's own starts no turn, and the agent reads it at its next tool use", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  await run.native.call("takeOff", THREAD, ISSUE_MESSAGE_TOPIC)
+  await run.until("the line to reach Codex", () => run.waiting() + run.queuedRuns() > 0)
+  expect(run.queuedRuns()).toBe(0)
+  const card = give(run, THREAD, "m-1", cardTo(THREAD, "card-1"))
+  const queued = await runNext(run, journal)
+  expect(await card.word()).toBe("handled")
+  expect(queued.message).not.toContain(ISSUE_MESSAGE_TOPIC)
+
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain(ISSUE_MESSAGE_TOPIC)
+  expect(run.queuedRuns()).toBe(1)
+})

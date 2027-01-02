@@ -1,6 +1,7 @@
 package rolelease
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -12,8 +13,8 @@ const (
 	ModeConnectedOnly = "connected_only"
 )
 
-// The results of a send. SendEnded answers a repeat whose message has ended meanwhile. No outcome
-// holds SendUnavailable or SendEnded as its answer.
+// The results of a send. SendEnded answers a repeat whose message has ended meanwhile without a receipt.
+// No outcome holds SendUnavailable or SendEnded as its answer.
 const (
 	SendDelivered   = "delivered"
 	SendStored      = "stored"
@@ -35,21 +36,24 @@ const (
 )
 
 // SendInput is a send with what the stores say about it and its role. Found says that the copy is in the
-// mailbox already, which has to be looked for before a refusal counts. Words is WordsOf the message, and There
-// that of the copy that was found, or empty where it is the message itself or nobody can read it.
+// mailbox already, which has to be looked for before a refusal counts. Words is WordsOf the message and EventID its
+// event id, which Dispatch makes anew for each try. There and ThereEventID are those of the copy that was found,
+// or empty where it is the message itself or nobody can read it.
 type SendInput struct {
 	Facts
-	By       Caller
-	Copy     CopyRecord
-	Mode     string
-	Delivery Delivery
-	TooLarge bool
-	Found    bool
-	Words    string
-	There    string
-	Recorded *Outcome
-	Mailbox  string
-	Public   Public
+	By           Caller
+	Copy         CopyRecord
+	Mode         string
+	Delivery     Delivery
+	TooLarge     bool
+	Found        bool
+	Words        string
+	EventID      string
+	There        string
+	ThereEventID string
+	Recorded     *Outcome
+	Mailbox      string
+	Public       Public
 }
 
 // Delivery is how the payload of a message asks to be given to the holder. Mode is empty if it asks in a form
@@ -59,10 +63,12 @@ type Delivery struct {
 	Mode  string
 }
 
-// SendAnswer is the answer of a send.
+// SendAnswer is the answer of a send. EventID is that of the stored message, and only SendDelivered and
+// SendStored have one.
 type SendAnswer struct {
 	Result       string
 	Reason       string
+	EventID      string
 	Holder       *AnswerHolder
 	RetryAfterMs uint64
 }
@@ -85,18 +91,26 @@ type SendDecision struct {
 
 // Send decides one send. It is delivered if a running agent holds the role and sees the message as far as its
 // lease says. A repeat gets the answer of its outcome, as long as the mailbox is the one that the outcome was
-// written for. A message that is in the mailbox already is never refused, also not when another try of it was.
+// written for, and hears of the holder in it only if that session holds the role now and the sender sees it, or if
+// the sender sees every holder. A message that is in the mailbox already is never refused, also not when another try of it was.
 //
 // A send through a listener whose ceiling leaves the role's project out is refused before all of that and
 // leaves no outcome. Else such a listener could settle what a session hears of a message that it never sent.
 //
 // A message with other words than the first one under its id is another message, and is refused with SendKeyTaken
 // where its sender sees the project. It leaves no outcome, since the one that is there tells of the first message.
-// A copy that is there decides before an outcome, which another try can have left. Dispatch takes a taken key for a
-// message that is stored, so it hears of the first one.
+// That holds also where the first one was lost with its mailbox: a late receipt of it names an id and a number that a
+// copy of the other words could get again.
+// A copy that is there decides before an outcome, which another try can have left, but for an outcome whose message
+// has ended: the copy beside it is the one that ended, or was stored after that end, and it goes. Dispatch takes a taken key for a
+// message that is stored, so it hears of the first one. Dispatch knows the notice of the end by the event id, so a
+// repeat hears that of the stored message. Where nobody could read that text it has none, and then this try's counts.
 func Send(in SendInput) SendDecision {
 	if !in.By.Reaches(in.Lease.Role.Project) {
 		return SendDecision{Answer: refuseSend(SendNotInProject, nil)}
+	}
+	if in.Recorded.EndedIn(in.Mailbox) {
+		in.Found, in.There, in.ThereEventID = false, "", ""
 	}
 	var answer SendAnswer
 	recorded := in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox && (in.Recorded.Answer.Result != SendRefused || !in.Found)
@@ -109,7 +123,7 @@ func Send(in SendInput) SendDecision {
 	case other:
 		answer = refuseSend(SendKeyTaken, nil)
 	case recorded:
-		return SendDecision{Answer: in.Recorded.repeat()}
+		return SendDecision{Answer: in.named(in.repeat())}
 	default:
 		answer = in.choose()
 	}
@@ -119,11 +133,27 @@ func Send(in SendInput) SendDecision {
 	if answer.Result == SendRefused && in.Found {
 		answer = SendAnswer{Result: SendStored}
 	}
+	answer = in.named(answer)
 	d := SendDecision{Answer: answer, Store: answer.Result != SendRefused && !in.Found}
 	if !recorded {
 		d.Record = &Outcome{Answer: answer, Mailbox: in.Mailbox, Words: in.Words}
 	}
 	return d
+}
+
+func (in SendInput) repeat() SendAnswer {
+	answer := in.Recorded.repeat()
+	if answer.Holder == nil {
+		return answer
+	}
+	holder := Holder{Session: answer.Holder.Session}
+	if now := in.Held(); now.Holds && now.Holder.Session == holder.Session {
+		holder = *now.Holder
+	}
+	if in.By.seesSession(holder, in.Public) != Yes {
+		answer.Holder = nil
+	}
+	return answer
 }
 
 func (in SendInput) otherWords() bool {
@@ -133,10 +163,17 @@ func (in SendInput) otherWords() bool {
 		return false
 	case in.Found:
 		first = in.There
-	case in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox:
+	case in.Recorded != nil:
 		first = in.Recorded.Words
 	}
 	return first != "" && first != in.Words
+}
+
+func (in SendInput) named(answer SendAnswer) SendAnswer {
+	if answer.Result == SendStored || answer.Result == SendDelivered {
+		answer.EventID = cmp.Or(in.ThereEventID, answer.EventID, in.EventID)
+	}
+	return answer
 }
 
 func (in SendInput) choose() SendAnswer {

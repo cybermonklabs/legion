@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -315,7 +315,8 @@
+ 			} else {
+ 				c.prove(s, newest)
+ 			}
+-			s.tell = !c.d.Writer.Known(s.name, s.row.Copy, s.row.StoredAt)
++			s.tell = false
++			c.d.Writer.Known(s.name, s.row.Copy, s.row.StoredAt)
+ 			c.send(s)
+ 		}
+ 	})

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Where GitHub renamed a repository that Dispatch still holds under its old name, `dispatch results`
+  now compares the commits of all checks with the default branch together, as for every other
+  repository. Before, it compared them one after another. Dispatch again asks GitHub after 36 to 72
+  hours, and not after 15 to 30 days, about a commit whose merged pull requests include one that
+  belongs to no issue: it can get an issue later, when somebody links the GitHub issue that it cites.
+time: 2027-01-01T16:20:00Z
+custom:
+    Issue: INFRA-8661

@@ -9,11 +9,13 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -77,26 +79,21 @@ func (rig DependencyPlanIssue) AssertSelectedVersion(t *testing.T, want int) {
 func MakeDependencyNoticeProjectPrivate(t *testing.T, tour *RouteTour, project string) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := tour.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	actor := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, actor.ID, actor); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, tour.Database, "make the source's project private", func(tx pgx.Tx) error {
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, actor.ID, actor); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
-func ReadDependencyWorkflow(t *testing.T, rig TaskWorkflowRig) core.IssueWorkflowSnapshotForTest {
+func ReadDependencyWorkflow(t *testing.T, rig TaskWorkflowRig) legionkit.IssueWorkflowSnapshotForTest {
 	t.Helper()
-	return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current task dependency evidence",
+	return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current task dependency evidence",
 		rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK))
 }
 

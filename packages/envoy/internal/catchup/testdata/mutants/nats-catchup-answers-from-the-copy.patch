@@ -1,0 +1,14 @@
+# nats-catchup-answers-from-the-copy: a heartbeat is answered from the copy although an entry stands there as being written, so after a stop behind the write to the log it names an older list than the last one.
+# package: ./internal/catchup/
+# must fail: TestTheCopyOfAListIsNeverBehindTheLog
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -351,7 +351,7 @@
+ 		since = max(since, *w.TakenUp)
+ 	}
+ 	if !c.holds(r) && c.now-since < WriterHas.Milliseconds() {
+-		if Why(w.Why) == Renewal && !c.ask.AllSlices {
++		if !c.ask.AllSlices {
+ 			return true, nil
+ 		}
+ 		return false, ErrBeingWritten

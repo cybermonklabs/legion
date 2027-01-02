@@ -1,6 +1,6 @@
 import { type CorpusWrites, guardCorpus } from "./corpus-guard";
 import { resetDatabase } from "./reset";
-import type { SeededReadMarks } from "./review-routes";
+import type { SeededReadMarks } from "./review-kit";
 import { expect, type Page, test } from "./test";
 
 export function seedOncePerBlock<T>(seed: () => Promise<T>): () => T {

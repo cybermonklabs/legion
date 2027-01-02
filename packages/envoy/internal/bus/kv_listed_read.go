@@ -85,7 +85,7 @@ func pastMiss[T any](ctx context.Context, kv KeyValue, keys string, read func() 
 func (kv KeyValue) lists(ctx context.Context, keys string) (bool, error) {
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
-	page, err := kv.subjectsPageAt(ctx, keys, math.MaxInt32)
+	page, err := kv.subjectsPageAt(ctx, keys, math.MaxInt32, anyPage)
 	if err == nil {
 		err = current(page, 0)
 	}
@@ -151,10 +151,7 @@ func (kv KeyValue) nextFromLeader(ctx context.Context, keys string, revision uin
 	if next.Message == nil {
 		return nil, errors.New("the stream's answer holds no message")
 	}
-	if err := RefuseCrossed(prefix+keys, next.Message.Subject); err != nil {
-		return nil, err
-	}
-	if err := refuseOlder(revision, next.Message.Sequence); err != nil {
+	if err := cmp.Or(RefuseOutside(prefix+keys, next.Message.Subject), refuseBefore(revision, next.Message.Sequence)); err != nil {
 		return nil, err
 	}
 	return kv.entryOf(strings.TrimPrefix(next.Message.Subject, prefix), (*storedAnswer)(next.Message)), nil

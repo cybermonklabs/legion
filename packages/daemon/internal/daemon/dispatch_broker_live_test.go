@@ -225,6 +225,7 @@ func rigListener(w http.ResponseWriter, r *http.Request) {
 }
 
 const rigDeliveryRepository = "example-org/broker-delivery"
+const rigDeliveryRepositoryID = 7385001
 
 func rigGitHub(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -239,7 +240,7 @@ func rigGitHub(w http.ResponseWriter, r *http.Request) {
 			"permissions": map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read"},
 		})
 	case r.Method == http.MethodGet && r.URL.Path == root:
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": 7385001, "full_name": rigDeliveryRepository, "default_branch": "main"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": rigDeliveryRepositoryID, "full_name": rigDeliveryRepository, "default_branch": "main"})
 	case r.Method == http.MethodGet && (r.URL.Path == root+"/commits/main" || r.URL.Path == root+"/commits/"+rigCommit):
 		if strings.Contains(r.Header.Get("Accept"), "vnd.github.sha") {
 			_, _ = io.WriteString(w, rigCommit)
@@ -740,11 +741,11 @@ func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(stri
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg, getenv := r.daemonBoot(subject)
-	transport, err := settledDispatch(r.t.Context(), cfg, getenv, quietLogger())
+	settled, err := settleCredentials(r.t.Context(), cfg, "", "", 0, getenv, quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport, ""), transport
+	return daemonDispatchClient(cfg, settled.dispatch, ""), settled.dispatch
 }
 
 func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Client {
@@ -1017,6 +1018,7 @@ func (p *recordingProxy) at(address string) http.Handler {
 			p.mu.Unlock()
 		}()
 		if ready {
+			request.Header.Del("Accept-Encoding")
 			forward.ServeHTTP(answer, request)
 		} else {
 			http.Error(answer, "the rig's proxy has no Dispatch yet", http.StatusServiceUnavailable)
@@ -1721,7 +1723,7 @@ func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run
 		"actor": actor, "body": fmt.Sprintf(`{"schemaVersion": 1, "phase": "implement", "issue": %q, "summary": "the %s run's handoff through the plugin's client"}`, issue, run),
 	})
 	call("result", "recordResult", issue, map[string]any{
-		"actor": actor, "check": rigCheck, "role": "tester", "verdict": "pass", "commit": rigCommit, "surface": "api",
+		"actor": actor, "check": rigCheck, "verdict": "pass", "commit": rigCommit, "surface": "api",
 		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "the " + run + " run's result through the plugin's client",
 		"negative_control": "a token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role",
 	})
@@ -1835,7 +1837,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {
 		var err error
-		slug, err = client.UploadArtifact(ctx, issueKey, name, "# The "+run+" run's daemon document\n")
+		slug, err = client.UploadArtifact(ctx, issueKey, name, "# The "+run+" run's daemon document\n", "legion-document-rig-"+run+"-"+uuid.NewString())
 		return err
 	})
 	if refs.document == "" && slug != "" {
@@ -1848,7 +1850,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
-	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
+	endedAt := time.Now().UTC().Truncate(time.Microsecond)
+	stepID, step := uuid.NewString(), daemonStep(issueKey, endedAt.Add(-time.Second))
+	step.EndedAt = &endedAt
+	step.Result = new("passed")
 	call("PutStep", false, func() error { return client.PutStep(ctx, issueKey, stepID, stepWritten(step)) })
 	call("PutStepRating", false, func() error { return client.PutStepRating(ctx, issueKey, stepID, daemonRating(step)) })
 	call("PutStepExperiment", false, func() error {
@@ -1858,6 +1863,19 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("PutStepCommits", false, func() error {
 		commits, _ := stepCommitsOf(step)
 		return client.PutStepCommits(ctx, issueKey, stepID, commits)
+	})
+	call("IssueStepEnds", true, func() error {
+		ends, err := client.IssueStepEnds(ctx, issueKey)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(ends, func(got dispatch.StepEnd) bool {
+			return got.ID == stepID && got.Agent == step.Agent && got.Generation == step.Generation &&
+				got.EndedAt != nil && got.EndedAt.Equal(*step.EndedAt)
+		}) {
+			return fmt.Errorf("IssueStepEnds(%s) did not return the end of step %s", issueKey, stepID)
+		}
+		return nil
 	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
 	call("PutAttestation", false, func() error {
@@ -1909,6 +1927,44 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("DocumentVersion", true, func() error { _, err := client.DocumentVersion(ctx, refs.edited, 2); return err })
 	call("EventsAfter", true, func() error { _, err := client.EventsAfter(ctx, issueKey, 0); return err })
 	call("EventsPage", true, func() error { _, err := client.EventsPage(ctx, issueKey, 0); return err })
+	call("EachEventBetween", true, func() error {
+		events, err := client.EventsAfter(ctx, issueKey, 0)
+		if err != nil {
+			return err
+		}
+		var all []int64
+		for _, event := range events {
+			var head struct {
+				Seq int64 `json:"seq"`
+			}
+			if err := json.Unmarshal(event, &head); err != nil {
+				return fmt.Errorf("read the sequence of an event of %s: %w", issueKey, err)
+			}
+			all = append(all, head.Seq)
+		}
+		if len(all) < 2 {
+			return fmt.Errorf("the event log of %s holds %d events, want two or more to read a range of", issueKey, len(all))
+		}
+		for _, read := range []struct {
+			upTo int64
+			want []int64
+		}{{upTo: 0, want: all}, {upTo: all[len(all)-2], want: all[:len(all)-1]}} {
+			var seen []int64
+			if err := client.EachEventBetween(ctx, issueKey, 0, read.upTo, func(seq int64, _ json.RawMessage) (bool, error) {
+				seen = append(seen, seq)
+				return true, nil
+			}); err != nil {
+				return fmt.Errorf("read the events of %s up to %d: %w", issueKey, read.upTo, err)
+			}
+			if read.upTo == 0 && len(seen) > len(read.want) {
+				seen = seen[:len(read.want)]
+			}
+			if !slices.Equal(seen, read.want) {
+				return fmt.Errorf("the events of %s up to %d begin %v, want %v, as EventsAfter served them", issueKey, read.upTo, seen, read.want)
+			}
+		}
+		return nil
+	})
 	call("IssueEvent", true, func() error {
 		events, err := client.EventsAfter(ctx, issueKey, 0)
 		if err != nil {
@@ -1974,20 +2030,32 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("OutageEnd", false, func() error { return client.OutageEnd(ctx, rigP, item, effect+1) })
+	call("PostRoleFailure", false, func() error {
+		return client.PostRoleFailure(ctx, issueKey, dispatch.RoleFailure{Kind: "start_failed", Role: "implementer",
+			Session: refs.session, Cause: "launch_refused", Detail: "the " + run + " run's failed start through the daemon's client",
+			Launch: uint64(crc32.ChecksumIEEE([]byte(run))%1000) + 1, At: since.UTC()})
+	})
 	writes = append(writes, r.daemonTaskScript(client, refs)...)
 	return writes
 }
 
+// rigOutsideArchitect is the architect session that the outside team's issue publishes. An outside
+// take names it as the executing team's current architect.
+const rigOutsideArchitect = "rig-outside-team-architect"
+
 type daemonTaskRefs struct {
 	issue, steps, imported, delivery string
 	plan, worker, step, stepBinding  string
-	importBody, continuation         json.RawMessage
-	grants                           map[string]dispatch.TaskGrant
-	requests, bindings               map[string]string
-	receipt                          report.Receipt
-	release                          dispatch.TaskRelease
-	waitID                           string
-	started, wakeAt                  time.Time
+	// outside is the issue of the outside team that takes the handback task of issue, and handback
+	// is the release that its hand back names.
+	outside, handback        string
+	importBody, continuation json.RawMessage
+	grants                   map[string]dispatch.TaskGrant
+	requests, bindings       map[string]string
+	receipt                  report.Receipt
+	release                  dispatch.TaskRelease
+	waitID                   string
+	started, wakeAt          time.Time
 }
 
 func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
@@ -1996,18 +2064,20 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 		issue:    r.createIssue(rigP, "The broker's native task workflow", ""),
 		steps:    r.createIssue(rigP, "The broker's retained step reports", ""),
 		imported: r.createIssue(rigP, "The broker's imported workflow", ""),
-		delivery: r.createIssue(rigP, "The broker's verified document delivery",
+		delivery: r.createIssue(rigP, "The broker's verified delivery",
 			":::requirement{#delivery}\nThe daemon requests verified close using standing evidence.\n:::\n"),
-		plan: uuid.NewString(), worker: worker, step: uuid.NewString(), stepBinding: uuid.NewString(),
+		outside:  r.createIssue(rigP, "The broker's outside team", ""),
+		handback: uuid.NewString(),
+		plan:     uuid.NewString(), worker: worker, step: uuid.NewString(), stepBinding: uuid.NewString(),
 		grants: map[string]dispatch.TaskGrant{}, requests: map[string]string{}, bindings: map[string]string{},
 		waitID: uuid.NewString(), started: time.Now().UTC().Truncate(time.Microsecond),
 		wakeAt: time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond),
 	}
-	for _, issue := range []string{refs.issue, refs.steps, refs.imported} {
+	for _, issue := range []string{refs.issue, refs.steps, refs.imported, refs.outside} {
 		r.call(http.MethodPatch, "/api/v1/issues/"+issue, true,
 			map[string]any{"labels": []string{"legion"}, "status": "in_progress"}, http.StatusOK, nil)
 	}
-	for _, task := range []string{"wait", "mismatch", "release"} {
+	for _, task := range []string{"wait", "mismatch", "release", "handback"} {
 		refs.requests[task], refs.bindings[task] = uuid.NewString(), uuid.NewString()
 	}
 	team, imported, plan := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -2053,6 +2123,8 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "The document is present on the default branch.",
 		"negative_control": "Removing the standing check result prevents verified close.",
 	}, http.StatusCreated, nil)
+	recordScratchProtectedMergesIn(r.t, r.dispatch.database, rigDeliveryRepository, rigDeliveryRepositoryID,
+		scratchProtectedMerge{issue: refs.delivery, commit: rigCommit})
 	return refs
 }
 
@@ -2087,10 +2159,12 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 				{ID: "wait", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
 				{ID: "mismatch", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
 				{ID: "release", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
+				{ID: "handback", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false), Repository: rigDeliveryRepository},
 			},
 		})
 		return err
 	})
+	call("IssuePullRequests", true, func() error { _, err := client.IssuePullRequests(ctx, refs.issue); return err })
 	slot := func(name string) dispatch.WorkflowTaskSlot {
 		r.t.Helper()
 		var snapshot dispatch.WorkflowSnapshot
@@ -2180,17 +2254,73 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		waitProof := report.TaskWaitProof{
 			Task: task.Key, Attempt: grant.Attempt, Launch: 1, Session: session, TeamRun: team, BindingID: proof.BindingID,
 		}
+		declaration := report.TaskWaitDeclaration{
+			TaskWaitProof: waitProof, WaitingOn: "The independent dependency is not ready.", WakeAt: refs.wakeAt,
+		}
+		call("DeclareTaskWaitBody", false, func() error {
+			body, err := json.Marshal(map[string]report.TaskWaitDeclaration{"task_wait": declaration})
+			if err != nil {
+				return err
+			}
+			// Dispatch gives the stored answer to a repeated key to each session of one login, so each daemon has its own.
+			answer, err := client.DeclareTaskWaitBody(ctx, refs.issue, uuid.NewString(), body)
+			if err == nil && (answer.Status != http.StatusOK || !answer.Echoed) {
+				return fmt.Errorf("the body of the declared wait returned HTTP %d, echoed %t, with body %s", answer.Status, answer.Echoed, answer.Body)
+			}
+			return err
+		})
 		call("DeclareTaskWait", false, func() error {
-			_, err := client.DeclareTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitDeclaration{
-				TaskWaitProof: waitProof, WaitingOn: "The independent dependency is not ready.", WakeAt: refs.wakeAt,
-			})
+			_, err := client.DeclareTaskWait(ctx, refs.issue, refs.waitID, declaration)
 			return err
 		})
 		call("EndTaskWait", false, func() error {
-			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, waitProof)
+			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitEnd{TaskWaitProof: waitProof})
 			return err
 		})
 	}
+	// The outside team of refs.outside takes the handback task and gives it back before the launch it
+	// reserved was confirmed, as a team does whose stop came before that launch started. The daemon
+	// proves the team's project, so the hand back is a real act that the broker must pass, and the
+	// row checks the open release that it answers and the slot that it leaves.
+	outside := uuid.NewSHA1(uuid.NameSpaceOID, []byte(refs.outside+"/team")).String()
+	call("PutRoleHolders", false, func() error {
+		return client.PutRoleHolders(ctx, refs.outside, []dispatch.RoleHolder{{Role: "architect", Session: rigOutsideArchitect}})
+	})
+	handback := slot("handback")
+	call("TakeTask", false, func() error {
+		grant, err := client.TakeTask(ctx, refs.issue, handback.Key, dispatch.TaskTake{
+			TeamRun: outside, RequestID: refs.requests["handback"], ReadinessRevision: handback.ReadinessRevision,
+			TeamIssue: refs.outside, ArchitectSession: rigOutsideArchitect,
+			Capability: &dispatch.TaskCapability{Repository: rigDeliveryRepository, Role: "tester"},
+		})
+		if err == nil {
+			refs.grants["handback"] = grant
+		}
+		return err
+	})
+	call("HandBackTaskRelease", false, func() error {
+		given, err := client.HandBackTaskRelease(ctx, refs.issue, handback.Key, dispatch.TaskReleaseHandback{
+			TeamRun: outside, Attempt: refs.grants["handback"].Attempt, Launch: 1, BindingID: refs.bindings["handback"],
+			ReleaseID: refs.handback,
+		})
+		if err != nil {
+			return err
+		}
+		if given.ClosedAt != nil || given.ReleaseID != refs.handback {
+			return fmt.Errorf("the hand back of %s task %s answered %+v, want the open release %s", refs.issue, handback.Key, given, refs.handback)
+		}
+		snapshot, err := client.WorkflowSnapshot(ctx, refs.issue)
+		if err != nil {
+			return err
+		}
+		for _, task := range snapshot.Tasks {
+			if task.Key == handback.Key && (task.Attempt != "" || task.ClosedAt != nil || task.ReleaseID != refs.handback || !task.Ready) {
+				return fmt.Errorf("after the hand back %s task %s is %+v, want it open, ready and unheld under release %s",
+					refs.issue, handback.Key, task, refs.handback)
+			}
+		}
+		return nil
+	})
 	call("OutsideTaskGrants", true, func() error { _, err := client.OutsideTaskGrants(ctx, rigP); return err })
 	call("CheckPreparedPull", false, func() error {
 		_, err := client.CheckPreparedPull(ctx, r.pDaemon, dispatch.PreparedPullCheck{
@@ -2222,6 +2352,10 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 			call("CancelReportLaunch", false, func() error { return client.CancelReportLaunch(ctx, refs.steps, refs.step, launch) })
 		}
 	}
+	call("SealReportLaunch", false, func() error {
+		_, err := client.SealReportLaunch(ctx, refs.steps, refs.step, 4)
+		return err
+	})
 	submission := report.Submission{Launch: 3,
 		BindingID: uuid.NewSHA1(uuid.MustParse(refs.stepBinding), []byte("3")).String(), Session: refs.worker,
 		Facts: report.Facts{Summary: "The retained worker reports its change.", Commit: rigCommit, Body: `{}`}}
@@ -2284,6 +2418,30 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		var err error
 		issue, err = client.IssueRow(ctx, refs.delivery)
 		return err
+	})
+	call("ReadVerificationCloseState", true, func() error {
+		state, err := client.ReadVerificationCloseState(ctx, refs.delivery, "")
+		if err != nil {
+			return err
+		}
+		if state.Issue != refs.delivery {
+			return fmt.Errorf("verification close read named %s, want %s", state.Issue, refs.delivery)
+		}
+		if issue.Status == "done" {
+			if state.State == "closed" && state.Disposition == "verified" && state.Verification == nil {
+				return nil
+			}
+			return fmt.Errorf("verification close read after close answered %+v, want the verified receipt", state)
+		}
+		if state.State != "open" || state.Request != nil || state.Verification == nil || len(state.Verification.Deliveries) != 1 {
+			return fmt.Errorf("verification close read answered %+v, want one open delivery before the close request", state)
+		}
+		delivery := state.Verification.Deliveries[0]
+		if delivery.Repository != rigDeliveryRepository || delivery.PullRequest != 42 || delivery.MergeCommit != rigCommit ||
+			delivery.HasResult == nil || !*delivery.HasResult || len(delivery.Checks) != 0 {
+			return fmt.Errorf("verification delivery %+v, want %s#42 at %s with a covering result and no outstanding checks", delivery, rigDeliveryRepository, rigCommit)
+		}
+		return nil
 	})
 	call("RequestClose", false, func() error {
 		closed, err := client.RequestClose(ctx, refs.delivery,
@@ -2455,19 +2613,21 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 
 	report := r.report("K4: a role writes every kind with its own token")
 	report.say("The role %s writes on %s and on %s of project %s. The daemon's client exercises every exported method on project %s's objects, including task custody, launch execution, waits, run reports, import and verified close. The control repeats the calls with the token of %s, which proves the non-daemon session %s. The tables record each request, its active DPoP token and its result. The direct-reply route alone is absent and answers 404 NO_ROUTE under both tokens.", role.session, r.pIssue, r.qIssue, rigQ, rigP, rigQ, other.session)
-	report.say("The control's OutageJoin and OutageEnd are refused 403 PROJECT_SCOPE: each project's outage endpoint takes that project's token.")
+	report.say("The control's OutageJoin, OutageEnd and PostRoleFailure are refused 403 PROJECT_SCOPE: each project's outage endpoint, and the role-failures route of each issue, takes that project's token.")
 	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 NOTICE_DAEMON_REQUIRED because its token proves %s, which is no daemon's session.", other.session)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and to that comment at the direct-reply route, which this Dispatch does not serve.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
 	report.say("The verified-close fixture has a passing default-branch check at %s in %s. The own-project daemon closes it as verified; the control is refused 403 CLOSE_CALLER_FORBIDDEN. Task workflow writes and report writes under the control are refused 403 RUN_REPORT_FORBIDDEN; task plan selection is refused STEP_WRITER and checked admission STATUS_WRITE_NOT_PERMITTED.", rigCommit, rigDeliveryRepository)
+	report.say("HandBackTaskRelease is the act of an outside team: the daemon takes the handback task of %s for the team of its other issue %s, and gives it back open before the launch it reserved was confirmed. Under the control the take and the hand back are refused 403 RUN_REPORT_FORBIDDEN.", daemon.tasks.issue, daemon.tasks.outside)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
 	report.write("k4")
 
-	rankReads := map[string]string{
-		"ProjectEvent":              fmt.Sprintf("/api/v2/events?after=%d&limit=1", projectEvent-1),
-		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
+	daemonReads := map[string]string{
+		"ProjectEvent":               fmt.Sprintf("/api/v2/events?after=%d&limit=1", projectEvent-1),
+		"IssueEvent on " + r.qIssue:  fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
+		"ReadVerificationCloseState": fmt.Sprintf("/api/v2/issues/%s/close?verification=all", daemon.tasks.delivery),
 	}
 	for _, write := range withP {
 		session := role.session
@@ -2488,7 +2648,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		if bad {
 			t.Errorf("with the token of %s, %s's %s = %s; the proxy recorded %+v: every row of the P table must be 2xx, and this one is a defect to report", rigP, write.client, write.write, write.outcome, write.records)
 		}
-		if route, rank := rankReads[write.write]; rank && write.client == "the daemon's client" {
+		if route, tracked := daemonReads[write.write]; tracked && write.client == "the daemon's client" {
 			if len(write.records) == 0 {
 				t.Errorf("the daemon's %s sent no authenticated read", write.write)
 			}
@@ -2519,14 +2679,15 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ReplyToComment":       {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"OutageJoin":           {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
 		"OutageEnd":            {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"PostRoleFailure":      {"PROJECT_SCOPE", fmt.Sprintf("the role-failures route of a %s issue takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
 		"PostNoticeComment":    {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
 		"CheckIssueAdmission":  {"STATUS_WRITE_NOT_PERMITTED", "only the issue's own proven daemon can check admission"},
 		"PutTaskPlan":          {steprecord.CodeWriter, "only the issue's own proven daemon can select its task-form plan"},
 		"RequestClose":         {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
 	}
 	for _, name := range []string{
-		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",
-		"DeclareTaskWait", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch",
+		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "HandBackTaskRelease", "PutTaskLaunchExecution",
+		"DeclareTaskWait", "DeclareTaskWaitBody", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch", "SealReportLaunch",
 		"CancelReportLaunch", "SubmitRunReport", "SubmitRunReportBody", "ApplyRunReport", "ReturnRunReport",
 		"CheckPreparedPull", "ImportTaskWorkflow", "ContinueTaskWorkflow",
 	} {

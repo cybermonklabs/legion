@@ -1,6 +1,32 @@
 // Package codex is the file of the agent program Codex: how it starts behind its ACP adapter
 // (@agentclientprotocol/codex-acp), and what the messages of the two mean. Codex starts no turn itself
 // over ACP version 1, so each turn is a prompt and its answer.
+//
+// The code relies on what Codex 0.171.0 did behind codex-acp 2.18.0:
+//
+// The row token_usage_record says that the model answered a request, which had each message before that row. At the end
+// of a turn, Codex writes the messages that wait and asks the model nothing more. The request for the summary of a
+// compaction writes the same row, and the row of the compaction comes some milliseconds later. The command /compact takes
+// no instructions: Codex does not read them.
+//
+// When a command ends in the background, Codex tells the model with its next request only that it can collect the
+// output. Codex 0.180.0 also names the commands that run on and those that ended, 16 at the most. Codex writes the end
+// of a command into the conversation before it says that the command ended. It gives the code -1 to a command that it
+// ended itself.
+//
+// codex-acp shows a command that searches, reads or lists files without a terminal, and its end has the output in the
+// place of the exit code. When a turn starts, codex-acp forgets the terminal of each command, and then says only a
+// status at its end.
+//
+// The result of a subagent is a row whose author is the path of the subagent, which the first row of its own file
+// gives. Codex writes it before a request of the turn that runs, or of a later one. An idle agent gets it after the
+// first tool call of its next turn, and some models make one up before that. The tool wait_agent gives no result
+// itself, and some models let it wait for an hour. A person's stop also ends each subagent, and Codex does not tell the
+// model.
+//
+// When Codex dies, codex-acp lives on and starts it again with the next request. It then says unknown of each subagent
+// and failed of each command that the turn started and that still ran, and ends that turn with an error of its own. It
+// says nothing of the commands that earlier turns left.
 package codex
 
 import (
@@ -18,8 +44,10 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
@@ -51,6 +79,7 @@ type Codex struct {
 	settings Settings
 	roleText string
 	jobs     jobs
+	disk     rows.Disk
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -64,7 +93,7 @@ func Prepare(settings Settings) (*Codex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	c := &Codex{settings: settings, roleText: string(text)}
+	c := &Codex{settings: settings, roleText: string(text), disk: rows.Disk{Sync: rows.Sync}}
 	c.jobs.knows, c.jobs.heard = c.knows, c.heard
 	return c, nil
 }
@@ -143,14 +172,19 @@ func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acp
 // the adapter does not start Codex again, and says so.
 func (c *Codex) Ask(ctx context.Context, conn *acpclient.Conn, _ *acpclient.Session) error {
 	_, err := conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &c.settings.Directory})
-	if failure, answered := errors.AsType[*acp.RequestError](err); answered && failure.Code == codexUnavailable {
-		var data turnFailure
-		if json.Unmarshal(failure.Data, &data) == nil && !data.Restartable {
-			return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
-		}
+	if isGone(err) {
+		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
 	}
 	return err
 }
+
+// Withholds names /plan, which turns Codex's plan mode on.
+func (c *Codex) Withholds() map[string]string {
+	return map[string]string{"plan": legionacp.ReasonPlanMode}
+}
+
+// Asks is false: Codex does not say when it asks the model, so each of its turns counts as asking it.
+func (c *Codex) Asks() bool { return false }
 
 // Takes leaves out a sound, which the adapter drops without a word, and a file that is neither a text nor
 // a picture, which the adapter would write into the message in base64.
@@ -181,30 +215,88 @@ func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
 // was told of yet, also the ones that had ended, so its length is no count of the jobs that run.
 func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 
+// Keeps is false: Codex forgets what a stop left unread.
+func (c *Codex) Keeps() bool { return false }
+
+// Busy is false: Background gives each job of Codex that runs.
+func (c *Codex) Busy() bool { return false }
+
 // Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
 func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
 
 // Nested says whether the update is one of a subagent's own session.
 func (c *Codex) Nested(update acpclient.Update) bool { return nested(update) }
 
+// Call gives the tool of a call, and for a tool server's tool the name of the server too. Codex gives the
+// model an answer to each command after 30 seconds at the most, also while the command runs on, so no command
+// holds a turn up. A call that names other threads of Codex waits for a subagent. codex-acp shows no time limit
+// of a call.
+func (c *Codex) Call(update acpclient.Update) agentrun.ToolCall {
+	var params struct {
+		Update struct {
+			Name  string `json:"name"`
+			Title string `json:"title"`
+			Input struct {
+				Server  string          `json:"server"`
+				Tool    string          `json:"tool"`
+				Threads json.RawMessage `json:"receiverThreadIds"`
+				Thread  string          `json:"agentThreadId"`
+			} `json:"rawInput"`
+			Meta struct {
+				Terminal json.RawMessage `json:"terminal_info"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	_ = json.Unmarshal(update.Raw, &params)
+	read := params.Update
+	waits := len(read.Input.Threads) > 0 || read.Input.Thread != ""
+	name := read.Name
+	switch {
+	case name != "":
+	case read.Input.Server != "":
+		name = read.Input.Server + "." + read.Input.Tool
+	case waits:
+		name = "subagent"
+	}
+	return agentrun.ToolCall{Name: name, Waits: waits, Beside: read.Name == "exec_command" || read.Meta.Terminal != nil}
+}
+
 const codexUnavailable = 1001
 
 type turnFailure struct {
 	Message     string          `json:"message"`
 	Kind        json.RawMessage `json:"codexErrorInfo"`
-	Restartable bool            `json:"restartable"`
+	Restartable *bool           `json:"restartable"`
+}
+
+func isGone(failure error) bool {
+	refused, answered := errors.AsType[*acp.RequestError](failure)
+	if !answered {
+		return false
+	}
+	restartable := readFailure(refused).Restartable
+	return restartable != nil && !*restartable
+}
+
+func readFailure(refused *acp.RequestError) turnFailure {
+	var data turnFailure
+	_ = json.Unmarshal(refused.Data, &data)
+	return data
 }
 
 // Ending reads how a turn ended. When Codex itself died, the adapter starts it again with the next prompt,
-// so a new try can help.
+// so a new try can help. After several crashes, or when Codex died before the conversation had a message,
+// only a new run helps, and the turn is interrupted.
 func (c *Codex) Ending(response acp.PromptResponse, failure error) journal.Ending {
 	ending := journal.Ending{Model: model(response)}
+	if refused, answered := errors.AsType[*acp.RequestError](failure); answered && refused.Code == codexUnavailable {
+		c.jobs.die()
+	}
 	switch {
+	case isGone(failure):
+		ending.Reason = launcherwire.EndReasonInterrupted
 	case failure != nil:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, turnError(failure)
-		if refused, answered := errors.AsType[*acp.RequestError](failure); answered && refused.Code == codexUnavailable {
-			c.jobs.die()
-		}
 	case response.StopReason == acp.StopReasonCancelled:
 		ending.Reason = launcherwire.EndReasonStopped
 	default:
@@ -230,12 +322,8 @@ func turnError(failure error) journal.TurnError {
 	if !answered {
 		return journal.TurnError{Message: failure.Error()}
 	}
-	var data turnFailure
-	_ = json.Unmarshal(refused.Data, &data)
-	read := journal.TurnError{Code: strconv.Itoa(refused.Code), Message: cmp.Or(data.Message, refused.Message)}
-	if data.Restartable {
-		read.Retryable = new(true)
-	}
+	data := readFailure(refused)
+	read := journal.TurnError{Code: strconv.Itoa(refused.Code), Message: cmp.Or(data.Message, refused.Message), Retryable: data.Restartable}
 	kind, status := errorKind(data.Kind)
 	read.Code = cmp.Or(kind, read.Code)
 	switch {
@@ -243,7 +331,11 @@ func turnError(failure error) journal.TurnError {
 		read.Code, read.Retryable = strconv.Itoa(status), journal.Retryable(status)
 	case slices.Contains([]string{"serverOverloaded", "internalServerError"}, kind):
 		read.Retryable = new(true)
-	case slices.Contains([]string{"badRequest", "contextWindowExceeded"}, kind):
+	case kind == "contextWindowExceeded":
+		read.Code, read.Retryable = journal.CodeContextOverflow, new(false)
+	case slices.Contains([]string{"cyberPolicy", "misalignmentPolicyViolation"}, kind):
+		read.Code, read.Retryable = journal.CodeModelRefused, new(false)
+	case kind == "badRequest":
 		read.Retryable = new(false)
 	}
 	return read

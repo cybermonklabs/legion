@@ -25,9 +25,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -202,7 +202,7 @@ func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL strin
 }
 
 func repackPass(db dispatchversions.DB, errOut io.Writer) func(context.Context) (dispatchversions.PassReport, error) {
-	logger := slog.New(logging.NewCloudHandler(errOut))
+	logger := slog.New(serverlog.NewHandler(errOut))
 	noGate := func(context.Context, dispatchversions.Querier) ([]string, error) { return nil, nil }
 	return func(ctx context.Context) (dispatchversions.PassReport, error) {
 		return dispatchversions.Pass(ctx, db, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, dispatchversions.DefaultPassLimits, logger)

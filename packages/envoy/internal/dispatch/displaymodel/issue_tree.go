@@ -48,6 +48,10 @@ import (
 // is whether the issue is open and the reader's credential would be admitted by a write of the
 // issue's project; MaySettle is MayWrite and the credential holds approve. Both are absent on
 // every other read.
+//
+// IndexOwed names the documents of the page whose newest text the block index does not hold yet: the
+// blocks of each, their order and their counts are of an earlier version. It is absent where none is,
+// and on a read of the exchange.
 type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
 	View           string                  `json:"view,omitempty" enum:"plan,conversation"`
@@ -61,6 +65,7 @@ type IssueTreeRead struct {
 	CommentsBefore *string                 `json:"comments_before"`
 	MayWrite       *bool                   `json:"may_write,omitempty"`
 	MaySettle      *bool                   `json:"may_settle,omitempty"`
+	IndexOwed      *IndexOwed              `json:"index_owed,omitempty"`
 }
 
 // IssueTreeDocuments is an issue's role documents by artifact id, each null where the issue holds
@@ -124,6 +129,9 @@ type IssueTreeDocumentNode struct {
 //
 // The conversation view adds, only where they apply: Answer on an answered ask; Revision on a
 // requirement or a check, the revision a write of the node names (graphstore.NodeRevision);
+// WordsRevision on a comment that is not deleted and on an open ask but an approval request, the
+// revision of its words that an edit of them names (refs.WordsRevisionSQL), which is no revision
+// that a move of it names;
 // Serves on a check, the address of each requirement it serves; InformedBy on a requirement, the
 // canonical address of each ask, comment, message (`dispatch://<ISSUE>/<kind>/<id>`) or constraint
 // (`dispatch://constraint/<id>`) its writer named as informing it beside the source it stands
@@ -151,6 +159,16 @@ type IssueTreeDocumentNode struct {
 // under it, and is not in the read with nothing under it. A requirement's or a check's Attributes
 // are its current values but its text, its rank and its node's state, visibility, project and
 // parties: a check's are its check fields.
+//
+// A supersession (graphstore.KindSupersession) is no node of the read. Supersession is the mark on the
+// head of its branch: an ask, a comment or a message, or, with of answer, an ask whose current answer is
+// the head and that has no mark of its own. Superseded is on each row of a branch, the head included:
+// the head's children and theirs, and each ask and comment that responds to a row of the branch, with
+// what stands under it. An answer's branch is the rows under its ask from the time it was first given to
+// the time another answer replaced it. A row in several branches names the nearest mark that holds, else
+// the nearest that waits. The row's own members say what they say without a mark: a requirement with
+// Superseded settled is not in the spec, and one with Superseded proposed waits for the person.
+// SupersededAnswers is each answer of an ask that has a mark, oldest first, the current one included.
 type IssueTreeNode struct {
 	ChildCount       int                     `json:"child_count"`
 	ChildrenCursor   *string                 `json:"children_cursor,omitempty"`
@@ -190,12 +208,47 @@ type IssueTreeNode struct {
 	Answer           *IssueTreeAnswer        `json:"answer,omitempty"`
 	Resolution       *IssueTreeResolution    `json:"resolution,omitempty"`
 	Revision         string                  `json:"revision,omitempty"`
+	WordsRevision    string                  `json:"words_revision,omitempty"`
 	Serves           []string                `json:"serves,omitempty"`
 	InformedBy       []string                `json:"informed_by,omitempty"`
 	On               *IssueTreeOn            `json:"on,omitempty"`
 	Under            string                  `json:"under,omitempty"`
 	RespondsTo       string                  `json:"responds_to,omitempty"`
 	FailedDeliveries []model.CommentDelivery `json:"failed_deliveries,omitempty"`
+
+	Supersession      *IssueTreeSupersession      `json:"supersession,omitempty"`
+	Superseded        *IssueTreeSuperseded        `json:"superseded,omitempty"`
+	SupersededAnswers []IssueTreeSupersededAnswer `json:"superseded_answers,omitempty"`
+}
+
+// IssueTreeSupersession is the mark that supersedes a branch: its id (its address is
+// `dispatch://supersession/<id>`), the revision a write of it names, who wrote it and when, and of,
+// answer where the head is the ask's answer. State is settled where the mark holds: a person agreed to
+// it, or its branch holds no requirement that is not gone. It is proposed where the branch holds one and
+// no person agreed, so a requirement that comes under a mark no person agreed to makes it wait again.
+type IssueTreeSupersession struct {
+	ID       string      `json:"id"`
+	Revision string      `json:"revision"`
+	State    string      `json:"state" enum:"proposed,settled"`
+	By       model.Actor `json:"by"`
+	At       time.Time   `json:"at"`
+	Of       string      `json:"of,omitempty" enum:"answer"`
+}
+
+// IssueTreeSuperseded names, on a row of a superseded branch, the id of the branch's mark and its
+// state (IssueTreeSupersession).
+type IssueTreeSuperseded struct {
+	By    string `json:"by"`
+	State string `json:"state" enum:"proposed,settled"`
+}
+
+// IssueTreeSupersededAnswer is an answer of an ask that has a mark: its words as they last stood (At),
+// when it was first given (FirstAt), and when the next answer took its place (ReplacedAt), absent while
+// none has. A correction with no mark between the two texts is the same answer.
+type IssueTreeSupersededAnswer struct {
+	IssueTreeAnswer
+	ReplacedAt   *time.Time            `json:"replaced_at,omitempty"`
+	Supersession IssueTreeSupersession `json:"supersession"`
 }
 
 // IssueTreeOn is the place in a document's text a comment was written on: the document's address
@@ -228,12 +281,13 @@ type IssueTreeAnswer struct {
 // IssueTreeResolution is the close of an ask that no answer ended: the kind of close its writer
 // chose (resolved, retracted or declined), the reason they gave, who wrote it and when. An ask
 // carries it in place of an answer, and an ask that is neither answered nor closed carries
-// neither.
+// neither. Under `Dispatch-Trees: 1`, ReasonTree holds the reason's display tree.
 type IssueTreeResolution struct {
-	Kind   string      `json:"kind"`
-	Reason string      `json:"reason"`
-	By     model.Actor `json:"by"`
-	At     time.Time   `json:"at"`
+	Kind       string      `json:"kind"`
+	Reason     string      `json:"reason"`
+	ReasonTree DisplayTree `json:"reason_tree,omitempty"`
+	By         model.Actor `json:"by"`
+	At         time.Time   `json:"at"`
 }
 
 // IssueTreeParent is the node a node of a tree read stands under, named so a page can draw it in
@@ -259,10 +313,12 @@ type IssueTreeTuple struct {
 }
 
 // IssueTreeDocument is where a node of a document stands: the document's artifact id and slug,
-// and the node's position in the list GET /api/v1/artifacts/{id}/blocks answers for it.
+// and a position that rises from each block of the document to the next. It has gaps and is no index.
 type IssueTreeDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Slug       string `json:"slug"`
 	Position   int    `json:"position"`
 	Version    int    `json:"version,omitempty"`
+	// TextVersion is the version of the document that the node's text is of.
+	TextVersion int `json:"-"`
 }

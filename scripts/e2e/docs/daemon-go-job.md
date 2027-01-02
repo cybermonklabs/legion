@@ -4,46 +4,41 @@ Run named Go tests and the e2e scripts of `scripts/e2e` in a Kubernetes build Jo
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
-Both PostgreSQL sidecars run the production worker image that `daemon-go-job.yaml` pins by digest.
+The PostgreSQL sidecar runs the production worker image that `daemon-go-job.yaml` pins by digest.
 That image holds PostgreSQL 18.7 with pgvector 0.8.7 and pg_textsearch 1.5.1, the versions `//bazel/postgres:server` runs, and its `postgresql.conf.sample` preloads pg_textsearch with `pg_textsearch.compress_segments` off.
-Its entrypoint is `legion`, so each sidecar's command runs `initdb` on an empty data directory and starts `postgres` with settings from `.github/scripts/postgres-service-settings.sh --command`, listening on every address and with no Unix socket.
+Its entrypoint is `legion`, so the sidecar's command runs `initdb` on an empty data directory and starts `postgres` with settings from `.github/scripts/postgres-service-settings.sh --command`, listening on every address and with no Unix socket.
 It uses the `en_US.utf8` locale, PostgreSQL's supported SCRAM password-hashing defaults for the default login, and a 1 GiB `/dev/shm`.
-Both sidecars require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
+The sidecar requires password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
 Two differences remain:
 
-- The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
+- The sidecar keeps dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
 
 - Bazel's `postgres_bun` service runs on a separate server.
-  The Job gives those tests a separate 4,096-iteration login on its primary server.
+  The Job gives those tests a separate 4,096-iteration login on its PostgreSQL server.
 
 Before the first step, the Job reads each setting back and checks that the role is a superuser.
 A mismatched setting or a role that is not a superuser stops the Job before it reports a test verdict.
-It stops before any verdict unless each sidecar refuses a wrong password with PostgreSQL error code `28P01`.
+It stops before any verdict unless the sidecar refuses a wrong password with PostgreSQL error code `28P01`.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
-The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
 The client uses `go list` in the tested module to resolve each package argument, including Go import paths, to one package in the checkout.
-It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
+It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied.
 The client runs the query in Bazel's batch mode with its output base under `TMPDIR` and removes the output base at exit.
-For a timed service test, it follows the evaluated `service` label to the executable that declares the environment and services.
+For a timed service test, it follows the evaluated `service` label to the executable that declares the services.
 It refuses the request if that referenced rule is missing.
-A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
 For a step with several packages, the client runs `go test -list` with the Job's race setting and nats-server stamp to find which test binaries contain each requested name.
 It refuses a name absent from all the packages.
 Only the packages that contain a test receive that name.
 If the test binary cannot build or list its tests, the client prints Go's diagnostics and names the failed package before removing its temporary checkout.
 The commit and input patch still contain the files named in those diagnostics.
-The client groups packages only when they have the same server and test list.
-It runs ordinary steps first and marks pg_stat steps with `"database": "pg_stat"` in `config.json`.
+The client groups packages only when they have the same PostgreSQL login and test list.
 The client refuses a package it cannot resolve or for which Bazel returns no test rules.
-One exception is a Go package added by `--patch` that has neither `BUILD` nor `BUILD.bazel` in its directory: it runs on the ordinary server and the Job records this in the step's error log.
-The client also refuses a pg_stat rule without a readable test list, or a `select()` in an attribute that sets routing or the pg_stat server's options.
+One exception is a Go package added by `--patch` that has neither `BUILD` nor `BUILD.bazel` in its directory: it runs with the ordinary PostgreSQL login and the Job records this in the step's error log.
+The client also refuses a `select()` in an attribute that sets routing.
 The Go Job has no Bazel build configuration with which to choose a branch of a `select()`.
-For a pg_stat test rule, it also refuses repeated Go run filters and Go skip filters; either can make the test binary select a different set of tests.
-For a whole-package step, the Job runs the two sets on their respective servers and reports their results under the same step number.
-If Bazel's evaluated test rules declare the `//bazel/postgres:server_bun` service, named and whole-package steps use a separate login for that package's tests on the primary server.
+If Bazel's evaluated test rules declare the `//bazel/postgres:server_bun` service, named and whole-package steps use a separate login for that package's tests on the Job's server.
 That login uses 4,096 SCRAM iterations for Bun's SQL client, including Oh My Pi's session store.
-Tests on the `pg_stat` server still use port 5433.
+A step that uses that login has `"database": "postgres_bun"` in `config.json`.
 When packages declare different database requirements, `config.json` keeps one step and lists the invocations in `runs`.
 The Job combines these invocations under that step number.
 The client takes each package's product from the checkout directory that `go list` resolves it to, not from the step's working directory: a package in `packages/envoy` or beneath it is Envoy's, a package in `packages/daemon` or beneath it is the daemon's, and any other package is ordinary.
@@ -55,27 +50,7 @@ So a step that mixes products or tags changes the step numbers in `config.json`,
 `config.json` records the product of each Go step in `product`, its build tags in `go_tags`, and the checkout directory and import path of each of its packages in `package_metadata`.
 The Job stops before its first step, and the client exits 3, when a Go step lacks its `product`, its `go_tags` or the `package_metadata` of one of its packages.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
-The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
-The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `bazel/tools/prepush-strace/install.sh` makes, as CI does.
-The worker image has no `make`, so the Job does not build it.
-The bucket keeps one build under `out/builds/prepush-strace/<inputs>/`, where `<inputs>` is the hash that `install.sh --identity` prints on its `inputs=` line; it changes when `source.json`, `install.sh` or a patch under `bazel/tools/prepush-strace` changes.
-The build depends on those inputs alone, so the path names no project, and the client of every project reads the same build.
-That directory holds the binary as `strace` and the `install-identity.json` that `install.sh` wrote beside it, which records the inputs hash and the binary's SHA-256.
-The client reads that file, refuses the run when no build of the current inputs is there, and records the binary's object, generation and SHA-256 and the inputs hash as `prepush_strace` in `config.json`.
-A versioned bucket keeps the version that a replace or a delete leaves, and gcloud lists it; the client counts only the live object.
-When gcloud cannot list or read that file, or cannot read the binary's generation, the client refuses with gcloud's error and says the read failed, not that the build is missing, and prints no rebuild command.
-The client's checkout must hold the same `bazel/tools/prepush-strace` as the tree the Job tests (`--ref` with `--patch`), because the inputs hash is the checkout's; otherwise the client refuses the run.
-The runner sets the variable only after the copy it fetched matches that SHA-256; on a mismatch it stops before any step.
-`--dry-run` reads no recorder, and its `config.json` has `"prepush_strace": null`.
-When the bucket holds no build of the current inputs, the client's refusal prints the command that builds a recorder and uploads it.
-When that file records other inputs, the refusal prints the same command and says the objects there must be removed first: the upload never replaces an object.
-Run it on a machine that has `make` and a glibc no newer than the worker image's, such as Ubuntu 24.04:
-
-```sh
-dir=$(mktemp -d)/prepush-strace && bash bazel/tools/prepush-strace/install.sh "$dir" &&
-  gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" \
-    "gs://<bucket>/out/builds/prepush-strace/<inputs>/"
-```
+The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh` and of the relay copies its check into that directory whenever it is there, and refuses where it cannot write it.
 
 The runner puts first on `PATH` the jj that the tested tree's `.github/ci-tools.yaml` pins (its `jj` row), so a test of the pinned jj (`fixturegit.PinnedJJ`) runs that binary whatever jj the worker image ships.
 The client reads the row from the tree the Job tests (`--ref` with `--patch`), fetches the binary with `.github/scripts/ci-tools.sh`, which holds it to the row's digest, and keeps one copy per digest under `out/builds/<project>/jj/<digest>/`.
@@ -90,7 +65,7 @@ The scratch path cannot contain a newline, which Kubernetes' client cannot read 
 The client needs Bazel or Bazelisk, git, jq, gcc, ldd, sha256sum, Python 3, kubectl, and gcloud.
 The optional `namespace` defaults to `builds`.
 The kubeconfig names the MultiKueue manager.
-`bucket` holds what runs share: the snapshots, the Go module archives, the jj and nats-server copies and the prepush strace recorder.
+`bucket` holds what runs share: the snapshots, the Go module archives and the jj and nats-server copies.
 The optional `worker`, `{"cluster": "<worker>", "bucket": "<its build bucket>", "account": "<service account>"}`, names the worker cluster that runs the Job.
 With it, the Job's pod template carries the annotation `<labelDomain>/cluster: <worker>`, which holds the Job and each retry of its pod to that worker, and the run's own inputs and outputs are in `worker.bucket`.
 Set `worker.bucket` to the bare bucket name that the worker gives its build pods in `BUILD_IO_BUCKET`, without `gs://` or an object path; with `worker`, `bucket` must be a bare bucket name too.
@@ -121,7 +96,7 @@ Package queries and test-name discovery use the nearest `go.work` inside that ch
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 It also builds the change-base migration fixture of the daemon store (`DAEMON_MIGRATION_BASE_STATE`) and the Legion executable declared by the stream tests.
-The runner sets three declared Bazel runfile variables itself: `LEGION_PREPUSH_STRACE` (above), `LEGION_TEST_NATS_IMAGE_HELPER` (below), and `TESTNATS_SERVER_<release>` for the staged nats-server release (below).
+The runner sets two declared Bazel runfile variables itself: `LEGION_TEST_NATS_IMAGE_HELPER` and `TESTNATS_SERVER_<release>` for the staged nats-server release (both below).
 The fixture builder leaves unsupported runfile variables unset unless the caller supplies them with `--env`.
 If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
 Fixture builds keep the downloader configuration that the tested checkout's root `.bazelrc` sets on a plain `common` or `build` line, not on a `build:<config>` line or in an imported file.
@@ -149,7 +124,7 @@ Fixture commands and the Envoy database-skip query share these settings, but the
 With a change base, the Job stages that commit's migration files for the selected migration fixtures before Bazel builds them.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
-The Job provides `postgres` and `postgres_pg_stat` and supplies the `postgres_bun` login on its primary server.
+The Job provides `postgres` and supplies the `postgres_bun` login on the same server.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
 It provides no other service that `bazel/go/services.bzl` declares, such as `seaweedfs`, `nats_event_store`, `postgres17` or a ClickHouse service.
 Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.
@@ -202,13 +177,14 @@ The snapshot and module copies in that bucket use `daemon-go-cache/<project>/` a
 A regional upload sets Custom-Time.
 Before downloading a regional snapshot or module archive, the pod tries to renew that generation's Custom-Time, then downloads the same generation.
 A failed upload or renewal does not prevent the pod from using verified bytes.
-The NATS server, jj and prepush strace recorder copies there use their source object names followed by `.sha256-<digest>`.
+The NATS server and jj copies there use their source object names followed by `.sha256-<digest>`.
 On a regional miss or digest mismatch, the pod reads the submitted generation from the source bucket.
 After a regional snapshot or module digest mismatch, the pod uses verified source bytes to replace the corrupt generation only if it is still live.
 If the submitted snapshot or module generation's download fails, the pod pins the current generation, verifies its bytes against the digest in the Job, and tries to renew that generation.
 The pod stops without a cache-miss marker if either source download succeeds but its digest differs.
 If neither source generation is readable before tests start, the pod writes a cache-miss marker.
-The client submits at most one replacement Job within the original wait limit, and only when the marker matches the Job's sole failed pod and Kubernetes reports that pod's cache-miss exit.
+The client keeps the failed Job and submits at most one replacement within the original wait limit, only when Kubernetes reports the cache-miss exit for the Job's sole failed pod and the marker identifies both the Job and that pod.
+The replacement uses the same staged run inputs, with refreshed shared-cache generations, and adds `-retry` to its run label and output prefix.
 If the client cannot pin the replacement inputs, it exits 3 without a verdict.
 The run's own inputs (its pack, tools, configuration and patch) and its outputs are in the run's bucket: `worker.bucket`, or `bucket` without `worker`.
 
@@ -319,7 +295,7 @@ For a step of Envoy's packages, the Job runs the shared `database-skips.sh` chec
 It reads the allowances and opt-in targets of each package in that package's own directory, whatever directory the step runs in.
 The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result or holds each test as a bare word where this tree holds JSON.
 The Job applies the table to every Envoy package, even where its Bazel targets do not run a skip checker.
-For a whole package, the selections from the two database servers together are the inventory of that build.
+For a whole package, the tests that the Job can run are the inventory of that build.
 A whole-package step checks for stale allowance rows in both plain and race builds.
 It leaves out opt-in tests and tests that another CI build declares but this Job build does not.
 The Job queries Bazel in the tested checkout and uses the CI Go target resolver to identify tests selected only by by-hand entry points or by targets tagged `ci-excluded`.
@@ -362,23 +338,62 @@ The client prints the failed Job's reason and message.
 It exits 3 unless the Job meets the cache-miss replay conditions above.
 A client-side `gcloud` or `kubectl` call can fail for a moment on a loaded host.
 Where gcloud is a snap, snapd can stop a call before gcloud runs, with an error that holds `transient scope`; kubectl runs gcloud as its credential plugin.
-So the client makes every `gcloud` and `kubectl` call but the create at most five times, 15 seconds apart; each try of a `gcloud` call has the limit above.
-It makes a call again after any failure for the reads of the prepush strace recorder, for the server dry run, for the generation read of each uploaded input and of each shared copy after its upload or update, for the list of the run's Jobs, for each read of the created Job or of its verdict, logs, `run.json` and artifacts, whose target exists, and for the write-back of `run.json`, which overwrites the bucket's copy.
-It makes a call again only after snapd's failure for each upload, whose repeat after a success would fail its `--if-generation-match=0` precondition, for each Custom-Time update, which names the generation it read, for each delete, and for each read of an object that may not exist yet: a shared copy before its upload, `bootstrap.log`, the cache-miss marker, and the step logs copied at exit.
+Each retryable `gcloud` or `kubectl` call has at most five tries, 15 seconds apart.
+Each `gcloud` try has the limit above.
+It makes a call again after any failure for the server dry run, for the generation read of each uploaded input and of each shared copy after its upload or update, for the list of the attempt's Jobs, for each read of the created Job or of its verdict, logs, `run.json` and artifacts, whose target exists, and for the write-back of `run.json`, which overwrites the attempt's copy.
+It makes a call again only after snapd's failure for each upload, whose repeat after a success would fail its `--if-generation-match=0` precondition, for each Custom-Time update, which names the generation it read, and for each read of an object that may not exist yet: a shared copy before its upload, `bootstrap.log`, the cache-miss marker, and the step logs copied at exit.
 When a call fails five times, the client prints `giving up after 5 tries:` and the call.
 A call of the second kind stops at its first other failure, with only that failure's own error.
-The client discards this output for the first read of each shared copy and for the step logs copied at exit.
+The client suppresses individual errors for the first read of each shared copy and for the step logs copied at exit, and still prints the diagnostic after five failed tries.
 The client makes each create once and never repeats a create that failed.
 The API server names the Job (`generateName`), and a create whose answer is lost may still have made it.
-So after a failed create the client lists the Jobs that carry this run's label, which no other run's Job carries, and uses the one Job there is.
-When it finds none or more than one, or cannot list them, it exits 3 and says which.
-The client keeps a Job whose `Complete` or `Failed` condition is true, or that Kubernetes has marked `SuccessCriteriaMet` or `FailureTarget`, also when it exits 3 or a signal stops it, because the Job holds the run's result.
-The one finished Job it deletes is a Job it replaces after a cache miss, which it deletes before it submits the replacement.
+If the create response is lost, the client lists Jobs with the attempt's label and accepts a single Job with a valid identity.
+If the client cannot identify a single Job, it exits 3.
+The client keeps a Job if any of its `Complete`, `Failed`, `SuccessCriteriaMet`, or `FailureTarget` conditions is true.
 Kubernetes deletes a finished Job one day after it finishes (`ttlSecondsAfterFinished`).
-When the client exits 3 or a signal stops it, it deletes the Job only while a read shows it unfinished: the delete names that read's uid and resourceVersion, so the API server refuses it once the Job has changed.
-When the client cannot confirm the Job unfinished, it leaves the Job and prints the command that deletes it.
-When the client started the create and holds no Job at exit, it looks for one by the run's label, because a create whose answer was lost, or that a signal ended, can still have made one.
-It deletes or keeps the one Job it finds, as above; it prints the command that deletes the run's Jobs by label when it finds none or cannot list them, and names the Jobs when it finds more than one.
+
+When the client exits 3 or a signal stops it, it reads the Job using the five-try policy for safe reads.
+It checks the namespace, attempt label, Job name, and unique identifier (UID).
+It deletes only an unfinished Job, with the UID and `resourceVersion` from the same read as preconditions.
+The Kubernetes API server refuses the delete if either value no longer matches.
+If all tries of the first read fail, automatic cancellation can use the wait loop's last validated read for one conditional delete round.
+It never uses that earlier read after a conflict.
+
+A snapd `transient scope` error without an API server refusal permits repeating the same conditional delete under the five-try limit.
+An API server refusal takes precedence even if the error also contains snapd text.
+Only a recognized `409 Conflict` from the API server permits another round with a fresh read and the same checks.
+The client makes at most three read-and-delete rounds, including the first.
+Any other refusal or unknown failure stops cancellation.
+
+If the client cannot read the identified Job's state or its conditional delete fails, it prints `Cancel with:` followed by the recovery command.
+Use the printed command with its original scratch directory, absolute script path, kubeconfig, namespace, full attempt label selector, Job name, and expected UID:
+
+```bash
+TMPDIR="$original_scratch" bash /absolute/path/to/scripts/e2e/daemon-go-job.sh --cancel-job \
+  "$kubeconfig" "$namespace" "$attempt_selector" "$job_name" "$expected_uid"
+```
+
+This command reads the Job again and does not use the earlier wait state.
+It checks the same identity and uses the UID and `resourceVersion` from the new read for any delete.
+It exits 0 without deleting if the Job is absent or any of the four conditions above is true.
+It exits 3 if it cannot confirm the identity or state, or if the delete fails.
+
+When a create started and the client has no Job at exit, cleanup reads the saved create response and then looks up the attempt's label if needed.
+If that lookup finds no Job, fails, or cannot establish one Job's identity, the client leaves the Jobs alone.
+It prints `Inspect with:` followed by a read-only command that returns Job metadata as JSON, including `metadata.name` and `metadata.uid`:
+
+```bash
+kubectl --kubeconfig "$kubeconfig" -n "$namespace" get jobs -l "$attempt_selector" -o json
+```
+
+If the lookup fails for lack of access, run it again after you restore access.
+Confirm the Job name and expected UID from a trusted create response or a Kubernetes audit record for the attempt.
+Do not rely on the lookup alone to identify the Job.
+If you confirm the identity, use `--cancel-job` with the lookup's kubeconfig, namespace, and full selector, and the confirmed name and UID.
+Otherwise, leave the Jobs alone.
+Do not delete by name alone or by label selector.
+
+The client reads results from the completed attempt's output prefix and checks that `run.json` identifies the run and the completed Job.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
 After successful extraction into `--out`, the client deletes the archive immediately.
@@ -405,7 +420,7 @@ Before a script runs, the Job looks for each of its tools on the step's `PATH` w
 It installs none: when one is missing, the step fails with exit status 127, its log names each missing tool, and the script does not run.
 Each script runs with these in its environment.
 
-- `DATABASE_URL` names a database of its own, `script_step_<n>`, which the Job creates on its primary PostgreSQL server: `postgres://postgres:ci@localhost:5432/script_step_<n>?sslmode=disable`.
+- `DATABASE_URL` names a database of its own, `script_step_<n>`, which the Job creates on its PostgreSQL server: `postgres://postgres:ci@localhost:5432/script_step_<n>?sslmode=disable`.
 
 - `TMPDIR` names a directory of its own on the Job's disk.
 
@@ -417,7 +432,7 @@ Each script runs with these in its environment.
 
 - Standard input is empty.
 
-The Go tests' database and NATS variables, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `DISPATCH_PG_STAT_DATABASE_URL`, `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `JOB_NATS_SERVER`, are not in its environment.
+The Go tests' database and NATS variables, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `JOB_NATS_SERVER`, are not in its environment.
 A script step uses no NATS server of the Job's, so pass `--no-nats` for a Job of script steps alone.
 For a script step the client stages the Go module downloads of `packages/envoy`, which the e2e scripts build.
 `step-<n>.log` holds the script's standard output and error; `step-<n>.stderr.log` holds the Job's own notes on the step.

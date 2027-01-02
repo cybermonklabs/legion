@@ -39,16 +39,23 @@ func askBlockID(node, address string) string {
 func placedLinks(kinds string) string {
 	return `(select coalesce(string_agg(placed.link, ',' order by placed.link), '')
 	 from (
-		select case when held.kind = '` + graphstore.TuplePartOf + `' and held.to_kind = '` + graphstore.KindAsk + `'
-		            then coalesce(held.kind || '>` + refs.BlockNodeKind + `:' || split_part(n.id, '#', 1) || '#' || ` +
-		askBlockID(`n.id`, `held.to_id`) + `, held.kind || '>' || held.to_kind || ':' || held.to_id)
-		            else held.kind || '>' || held.to_kind || ':' || held.to_id end as link
+		select held.*, bool_or(held.kind = '` + graphstore.TupleInDocument + `') over () as states_document
 		from (
 			` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.asserted`,
 		`t.from_kind = '`+refs.BlockNodeKind+`' and t.from_id = n.id
 		  and t.to_kind <> '`+graphstore.KindValue+`' and `+kinds) + `
-		) held where held.asserted
-	 ) placed)`
+		) held
+	 ) held
+	 cross join lateral (values
+		(true, case when held.kind = '` + graphstore.TuplePartOf + `' and held.to_kind = '` + graphstore.KindAsk + `'
+		            then coalesce(held.kind || '>` + refs.BlockNodeKind + `:' || split_part(n.id, '#', 1) || '#' || ` +
+		askBlockID(`n.id`, `held.to_id`) + `, held.kind || '>' || held.to_kind || ':' || held.to_id)
+		            else held.kind || '>' || held.to_kind || ':' || held.to_id end),
+		(held.kind = '` + graphstore.TuplePartOf + `' and not held.states_document
+			and public.dispatch_visible_block_live_placement(n.id) is not null,
+		 '` + graphstore.TupleInDocument + `>artifact:' || split_part(n.id, '#', 1))
+	 ) as placed (stands, link)
+	 where held.asserted and placed.stands)`
 }
 
 var readingParents = `
@@ -170,4 +177,8 @@ func askProjection(name, table, note, member string, links []string, kinds strin
 		pastBound: askPastBound,
 		unmarked:  askUnmarked(member),
 	}
+}
+
+func owesBlockIndex(artifact string) string {
+	return `exists (select 1 from document_block_versions owed where owed.artifact_id = ` + artifact + ` and owed.version is null)`
 }

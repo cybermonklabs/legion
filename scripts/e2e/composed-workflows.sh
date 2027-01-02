@@ -2,6 +2,9 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
+arguments=("$@")
+# shellcheck source=lib/docker-call.sh
+. "$root/scripts/e2e/lib/docker-call.sh"
 pinned=4803fa099a4d9cf439f8814daa4d8f76bdf4ff65
 preplan_writer=0031d91331fc7f175b75e08c1b4aee00248d3620
 holds_writer=b1ddce75e431fa459907f78c64122907951dd86b
@@ -76,7 +79,7 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close) ;;
       upgrade) upgrade_case=1 ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
@@ -105,7 +108,6 @@ tools=(bun git jj jq tar awk python3)
 prebuilt=${LEGION_E2E_COMPOSED_BUILD:-}
 [[ -z "$upgrade_case" ]] || prebuilt=${LEGION_E2E_UPGRADE_CLIENT:-}
 [[ -n "$prebuilt" && -z "$writer" ]] || tools+=(go)
-[[ -z "$upgrade_case" || -n "$prebuilt" ]] || tools+=(flock)
 for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
 if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
@@ -121,6 +123,27 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN 'this run creates and drops its own databases' ||
   refuse_input "$db_host"
+if [[ -n ${XML_OUTPUT_FILE:-} && -n ${LEGION_E2E_DRIVER:-} && -z ${COMPOSED_WORKFLOWS_REPORTS:-} && -z "$control$capture_early" ]]; then
+  case ${GO_TEST_WRAP-} in
+    0|f|F|false|False|FALSE) ;;
+    *)
+      report_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+      reports=$(mktemp -d "$report_parent/composed-workflows-reports.XXXXXXXX")
+      trap 'rm -rf -- "$reports" || :' EXIT
+      run_status=0
+      XML_OUTPUT_FILE="$reports/unnamed-run.xml" COMPOSED_WORKFLOWS_REPORTS="$reports" bash "$0" "${arguments[@]}" || run_status=$?
+      report_status=0
+      python3 "$root/scripts/e2e/lib/driver-junit.py" "$reports" "$XML_OUTPUT_FILE" "$run_status" || report_status=$?
+      ((run_status)) || run_status=$report_status
+      exit "$run_status"
+      ;;
+  esac
+fi
+composed_report() {
+  [[ -n ${COMPOSED_WORKFLOWS_REPORTS:-} ]] || return 0
+  printf '%s\n' "$1" >>"$COMPOSED_WORKFLOWS_REPORTS/cases.txt"
+  export XML_OUTPUT_FILE=$COMPOSED_WORKFLOWS_REPORTS/$1.xml
+}
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-builds.XXXXXXXX")
 target_go_dir=$scratch/target-go
 trap 'rm -rf -- "$scratch"' EXIT
@@ -147,6 +170,20 @@ upgrade_runfile() {
     *) printf '%s\n' "$TEST_SRCDIR/$1" ;;
   esac
 }
+
+if [[ -n "$readers_case$upgrade_case" && -n "${LEGION_E2E_COVERED_MIGRATIONS_DISPATCH:-}" ]]; then
+  LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$(upgrade_runfile "$LEGION_E2E_COVERED_MIGRATIONS_DISPATCH")
+  export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH
+elif [[ -n "$readers_case$upgrade_case" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+  . "$root/scripts/e2e/lib/merge-base.sh"
+  covered_commit=9e0815693078eba7e6fe1b0866ff832db26866f0
+  fetch_base_commit "$root" "$covered_commit"
+  mkdir "$scratch/covered"
+  git -C "$root" archive "$covered_commit" | tar -xf - -C "$scratch/covered"
+  go -C "$scratch/covered/packages/envoy" build -tags testhooks -o "$scratch/covered-dispatch" ./cmd/dispatch
+  export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$scratch/covered-dispatch
+fi
 
 upgrade_built_client() {
   local proof_evidence=$1 release=$2 built identity client_root files commit tree
@@ -201,19 +238,22 @@ if [[ -n "$upgrade_case" ]]; then
   upgrade_status=0
   set +e
   releases=(legion-v34.1.0 legion-v35.2.2)
-  pids=()
   for release in "${releases[@]}"; do
     (
       set -e
+      proof_evidence=$evidence/$release
       case "$release" in
         legion-v34.1.0)
           export TWO_TREE_EXPECT_SERVER_COMMIT=6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865
-          export TWO_TREE_EXPECT_SERVER_TREE=60d69bceeb87b719c7974917acf60bf62518b3a8 ;;
+          export TWO_TREE_EXPECT_SERVER_TREE=60d69bceeb87b719c7974917acf60bf62518b3a8
+          import_tests=(TestTaskWorkflowImportContinuesAReleasedWriterLive)
+          import_dirs=("$proof_evidence") ;;
         legion-v35.2.2)
           export TWO_TREE_EXPECT_SERVER_COMMIT=a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7
-          export TWO_TREE_EXPECT_SERVER_TREE=e63783ddd43d83223ac2a7487d637cf1d54175dd ;;
+          export TWO_TREE_EXPECT_SERVER_TREE=e63783ddd43d83223ac2a7487d637cf1d54175dd
+          import_tests=(TestTaskWorkflowImportContinuesAnOpenTurnLive TestTaskWorkflowImportContinuesAnIdleImplementerLive)
+          import_dirs=("$proof_evidence" "$proof_evidence/idle_between_turns") ;;
       esac
-      proof_evidence=$evidence/$release
       mkdir -p "$proof_evidence"
       export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_TASK_UPGRADE=1
       if [[ -n "${LEGION_E2E_UPGRADE_CLIENT:-}" ]]; then
@@ -221,10 +261,7 @@ if [[ -n "$upgrade_case" ]]; then
         upgrade_built_writer "$release" "$proof_evidence"
         stamp=$client_stamp
       else
-        {
-          flock 9
-          LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
-        } 9>"$scratch/two-tree-prepare.lock"
+        LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
         export LEGION_E2E_TWO_TREE_INPUT
         stamp=$(jq -er '.client.stamp' "$LEGION_E2E_TWO_TREE_INPUT")
         writer_root=$(jq -er '.server.root' "$LEGION_E2E_TWO_TREE_INPUT")
@@ -238,18 +275,29 @@ if [[ -n "$upgrade_case" ]]; then
       fi
       # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
       . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-      live_daemon_proof "$release task workflow upgrade" upgrade \
-        TestTaskWorkflowImportContinuesAReleasedWriterLive "$proof_evidence" 30m '' "$stamp"
-      grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$proof_evidence/proof.log" ||
-        refuse_input "$release did not supply the fixture through its released writer"
-      jq -e '.complete == true' "$proof_evidence/task-import-complete.json" >/dev/null
-    ) &
-    pids+=("$!")
-  done
-  for i in "${!releases[@]}"; do
-    wait "${pids[$i]}"
+      release_status=0
+      set +e
+      for i in "${!import_tests[@]}"; do
+        test_name=${import_tests[$i]} import_evidence=${import_dirs[$i]}
+        (
+          set -e
+          (
+            composed_report "$test_name"
+            live_daemon_proof "$release task workflow upgrade" upgrade "$test_name" "$import_evidence" 30m '' "$stamp"
+          )
+          grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$import_evidence/proof.log" ||
+            refuse_input "$test_name did not take its fixture from the released $release writer"
+          jq -e '.complete == true' "$import_evidence/task-import-complete.json" >/dev/null
+        )
+        import_status=$?
+        if ((release_status == 0)); then
+          release_status=$import_status
+        fi
+      done
+      exit "$release_status"
+    )
     release_status=$?
-    printf '%s\t%d\n' "${releases[$i]}" "$release_status" >>"$evidence/upgrade-exit.tsv" || release_status=1
+    printf '%s\t%d\n' "$release" "$release_status" >>"$evidence/upgrade-exit.tsv" || release_status=1
     if (( release_status != 0 )); then
       upgrade_status=1
     fi
@@ -504,6 +552,7 @@ run_composed() {
       install_holds_overlay "$scratch/previous" "$harness_file"
       root=$scratch/previous
       export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
+      composed_report "$capture_test"
       live_daemon_proof "$composed_label" composed-workflows-capture "$capture_test" "$evidence"
     else
       export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
@@ -514,6 +563,7 @@ run_composed() {
         missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
       fi
       require_dispatch_cli
+      composed_report TestComposedWorkflowsLive
       live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
     fi
   )
@@ -538,7 +588,7 @@ else
     jq -e --arg item "$item" '.case == $item and .complete == true' "$evidence/$item-complete.json" >/dev/null ||
       fail "incomplete case $item"
     case "$item" in
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join)
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close)
         jq -e '. as $case |
           ($case.starts | length > 0) and ($case.reports | length > 0) and
           all($case.reports[]; . as $report |

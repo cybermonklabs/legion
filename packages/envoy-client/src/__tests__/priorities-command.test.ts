@@ -195,7 +195,7 @@ const server = Bun.serve({
         total: items.length,
       } satisfies PrioritiesV2);
     }
-    if (pathname === "/api/v1/issues" && request.method === "POST") {
+    if (pathname === "/api/v2/issues" && request.method === "POST") {
       const advances = (body.advances ?? []) as string[];
       return Response.json(
         {
@@ -207,22 +207,31 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/status-change" && request.method === "POST") {
-      if (body?.status !== "done" || body?.dry_run !== true) {
-        throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
-      }
-      return Response.json({ issue: { ...issueBody(), status: "done" }, changed: [] });
-    }
     if (pathname === "/api/v2/issues/DSP-1/messages" && request.method === "POST") {
       return Response.json({ id: "message-1", issue_key: "DSP-1" });
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
+      if (body.dry_run === true) {
+        if (body.status !== "done") {
+          throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
+        }
+        return Response.json({ issue: { ...issueBody(), status: "done" }, changed: [] });
+      }
       if (patchRefusal !== undefined) return Response.json(patchRefusal, { status: 409 });
       if (body.advances !== undefined) ownAdvances = body.advances as string[];
       return Response.json(issueBody());
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json({ ...issueBody(), ...readFields });
+    }
+    if (pathname === "/api/v2/agents/states") {
+      const items = searchParams.getAll("id").map((id) => ({
+        session_id: id,
+        title: `Running ${id}`,
+        state: "live",
+        last_seen: null,
+      }));
+      return Response.json({ items, total: items.length, limit: 100, offset: 0 });
     }
     if (pathname === "/api/v1/issues/DSP-1/events") return Response.json([]);
     if (pathname === "/api/v1/issues/DSP-1/coverage") return Response.json({ gaps: [] });
@@ -295,7 +304,7 @@ describe("the priorities an issue advances", () => {
 
     expect(code).toBe(0);
     expect(stdout).toContain("Created DSP-12");
-    expect(sent("POST", "/api/v1/issues").body).toMatchObject({
+    expect(sent("POST", "/api/v2/issues").body).toMatchObject({
       advances: ["ship-the-daemon", "cut-the-latency"],
     });
   });
@@ -312,7 +321,7 @@ describe("the priorities an issue advances", () => {
     ]);
 
     expect(code).toBe(0);
-    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    const patch = sent("PATCH", "/api/v2/issues/DSP-1").body as Record<string, unknown>;
     expect(Object.keys(patch).sort()).toEqual(["actor", "advances"]);
     expect(patch).toMatchObject({ advances: ["ship-the-daemon", "cut-the-latency"] });
     expect(stdout).toContain("DSP-1: advances ship-the-daemon, cut-the-latency");
@@ -361,11 +370,13 @@ describe("the priorities an issue advances", () => {
       `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v1/issues/DSP-1",
-      "POST /api/v1/issues/DSP-1/status-change",
+      "GET /api/v2/issues/DSP-1",
+      "PATCH /api/v2/issues/DSP-1",
       "POST /api/v2/issues/DSP-1/messages",
-      "PATCH /api/v1/issues/DSP-1",
+      "PATCH /api/v2/issues/DSP-1",
     ]);
+    expect(requests[1]?.body).toMatchObject({ status: "done", dry_run: true });
+    expect(requests[3]?.body).not.toHaveProperty("dry_run");
   });
 
   test("another refusal of the update reads as Dispatch wrote it", async () => {
@@ -402,7 +413,7 @@ describe("the priorities an issue advances", () => {
     ]);
 
     expect(code).toBe(0);
-    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    const patch = sent("PATCH", "/api/v2/issues/DSP-1").body as Record<string, unknown>;
     expect(Object.keys(patch).sort()).toEqual(["actor", "advances", "advances_revision"]);
     expect(patch).toMatchObject({
       advances: ["ship-the-daemon", "cut-the-latency"],
@@ -415,7 +426,7 @@ describe("the priorities an issue advances", () => {
     const { code, stdout } = await run(["issue-update", "--issue", "DSP-1", "--clear-advances"]);
 
     expect(code).toBe(0);
-    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    const patch = sent("PATCH", "/api/v2/issues/DSP-1").body as Record<string, unknown>;
     expect(Object.keys(patch).sort()).toEqual(["actor", "advances"]);
     expect(patch).toMatchObject({ advances: [] });
     expect(stdout).toContain("DSP-1: advances cleared");
@@ -473,6 +484,49 @@ describe("dispatch priorities", () => {
       ].join("\n")
     );
     expect(stdout.split("\n").filter((line) => /(?<![sS])p[a]rk/i.test(line))).toEqual([]);
+  });
+
+  test("a fault names the running sessions that hold an issue and moved one, from one read of both", async () => {
+    const at = "2026-10-05T00:00:00Z";
+    const [fault, ...rest] = recorded.priority_work_parked.issues ?? [];
+    if (fault === undefined) throw new Error("the recorded answer has no issue under a priority");
+    priorities = {
+      ...recorded,
+      priority_work_parked: {
+        ...recorded.priority_work_parked,
+        issues: [
+          {
+            ...fault,
+            claim: { actor: { kind: "session", id: "ses-holder" }, at },
+            moved_by: { kind: "session", id: "ses-mover" },
+          },
+          ...rest,
+        ],
+      },
+    };
+
+    const { stdout } = await run(["priorities"]);
+
+    expect(sent("GET", "/api/v2/agents/states").search).toBe("?id=ses-holder&id=ses-mover");
+    const line = stdout.split("\n").find((each) => each.startsWith("- DSP-9 "));
+    expect(line).toContain(` · claimed by Running ses-holder since ${at} · `);
+    expect(line).toContain(" · moved to backlog 2026-10-01T00:00:00Z by Running ses-mover · ");
+  });
+
+  test("a fault that no session holds names the session that moved it by the start of its id, and asks for no session", async () => {
+    const issues = (recorded.priority_work_parked.issues ?? []).map((issue) => ({
+      ...issue,
+      moved_by: { kind: "session", id: "ses-mover" },
+    }));
+    priorities = {
+      ...recorded,
+      priority_work_parked: { ...recorded.priority_work_parked, issues },
+    };
+
+    const { stdout } = await run(["priorities"]);
+
+    expect(requests.map(({ path }) => path)).toEqual(["/api/v2/priorities"]);
+    expect(stdout).toContain(" · moved to backlog 2026-10-01T00:00:00Z by session:ses-move… · ");
   });
 
   test("--project is repeated on the query, once per key", async () => {

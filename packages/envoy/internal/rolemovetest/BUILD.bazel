@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolemovetest",
+    srcs = [
+        "side.go",
+        "world.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/rolemovetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/topology",
+    ],
+)
+
+go_test(
+    name = "rolemovetest_test",
+    size = "small",
+    srcs = ["stores_test.go"],
+    deps = [
+        ":rolemovetest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/rolelease",
+    ],
+)

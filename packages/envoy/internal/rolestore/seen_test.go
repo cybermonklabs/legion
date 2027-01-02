@@ -79,6 +79,13 @@ func (s *memoryScene) refuses(record roleservice.Record, err error) {
 	}
 }
 
+func (s *memoryScene) wroteNothingAfter(revision uint64) {
+	s.Helper()
+	if now := s.last(s.T, leasesStream); now != revision {
+		s.Errorf("the older lease was put back: the stream is at %d, want %d", now, revision)
+	}
+}
+
 func (s *memoryScene) notes(lostAt time.Time) {
 	group := roleservice.Group{Side: roleservice.SideService, LeasesLostAt: lostAt}
 	s.serve(s.T, roleservice.Groups{Small: group, Rest: group})
@@ -130,6 +137,64 @@ func TestWhatAProcessKnowsOfALease(t *testing.T) {
 		relay.Arm(0)
 		got := testwait.Receive(t, "the read to end", ended)
 		s.refuses(got.record, got.err)
+	})
+	t.Run("an older one is not put back since another call learned of the newer one meanwhile", func(t *testing.T) {
+		s := newMemoryScene(t, r)
+		if _, err := s.stores.Leases.Read(t.Context(), role); err != nil {
+			t.Fatal(err)
+		}
+		var once sync.Once
+		leases := s.opens(testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), leaseReads, func(data []byte) ([]byte, error) {
+			once.Do(func() {
+				s.writesTheNewer()
+				s.hidesTheNewest()
+				r.spoil(t, leasesStream, role, "an error")
+			})
+			return data, nil
+		}).URL()).Leases
+		s.refuses(leases.Read(t.Context(), role))
+		s.wroteNothingAfter(s.olderRevision + 2)
+	})
+	t.Run("an older one is refused after one of a later release", func(t *testing.T) {
+		s := newMemoryScene(t, r)
+		if _, err := s.stores.Leases.Read(t.Context(), role); err != nil {
+			t.Fatal(err)
+		}
+		r.put(t, bus.RoleLeasesBucket, role, []byte(`{"v":2,"what":"a later release wrote"}`))
+		if _, err := s.stores.Leases.Read(t.Context(), role); err != nil {
+			t.Fatal(err)
+		}
+		s.hidesTheNewest()
+		s.refuses(s.stores.Leases.Read(t.Context(), role))
+		r.spoil(t, leasesStream, role, "an error")
+		s.refuses(s.stores.Leases.Read(t.Context(), role))
+		s.wroteNothingAfter(s.olderRevision + 2)
+		r.empty(t, leasesStream)
+		s.refuses(s.stores.Leases.Read(t.Context(), role))
+	})
+	t.Run("none is refused after one of a later release that was the first one read", func(t *testing.T) {
+		s := newMemoryScene(t, r)
+		r.put(t, bus.RoleLeasesBucket, role, []byte(`{"v":2,"what":"a later release wrote"}`))
+		if _, err := s.stores.Leases.Read(t.Context(), role); err != nil {
+			t.Fatal(err)
+		}
+		r.empty(t, leasesStream)
+		s.refuses(s.stores.Leases.Read(t.Context(), role))
+	})
+	t.Run("none is refused after one of a later release that came over one that may be gone", func(t *testing.T) {
+		s := newMemoryScene(t, r)
+		gone, err := rolelease.EncodeLease(rolelease.Lease{Role: rolelease.Role{Project: "ACME", Name: "reviewer"}, Epoch: 1, ReleasedAt: time.UnixMilli(1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range [][]byte{gone, []byte(`{"v":2,"what":"a later release wrote"}`)} {
+			r.put(t, bus.RoleLeasesBucket, role, value)
+			if _, err := s.stores.Leases.Read(t.Context(), role); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.empty(t, leasesStream)
+		s.refuses(s.stores.Leases.Read(t.Context(), role))
 	})
 	t.Run("a value under the revision that it had in a former bucket is read by itself", func(t *testing.T) {
 		r.lose(t, leasesStream)
@@ -207,11 +272,11 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 	}
 	first := opens(r.cluster.Servers[0].URL(), seen)
 	stores := map[string]string{groupsStream: bus.RoleGroupsBucket, copyStream: bus.RoleGroupsCopyBucket}
-	records := func(side roles.GroupSide, restored time.Time) {
+	records := func(side roles.GroupSide, number uint64) {
 		t.Helper()
 		for _, bucket := range stores {
 			for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
-				rolestoretest.PutGroup(t, r.conn, bucket, key, roles.Group{Side: side, RestoredAt: restored})
+				rolestoretest.PutGroup(t, r.conn, bucket, key, roles.Group{Side: side, Number: number})
 			}
 		}
 	}
@@ -232,15 +297,15 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 		}
 	}
 
-	records(roles.GroupListener, time.Time{})
-	records(roles.GroupService, time.Time{})
+	records(roles.GroupListener, 1)
+	records(roles.GroupService, 2)
 	names("the newest", first, roleservice.SideService)
 
 	r.spoil(t, groupsStream, bus.RoleGroupRest, "an error")
 	names("a spoiled value on top", first, roleservice.SideService)
-	records(roles.GroupListener, time.Time{})
+	records(roles.GroupListener, 3)
 	names("a move back", first, roleservice.SideListener)
-	records(roles.GroupService, time.Time{})
+	records(roles.GroupService, 4)
 	names("a move again", first, roleservice.SideService)
 
 	for stream := range stores {
@@ -270,8 +335,8 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 	for stream := range stores {
 		r.lose(t, stream)
 	}
-	records(roles.GroupListener, time.Time{})
-	refuses("the store was made again without a note")
-	records(roles.GroupListener, time.Now().Truncate(time.Millisecond))
-	names("the store was made again and a restore is noted", opens(r.cluster.URL(), seen), roleservice.SideListener)
+	records(roles.GroupListener, 3)
+	refuses("both stores were made again with a lower number")
+	records(roles.GroupListener, 5)
+	names("both stores were made again with a higher number", opens(r.cluster.URL(), seen), roleservice.SideListener)
 }

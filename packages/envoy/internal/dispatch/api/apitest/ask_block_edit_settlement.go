@@ -89,6 +89,12 @@ func AwaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID 
 
 func SettleDocument(t *testing.T, handler http.Handler, artifactID, issueKey, marker string) {
 	t.Helper()
+	AppendMarkerAsk(t, handler, artifactID, marker)
+	AwaitIndexedAskBlock(t, handler, artifactID, marker, "Marker "+marker+"?")
+}
+
+func AppendMarkerAsk(t *testing.T, handler http.Handler, artifactID, marker string) {
+	t.Helper()
 	edited := DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{
 			"op":       "insert",
@@ -99,7 +105,6 @@ func SettleDocument(t *testing.T, handler http.Handler, artifactID, issueKey, ma
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit the document to trigger settlement: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	AwaitIndexedAskBlock(t, handler, artifactID, marker, "Marker "+marker+"?")
 }
 
 type AskEvent struct {

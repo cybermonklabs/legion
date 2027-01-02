@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -65,7 +66,7 @@ func TestGoingEventsAppendInSequenceAndReadAfterOne(t *testing.T) {
 	run := rig.Record(t, "who closed INFRA-1?")
 	ctx := context.Background()
 	for number, event := range []going.Event{going.Text("Nobody "), going.Text("has."), going.Item(going.Hit{Kind: "issue", ID: "INFRA-1", Title: "One", Href: "/issues/INFRA-1"})} {
-		sequence, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, event)
+		sequence, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, event)
 		if err != nil {
 			t.Fatalf("append %s: %v", event.Name, err)
 		}
@@ -73,7 +74,7 @@ func TestGoingEventsAppendInSequenceAndReadAfterOne(t *testing.T) {
 			t.Fatalf("%s took sequence %d, want %d: the frames follow one another", event.Name, sequence, number+1)
 		}
 	}
-	ended, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.End(2, 1))
+	ended, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.End(2, 1))
 	if err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
@@ -111,10 +112,10 @@ func TestASecondTerminalWriteOfAGoingRunAnswersTheStoredFrame(t *testing.T) {
 			rig := newGoingRig(t)
 			run := rig.Record(t, "what happened?")
 			ctx := context.Background()
-			if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text("Something")); err != nil {
+			if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text("Something")); err != nil {
 				t.Fatalf("append the answer's first frame: %v", err)
 			}
-			first, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, test.first)
+			first, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, test.first)
 			if err != nil {
 				t.Fatalf("end the run with %s: %v", test.first.Name, err)
 			}
@@ -123,7 +124,7 @@ func TestASecondTerminalWriteOfAGoingRunAnswersTheStoredFrame(t *testing.T) {
 			}
 			stored := rig.Frames(t, run.ID)
 
-			second, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, test.second)
+			second, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, test.second)
 			if err != nil {
 				t.Fatalf("the second ending (%s): %v", test.second.Name, err)
 			}
@@ -154,14 +155,14 @@ func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 	rig := newGoingRig(t)
 	ctx := context.Background()
 	run := rig.Record(t, "is it over?")
-	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.Fault(contracts.GoingErrorAnswerFailed)); err != nil {
+	if _, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.Fault(contracts.GoingErrorAnswerFailed)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 	ended := rig.Frames(t, run.ID)
-	if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text("more")); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text("more")); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("appending to an ended run: %v, want pgx.ErrNoRows", err)
 	}
-	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.Text("more")); err == nil {
+	if _, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.Text("more")); err == nil {
 		t.Fatal("ending a run with a text frame was accepted; only end and error end a run")
 	}
 	if frames := rig.Frames(t, run.ID); !apitest.EqualStrings(frames, ended) {
@@ -174,11 +175,11 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	rig := newGoingRig(t)
 	ctx := context.Background()
 	abandoned := rig.Record(t, "who is answering this?")
-	if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, abandoned.ID, going.Text("Half an ")); err != nil {
+	if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, abandoned.ID, going.Text("Half an ")); err != nil {
 		t.Fatalf("append the abandoned run's frame: %v", err)
 	}
 	ended := rig.Record(t, "and this one?")
-	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, ended.ID, going.End(4, 1)); err != nil {
+	if _, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, ended.ID, going.End(4, 1)); err != nil {
 		t.Fatalf("end the finished run: %v", err)
 	}
 	live := rig.Record(t, "still thinking")
@@ -189,7 +190,7 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	rig.Stage(t, live.ID, live.CreatedAt, cut.Add(-999*time.Millisecond))
 	endedFrames := rig.Frames(t, ended.ID)
 
-	if err := apiMoveGoing.SweepGoingRequestsForTest(ctx, rig.Database.Pool, &cut); err != nil {
+	if err := apigoing.SweepGoingRequestsForTest(ctx, rig.Database.Pool, &cut); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	deadline := fmt.Sprintf(`2 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
@@ -204,7 +205,7 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 		t.Fatalf("the sweep ended a run still inside its window: %v", frames)
 	}
 
-	if err := apiMoveGoing.SweepGoingRequestsForTest(ctx, rig.Database.Pool, &cut); err != nil {
+	if err := apigoing.SweepGoingRequestsForTest(ctx, rig.Database.Pool, &cut); err != nil {
 		t.Fatalf("second sweep: %v", err)
 	}
 	if frames := rig.Frames(t, abandoned.ID); !apitest.EqualStrings(frames, swept) {
@@ -221,7 +222,7 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	if _, state, err := api.ServerReadGoingStreamAtForTest(rig.Server, ctx, live.ID, 0, &cut); err != nil || state.Terminal != 0 || state.PastDeadline {
 		t.Fatalf("the live run reads %+v (%v), want no ending stored and not past its deadline", state, err)
 	}
-	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, live.ID, going.Fault(contracts.GoingErrorServerBusy)); err != nil {
+	if _, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, live.ID, going.Fault(contracts.GoingErrorServerBusy)); err != nil {
 		t.Fatalf("the live run's own ending was refused: %v", err)
 	}
 	busy := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorServerBusy)
@@ -239,7 +240,7 @@ func TestTheGoingSweepEndsARunOverdueByMoreThanADay(t *testing.T) {
 	rig.Age(t, older.ID, 30*time.Minute, overdueBy)
 	live := rig.Record(t, "asked just now")
 
-	if err := apiMoveGoing.SweepGoingRequestsForTest(ctx, rig.Database.Pool, nil); err != nil {
+	if err := apigoing.SweepGoingRequestsForTest(ctx, rig.Database.Pool, nil); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	deadline := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
@@ -261,34 +262,36 @@ func TestTheNextFrameReadsTwoIndexProbes(t *testing.T) {
 	rig := newGoingRig(t)
 	ctx := context.Background()
 	run := rig.Record(t, "how many frames does this read?")
-	custom := apitest.PlanWithoutSeqScans(t, rig.Database, apiMoveGoing.GoingNextFrameForTest, run.ID, contracts.GoingEventText, []byte(`{"text":"a"}`))
+	custom := apitest.PlanWithoutSeqScans(t, rig.Database, apigoing.GoingNextFrameForTest, run.ID, contracts.GoingEventText, []byte(`{"text":"a"}`))
 	connection, err := rig.Database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plan: %v", err)
 	}
 	defer connection.Release()
-	generic := explaintest.GenericPlan(t, ctx, connection, "going_next_frame", apiMoveGoing.GoingNextFrameForTest,
+	generic := explaintest.GenericPlan(t, ctx, connection, "going_next_frame", apigoing.GoingNextFrameForTest,
 		[]string{"text", "text", "jsonb"}, []string{"'" + run.ID + "'", "'" + contracts.GoingEventText + "'", `'{"text":"a"}'`},
 		"set local enable_seqscan = off")
 	for _, planned := range []struct {
 		name string
 		plan json.RawMessage
 	}{{"the next frame's read", custom}, {"the next frame's read under a generic plan", generic}} {
-		for _, relation := range []string{"going_events", "going_requests"} {
+		for _, relation := range []string{"graph_tuples", "going_requests"} {
 			if explaintest.SeqScansRelation(t, planned.plan, relation) {
 				t.Errorf("%s scans %s:\n%s", planned.name, relation, planned.plan)
 			}
 		}
-		probed := map[string]bool{}
+		var probes int
 		for _, scan := range explaintest.IndexScans(t, planned.plan) {
-			if scan.Relation == "going_events" && strings.Contains(scan.Cond, "request_id") {
-				probed[scan.Index] = true
+			if scan.Relation != "graph_tuples" {
+				continue
+			}
+			probes++
+			if scan.Index != "graph_tuples_values" || !strings.Contains(scan.Cond, "from_id") {
+				t.Errorf("%s reads %s on `%s`, want a probe of graph_tuples_values keyed by the run:\n%s", planned.name, scan, scan.Cond, planned.plan)
 			}
 		}
-		for _, index := range []string{"going_events_request_id_sequence_key", "going_events_terminal"} {
-			if !probed[index] {
-				t.Errorf("%s reads no probe of %s keyed by the run:\n%s", planned.name, index, planned.plan)
-			}
+		if probes != 2 {
+			t.Errorf("%s reads graph_tuples %d times, want one probe for the next number and one for the ending:\n%s", planned.name, probes, planned.plan)
 		}
 		for _, node := range explaintest.Nodes(t, planned.plan) {
 			if node.Type == "Aggregate" {
@@ -303,7 +306,7 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	rig := newGoingRig(t)
 	abandoned := rig.Record(t, "nobody is answering this")
 	rig.Age(t, abandoned.ID, time.Minute, time.Second)
-	api.MaintenancePassForTest(context.Background(), rig.Database.Pool)
+	usecases.MaintenancePassForTest(context.Background(), rig.Database.Pool)
 	if _, state, err := api.ServerReadGoingStreamForTest(rig.Server, context.Background(), abandoned.ID, 0); err != nil || state.Terminal == 0 {
 		t.Fatalf("after a maintenance pass the abandoned run reads %+v (%v), want it ended", state, err)
 	}
@@ -337,7 +340,7 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 		t.Fatalf("read the deleting backend: %v", err)
 	}
 	swept := make(chan error, 1)
-	go func() { swept <- apiMoveGoing.SweepGoingRequestsForTest(ctx, rig.Database.Pool, nil) }()
+	go func() { swept <- apigoing.SweepGoingRequestsForTest(ctx, rig.Database.Pool, nil) }()
 	apitest.WaitUntil(t, "the sweep's write of the deleted run waiting on its row", func() bool {
 		var waiting bool
 		if err := rig.Database.Pool.QueryRow(ctx, `
@@ -376,11 +379,11 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 	}
 
 	const nobodys = "00000000-0000-4000-8000-00000000000b"
-	if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, nobodys, going.Text("to nobody")); !errors.Is(err, apiMoveGoing.ErrGoingRunGoneForTest) {
-		t.Fatalf("a frame of a run nobody recorded: %v, want %v", err, apiMoveGoing.ErrGoingRunGoneForTest)
+	if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, nobodys, going.Text("to nobody")); !errors.Is(err, apigoing.ErrGoingRunGoneForTest) {
+		t.Fatalf("a frame of a run nobody recorded: %v, want %v", err, apigoing.ErrGoingRunGoneForTest)
 	}
-	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, nobodys, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); !errors.Is(err, apiMoveGoing.ErrGoingRunGoneForTest) {
-		t.Fatalf("ending a run nobody recorded: %v, want %v", err, apiMoveGoing.ErrGoingRunGoneForTest)
+	if _, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, nobodys, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); !errors.Is(err, apigoing.ErrGoingRunGoneForTest) {
+		t.Fatalf("ending a run nobody recorded: %v, want %v", err, apigoing.ErrGoingRunGoneForTest)
 	}
 	if _, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.Database.Pool, graphstore.KindInteraction, nobodys); err != nil || held {
 		t.Fatalf("a run nobody recorded reads a node held %t (%v), want none", held, err)

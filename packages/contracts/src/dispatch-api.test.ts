@@ -89,6 +89,30 @@ test("result events keep the check when the reader does not see the result", () 
   expect(CheckResultRetractedEventPayloadSchema.safeParse(unnamed).success).toBe(false);
 });
 
+test("result.recorded carries a request, an attempt and a not-ran where the result has them", () => {
+  const recorded = {
+    result_id: "result-1",
+    issue: "EXAMPLE-1",
+    check_issue: "EXAMPLE-1",
+    check_artifact_id: "document-1",
+    check_block_id: "check-1",
+    check_version: 1,
+    when: "before_merge",
+    verdict: "fail",
+    role: "tester",
+    commit_sha: "a".repeat(40),
+  } as const;
+  const attempt = {
+    ...recorded,
+    request_id: "step/run-1",
+    attempt_id: "step/run-1/EXAMPLE-1/check-1/1",
+    ran: false,
+  };
+  expect(CheckResultEventPayloadSchema.parse(attempt)).toEqual(attempt);
+  expect(CheckResultEventPayloadSchema.parse(recorded)).toEqual(recorded);
+  expect(CheckResultEventPayloadSchema.safeParse({ ...attempt, ran: "no" }).success).toBe(false);
+});
+
 test("a child event with no readable parent still has a valid event header", () => {
   const event = {
     issue_key: null,
@@ -162,6 +186,7 @@ describe("retriesUnderKey", () => {
     for (const status of [500, 502, 503, 504, 599, 408, 429]) {
       expect(retriesUnderKey(status, undefined)).toBe(true);
     }
+    expect(retriesUnderKey(503, "WRITE_CONFLICT")).toBe(true);
     expect(retriesUnderKey(409, IDEMPOTENCY_KEY_IN_FLIGHT)).toBe(true);
   });
 
@@ -483,8 +508,13 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(envelope.topic).toBe(DISPATCH_SERVER_STARTED_SUBJECT);
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
-    emits: ["step.recorded", "plan.recorded"],
-    emits_fields: ["handoff.recorded:waits_for"],
+    emits: ["step.recorded", "plan.recorded", "milestone.recorded"],
+    emits_fields: [
+      "handoff.recorded:waits_for",
+      "result.recorded:request_id",
+      "result.recorded:attempt_id",
+      "result.recorded:ran",
+    ],
     started_at: "2026-10-27T12:00:00Z",
   });
 });

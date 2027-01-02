@@ -396,6 +396,20 @@ func (h *HubProcess) HasClient(t testing.TB, name string) bool {
 	return slices.ContainsFunc(list.Conns, func(conn *natsserver.ConnInfo) bool { return strings.HasPrefix(conn.Name, name) })
 }
 
+// Closed is the connection cid once h has closed it, as h's monitor keeps it: with the reason h gives and
+// the moments it began and ended on h's clock.
+func (h *HubProcess) Closed(t testing.TB, cid uint64) *natsserver.ConnInfo {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("%s to close the connection %d", h.name, cid), func() (*natsserver.ConnInfo, bool) {
+		var list natsserver.Connz
+		h.readMonitor(t, fmt.Sprintf("/connz?state=closed&cid=%d", cid), &list)
+		if len(list.Conns) != 1 || list.Conns[0].Stop == nil {
+			return nil, false
+		}
+		return list.Conns[0], true
+	})
+}
+
 func (h *HubProcess) readMonitor(t testing.TB, path string, into any) {
 	t.Helper()
 	response, err := http.Get(h.MonitorURL() + path)

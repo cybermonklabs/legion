@@ -28,7 +28,7 @@ func (f *SightFixture) WitnessRunReportRead(t *testing.T, tour *RouteTour, route
 		request.Path["run"], request.Path["number"] = seed.Launch.Run, "1"
 		request.Query = url.Values{"task": {apitest.SightLaunchTask}}
 	case run + "/report":
-	case run + "/reports/{receipt}":
+	case run + "/reports/{receipt}", "/api/internal/issues/{key}/runs/{run}/reports/{receipt}":
 		request.Path["receipt"] = seed.Receipt.ID
 	default:
 		return false, false

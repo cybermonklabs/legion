@@ -30,7 +30,6 @@
 ["TestAClaimWriteTheBoundCutShortOnceIsMadeAgainInTheSameDecision"]	300
 ["TestAClaimWriteTheDaemonsStopCutShortIsOwedAtInfo"]	300
 ["TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry"]	300
-["TestAClaudeCodeClaimWithASessionAndNoFileForgetsItWithoutALookup"]	300
 ["TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow"]	300
 ["TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite"]	300
 ["TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession"]	300
@@ -437,7 +436,6 @@
 ["TestARetryWhoseTakeBackWriteFailedKeepsItsID"]	300
 ["TestAReviewTaskLeavesTheWorkingCopyUnchanged"]	300
 ["TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget"]	300
-["TestARevivedClaimBindsTheTreesOpenEpochBeforeItLaunches"]	300
 ["TestARevocationTheBrokerRefusesIsNotRetried"]	300
 ["TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled"]	300
 ["TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled"]	300
@@ -487,12 +485,9 @@
 ["TestAStaleAddressWhoseRelaunchIsRefusedChargesThatLaunchFailure"]	300
 ["TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContract"]	300
 ["TestAStaleClaimOnADaemonThatCanRelaunchOntoNoPluginIsSentItsTask"]	300
-["TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing"]	300
 ["TestAStaleGenerationIsFenced"]	300
 ["TestAStalePluginAlreadyCurrentDoesNothing"]	300
 ["TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess"]	300
-["TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds"]	300
-["TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches"]	300
 ["TestAStalePluginIsIgnoredWhileLaunchingOrGone"]	300
 ["TestAStalePluginRefusedByTheLaunchPathChangesNothing"]	300
 ["TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind"]	300
@@ -817,7 +812,6 @@
 ["TestPodUpdateRecordsNoLeftRoundWhereNoRoundWasLeft"]	300
 ["TestPodUpdateRecordsTheRoundAClaimLeavesAndWhetherItHadAnswered"]	300
 ["TestPodUpdateRecordsTheRoundOnAClaimWithNoAgent"]	300
-["TestPodUpdateRelaunchesAStalePluginAtOnce"]	300
 ["TestPodUpdateRelaunchesAStaleRegistrationAtOnce"]	300
 ["TestPodUpdateRelaunchesTheControllersStalePluginAtOnce"]	300
 ["TestPodUpdateSignalIsFenced"]	300
@@ -958,7 +952,6 @@
 ["TestUnavailableFailureRecordDoesNotBlockNextLaunch"]	300
 ["TestUncertainIsNeitherAliveNorGone"]	300
 ["TestUnpromptedRefusalsAfterACleanTurnCountWhateverOrderTheyArriveIn"]	300
-["TestUpdateTaskComposesRoundReasonsAndUTCDeadline"]	300
 ["TestViewAnswersWhileARelaunchWaitsInTheRuntime"]	300
 ["TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain"]	300
 ["TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer"]	300

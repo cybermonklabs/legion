@@ -102,7 +102,7 @@ function presentedSchemas(page: Page, artifact: string): string[] {
 function schemaReads(page: Page): string[] {
   const reads: string[] = [];
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/v1/schema/blocks") {
+    if (new URL(request.url()).pathname === "/api/v2/schema") {
       reads.push(request.url());
     }
   });
@@ -325,10 +325,8 @@ test("a person page lists what they authored and what reached them", async ({
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    await page
-      .getByRole("complementary", { name: "Navigation" })
-      .getByRole("link", { name: "alice", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+    await page.getByRole("menuitem", { name: "alice", exact: true }).click();
     await expect(page).toHaveURL("/people/alice");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("alice");
 
@@ -358,7 +356,7 @@ test("a person page lists what they authored and what reached them", async ({
 
     await sql(
       `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-       select from_kind, from_id, kind, to_kind, to_id, now(), who, 0, null, false
+       select from_kind, from_id, kind, to_kind, to_id, now(), coalesce(who, public.dispatch_event_actor(source_event)), 0, null, false
        from graph_tuples
        where from_kind = 'comment' and from_id = '${seeded.received}'
          and kind = 'delivered_to' and asserted`
@@ -380,7 +378,7 @@ test("a person page lists what they authored and what reached them", async ({
       await sql(
         `with retracted as (
            insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-           select from_kind, from_id, kind, to_kind, to_id, now(), who, 0, null, false
+           select from_kind, from_id, kind, to_kind, to_id, now(), coalesce(who, public.dispatch_event_actor(source_event)), 0, null, false
            from graph_tuples
            where from_kind = 'comment' and from_id = '${seeded.authored}'
              and kind = 'authored_by' and to_kind = 'person' and to_id = 'alice' and asserted

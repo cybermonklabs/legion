@@ -72,6 +72,9 @@ func TestNobodyIsGoneWhileTheReadServiceIsAway(t *testing.T) {
 	old, planner := r.agent("ses_a").holds(), r.agent("ses_a")
 	planner.role.Name = "planner"
 	planner.holds()
+	asleep := r.agent("ses_asleep")
+	asleep.role.Name = "scribe"
+	asleep.holds()
 	unseen, other := r.agent("ses_unseen"), r.agent("ses_other")
 	unseen.role.Name = "author"
 	if got := unseen.claim(soft); got.Result != native.RoleClaimResultHeld {
@@ -82,6 +85,16 @@ func TestNobodyIsGoneWhileTheReadServiceIsAway(t *testing.T) {
 	old.nobodyKnows("the writer is back for 10 s", other)
 	unseen.nobodyKnows("the writer is back for 10 s", other)
 	planner.losesTo("the writer is back for 10 s", other, hard)
+	restarted := r.agent(asleep.by.identity)
+	restarted.role, restarted.process = asleep.role, "p2"
+	seen := restarted.triesToAsk()
+	if seen.Result != native.LeaseResultUnavailable || seen.HolderEpoch != asleep.epoch {
+		t.Errorf("a new process of the holder, whose epoch is %d, asks who holds the role and hears %+v", asleep.epoch, seen)
+	}
+	atThatEpoch := func(ask *native.RoleClaimRequest) { ask.IfEpoch = &seen.HolderEpoch }
+	if got := restarted.triesToClaim(hard, atThatEpoch); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= asleep.epoch {
+		t.Errorf("a new process of the holder claims the role at that epoch and hears %+v", got)
+	}
 	other.role.Name = "free"
 	if got := other.claim(soft); got.Result != native.RoleClaimResultHeld {
 		t.Errorf("a claim of a role that nobody holds hears %+v", got)

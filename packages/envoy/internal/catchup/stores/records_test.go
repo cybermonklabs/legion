@@ -77,8 +77,8 @@ func TestACompetingRecordIsReturnedWithoutOverwritingIt(t *testing.T) {
 
 func TestAListedUnreadableRecordIsNeverAnEmptyKey(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const listed = `{"state":{"subjects":{"$KV.envoy_session_records.session.ses_a":1}},"cluster":{"leader":"n1"}}`
-	s := recordStore(t, recordInfo, missing, listed, missing, listed, missing)
+	const listed = `{"config":{"name":"KV_envoy_session_records","metadata":{"envoy_stream_id":"records-a"}},"state":{"last_seq":9,"subjects":{"$KV.envoy_session_records.session.ses_a":1}},"cluster":{"leader":"n1"}}`
+	s := recordStore(t, recordInfo, missing, listed, missing, listed, missing, listed, missing)
 	_, err := s.ReadRecord(t.Context(), "session.ses_a")
 	require.ErrorIs(t, err, bus.ErrUnreadableSubject)
 }
@@ -95,7 +95,7 @@ func TestARecordFromAnotherStoreCannotBecomeAWriteCondition(t *testing.T) {
 }
 
 func TestAFirstWriteRetryRecognizesItsStoredBytes(t *testing.T) {
-	const indexed = `{"state":{"subjects":{"$KV.envoy_session_records.session.ses_a":1}},"cluster":{"leader":"n1"}}`
+	const indexed = `{"config":{"name":"KV_envoy_session_records"},"state":{"subjects":{"$KV.envoy_session_records.session.ses_a":1}},"cluster":{"leader":"n1"}}`
 	body := `{"v":1,"place":7}`
 	s := recordStore(t, indexed, storedRecord(t, body, 9), recordInfo, storedRecord(t, body, 9), recordInfo)
 	called := false

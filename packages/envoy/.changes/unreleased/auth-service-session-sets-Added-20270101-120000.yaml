@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Agent sessions on the mail path `native` sign in on the second set of NATS servers, those that `BROKER_NATIVE_NATS_URLS` names.
+  These servers let in `native` alone. The new setting `BROKER_NATS_PATHS_LET_IN` says which paths the servers of `BROKER_NATS_URLS` let in: `legacy,native`, which is the default and changes nothing, or `legacy`.
+  A session at the wrong set is refused `path_not_here`, and nothing that is stored about it changes.
+  The broker does not start with a list that leaves out `legacy`, or with `native` offered where no server lets it in.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: INFRA-9351

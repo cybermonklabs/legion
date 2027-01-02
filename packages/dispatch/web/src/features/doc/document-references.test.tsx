@@ -24,8 +24,8 @@ import { statusGlyphElement } from "../../components/list/status-glyph";
 import { MarginAskCard } from "../margin/CommentsTab";
 import { comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { blockQuery } from "../refs/reference-queries";
 import { fullBatches, PageReadTogether } from "../refs/reference-reads-together";
-import { blockQuery } from "../refs/reference-target";
 import type { EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { VersionView } from "./VersionView";
@@ -705,7 +705,7 @@ test("a margin ask shares the document's reads and draws its question and option
   };
   const releaseReads = Promise.withResolvers<void>();
   const getAsk = spyOn(api, "getAsk");
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const blockText = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
     blocks: [],
     markdown: "",

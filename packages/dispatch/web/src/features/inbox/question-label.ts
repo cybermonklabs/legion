@@ -1,7 +1,7 @@
-import { type ReactNode, useRef } from "react";
-import type { DisplayTree } from "../../api/types";
+import type { DisplayTree } from "@legion/contracts";
+import { useRef } from "react";
 import { plainHeadlineText } from "../refs/markdown-engine";
-import { usePlainHeadline } from "../refs/plain-text";
+import { type PlainHeadlineReads, usePlainHeadline } from "../refs/plain-text";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 
@@ -15,8 +15,7 @@ interface Question {
 
 export function useQuestionLabel(ask: Question): {
   line: () => string;
-  // biome-ignore lint/plugin/free-element-prop: it draws nothing, it only loads the names that the question refers to
-  reads: ReactNode;
+  reads: PlainHeadlineReads;
 } {
   const { reads, text } = usePlainHeadline(ask.question_tree, ask.question, {
     taskComments: WHOLE_TEXT,

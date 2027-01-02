@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -87,7 +89,7 @@ func (s *Server) checkPreparedPull(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (input preparedPullCheckInput) validate(members map[string]json.RawMessage) error {
@@ -209,9 +211,8 @@ func (s *Server) preparedPullBasis(ctx context.Context, writer core.IssueWriter,
 		return basis, "", err
 	}
 	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		var project string
 		stop := core.AuthTimeOf(ctx).Span()
-		err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
+		project, err := issues.ProjectOf(ctx, tx, issue)
 		stop()
 		if errors.Is(err, pgx.ErrNoRows) {
 			return core.Errorf(apicode.IssueNotFound, "issue not found")

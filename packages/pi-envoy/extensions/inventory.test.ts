@@ -77,6 +77,7 @@ const ENVOY_INVENTORY = {
     agent_start: 2,
     auto_compaction_end: 1,
     before_agent_start: 1,
+    before_provider_request: 1,
     context: 1,
     input: 1,
     message_end: 1,
@@ -131,6 +132,39 @@ describe("envoy OMP extension", () => {
         const skills = readdirSync(stageSkills("@sjawhar/pi-envoy"));
 
         expect(inventory(calls, skills)).toEqual(ENVOY_INVENTORY);
+      } finally {
+        await stop();
+      }
+    })
+  );
+
+  test(
+    "every tool of the inventory answers a call that still holds the host's intent as it answers the call without it",
+    inRow(async () => {
+      const context = sessionContext("ses_intent");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?intent");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const stop = rowSessionShutdown(fixture, context);
+      try {
+        await fixture.handlers.get("session_start")?.({}, context);
+        const unknown = "no_such_field";
+        expect(fixture.tools.map(({ name }) => name).toSorted()).toEqual(ENVOY_INVENTORY.tools);
+        for (const tool of fixture.tools) {
+          const answer = (parameters: Record<string, unknown>) =>
+            tool
+              .execute("call", { [unknown]: "x", ...parameters }, undefined, undefined, context)
+              .catch((error: unknown) => String(error));
+          for (const argument of [[], null, false]) {
+            const refused = await tool
+              .execute("call", argument as never, undefined, undefined, context)
+              .catch((error: unknown) => String(error));
+            expect(JSON.stringify(refused)).toContain("must be an object");
+          }
+          const plain = await answer({});
+          expect(JSON.stringify(plain)).toContain(unknown);
+          expect(await answer({ i: "Trying the tool" })).toEqual(plain);
+        }
       } finally {
         await stop();
       }

@@ -16,8 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -69,6 +72,34 @@ func (w *DriveWorld) AnswersCursorBeforeAnAnswer(t *testing.T) string {
 	return url.QueryEscape(cursor)
 }
 
+func (w *DriveWorld) SeedPlanStoredTexts(t *testing.T) {
+	t.Helper()
+	const token = "plan-text-fixture-daemon"
+	daemon := NewBrokerCaller(t)
+	tour := &RouteTour{Handler: w.Rig.Handler, BrokerTokens: w.Rig.Broker}
+	tour.BrokerSays(token, LiveDaemonTokenOf(daemon.Jkt, w.Values["project"]))
+	planned := func(title string) (rig TaskWorkflowRig, task string) {
+		issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": w.Values["project"], "title": title, "force": true,
+		}, http.StatusCreated))
+		rig = TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: TourCaller{Token: token, Broker: daemon}}
+		document := CreateIssueDocument(t, w.Rig.Handler, issue.Key, "plan.md",
+			":::plan_role{#prober type=\"testing\" model=\"fixture-unavailable\"}\nProbe the **built** image.\n:::\n\n"+
+				":::plan_task{#audit}\nCheck that the *image* starts `twice`.\n:::\n")
+		apitest.WantStatus(t, "select the plan whose task and role have words", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
+			"tasks": []map[string]any{{"id": "audit", "role": "prober", "type": "testing", "agent": "probe-team", "model": "fixture-unavailable"}},
+		}), http.StatusOK)
+		return rig, document.RefKey + "#audit@1"
+	}
+	taken, task := planned("A plan task that has words is taken")
+	apitest.WantStatus(t, "take the task that has words", taken.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(task)+"/take",
+		taken.Daemon, apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), taken.Revision(t, "audit"))), http.StatusOK)
+	w.Values["plannedIssue"] = taken.Issue.Key
+	finished, _ := planned("Finished work whose plan has words")
+	apitest.CloseIssue(t, w.Rig.Handler, finished.Issue.Key)
+}
+
 func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 	t.Helper()
 	issue := apitest.TourIssue{Key: w.Values["workflowIssue"]}
@@ -84,7 +115,7 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 	}
 	apitest.WantStatus(t, "publish the architect for the workflow text fixtures", PeopleRequest(t, f.Tour, http.MethodPut,
 		f.Path+"/role-holder-session-set", f.Daemon, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
 			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(f.Issue.Key)},
 		}), http.StatusOK)
 
@@ -204,6 +235,16 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	write("the placed ask's answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+placed.ID+"/answer", map[string]any{
 		"selected": []string{"The *stored* one"}, "text": "The order the **tree** keeps.", "expected_edited_at": nil,
 	}, http.StatusOK)
+	closed := apitest.DecodeBody[model.Ask](t, write("an ask placed under the issue, to close with no answer", http.MethodPost,
+		"/api/v1/issues/"+issue+"/asks", map[string]any{
+			"question": "Does the conversation draw a **closed** question?", "under": "dispatch://" + issue,
+		}, http.StatusCreated))
+	write("the placed ask's resolution with its reason", http.MethodPost, "/api/v1/asks/"+closed.ID+"/resolve",
+		map[string]any{"kind": "resolved", "reason": "The **tree** draws it, with this reason."}, http.StatusOK)
+	write("a mark on the placed ask's answer, whose words and label the conversation view answers as a superseded answer", http.MethodPost,
+		"/api/v2/issues/"+issue+"/node-operations", map[string]any{"ops": []map[string]any{{
+			"op": "create", "kind": "supersession", "under": "dispatch://" + issue + "/ask/" + placed.ID, "of": "answer",
+		}}}, http.StatusOK)
 
 	described := apitest.DecodeBody[model.Ask](t, write("an open ask with two described options", http.MethodPost,
 		"/api/v1/issues/"+issue+"/asks", map[string]any{
@@ -365,8 +406,16 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		"/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "The **spec** at dispatch://" + issue + "/spec names the cut."}, http.StatusCreated)
 
+	serving := apitest.DecodeBody[model.Issue](t, write("a child whose documents serve the issue's spec", http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.DriveProject, "title": "Its documents serve its parent's spec", "parent": issue}, http.StatusCreated)).Key
+	serves := apitest.CheckServing("k1", refs.BlockRef("dispatch://"+issue+"/spec", w.Values["block"]))
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+serving, "serves.md", serves)
+	named := apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+serving, "serves-and-named.md", serves).Artifact
+	write("a comment of the issue naming a document that serves its spec", http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "The **checks** at dispatch://" + serving + "/artifact/" + named.Slug + " serve the spec."}, http.StatusCreated)
+
 	sent := apitest.DecodeBody[conversations.BroadcastReadForTest](t, write("the broadcast read, for the message it sent", http.MethodGet,
-		"/api/v1/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))
+		"/api/v2/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))
 	if len(sent.Recipients) == 0 {
 		t.Fatalf("seed a reply to the broadcast's message: the broadcast reached no session")
 	}
@@ -388,12 +437,12 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 
 	spec := "dispatch://" + issue + "/spec"
 	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a lens on the spec, with its verdict and a finding", http.MethodPost,
-		"/api/v1/issues/"+issue+"/lenses", map[string]any{
+		"/api/v2/issues/"+issue+"/lenses", map[string]any{
 			"on": spec, "kind": "trade-off", "verdict": "Keep **one** region.",
 			"findings": []string{"A second region *doubles* the cost."},
 		}, http.StatusCreated))
 	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a pre-mortem on the spec", http.MethodPost,
-		"/api/v1/issues/"+issue+"/lenses", map[string]any{
+		"/api/v2/issues/"+issue+"/lenses", map[string]any{
 			"on": spec, "kind": graphstore.LensKindPreMortem, "verdict": "The *migration* is the risk.",
 			"triggered_by": lens.Address,
 		}, http.StatusCreated))
@@ -469,7 +518,7 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	rewritten := subject.Text
 	rewritten.Body += " Read the original wording."
-	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), api.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
+	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), apiasks.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
 		model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: person})
 	if err != nil || refusal != "" {
 		t.Fatalf("seed the rewritten ask: refusal=%q error=%v", refusal, err)
@@ -494,7 +543,7 @@ func (w *DriveWorld) seedFooterBodies(
 		}, http.StatusCreated)
 	write("a message ending with the agent's footer", http.MethodPost, "/api/v1/issues/"+issue+"/messages",
 		map[string]any{"body": "A message the agent signs." + apitest.AgentFooter}, http.StatusCreated)
-	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "Report your state, signed." + apitest.AgentFooter, "delivery": "btw", "session_ids": []string{apitest.DriveSession},
 	}, http.StatusCreated)
 	write("a comment naming the spec whole and ending with the agent's footer", http.MethodPost,
@@ -598,11 +647,12 @@ func (w *DriveWorld) publishPersonWords(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
+	wake := hubtest.Wakes(t, w.Raw, events.EventsChannel)[0]
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: w.Raw, Publisher: apitest.AcceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: w.Raw.Pool.Listener, RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
+			Listen: w.Raw.Pool.Listener, Events: wake, RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
 			Intents: api.ServerBackgroundForTest(w.Rig.Served).RelayIntent,
 		}).Run(ctx)
 	}()
@@ -615,7 +665,7 @@ func (w *DriveWorld) publishPersonWords(t *testing.T) {
 		func() (int, bool) {
 			var unpublished int
 			if err := w.Raw.Pool.QueryRow(context.Background(), `
-				select count(*) from events
+				select count(*) from event_delivery
 				where published_at is null
 				  and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
 			`).Scan(&unpublished); err != nil {

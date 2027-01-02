@@ -1,0 +1,57 @@
+kind: Added
+body: |-
+  The opt-in Pulumi components `gcp:WebhookIntake` and `aws:WebhookIntake`
+  deploy a webhook receiver, separate queues for continuous integration (`ci`)
+  and `other` events, a `failed` queue, and their access grants and alerts.
+  To enable queue intake in the listener, provision `envoy_webhook_handled`
+  with `envoy-infra topology apply --webhook-intake`, then set
+  `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER`, and `ENVOY_INTAKE_FAILED`.
+  On Google, set `ENVOY_INTAKE_PUBSUB_REGION` to the region the listener uses
+  for the two exactly-once Pub/Sub work subscriptions. Set
+  `kubernetesReceiver.member` and `kubernetesReceiver.container` to use a
+  receiver you run on Google Kubernetes Engine.
+  The managed Cloud Run receiver keeps at least 84 instances warm, can scale to
+  100 instances, and accepts up to 100 concurrent requests per instance.
+  It checks readiness every second during startup.
+
+  Google Cloud Monitoring uses the lane sum of
+  `pubsub.googleapis.com/subscription/num_unacked_messages_by_region` after
+  60-second minimum alignment. It pages above 1,000 for CI or above 20 for
+  other events for 120 seconds. Missing data leaves the threshold condition
+  in its current state. A separate policy pages if either lane's metric is
+  absent for 300 seconds.
+  Amazon uses visible and in-flight queue counts from CloudWatch, with the same
+  thresholds held for five consecutive minutes, and denies use of the intake
+  queues as dead-letter targets.
+
+  The receiver allows 6.5 seconds for GitHub and 1 second for Slack to read,
+  verify, and store a request. The end-to-end answer goals are under 8 seconds
+  for GitHub and under 2.5 seconds for Slack, including transport. The receiver
+  starts a retry after only definite refusals if at least 200 ms remains in the
+  work budget.
+  The public receiver keeps idle HTTP connections open for 90 seconds,
+  beyond the Amazon Application Load Balancer's default of 60 seconds.
+  To use these receiver changes, update `image` on Amazon, `receiverImage`
+  on Cloud Run, or the container image in your own Kubernetes Deployment
+  to the receiver digest published with this release.
+  The receiver queues response and Pub/Sub diagnostics so writes to standard
+  error cannot delay the HTTP reply. The listener queues its Pub/Sub
+  diagnostics through the same event log. The receiver counts each refusal.
+
+  The receiver queues `intake Pub/Sub publish unconfirmed` diagnostics with the
+  delivery ID after answering. It counts entries dropped from a full stdout
+  queue in `envoy_intake_publish_diagnostics_dropped_total`.
+
+  Pulumi protects these resources from deletion.
+
+  - Amazon Simple Queue Service (SQS) queues `<name>-ci`, `<name>-other`,
+    and `<name>-failed`.
+  - Google Pub/Sub delivery subscriptions `<name>-ci`, `<name>-other`,
+    and `<name>-failed`.
+
+  For a planned trial destroy, save the stack inventory and run
+  `pulumi state unprotect '<urn>'` for each listed resource in that stack
+  before destroying it.
+time: 2026-12-31T00:47:24Z
+custom:
+  Issue: INFRA-7056

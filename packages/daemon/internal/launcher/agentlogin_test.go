@@ -197,6 +197,22 @@ func TestTheLoginOfARunCarriesTheKeyOfTheRoleAndThePodsToken(t *testing.T) {
 	}
 }
 
+func TestARunWritesWhereItsLoginIsForBeforeItsKeyIsMade(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t, dispatchURLVariable+"=http://dispatch.test")
+	if err := execfile.Write(r.binary, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().Truncate(time.Millisecond)
+	if _, err := r.login.Open(t.Context(), r.env); err == nil {
+		t.Fatal("the run started without a key")
+	}
+	got, err := r.commands.m.dispatchLogin()
+	if err != nil || got.Dispatch != "http://dispatch.test" || got.AgentSecrets != "http://broker.test" || got.Made.Before(before) || got.Made.After(time.Now()) {
+		t.Errorf("the next launcher reads the login %+v, %v, want the two addresses of the run and the time of its start", got, err)
+	}
+}
+
 func TestTheProgramOfARunWhoseKeygenIsCutShortNeverStarts(t *testing.T) {
 	t.Parallel()
 	r := newLoginRig(t, "LOGIN_TEST_KEYGEN_SLEEP=30")
@@ -502,6 +518,17 @@ func TestTheKeyDirectoryOfARoleIsTheOneItsOwnNamespaceBinds(t *testing.T) {
 	}
 	if AgentSecretsTokenDir != FixedRoot+"/"+agentSecretsTokenDirName {
 		t.Errorf("the token directory %s is no longer %s under the fixed root", AgentSecretsTokenDir, agentSecretsTokenDirName)
+	}
+	if AgentSecretsExchangeDir != FixedRoot+"/"+agentSecretsExchangeDirName {
+		t.Errorf("the exchange token directory %s is no longer %s under the fixed root", AgentSecretsExchangeDir, agentSecretsExchangeDirName)
+	}
+	root := t.TempDir()
+	exchange := filepath.Join(root, agentSecretsExchangeDirName, AgentSecretsExchangeFile)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(exchange), 0o700), os.WriteFile(exchange, []byte("token"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if got := exchangeTokenFileOf(Config{roleFixedRoot: root}); got != exchange {
+		t.Errorf("a pod with an exchange token trades %s, want %s, which the container mounts", got, exchange)
 	}
 }
 

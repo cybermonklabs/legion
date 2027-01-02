@@ -14,6 +14,8 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
+import type { Comment, CommentRead, DisplayTree, IssueReferenceSummary } from "@legion/contracts";
+import type { BroadcastSummary, SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover sites below arm the reference card's hover-intent timer under a held clock and name the pointer type, which user-event's `hover` cannot send.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -21,24 +23,19 @@ import userEvent from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { pictureDocument } from "../../__tests__/document-rows";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
-import type {
-  BroadcastSummary,
-  Comment,
-  CommentRead,
-  DisplayTree,
-  IssueReferenceSummary,
-  SearchResult,
-} from "../../api/types";
 import { AgentThread } from "../agent-view/AgentThread";
 import { dispatchMetadata, type KeyedMessage, turnKey } from "../agent-view/dispatch-marks";
 import { BroadcastsPage } from "../agents/BroadcastsPage";
+import { artifactVersionUrl } from "../artifacts/version-address";
+import { Body, openAsk } from "../ask-body/ask-body-fixture";
 import { ReplyQuote } from "../conversation/ReplyQuote";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
+import { firstAnswer } from "../inbox/ask-card-fixture";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { Thread } from "../margin/useMarginItems";
 import { searchAnswer } from "../search/search-fixture";
@@ -616,7 +613,7 @@ test("the broadcasts list shows each broadcast's first line formatted", async ()
 
 const PICTURE = "The broken layout: ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
 
-const PICTURE_SRC = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+const PICTURE_SRC = "/api/v2/artifacts/artifact-shot-png/versions/1";
 
 const PICTURE_WORDS = "The broken layout: shot.png";
 
@@ -666,6 +663,74 @@ async function expectThumbnail(
   }
 }
 
+const STORED_ID = "3f0c6f3e-6f0a-4f43-9d7c-0d5c6f1c2b7a";
+
+const OLD_ADDRESS = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+
+const OLD_ADDRESSES = [
+  `![by slug](${OLD_ADDRESS}) and ![by id](/api/v2/artifacts/${STORED_ID}/versions/2)`,
+  `[the page](${OLD_ADDRESS}) and [the bytes](/api/v2/artifacts/${STORED_ID}/versions/2)`,
+].join("\n\n");
+
+const OLD_ADDRESS_TEXTS: readonly (readonly [string, ReactNode])[] = [
+  [
+    "a message",
+    <Transcript
+      key="message"
+      messages={[
+        {
+          content: [{ text: OLD_ADDRESSES, type: "text" }],
+          createdAt: new Date("2026-09-10T00:00:00Z"),
+          id: "u2",
+          metadata: dispatchMetadata({ author: { actor: { id: "bob", kind: "user" } } }),
+          role: "user",
+        },
+      ]}
+    />,
+  ],
+  [
+    "a comment",
+    <ThreadCard
+      actionFailure={undefined}
+      artifactSlug="spec"
+      editingCommentId={undefined}
+      expanded
+      hovered={false}
+      isClosed={false}
+      key="comment"
+      onAction={() => {}}
+      onEdit={async () => undefined}
+      onEditingChange={() => {}}
+      onRetryAction={() => {}}
+      onToggle={() => {}}
+      owner={{ key: "CORE-1", kind: "issue" }}
+      pendingAction={false}
+      savingCommentEditId={undefined}
+      thread={{
+        anchor: null,
+        key: comment.id,
+        lastReplyAt: undefined,
+        replies: [],
+        resolved: false,
+        root: { comment: { ...comment, body: OLD_ADDRESSES }, kind: "comment" },
+      }}
+      viewerLogin="alice"
+    />,
+  ],
+  ["a question", <Body ask={openAsk({ question: OLD_ADDRESSES })} framed key="question" />],
+  [
+    "an answer",
+    <Body
+      ask={openAsk({
+        answer: { ...firstAnswer, selected: [], text: OLD_ADDRESSES },
+        state: "answered",
+      })}
+      framed
+      key="answer"
+    />,
+  ],
+];
+
 describe("a Dispatch picture on every surface", () => {
   const testWindow = window as unknown as HappyDOMWindow;
   let pageBefore = "about:blank";
@@ -675,7 +740,10 @@ describe("a Dispatch picture on every surface", () => {
   beforeEach(() => {
     pageBefore = window.location.href;
     testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
-    getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+      ...issue,
+      documents: [pictureDocument("shot-png")],
+    });
     whoAmI = spyOn(api, "whoAmI").mockRejectedValue(
       new ApiError(401, { code: "NO_IDENTITY", error: "no identity" })
     );
@@ -739,6 +807,29 @@ describe("a Dispatch picture on every surface", () => {
       view.unmount();
     }
   });
+
+  for (const [kind, text] of OLD_ADDRESS_TEXTS) {
+    test(`${kind} draws a picture and a link at an old file address by the page's own address`, async () => {
+      const view = render(<Providers>{text}</Providers>);
+      try {
+        const drawn = within(view.container);
+        const bySlug = await drawn.findByRole("img", { name: "by slug" });
+        expect(bySlug.closest("[data-dispatch-picture]")).toHaveAttribute(
+          "data-dispatch-picture",
+          "dispatch://CORE-1/artifact/shot-png@v1"
+        );
+        const byId = artifactVersionUrl(STORED_ID, 2);
+        expect(await drawn.findByRole("img", { name: "by id" })).toHaveAttribute("src", byId);
+        expect(drawn.getByRole("link", { name: "the page" })).toHaveAttribute(
+          "href",
+          "/issues/CORE-1/artifacts/shot-png?v=1"
+        );
+        expect(drawn.getByRole("link", { name: "the bytes" })).toHaveAttribute("href", byId);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
 
   // If this test fails because it is brittle, delete it.
   test("a streaming assistant turn shows it at the column's width", async () => {

@@ -363,6 +363,102 @@ func TestParseNATSServicesReadsTheConsumerAgeKind(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsTheWakeAdvisoriesKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:wake-advisories"
+	services, err := ParseNATSServices("wake-advisories/-/*="+account, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	require.Equal(t, NATSWakeAdvisories, services[0].Kind)
+	require.Equal(t, NATSServiceKind("wake-advisories"), services[0].Kind)
+	require.Empty(t, services[0].MachineID)
+	require.True(t, services[0].AllProjects)
+	require.Equal(t, account, services[0].Account.Address)
+	require.Equal(t, "wake-advisories/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+	for raw, why := range map[string]string{
+		"wake-advisories/host-a/*=" + account:  "names a machine id, which a wake-advisories's grant does not take",
+		"wake-advisories/-/-=" + account:       "holds the wake-advisories subscriber to its exchange projects",
+		"wake-advisories/-/EXAMPLE=" + account: "must be <kind>/<machine id or ->/<scope>=<account>",
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+// BROKER_NATS_WAKE_READERS takes the wake readers of the hub's Legion projects and the session
+// watch's reader, each once, and refuses every other name; a wake-advisories entry refuses the
+// variable unset or empty, whose grant would enroll no reader.
+func TestParseNATSWakeReadersTakesTheHubsWakeReadersAlone(t *testing.T) {
+	const entry = "wake-advisories/-/*=system:serviceaccount:example-ns:wake-advisories"
+	wake, err := ParseNATSServices(entry, noIssuers)
+	require.NoError(t, err)
+	other, err := ParseNATSServices("consumer-age/-/*=system:serviceaccount:example-ns:consumer-age", noIssuers)
+	require.NoError(t, err)
+	projects := []string{"ACME", "PEER"}
+
+	for _, raw := range []string{
+		"legion-go-ACME-wake",
+		"legion-go-ACME-wake legion-go-ACME-wake-project legion-go-ACME-wake-project%2 legion-go-ACME-private-wake theorem-session-watch-wake",
+		" legion-go-PEER-wake-project%2\tlegion-go-ACME-wake\n",
+	} {
+		readers, err := ParseNATSWakeReaders(raw, projects, wake)
+		require.NoError(t, err, "%q", raw)
+		require.Equal(t, strings.Fields(raw), readers, "%q", raw)
+	}
+	for _, raw := range []string{"", " \t\n"} {
+		_, err := ParseNATSWakeReaders(raw, projects, wake)
+		require.ErrorContains(t, err, NATSWakeReadersVariable+" is unset or empty", "%q with the wake-advisories entry", raw)
+		require.ErrorContains(t, err, strconv.Quote(entry))
+		readers, err := ParseNATSWakeReaders(raw, projects, other)
+		require.NoError(t, err, "%q with no wake-advisories entry", raw)
+		require.Empty(t, readers)
+	}
+	for raw, why := range map[string]string{
+		"legion-go-ACME-dispatch":                                            "entry 1 is no wake reader",
+		"legion-go-ACME-wake legion-go-OTHER-wake":                           "entry 2 is no wake reader",
+		"legion-go-ACME-wake%2":                                              "entry 1 is no wake reader",
+		"legion-go-ACME-wake.>":                                              "entry 1 is no wake reader",
+		"wake-advisories-0-all":                                              "entry 1 is no wake reader",
+		"legion-go-ACME-wake,legion-go-PEER-wake":                            "entry 1 is no wake reader",
+		"legion-go-ACME-wake theorem-session-watch-wake legion-go-ACME-wake": "entry 3 names the reader that entry 1 names",
+	} {
+		_, err := ParseNATSWakeReaders(raw, projects, wake)
+		require.ErrorContains(t, err, NATSWakeReadersVariable+" "+why, "%q", raw)
+	}
+	_, err = ParseNATSWakeReaders("legion-go-ACME-wake", []string{"acme"}, wake)
+	require.Error(t, err, "an invalid project key")
+}
+
+// cipherd reads BROKER_NATS_WAKE_READERS into the auth service's settings, against the projects of
+// BROKER_NATS_LEGION_PROJECTS.
+func TestLoadReadsTheWakeReadersAgainstTheLegionProjects(t *testing.T) {
+	user, account, curve, _ := natsSeeds(t)
+	base := withK8sIssuer()
+	maps.Copy(base, map[string]string{
+		"BROKER_NATS_URLS":                 "nats://hub-a:4222",
+		"BROKER_NATS_LEGION_PROJECTS":      "ACME",
+		"BROKER_NATS_LISTENER_MACHINE_IDS": "dev-stack",
+		"BROKER_NATS_SEED_FILE":            user,
+		"BROKER_NATS_ISSUER_SEED_FILE":     account,
+		"BROKER_NATS_XKEY_SEED_FILE":       curve,
+		"BROKER_NATS_SERVICES":             "wake-advisories/-/*=system:serviceaccount:example-ns:wake-advisories",
+		"BROKER_NATS_K8S_AUDIENCE":         "example-envoy-nats",
+	})
+	with := func(readers string) map[string]string {
+		e := maps.Clone(base)
+		e[NATSWakeReadersVariable] = readers
+		return e
+	}
+	cfg, err := Load(env(with("legion-go-ACME-wake theorem-session-watch-wake")))
+	require.NoError(t, err)
+	require.Equal(t, []string{"legion-go-ACME-wake", "theorem-session-watch-wake"}, cfg.NATS.WakeReaders)
+	_, err = Load(env(base))
+	require.ErrorContains(t, err, NATSWakeReadersVariable+" is unset or empty")
+	_, err = Load(env(with("legion-go-PEER-wake")))
+	require.ErrorContains(t, err, NATSWakeReadersVariable+" entry 1 is no wake reader", "a reader of a project BROKER_NATS_LEGION_PROJECTS does not list")
+}
+
 func TestParseNATSServicesReadsTheConsumerDrillKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:consumer-drill"
 	const raw = "consumer-drill/-/*=" + account
@@ -446,6 +542,38 @@ func TestParseNATSServicesRefusesInvalidSessionMoveEntries(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsTheSessionWatchKind(t *testing.T) {
+	const account = "system:serviceaccount:example-sessions:example-watch"
+	const raw = "session-watch/-/*=" + account
+	services, err := ParseNATSServices(raw, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{Kind: NATSSessionWatch, Account: inCluster(account), AllProjects: true, Text: raw}}, services)
+	require.Equal(t, NATSServiceKind("session-watch"), NATSSessionWatch)
+	require.Equal(t, "session-watch/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+	require.Contains(t, NATSServiceKinds(), NATSSessionWatch)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestParseNATSServicesRefusesInvalidSessionWatchEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-sessions:example-watch"
+	const entry = "session-watch/-/*=" + account
+	const second = "session-watch/-/*=system:serviceaccount:example-sessions:second-watch"
+	for _, tc := range []struct{ name, raw, why string }{
+		{"machine ID", "session-watch/host-a/*=" + account, "names a machine id, which a session-watch's grant does not take"},
+		{"exchange scope", "session-watch/-/-=" + account, "holds the session watch to its exchange projects"},
+		{"project scope", "session-watch/-/EXAMPLE=" + account, "must be <kind>/<machine id or ->/<scope>=<account>"},
+		{"Google account", "session-watch/-/*=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
+		{"a second watch", entry + " " + second, "lists a second session-watch entry"},
+		{"one account twice", entry + " jsread/-/*=" + account, "one account connects as one service for each CONNECT user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+		})
+	}
+}
+
 func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-roles"
 	const storage, other = "role-storage/-/*=" + account, "jsread/-/*=" + account
@@ -516,6 +644,39 @@ func TestParseNATSServicesReadsTheConnectionCutKind(t *testing.T) {
 		_, err := ParseNATSServices("connection-cut"+entry, noIssuers)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", "connection-cut"+entry)
 	}
+}
+
+func TestParseNATSServicesReadsBothFanoutKindsFromOneServiceAccount(t *testing.T) {
+	const account, other = "system:serviceaccount:example-ns:example-fanout", "system:serviceaccount:example-ns:example-other"
+	const store, answer = "fanout/-/*=" + account, "fanout-answer/-/*=" + account
+	services, err := ParseNATSServices(store+" "+answer, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSFanout, Account: inCluster(account), AllProjects: true, Text: store},
+		{Kind: NATSFanoutAnswer, Account: inCluster(account), AllProjects: true, Text: answer},
+	}, services)
+	for i, user := range []string{"fanout", "fanout-answer"} {
+		require.Equal(t, user, services[i].User())
+		for entry, why := range map[string]string{
+			user + "/host-a/*=" + account:                           "names a machine id",
+			user + "/-/-=" + account:                                "scopes fan-out to exchange projects",
+			user + "/-/EXAMPLE=" + account:                          "scope * or - where allowed",
+			user + "/-/*=google:" + measureAccount:                  "must name a Kubernetes ServiceAccount",
+			user + "/-/*=" + account + " " + user + "/-/*=" + other: "lists a second " + user + " entry",
+		} {
+			_, err := ParseNATSServices(entry, noIssuers)
+			require.ErrorContains(t, err, why, "ParseNATSServices(%q)", entry)
+		}
+	}
+	for _, raw := range []string{store + " fanout-answer/-/*=" + other, answer + " fanout/-/*=" + other} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, "name the same in both", "another account than fan-out's signs in for it")
+	}
+	issuers := issuersOf(t, twoIssuers)
+	_, err = ParseNATSServices(store+"=second,first "+answer+"=first,second", issuers)
+	require.NoError(t, err)
+	_, err = ParseNATSServices(store+" "+answer+"=first,second", issuers)
+	require.ErrorContains(t, err, "name the same in both", "a token of an issuer that fan-out's store login does not take signs in for its answers")
 }
 
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
@@ -780,8 +941,12 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	}
 	for _, other := range []NATSServiceKind{NATSDispatch, NATSDaemon, NATSJSRead, NATSStepDown, NATSProbe, NATSConsumerAge} {
 		entry := NATSService{Kind: other}
-		require.Equal(t, []string{entry.User()}, entry.Users(), "the CONNECT users of a %s entry", other)
-		for _, user := range candidates {
+		users := []string{entry.User()}
+		if other == NATSJSRead {
+			users = []string{"service", "jsread-mailboxes", "jsread-roleleases", "jsread-rolesuccession", "jsread-store"}
+		}
+		require.Equal(t, users, entry.Users(), "the CONNECT users of a %s entry", other)
+		for _, user := range append(slices.Clone(candidates), "jsread-store", "jsread-unknown") {
 			require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q) of a %s entry", user, other)
 		}
 	}

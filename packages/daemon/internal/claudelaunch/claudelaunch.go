@@ -1,6 +1,7 @@
 package claudelaunch
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -152,12 +153,41 @@ const environmentKeySettings = `{"env":{"` + fetchDebugEnv + `":"0"}}`
 
 // HoldModelRoute returns env with Claude Code told that its host manages its model route, where env holds the
 // role's key: Claude Code then takes the address, a proxy and the key from env and from no settings file.
-// It runs no apiKeyHelper then, so an env without a key stays as it is: the role may have only the helper.
+// It runs no apiKeyHelper then, so an env without a key is the role's own route: the role may have only
+// the helper. Each call of a held route goes to the deployment's address, so it alone reports the
+// launch's issue (spendTagged).
 func HoldModelRoute(env []string) []string {
 	if shimwire.EnvValue(env, "ANTHROPIC_API_KEY") == "" {
+		return spendTagged(env, false)
+	}
+	return append(spendTagged(env, true), providerManagedByHost+"=1")
+}
+
+const customHeaders = "ANTHROPIC_CUSTOM_HEADERS"
+
+// spendTagged returns env with no line of the header runtime.SpendTagsHeader, in any letter case, in
+// ANTHROPIC_CUSTOM_HEADERS, whose lines Claude Code sends with each model call, and with the
+// variable's other lines kept. Where held and LEGION_ISSUE is one issue key, it adds one line of that
+// header with the launch's tags. held is whether the host holds the model route: Claude Code then
+// sends each call to the deployment's address, and reads the variable from the environment alone and
+// from no settings file, the checkout's and the launch's own --settings among them. On the role's own
+// route the role's settings choose the address, so the launch's issue does not go there.
+func spendTagged(env []string, held bool) []string {
+	var lines []string
+	for _, line := range strings.Split(shimwire.EnvValue(env, customHeaders), "\n") {
+		name, _, _ := strings.Cut(line, ":")
+		if strings.TrimSpace(line) != "" && !strings.EqualFold(strings.TrimSpace(name), runtime.SpendTagsHeader) {
+			lines = append(lines, line)
+		}
+	}
+	if tags := runtime.SpendTags(shimwire.EnvValue(env, "LEGION_ISSUE")); held && tags != "" {
+		lines = append(lines, runtime.SpendTagsHeader+": "+tags)
+	}
+	env = shimwire.WithoutEnv(env, customHeaders)
+	if len(lines) == 0 {
 		return env
 	}
-	return append(slices.Clone(env), providerManagedByHost+"=1")
+	return append(env, customHeaders+"="+strings.Join(lines, "\n"))
 }
 
 // ModelRouteSettings carries either an inline settings argument or a launch-owned file.
@@ -173,6 +203,9 @@ type ModelRouteSettings struct {
 // When system CA paths are absent, empty SSL paths block repository overrides and Claude Code still loads its bundled roots.
 // An absent proxy alias takes the host's other spelling so clients that prefer lowercase use the host proxy.
 // The helper subprocess receives the original host proxy and trust environment.
+// The two routes that the host holds, the environment key's and the helper's, report the launch's
+// issue to the model gateway; the role's own route does not, as the role's settings choose its
+// address (spendTagged).
 func PrepareModelRoute(ctx context.Context, env []string) (ModelRouteSettings, []string, error) {
 	dir := shimwire.EnvValue(env, runtime.ClaudeConfigDirVariable)
 	return prepareModelRoute(ctx, env, settingsFileIn(dir), checkModelKeyCommand, systemCAFiles, systemCADirectories)
@@ -233,7 +266,7 @@ func prepareModelRoute(
 		return ModelRouteSettings{Inline: environmentKeySettings}, HoldModelRoute(env), nil
 	}
 	if path == "" {
-		return ModelRouteSettings{}, env, nil
+		return ModelRouteSettings{}, spendTagged(env, false), nil
 	}
 	if err := check(ctx, path, env); err != nil {
 		return ModelRouteSettings{}, nil, err
@@ -278,7 +311,7 @@ func prepareModelRoute(
 		return ModelRouteSettings{}, nil, fmt.Errorf("write Claude Code launch settings: %w", err)
 	}
 	env = shimwire.WithoutEnv(env, providerManagedByHost)
-	env = append(env, "CLAUDE_CODE_HOST_AUTH_ENV_VAR=ANTHROPIC_API_KEY")
+	env = append(spendTagged(env, true), "CLAUDE_CODE_HOST_AUTH_ENV_VAR=ANTHROPIC_API_KEY")
 	return ModelRouteSettings{File: file.Name()}, env, nil
 }
 
@@ -388,6 +421,16 @@ func Transcript(file string) (session string, ok bool) {
 	return match[1], true
 }
 
+// RecordedTranscript is the transcript of the session that a claim recorded. The recorded file says only
+// in which folder it lies: Claude Code names a transcript for its session, so a file with another name holds
+// another conversation. A claim that recorded no session keeps the file.
+func RecordedTranscript(file, session string) string {
+	if file == "" || !IsSessionID(session) {
+		return file
+	}
+	return filepath.Join(filepath.Dir(file), session+".jsonl")
+}
+
 func ResumeSession(configDir, file string) (string, error) {
 	if filepath.Dir(filepath.Dir(file)) != filepath.Join(configDir, "projects") {
 		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s", file, configDir)
@@ -397,4 +440,52 @@ func ResumeSession(configDir, file string) (string, error) {
 		return "", fmt.Errorf("the recorded session %s is not named for a Claude Code session id", file)
 	}
 	return session, nil
+}
+
+var projectName = regexp.MustCompile("[^a-zA-Z0-9]")
+
+// TranscriptPath is where Claude Code keeps the transcript of a session that runs in directory, which
+// must be the directory with its symbolic links resolved, as Claude Code sees its working directory.
+func TranscriptPath(configDir, directory, session string) string {
+	return filepath.Join(configDir, "projects", projectName.ReplaceAllString(directory, "-"), session+".jsonl")
+}
+
+// HoldsConversation is whether Claude Code resumes a transcript: it ends on one where it finds no
+// conversation. It needs a line of the user or of Claude that is not a subagent's. Where neither has a line,
+// an attachment or a line of the system is enough.
+func HoldsConversation(transcript io.Reader) (bool, error) {
+	lines := bufio.NewReader(transcript)
+	subagents, others := false, false
+	for {
+		line, err := lines.ReadBytes('\n')
+		var entry struct {
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"`
+		}
+		if json.Unmarshal(line, &entry) == nil {
+			switch entry.Type {
+			case "user", "assistant":
+				if !entry.IsSidechain {
+					return true, nil
+				}
+				subagents = true
+			case "attachment", "system":
+				others = others || !entry.IsSidechain
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return others && !subagents, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+}
+
+// Resolved is directory with its symbolic links resolved, or directory itself when they cannot be.
+func Resolved(directory string) string {
+	if resolved, err := filepath.EvalSymlinks(directory); err == nil {
+		return resolved
+	}
+	return directory
 }

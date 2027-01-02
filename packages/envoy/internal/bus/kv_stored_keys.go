@@ -35,6 +35,8 @@ type subjectsPage struct {
 	State   *jetstream.StreamState `json:"state,omitempty"`
 	Config  jetstream.StreamConfig `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Created time.Time              `json:"created"`
+	At      time.Time              `json:"ts"`
 }
 
 const (
@@ -73,6 +75,8 @@ type Held struct {
 	Entries  []nats.KeyValueEntry
 	Deleted  map[string]uint64
 	FromCopy []string
+
+	deletionBlocks map[string][]byte
 }
 
 // HeldEntries is HeldEntriesFrom the state that the stream's leader gives now.
@@ -104,7 +108,7 @@ func (kv KeyValue) HeldEntriesFrom(ctx context.Context, keys string, state Strea
 	}
 	entries, unread, err := kv.readListed(ctx, listed)
 	held := func() Held {
-		answer := Held{State: state, Deleted: map[string]uint64{}}
+		answer := Held{State: state, Deleted: map[string]uint64{}, deletionBlocks: map[string][]byte{}}
 		for _, entry := range entries {
 			switch {
 			case entry == nil:
@@ -112,6 +116,9 @@ func (kv KeyValue) HeldEntriesFrom(ctx context.Context, keys string, state Strea
 				answer.Entries = append(answer.Entries, entry)
 			default:
 				answer.Deleted[entry.Key()] = entry.Revision()
+				if block, given := leaderBlock(entry); given {
+					answer.deletionBlocks[entry.Key()] = block
+				}
 			}
 		}
 		return answer
@@ -260,7 +267,7 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
-		return kv.subjectsPageAt(ctx, keys, offset)
+		return kv.subjectsPageAt(ctx, keys, offset, anyPage)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the keys %s of KV bucket %s from its stream: %w", keys, kv.Bucket(), err)
@@ -274,7 +281,7 @@ func (kv KeyValue) AllStoredKeys(ctx context.Context) ([]string, error) {
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), 0, func(offset int) (subjectsPage, error) {
-		return kv.judgedPageAt(ctx, ">", offset, func(page subjectsPage) error {
+		return kv.subjectsPageAt(ctx, ">", offset, func(page subjectsPage) error {
 			return RefusePartOf(uint64(page.Total), page.State.NumSubjects)
 		})
 	})
@@ -299,11 +306,9 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 	return jsAPI("STREAM.INFO", "KV_"+bucket), body, nil
 }
 
-func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
-	return kv.judgedPageAt(ctx, keys, offset, func(subjectsPage) error { return nil })
-}
+func anyPage(subjectsPage) error { return nil }
 
-func (kv KeyValue) judgedPageAt(ctx context.Context, keys string, offset int, judge func(subjectsPage) error) (subjectsPage, error) {
+func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int, judge func(subjectsPage) error) (subjectsPage, error) {
 	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
 	if err != nil {
 		return subjectsPage{}, err
@@ -316,24 +321,17 @@ func (kv KeyValue) judgedPageAt(ctx context.Context, keys string, offset int, ju
 			if err != nil {
 				return subjectsPage{}, err
 			}
-			page, err := decodeSubjectsPage(answer.Data)
+			page, err := decodeSubjectsPage(answer.Data, "KV_"+kv.Bucket())
 			eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
 			if err != nil || answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
 				return page, err
 			}
-			if err := page.refuseCrossed("KV_"+kv.Bucket(), subjectsPrefix(kv.Bucket())+keys); err != nil {
+			if err := RefuseCrossed(subjectsPrefix(kv.Bucket())+keys, slices.Collect(maps.Keys(page.State.Subjects))...); err != nil {
 				return page, err
 			}
 			return page, judge(page)
 		})
 	})
-}
-
-func (page subjectsPage) refuseCrossed(stream, filter string) error {
-	if err := RefuseCrossed(stream, page.Config.Name); err != nil {
-		return err
-	}
-	return RefuseCrossed(filter, slices.Collect(maps.Keys(page.State.Subjects))...)
 }
 
 func (kv KeyValue) requestStream(ctx context.Context, subject string, request []byte) (*nats.Msg, error) {
@@ -343,10 +341,13 @@ func (kv KeyValue) requestStream(ctx context.Context, subject string, request []
 	return RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
 }
 
-func decodeSubjectsPage(data []byte) (subjectsPage, error) {
+func decodeSubjectsPage(data []byte, stream string) (subjectsPage, error) {
 	var page subjectsPage
 	if err := json.Unmarshal(data, &page); err != nil {
 		return subjectsPage{}, fmt.Errorf("decode the stream's answer: %w", err)
+	}
+	if err := RefuseOtherStreamInfo(stream, page.Type, page.Config.Name, page.Error != nil); err != nil {
+		return subjectsPage{}, err
 	}
 	if page.Error != nil {
 		if page.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {

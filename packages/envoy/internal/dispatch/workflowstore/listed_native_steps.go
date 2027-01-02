@@ -49,7 +49,7 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 		select p.issue, p.id::text, a.task_id, a.task_key,
 		       a.plan_id, a.plan_version, a.task, p.started_at, coalesce(a.fix_check, ''),
 		       p.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at,
-		       coalesce(r.id::text, ''), coalesce(r.summary, ''), coalesce(r.commit_id, ''),
+		       coalesce(r.id::text, ''), coalesce(r.handoff_id::text, ''), coalesce(r.commit_id, ''),
 		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, '')
 		from picked p
 		cross join lateral (
@@ -63,7 +63,7 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 			limit 1
 		) l
 		left join lateral (
-			select r.id, r.summary, r.commit_id, r.result_pull_request, r.rating, r.rating_reason, r.task_decision
+			select r.id, r.handoff_id, r.commit_id, r.result_pull_request, r.rating, r.rating_reason, r.task_decision
 			from workflow_run_reports r where r.issue_key = p.issue and r.run_id = p.id and r.launch = p.launch
 				and r.state in ('accepted', 'applied')
 			limit 1
@@ -87,7 +87,7 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 		if err := rows.Scan(&issue, &attempt.ID, &attempt.Task, &attempt.TaskKey,
 			&attempt.PlanID, &attempt.PlanVersion, &stored, &attempt.StartedAt, &attempt.FixCheck,
 			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
-			&receipt.ID, &receipt.Summary, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &decision); err != nil {
+			&receipt.ID, &receipt.HandoffID, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &decision); err != nil {
 			return nil, fmt.Errorf("read native steps of %d issues: %w", len(budgets), err)
 		}
 		if receipt.ID != "" {
@@ -165,10 +165,10 @@ func readListedNativeStepReportTimes(ctx context.Context, q store.Queryer, recei
 	}
 	rows, err := q.Query(ctx, `
 		select issue_key, payload->>'run', payload->>'receipt', min(created_at)
-		from events
-		where issue_key = any($1) and type = $2 and payload->>'receipt' = any($3::text[])
+		from public.events
+		where issue_key = any($1) and type = '`+report.Event+`' and payload->>'receipt' = any($2::text[])
 		group by issue_key, payload->>'run', payload->>'receipt'
-	`, keys, report.Event, ids)
+	`, keys, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read native step report times: %w", err)
 	}

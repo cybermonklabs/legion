@@ -3,17 +3,17 @@
 # must fail: TestNotificationsIsJETSTREAMInEveryStep
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -74,7 +74,7 @@
+@@ -73,7 +73,7 @@
  
  func stores() []store {
  	rows := []store{
 -		{bus.Stream, JetStreamAccount, todaysCalls},
 +		{bus.Stream, "NOTIFICATIONS", todaysCalls},
- 		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies},
- 		{native.MailboxStream, MailboxesAccount, flowReplies},
+ 		{natsgrant.HoldBarrierStream, JetStreamAccount, noCalls},
+ 		{native.MailboxStream, MailboxesAccount, noCalls},
  	}
-@@ -177,6 +177,7 @@
- 	PresenceAccount:       "The sessions' presence alone, which the listeners write, which fan-out reads through its provisioned readers, and which no other store's consumer creator reaches.",
+@@ -178,6 +178,7 @@
+ 	PresenceAccount:       "The sessions' presence alone, which the listeners write, which fan-out reads at its leader, and which no other store's consumer creator reaches.",
  	RedeliveryAccount:     "The webhook redelivery records alone, which Dispatch writes, apart from the listeners' stores.",
  	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",
 +	"NOTIFICATIONS":       "The notification stream alone.",

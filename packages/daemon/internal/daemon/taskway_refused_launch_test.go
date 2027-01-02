@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -42,13 +44,10 @@ func TestTheArchitectHearsOnceOfALaunchThatDispatchRefuses(t *testing.T) {
 	for range 2 {
 		rig := newNoticeRigOf(t)
 		rig.authority.err = forbiddenLaunch
-		row := startTaskLaunchRow(rig.token, startTaskSession, startTaskGeneration)
-		agent := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, rig.authority)
-		rig.notices.refusals = agent.runs.refusals
-		agent.runs.refusals.tell = noticeKeeper(st)
+		rig.notices.refusals = newTaskwayRuns().refusals
+		rig.notices.refusals.tell = noticeKeeper(st)
 		rig.passes(time.Minute)
 		toldOfTheLaunch(t, st, startTaskIssue, "implementer", startTaskAttempt)
-		agent.ask(t, startTaskGeneration, startTaskSession)
 		rig.passes(10 * time.Minute)
 		toldOfTheLaunch(t, st, startTaskIssue, "implementer")
 	}
@@ -258,6 +257,49 @@ func TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused(t *tes
 	}
 }
 
+func TestATaskIsReadAgainUntilItsStartWaitsForNoReportOfTheRunBefore(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	refused := fake.SpawnResult{Err: runtime.NoProcessStarted(runtime.ErrReportsWait)}
+	p.rt.ScriptSpawn(refused, refused)
+	if err := p.deliver(); err != nil {
+		t.Fatalf("a start that waits for a report ended as a failed launch: %v", err)
+	}
+	first := p.launch()
+	if first.ProcessLocator != nil {
+		t.Fatalf("the first report wait recorded a process: %+v", first)
+	}
+	p.nextPacedRead(p.dispatch.asked())
+	if second := p.launch(); second.TaskLaunchProof != first.TaskLaunchProof || second.ProcessLocator != nil {
+		t.Fatalf("the second report wait changed the reserved launch or recorded a process: first %+v, second %+v", first, second)
+	}
+	p.nextPacedRead(p.dispatch.asked())
+	if calls, launch := p.rt.CallsOf("Spawn"), p.launch(); len(calls) != 3 || launch.Launch != 1 ||
+		launch.TaskLaunchProof != first.TaskLaunchProof || launch.ProcessGeneration == 0 || launch.ProcessLocator == nil || p.w.taskIssues.owesRetry() {
+		t.Fatalf("after two starts that waited for a report: %d starts and the launch %+v, want a third start that gives launch 1 its process", len(calls), launch)
+	}
+
+	t.Run("uncertain start stays bound", func(t *testing.T) {
+		p := newProducingLaunchRig(t)
+		p.rt.ScriptSpawn(fake.SpawnResult{Err: runtime.ErrReportsWait})
+		p.deliverSettled()
+		before := p.launch()
+		if before.ProcessGeneration == 0 || before.ProcessLocator != nil {
+			t.Fatalf("report wait left %+v, want a bound generation without a recorded process", before)
+		}
+		err := p.deliver()
+		after := p.launch()
+		if after.TaskLaunchProof != before.TaskLaunchProof || after.ProcessGeneration != before.ProcessGeneration ||
+			after.ProcessLocator != nil || after.EndedAt != nil || len(p.rt.CallsOf("Spawn")) != 1 {
+			t.Fatalf("a report wait without proof changed its binding or started another process: before %+v, after %+v, error %v",
+				before, after, err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "the launcher has not accounted for bound task launch") {
+			t.Fatalf("a report wait without proof returned %v, want the launch held", err)
+		}
+	})
+}
+
 func TestARefusalLastsAcrossTheLongestWaitBetweenTwoReadings(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -269,14 +311,14 @@ func TestARefusalLastsAcrossTheLongestWaitBetweenTwoReadings(t *testing.T) {
 		role := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
 		launch := startTaskLaunchRow(role, startTaskSession, startTaskGeneration)
 		wait := productionRepositoryReads().retry.Max
-		for since := time.Duration(0); since <= reportUnansweredAfter+wait; since += wait {
+		for since := time.Duration(0); since <= refusalLastsAfter+wait; since += wait {
 			if err := refusals.refused(t.Context(), role, launch, staleLaunch); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(wait)
 		}
 		if told != 1 {
-			t.Fatalf("Dispatch refused the launch every %s for over %s, and the architect got %d notices, want one", wait, reportUnansweredAfter, told)
+			t.Fatalf("Dispatch refused the launch every %s for over %s, and the architect got %d notices, want one", wait, refusalLastsAfter, told)
 		}
 	})
 }

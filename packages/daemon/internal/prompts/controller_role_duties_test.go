@@ -25,6 +25,9 @@ var controllerDuties = map[string]string{
 	"Status writes":                             "move a board issue at its sequence",
 	"Parked roots":                              "keep a parked root parked until its person moves it",
 	"Agent recovery":                            "act on an operator's request or an architect's escalation only",
+	"Pod that cannot start":                     "delete the pod, retire its node and tell the people of the issue",
+	"Architect that cannot start":               "find the cause and tell the people of the issue",
+	"Conversations that are not saved":          "find the one cause and keep the pods",
 	"Shell in an issue's pod":                   "how to open a shell, not a duty",
 	"Verification waits":                        "leave the wait to the architect",
 }
@@ -35,7 +38,7 @@ var controllerFeeds = []string{"New issue in this project", "Issue in this proje
 // Words of work inside an issue: a worker's task, its branch and its pull request, its review and
 // its tests, and passing work on to the issue's agents.
 var issueWorkWords = []string{
-	"start-task", "report-task", "dispatch report", "pull request", "git push", "git commit", "worktree",
+	"dispatch task", "report-task", "dispatch report", "pull request", "git push", "git commit", "worktree",
 	"implement", "review", "run the tests", "relay",
 }
 
@@ -89,7 +92,8 @@ func TestTheControllerRoleTextGivesItsFeedsAndBoardWorkAndNoWorkInsideAnIssue(t 
 		"Do not fix issue defects or start your own worker recovery.",
 		"**Issue work:** Comment on the issue. Mention its architect role in the comment.",
 		"The architect owns the result and the reply about the issue work.",
-		"Act only on an operator's request or architect escalation",
+		"act only on an operator's request or architect escalation",
+		"No agent of that issue can act then, so this work is yours, and you need no order for it.",
 	} {
 		if !strings.Contains(own, sentence) {
 			t.Errorf("controller.md does not hold %q, want the work of each issue left to its architect", sentence)

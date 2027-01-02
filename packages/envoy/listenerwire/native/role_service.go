@@ -83,10 +83,13 @@ type RoleServiceCaller struct {
 // role service holds this rule, since a decoder does not know the caller. Whoever passes on a send of a
 // caller of kind RoleCallerUnnamed puts a digest of its text into the id, because all such callers whom
 // nobody verified are one sender to the role service, which takes a second text under one id for a
-// repeat. Projects is every project that the message names, sorted by their bytes, each once, at most
-// RoleSendProjectsMax. It is no right: the caller's rights are in Authority alone. The Envelope bytes are
-// carried unchanged; the stored message keeps the envelope's event_id for a caller of kind dispatch
-// alone, and for every other caller the listener makes one, which the answer names.
+// repeat. Projects are projects that the message names, sorted by their bytes, each once, at most
+// RoleSendProjectsMax: of an item of Dispatch, its own project and the second one that an event of two
+// projects names. The Envelope can name more, such as the private projects that protect the item, and the
+// role service judges by each that the Envelope names, however many they are. Projects is no right: the
+// caller's rights are in Authority alone. The Envelope bytes are carried unchanged; the stored message
+// keeps the envelope's event_id for a caller of kind dispatch alone, and for every other caller the
+// listener makes one, which the answer names.
 type RoleSendRequest struct {
 	PublicationID string
 	Role          string
@@ -116,8 +119,9 @@ type RoleSendHolder struct {
 
 // RoleSendAnswer is a role send's answer. EventID is the stored message's event_id, set for delivered
 // and stored alone, and on a repeat that of the first try. A delivered answer has no Holder only
-// where the listener hides the holder from the caller. RoleUnavailableMaybeStored says that the
-// message may be stored: the caller repeats the send under the same id. RoleSendRefusalKeyTaken
+// where the caller may not see it, or where a repeat finds that the session holds the role no more.
+// RoleUnavailableMaybeStored says that the message may be stored: the caller repeats the send
+// under the same id. RoleSendRefusalKeyTaken
 // says that the id already holds another message. RoleSendOutcomeEnded says that the first
 // message under this id has ended unread, so the caller must not send it again; it has a Reason and
 // no Holder, EventID or RetryAfterMS.
@@ -231,12 +235,8 @@ func ValidRoleServiceReply(reply string, caller RoleServiceCaller) bool {
 	if err != nil || len(reply) > SubjectMaxBytes || !strings.HasPrefix(reply, prefix+".") {
 		return false
 	}
-	for token := range strings.SplitSeq(reply, ".") {
-		if !ValidSubjectToken(token) {
-			return false
-		}
-	}
-	return true
+	_, refused := RefusedSubjectPart(reply)
+	return !refused
 }
 
 func readRoleWord(r *recordReader, key string, words []string) string {
@@ -547,7 +547,7 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 	}
 	request.PublicationID = r.text("publication_id", RoleServiceTextMaxBytes, true)
 	request.Envelope = readRoleEnvelope(r)
-	request.Projects = readProjects(r, RoleSendProjectsMax)
+	request.Projects = readProjects(r, "projects", RoleSendProjectsMax)
 	request.DeliveryMode = r.word("delivery_mode", roleDeliveryModes)
 	if err := r.failed(); err != nil {
 		return RoleSendRequest{}, err
@@ -565,6 +565,28 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 
 // EncodeRoleSendRequest encodes a role send that DecodeRoleSendRequest takes back.
 func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
+	wire, err := roleSendWire(request)
+	if err != nil {
+		return nil, err
+	}
+	return checkedRoleRecord(wire, DecodeRoleSendRequest, request.PublicationID, request.Role, request.Project, string(request.Envelope))
+}
+
+// RoleSendRequestBytes is the size of request as EncodeRoleSendRequest encodes it, also where that is more
+// than RoleServiceRequestMaxBytes, and 0 for one that has no encoding at any size.
+func RoleSendRequestBytes(request RoleSendRequest) int {
+	wire, err := roleSendWire(request)
+	if err != nil {
+		return 0
+	}
+	body, err := encodeRecord(wire, request.PublicationID, request.Role, request.Project, string(request.Envelope))
+	if err != nil {
+		return 0
+	}
+	return len(body)
+}
+
+func roleSendWire(request RoleSendRequest) (map[string]any, error) {
 	authority, err := encodeRoleAuthority(request.Authority, decodeRoleAuthority)
 	if err != nil {
 		return nil, err
@@ -573,7 +595,7 @@ func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
 	if projects == nil {
 		projects = []string{}
 	}
-	return checkedRoleRecord(map[string]any{
+	return map[string]any{
 		"publication_id": request.PublicationID,
 		"role":           request.Role,
 		"project":        request.Project,
@@ -581,7 +603,7 @@ func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
 		"envelope":       string(request.Envelope),
 		"delivery_mode":  request.DeliveryMode,
 		"authority":      json.RawMessage(authority),
-	}, DecodeRoleSendRequest, request.PublicationID, request.Role, request.Project, string(request.Envelope))
+	}, nil
 }
 
 func wordsOf[T ~string](values []T) []string {

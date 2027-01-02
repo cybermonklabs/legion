@@ -40,7 +40,7 @@ import { issuePageOf, pageRequests, readsWhole } from "../project/issue-page-fix
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PriorityPage } from "./PriorityPage";
 import { PRIORITIES_PATH } from "./priority-routes";
@@ -469,6 +469,17 @@ test("a reader who may not write reads the description in the same editor, read-
   expect(patch).not.toHaveBeenCalled();
 });
 
+test("a reader who may not write reads the owner, or that there is none, as text and no button", async () => {
+  const { description, writtenElsewhere } = page("rocq-lean", [], false);
+  await description();
+  const owner = screen.getByText("BET and LINUX controllers");
+  expect(owner.parentElement?.textContent).toBe("Owner BET and LINUX controllers");
+  expect(owner.closest("button")).toBeNull();
+  writtenElsewhere({ owner: "" });
+  expect(screen.getByText("No owner").closest("button")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
+});
+
 test("the owner is a chip beside the title, which opens into its field and writes the owner", async () => {
   const user = userEvent.setup({ delay: null });
   const { patch } = await pageWithDescriptionEditor();
@@ -825,7 +836,7 @@ test("the work table opens with the issue, its title, its status and its project
   const menu = screen.getByRole("dialog", { name: "Columns" });
   for (const name of ["Key", "Title", "Status", "Project"])
     expect(within(menu).getByRole("checkbox", { name })).toBeChecked();
-  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Epic", "Assignee"])
+  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Assignee"])
     expect(within(menu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
   await description();

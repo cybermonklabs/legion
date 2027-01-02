@@ -1,10 +1,12 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import type { DispatchEvent } from "../../api/types";
+import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { EventBody, EventEditedMark, isAskEvent } from "../activity/EventBody";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { AgentName } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -17,6 +19,7 @@ interface PinnedTabProps {
   asksStatus?: PinnedAsksStatus | undefined;
   conversations: PinnedConversationCard[];
   events: DispatchEvent[];
+  eventsLoading?: boolean | undefined;
   onUnpin(eventId: number): void;
   onUnpinConversation(id: string): void;
   pinnedIds: string[];
@@ -26,49 +29,65 @@ export function PinnedTab({
   asksStatus,
   conversations,
   events,
+  eventsLoading = false,
   onUnpin,
   onUnpinConversation,
   pinnedIds,
 }: PinnedTabProps): ReactNode {
   const retryAsks = asksStatus?.retry;
+  const loading =
+    eventsLoading ||
+    (retryAsks === undefined && asksStatus?.pending === true) ||
+    conversations.some(({ reading }) => reading);
+  const root = useRef<HTMLDivElement>(null);
+  const focus = useReadAgainFocus({
+    attribute: "data-pinned-event",
+    holder: root,
+    readingAgain: eventsLoading,
+  });
   return (
-    <div className="pt-3">
+    <div className="pt-3 outline-none" {...focus} ref={root} tabIndex={-1}>
       {retryAsks !== undefined ? (
         <QueryError
+          error={asksStatus?.error}
           message="Could not load this issue's asks."
           onRetry={retryAsks}
           retrying={asksStatus?.retrying === true}
         />
-      ) : asksStatus?.pending ? (
-        <p className={`text-sm ${textMutedOnSurface}`} role="status">
-          Loading pinned asks…
-        </p>
       ) : null}
+      {loading ? <LoadingLine className="text-sm">Loading pinned items…</LoadingLine> : null}
       {conversations.map((conversation) => (
         <article className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={conversation.id}>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               {}
-              <PostBody
-                taskComments={WHOLE_TEXT}
-                deleted={conversation.deleted}
-                markdown={conversation.body}
-                source={textSourceOf(
-                  textSourceKind(conversation.kind),
-                  conversation.recordId,
-                  conversation.issue,
-                  conversation.questionDocument,
-                  conversation.author.kind
-                )}
-                surface="margin-pinned-conversation"
-                tree={conversation.tree}
-                wholeText
-              />
-              <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-                <AgentName actor={conversation.author} inline /> ·{" "}
-                <Timestamp at={conversation.at} />
-                <EditedMark at={conversation.edited} deleted={conversation.deleted} />
-              </p>
+              {conversation.words === undefined ? null : (
+                <>
+                  <PostBody
+                    taskComments={WHOLE_TEXT}
+                    deleted={conversation.words.deleted}
+                    markdown={conversation.words.body}
+                    source={textSourceOf(
+                      textSourceKind(conversation.kind),
+                      conversation.recordId,
+                      conversation.words.issue,
+                      conversation.words.questionDocument,
+                      conversation.words.author.kind
+                    )}
+                    surface="margin-pinned-conversation"
+                    tree={conversation.words.tree}
+                    wholeText
+                  />
+                  <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+                    <AgentName actor={conversation.words.author} inline /> ·{" "}
+                    <Timestamp at={conversation.words.at} />
+                    <EditedMark
+                      at={conversation.words.edited}
+                      deleted={conversation.words.deleted}
+                    />
+                  </p>
+                </>
+              )}
             </div>
             <PinButton
               label="Unpin"
@@ -80,7 +99,11 @@ export function PinnedTab({
         </article>
       ))}
       {events.map((event) => (
-        <article className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={event.id}>
+        <article
+          className={`rounded-lg border p-3 text-sm ${borderDefault}`}
+          data-pinned-event={event.id}
+          key={event.id}
+        >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               <EventBody event={event} />

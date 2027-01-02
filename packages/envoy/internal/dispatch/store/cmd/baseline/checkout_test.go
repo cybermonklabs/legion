@@ -215,7 +215,7 @@ func TestACheckoutThatIsNeitherMainNorOneWholeCutGoesToANewOne(t *testing.T) {
 				t.Errorf("the first step is %q; want %q", first, row.first)
 			}
 			requireWords(t, stderr, row.says...)
-			requireNoWords(t, stderr, append(row.not, "and 0 more", "they take the edits", "names a conflict", "git diff --binary", "       cp ", "git rm", "rm -f", "git restore", "git clean")...)
+			requireNoWords(t, stderr, append(row.not, "and 0 more", "they take the edits", "names a conflict", "       cp ", "git rm", "rm -f")...)
 			if row.correct == nil {
 				requireNoWords(t, stderr, goesOn, "keep the cut from")
 			} else {
@@ -264,7 +264,7 @@ func TestTheNewCheckoutTakesTheEditsOfTheBranchAlone(t *testing.T) {
 		pruneFile  = commandDir + "/prune.go"
 		storeTestB = storeDir + "/walk it_test.go"
 		newTest    = storeDir + "/new_test.go"
-		newInDir   = commandDir + "/an author's own file.go"
+		newInDir   = commandDir + "/of \u00e9mile/an author's own file.go"
 		storeFile  = storeDir + "/store.go"
 	)
 	lines := func(edits map[int]string) string {
@@ -359,7 +359,7 @@ func TestTheNewCheckoutTakesTheEditsOfTheBranchAlone(t *testing.T) {
 					t.Errorf("the new checkout holds %s with the text\n%s\nwant\n%s", name, text, want)
 				}
 			}
-			changes := strings.Split(strings.ReplaceAll(next.gitText("status", "--porcelain", "--untracked-files=all"), `"`, ""), "\n")
+			changes := strings.Split(strings.ReplaceAll(next.gitText("-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all"), `"`, ""), "\n")
 			slices.Sort(changes)
 			slices.Sort(want)
 			if !slices.Equal(changes, want) {
@@ -395,17 +395,6 @@ func TestAConflictOfTheCarriedEditsIsLeftInTheNewCheckout(t *testing.T) {
 	}
 }
 
-func (r *scratchRepo) gitText(args ...string) string {
-	r.t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = r.dir
-	out, err := cmd.Output()
-	if err != nil {
-		r.t.Fatalf("git %s: %v", strings.Join(args, " "), err)
-	}
-	return strings.TrimSuffix(string(out), "\n")
-}
-
 func TestACalibrationAloneGoesWithAMigrationOfTheBranch(t *testing.T) {
 	t.Parallel()
 	three := recordsIn(t, recordOf(nextOlder, 1, 500_000), recordOf(nextOlder, 2, 500_000), recordOf(nextOlder, 3, 500_000))
@@ -417,12 +406,15 @@ func TestACalibrationAloneGoesWithAMigrationOfTheBranch(t *testing.T) {
 		{"a changed migration", nextA, edited(nextA, "select 5;\n")[nextA], ""},
 		{"a changed migration that does not load", nextA, "select 5;\n", "do not load"},
 		{"an ordinary migration in place of the newest baseline", nextOlder, "select 5;\n", "changed or deleted"},
+		{"no newest baseline", nextOlder, "", "changed or deleted"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := newBaselinedCheckout(t)
 			c.onBranch()
-			c.hold(migrationsPath+"/"+row.file, row.text)
+			if c.hold(migrationsPath+"/"+row.file, row.text); row.text == "" {
+				c.lose(migrationsPath + "/" + row.file)
+			}
 			c.committed()
 			for _, args := range [][]string{{"--calibrate"}, {"--calibration", three}} {
 				code, stdout, stderr := c.run(args...)

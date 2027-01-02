@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -98,7 +99,7 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 	}
 	var steps, counted []string
 	for _, step := range got.record.Steps {
-		if step.Name == core.SearchStepFilteredPassForTest || step.Name == core.SearchStepColdDroppedForTest {
+		if step.Name == searchkit.SearchStepFilteredPassForTest || step.Name == searchkit.SearchStepColdDroppedForTest {
 			steps = append(steps, step.Name+" "+step.Path+" "+step.Outcome)
 		}
 	}
@@ -130,9 +131,9 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 	for _, kind := range filteredKinds {
 		for _, filter := range filteredFilters {
 			named := filter
-			named.set = func(p *core.SearchParameters) {
+			named.set = func(p *searchkit.SearchParameters) {
 				filter.set(p)
-				(*core.SearchParametersProjectsForTest(p)) = []string{filteredNear, filteredAdded}
+				(*searchkit.SearchParametersProjectsForTest(p)) = []string{filteredNear, filteredAdded}
 			}
 			for _, scope := range []struct {
 				name   string
@@ -153,7 +154,7 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 					bounded := of
 					bounded.rows = 1 + int64(rows)
 					got := w.search(t, bounded)
-					return len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredCompleteForTest
+					return len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredComplete
 				})
 				if completes == 0 || completes == filteredRowsBound {
 					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, 1+completes, filteredRowsBound)
@@ -167,8 +168,21 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 	return each
 }
 
-func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
-	t.Parallel()
+func (w *filteredWorld) addNearestRows(t *testing.T) (comments, documents []string) {
+	t.Helper()
+	issue := w.issue(t, filteredNear, filteredStatus)
+	return w.addNearestComments(t, issue), w.addNearestDocuments(t, filteredNear, issue)
+}
+
+type filteredMarksRow struct {
+	name      string
+	add, twin func(t *testing.T, w *filteredWorld)
+	login     string
+	seen      bool
+}
+
+func requireFilteredMarksOfRows(t *testing.T, rows []filteredMarksRow) {
+	t.Helper()
 	var untouchedOnce sync.Once
 	var untouchedMarks []filteredMarks
 	untouched := func(t *testing.T) []filteredMarks {
@@ -183,36 +197,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 		}
 		return untouchedMarks
 	}
-	for _, row := range []struct {
-		name      string
-		add, twin func(t *testing.T, w *filteredWorld)
-		login     string
-		seen      bool
-	}{
-		{"a private project's", func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, nil, filteredAuthor, false},
-		{"control: a private project's, as its owner", func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, nil, "alice", true},
-		{"deleted", func(t *testing.T, w *filteredWorld) {
-			issue := w.issue(t, filteredNear, filteredStatus)
-			comments, documents := w.addNearestComments(t, issue), w.addNearestDocuments(t, filteredNear, issue)
-			w.settle(t)
-			for _, comment := range comments {
-				apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, filteredAuthor)
-			}
-			for _, document := range documents {
-				apitest.MarkDeleted(t, w.database, document, 1)
-			}
-		}, nil, filteredAuthor, false},
-		{"control: the deleted rows, kept", func(t *testing.T, w *filteredWorld) {
-			issue := w.issue(t, filteredNear, filteredStatus)
-			w.addNearestComments(t, issue)
-			w.addNearestDocuments(t, filteredNear, issue)
-		}, nil, filteredAuthor, true},
-		{"a status comment's hidden lines", func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, 0) },
-			func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, filteredAddedFar) }, filteredAuthor, false},
-		{"a status comment's hidden lines, with the copies of the release before",
-			func(t *testing.T, w *filteredWorld) { w.addCopiedStatusComments(t, 0) },
-			func(t *testing.T, w *filteredWorld) { w.addCopiedStatusComments(t, filteredAddedFar) }, filteredAuthor, false},
-	} {
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			subject := newFilteredWorld(t)
@@ -236,7 +221,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				}
 				got := subject.marksOf(t, want.of, row.login)
 				compared++
-				if strings.Contains(want.marks, core.SearchCauseFilterBudget) {
+				if strings.Contains(want.marks, searchkit.SearchCauseFilterBudget) {
 					marked++
 				}
 				if got == want.marks {
@@ -248,12 +233,51 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				}
 			}
 			if marked == 0 || marked == compared {
-				t.Errorf("control: %d of %d searches without the added rows are marked %s, want some and not all", marked, compared, core.SearchCauseFilterBudget)
+				t.Errorf("control: %d of %d searches without the added rows are marked %s, want some and not all", marked, compared, searchkit.SearchCauseFilterBudget)
 			}
 			if row.seen && differed == 0 {
 				t.Errorf("rows that %s may read changed the marks of none of %d searches", row.login, compared)
 			}
-			t.Logf("%d searches compared, %d marked %s without the added rows, %d differ with them", compared, marked, core.SearchCauseFilterBudget, differed)
+			t.Logf("%d searches compared, %d marked %s without the added rows, %d differ with them", compared, marked, searchkit.SearchCauseFilterBudget, differed)
 		})
 	}
+}
+
+func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	requireFilteredMarksOfRows(t, []filteredMarksRow{
+		{name: "a private project's", add: func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, login: filteredAuthor},
+		{name: "deleted", add: func(t *testing.T, w *filteredWorld) {
+			comments, documents := w.addNearestRows(t)
+			w.settle(t)
+			for _, comment := range comments {
+				apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, filteredAuthor)
+			}
+			for _, document := range documents {
+				apitest.MarkDeleted(t, w.database, document, 1)
+			}
+		}, login: filteredAuthor},
+		{name: "control: the deleted rows, kept", add: func(t *testing.T, w *filteredWorld) { w.addNearestRows(t) }, login: filteredAuthor, seen: true},
+	})
+}
+
+func TestAPrivateProjectsRowsChangeTheFilteredSearchMarksOfItsOwner(t *testing.T) {
+	t.Parallel()
+	requireFilteredMarksOfRows(t, []filteredMarksRow{
+		{name: "control: a private project's, as its owner", add: func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, login: "alice", seen: true},
+	})
+}
+
+func TestAFilteredSearchsMarksTellNothingOfAStatusCommentsHiddenLines(t *testing.T) {
+	t.Parallel()
+	requireFilteredMarksOfRows(t, []filteredMarksRow{
+		{name: "a status comment's hidden lines",
+			add:   func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, 0) },
+			twin:  func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, filteredAddedFar) },
+			login: filteredAuthor},
+		{name: "a status comment's hidden lines, with the copies of the release before",
+			add:   func(t *testing.T, w *filteredWorld) { w.addCopiedStatusComments(t, 0) },
+			twin:  func(t *testing.T, w *filteredWorld) { w.addCopiedStatusComments(t, filteredAddedFar) },
+			login: filteredAuthor},
+	})
 }

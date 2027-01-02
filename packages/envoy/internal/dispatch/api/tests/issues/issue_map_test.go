@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -417,7 +416,7 @@ func TestIssueMapUnknownIssue(t *testing.T) {
 		if response.Code != http.StatusNotFound {
 			t.Fatalf("missing map: %d %s", response.Code, response.Body.String())
 		}
-		if answer := apitest.DecodeBody[core.ErrorBodyForTest](t, response); answer.Code != "ISSUE_NOT_FOUND" {
+		if answer := apitest.DecodeBody[apitest.RefusalAnswer](t, response); answer.Code != "ISSUE_NOT_FOUND" {
 			t.Errorf("missing map code=%s", answer.Code)
 		}
 	}

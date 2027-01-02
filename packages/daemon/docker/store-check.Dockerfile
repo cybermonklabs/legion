@@ -7,11 +7,14 @@ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY go.work go.work.sum ./
+COPY dispatch/internal/go.mod dispatch/internal/go.sum dispatch/internal/
+COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 COPY tools/go.mod tools/go.sum tools/
 RUN go work edit -dropuse=./packages/envoy/infra && go mod download
+COPY dispatch dispatch
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
 WORKDIR /src/packages/daemon

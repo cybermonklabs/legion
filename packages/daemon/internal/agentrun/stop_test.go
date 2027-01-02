@@ -1,11 +1,15 @@
 package agentrun_test
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 func TestStopIsSavedBeforeTheProgramHearsIt(t *testing.T) {
@@ -200,9 +205,9 @@ func TestStopAnswersForItsOwnTurnOnly(t *testing.T) {
 func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		message, work bool
-		ends          []launcherwire.EndReason
-		prompts       []string
+		message, work, output bool
+		ends                  []launcherwire.EndReason
+		prompts               []string
 	}{
 		"when nobody says anything": {
 			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped},
@@ -213,10 +218,15 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted},
 			prompts: []string{"Do it.", "And this."},
 		},
+		"when the program then works, and says nothing but its request and its output": {
+			output:  true,
+			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped},
+			prompts: []string{"Do it."},
+		},
 		"when the program then starts a turn that fails": {
 			work:    true,
-			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted},
-			prompts: []string{"Do it.", "failed with an error of the model"},
+			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonFailed},
+			prompts: []string{"Do it."},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -231,8 +241,9 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 					<-turn.Done()
 					turn.Dismiss()
 					turn.Show()
+					turn.Say("I stop.")
 					<-late
-					return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "interrupted"}}
+					return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "interrupted"}, Subagent: tc.output}
 				}
 				r.launch()
 				r.turn("m1", "Do it.").silent()
@@ -246,6 +257,14 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 				pass(time.Second)
 				if tc.work {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+				}
+				if tc.output {
+					r.agent.Raw(map[string]any{"type": "system", "subtype": "status", "status": "requesting"})
+					r.agent.Send(map[string]any{"sessionUpdate": "agent_message_chunk", "content": acp.TextBlock("The subagent is done.")})
+					pass(time.Second)
+					if r.running() == "" {
+						t.Error("the program works, and the daemon sees no turn")
+					}
 				}
 				pass(time.Hour)
 				ends := r.daemon.ends()
@@ -295,7 +314,7 @@ func TestStopHoldsBackTheMessagesOfItsTurn(t *testing.T) {
 			if turn.Text() == "Shown." {
 				turn.Show()
 			}
-			return turn.Hold()
+			return turn.Hold().WithoutRow()
 		}
 		r.launch()
 		first := r.turn("m1", "Not shown.")
@@ -480,5 +499,133 @@ func TestMessageStoppedBeforeItsPromptGoesOutGetsALaterTurn(t *testing.T) {
 			t.Fatalf("the program never got the stopped message, and its repeat got %+v, want a new turn", answer)
 		}
 		wantPrompts(t, r, "Do it.", "And this.", "The next work.")
+	})
+}
+
+var claudeRuns = map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"}
+
+// A turn of Claude Code itself that waited behind a stop is saved, and then that the stop ended it. A launcher that dies
+// between the two starts nothing.
+func TestADeathBeforeTheStopOfAWaitingTurnIsSavedStartsNothing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		state := filepath.Join(r.settings.Journal, "state.json")
+		var first atomic.Pointer[[]byte]
+		r.watch = func() {
+			var saved struct{ Open *journal.Turn }
+			data, err := os.ReadFile(state)
+			if err == nil && json.Unmarshal(data, &saved) == nil && saved.Open != nil && saved.Open.Kind == journal.KindProgram {
+				first.CompareAndSwap(nil, &data)
+			}
+		}
+		r.launch()
+		r.turn("m-0", "Hello.").next()
+		pass(time.Second)
+		var answer func(string)
+		r.agent.Aside = func(_ string, answers func(string)) { answer = answers }
+		r.turn("m-1", "Begin.")
+		pass(time.Millisecond)
+		r.agent.Raw(claudeRuns, map[string]any{"type": "system", "subtype": "status", "status": "requesting"})
+		pass(time.Millisecond)
+		r.stopTurn(r.running())
+		pass(time.Millisecond)
+		answer(string(acp.StopReasonCancelled))
+		pass(time.Second)
+		if first.Load() == nil {
+			t.Fatal("no state on the disk has the turn that waited")
+		}
+		if err := os.WriteFile(state, *first.Load(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.agent.Aside = nil
+		r.dies()
+		pass(time.Hour)
+		wantPrompts(t, r, "Hello.", "Begin.")
+		r.worksOn()
+	})
+}
+
+// A prompt that fails before Claude Code asks the model lifts no stop. A command that fails so gets no new try, because a
+// new try asks the model to go on. Another prompt gets one, as after each failure, also when it begins with a path.
+func TestAFailureWithoutTheModelAfterAStop(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string][]string{
+		"/usage":                         {"Do it.", "/usage"},
+		"And this.":                      {"Do it.", "And this.", "This is a new try."},
+		"/srv/app is broken. Repair it.": {"Do it.", "/srv/app is broken. Repair it.", "This is a new try."},
+	} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Commands = []string{"usage"}
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() == "Do it." {
+						turn.Show()
+						return turn.Hold()
+					}
+					return turn.Reply("OK")
+				}
+				r.launch()
+				r.turn("m-1", "Do it.").next()
+				wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+				pass(time.Second)
+				var id string
+				var answer func(string)
+				r.agent.Aside = func(prompt string, answers func(string)) { id, answer = prompt, answers }
+				r.view("write").prompt("m-2", text)
+				pass(time.Millisecond)
+				r.agent.Write(id, text)
+				r.agent.Raw(claudeRuns, map[string]any{"type": "command_lifecycle", "command_uuid": id, "state": "started"}, map[string]any{
+					"type": "result", "subtype": "success", "is_error": true, "num_turns": 0, "result": "No login", "total_cost_usd": 0,
+					"origin": map[string]any{"kind": "human"}, "uuid": uuid.NewString(),
+				})
+				r.agent.Aside = nil
+				answer(string(acp.StopReasonEndTurn))
+				r.agent.Raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+				pass(time.Hour)
+				wantPrompts(t, r, want...)
+				if ends := r.daemon.ends(); ends[1].Reason != launcherwire.EndReasonFailed || ends[1].NextTry.IsZero() != (text == "/usage") {
+					t.Errorf("the daemon got the ends %+v, want that the second one failed, with a new try only after a prompt", ends)
+				}
+			})
+		})
+	}
+}
+
+// After a stop a command that asks the model nothing keeps the stop, in the runner too. So a late turn that Claude Code
+// starts itself for the stopped work, and that ends as aborted, ends as stopped: the launcher does not take it for a lost
+// program, and starts nothing.
+func TestALateTurnAfterAStopAndACommandIsStopped(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Commands, r.agent.Local = []string{"usage"}, []string{"usage"}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				turn.Show()
+				return turn.Hold()
+			}
+			return turn.Reply("OK")
+		}
+		r.launch()
+		r.turn("m-1", "Do it.").next()
+		wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+		pass(time.Second)
+		r.turn("m-2", "/usage").next()
+		pass(time.Minute)
+		before := len(r.prompts())
+		r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome {
+			return agentruntest.Outcome{Terminal: "aborted_streaming"}
+		})
+		pass(time.Minute)
+		if ends := r.daemon.ends(); ends[len(ends)-1].Reason != launcherwire.EndReasonStopped {
+			t.Fatalf("the daemon got the ends %+v, want that the late turn of the program is stopped", ends)
+		}
+		if got := r.prompts()[before:]; len(got) != 0 {
+			t.Fatalf("after the stop, /usage and a late turn of the program, the program got %q", got)
+		}
+		r.worksOn()
 	})
 }

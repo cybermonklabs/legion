@@ -440,10 +440,11 @@ func unlikeStoredRows(kind, alias, param string) string {
 // UnlikeComments is what a read outside this package that lists comments by the thousand reads once
 // to answer the stored state and visibility of each, and to hold each to what the reader may see: the
 // SQL of a relation of every comment that is not live or not visible to its project, with its id, its
-// stored_state, its stored_visibility and seen, whether the reader may see it. A comment that the
-// relation leaves out is live and visible to every reader (StoredStateAndVisibility). param is the
-// placeholder VisibilityArg is bound at. The relation has as many rows as the store has such
-// comments, so it costs a short list more than a probe for each comment does.
+// stored_state, its stored_visibility and seen, whether the comment's own visibility lets the reader
+// see it. A comment that the relation leaves out is live and visible to its project
+// (StoredStateAndVisibility); who may read that project is a rule of its own (access.ProjectClause).
+// param is the placeholder VisibilityArg is bound at. The relation has as many rows as the store has
+// such comments, so it costs a short list more than a probe for each comment does.
 func UnlikeComments(param string) string {
 	return unlikeStoredRows("comment", "unlike_node", param)
 }
@@ -630,9 +631,11 @@ func VisibleRow(alias, param string) string {
 // VisibleGoneRow is the predicate over a `graph_nodes` row a read already holds that every read
 // answers as gone (GoneOrStaleRow), for a reader the row's own kind admits but for that: its state
 // is gone, or it is a stale node of a standing kind (StaleSQL), and the comparison of its own kind
-// (authorIsOfRow) admits the reader as VisibleRow's does. The one read of it is a write's, which
-// refuses a write on a node it finds so 409 NODE_GONE (api's findWrittenNode), and answers a node
-// the reader may not see, gone or not, with the 404 every read answers it.
+// (authorIsOfRow) admits the reader as VisibleRow's does. Two reads use it. A write refuses a write
+// on a node it finds so 409 NODE_GONE (api's findWrittenNode), and answers a node the reader may not
+// see, gone or not, with the 404 every read answers it. The repeat of a keyed write that took a node
+// to gone replays its kept answer only to a reader the node's row admits (api/graph/graphkit's
+// WithholdsStoredGraphNodes).
 func VisibleGoneRow(alias, param string) string {
 	return GoneOrStaleRow(alias) + ` and ` +
 		VisibilityMarker + `the row's own kind */` + visibleHeldRow(alias, authorIsOfRow(alias, param))

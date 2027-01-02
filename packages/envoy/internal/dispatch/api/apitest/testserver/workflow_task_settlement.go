@@ -62,11 +62,27 @@ func (f TaskSettlementFixture) ConfirmAt(t *testing.T, attempt string, worker To
 
 func (f TaskSettlementFixture) LaunchAt(t *testing.T, attempt string, worker TourCaller, head string) (*httptest.ResponseRecorder, string) {
 	t.Helper()
+	return f.launchOn(t, attempt, worker, apitest.SettlementRepo, apitest.SettlementPull, head)
+}
+
+func (f TaskSettlementFixture) launchOn(t *testing.T, attempt string, worker TourCaller, repo string, pull int, head string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
 	binding := uuid.NewString()
 	return f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
 		"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
-		"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": head, "readiness_revision": f.LaunchRevision(t, attempt),
+		"repository": repo, "pull_request": pull, "revision": head, "readiness_revision": f.LaunchRevision(t, attempt),
 	}), binding
+}
+
+// StartOn launches the agent of task on a head of a pull request. It answers the attempt and how the agent reports a pass there.
+func (f TaskSettlementFixture) StartOn(t *testing.T, task, repo string, pull int, head string) (string, func() report.Receipt) {
+	t.Helper()
+	attempt, worker := f.Take(t, task, f.Team), f.Worker(t, "session-"+task)
+	response, binding := f.launchOn(t, attempt, worker, repo, pull, head)
+	apitest.WantStatus(t, "launch "+task, response, http.StatusOK)
+	return attempt, func() report.Receipt {
+		return f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: task + " is done", Verdict: "pass", Commit: head, Body: "{}"})
+	}
 }
 
 func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *string, states ...delivery.CheckStateAtForTest) []model.Event {
@@ -109,6 +125,36 @@ func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *strin
 		t.Fatalf("task settlement published %d events but stored %d after sequence %d: %+v", delivery.CheckStatesSettledEventsForTest(&settled), len(events), before, events)
 	}
 	return events
+}
+
+// TakeLegacyCIFix reads and takes failed work using the request shape of an older daemon.
+func (f TaskSettlementFixture) TakeLegacyCIFix(t *testing.T, task, source string) string {
+	t.Helper()
+	legacy := func(method, path string, body any) *httptest.ResponseRecorder {
+		req := f.RequestFor(t, method, path, f.Daemon, body)
+		req.Header.Del(report.TaskReturnModeHeader)
+		return f.Serve(req)
+	}
+	view := apitest.DecodeBody[report.IssueWorkflowSnapshot](t, apitest.WantStatus(t, "read legacy Take readiness",
+		legacy(http.MethodGet, "/workflow", nil), http.StatusOK))
+	for _, slot := range view.Tasks {
+		if slot.ID != task {
+			continue
+		}
+		if !slot.Ready || slot.Attempt != source {
+			t.Fatalf("legacy workflow offers %+v, want failed %s ready for Take", slot, source)
+		}
+		body := report.TaskTake{TeamRun: f.Team, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+			DependencyInputs: slot.DependencyInputs}
+		grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take the CI fix as an older daemon",
+			legacy(http.MethodPost, "/tasks/"+task+"/take", body), http.StatusOK))
+		if grant.Task != slot.Key || grant.TeamRun != f.Team || grant.Attempt == "" || grant.Attempt == source {
+			t.Fatalf("legacy Take returned %+v, want a replacement for %s in team %s", grant, source, f.Team)
+		}
+		return grant.Attempt
+	}
+	t.Fatalf("the legacy workflow has no task %q", task)
+	return ""
 }
 
 func (f TaskSettlementFixture) ScopeMarks(t *testing.T) []string {

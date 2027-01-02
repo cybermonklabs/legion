@@ -1,7 +1,6 @@
 import { useCallback } from "react";
 
 import type { IssueSummary } from "../../api/types";
-import type { FilterChip } from "../../components/filter-chips";
 import {
   cappedTextParam,
   flagParam,
@@ -17,7 +16,6 @@ export interface IssueFiltersState {
   readonly unclaimed: boolean;
   readonly roots: boolean;
   readonly activeFilterCount: number;
-  readonly activeFilters: FilterChip[];
   readonly setLabels: (next: string[]) => void;
   readonly setSearch: (next: string) => void;
   readonly setNeedsYou: (next: boolean) => void;
@@ -62,22 +60,8 @@ export function useIssueFilters(): IssueFiltersState {
     Number(unread) +
     Number(unclaimed) +
     Number(roots);
-  const activeFilters: FilterChip[] = [
-    ...labels.map((label) => ({
-      label: `Label: ${label}`,
-      remove: () => setLabels(labels.filter((current) => current !== label)),
-    })),
-    ...(search.trim() === ""
-      ? []
-      : [{ label: `Search: ${search.trim()}`, remove: () => setSearch("") }]),
-    ...(needsYou ? [{ label: "Needs you", remove: () => setNeedsYou(false) }] : []),
-    ...(unread ? [{ label: "Unread", remove: () => setUnread(false) }] : []),
-    ...(unclaimed ? [{ label: "Unclaimed", remove: () => setUnclaimed(false) }] : []),
-    ...(roots ? [{ label: "Roots only", remove: () => setRoots(false) }] : []),
-  ];
   return {
     activeFilterCount,
-    activeFilters,
     labels,
     needsYou,
     roots,

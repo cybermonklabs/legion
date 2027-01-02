@@ -151,6 +151,17 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 		t.Helper()
 		return apitest.StoredText(t, database, "the stored body of "+id, query, id)
 	}
+	t.Run("a broadcast", func(t *testing.T) {
+		id := created(t, apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
+			"body": body, "delivery": "btw", "session_ids": []string{"s1"},
+		}, "alice", uuid.NewString()), "send the broadcast")
+		broadcast := testserver.AwaitBroadcastDeliveries(t, handler, id)
+		requireLineFeeds(t, "the broadcast's body", broadcast.Body, body)
+		if len(broadcast.Recipients) != 1 {
+			t.Fatalf("the broadcast's recipients = %#v, want s1", broadcast.Recipients)
+		}
+		requireLineFeeds(t, "s1's copy of the broadcast", broadcast.Recipients[0].Message.Body, body)
+	})
 	for _, routes := range []struct{ prefix, replies string }{{"/api/v1", "reply"}, {"/api/v2", "replies"}} {
 		t.Run("a free-standing ask through "+routes.prefix, func(t *testing.T) {
 			id := created(t, apitest.DispatchRequest(t, handler, http.MethodPost, routes.prefix+"/issues/"+key+"/asks", map[string]any{
@@ -163,17 +174,6 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 				t.Fatalf("the ask's row holds the options %#v, want the two written", ask.Options)
 			}
 			requireLineFeeds(t, "option One's description", ask.Options[0].Description, "Ship\rnow")
-		})
-		t.Run("a broadcast through "+routes.prefix, func(t *testing.T) {
-			id := created(t, apitest.KeyedRequest(t, handler, http.MethodPost, routes.prefix+"/broadcasts", map[string]any{
-				"body": body, "delivery": "btw", "session_ids": []string{"s1"},
-			}, "alice", uuid.NewString()), "send the broadcast")
-			broadcast := testserver.AwaitBroadcastDeliveries(t, handler, id)
-			requireLineFeeds(t, "the broadcast's body", broadcast.Body, body)
-			if len(broadcast.Recipients) != 1 {
-				t.Fatalf("the broadcast's recipients = %#v, want s1", broadcast.Recipients)
-			}
-			requireLineFeeds(t, "s1's copy of the broadcast", broadcast.Recipients[0].Message.Body, body)
 		})
 		t.Run("a reply to a message's delivery through "+routes.prefix, func(t *testing.T) {
 			message := apitest.CreateIssueMessage(t, handler, key, map[string]any{
@@ -239,7 +239,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	lens := func(t *testing.T, body map[string]any) issues.LensInvokedForTest {
 		t.Helper()
 		body["on"] = rig.Spec
-		return apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", body, "invoke a lens"))
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v2/issues/"+rig.Issue+"/lenses", body, "invoke a lens"))
 	}
 	findingText := func(t *testing.T, id string) string {
 		t.Helper()
@@ -249,7 +249,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 
 	writePriority := func(t *testing.T, prefix string) {
-		id := idOf(t, post(t, prefix+"/priorities", map[string]any{
+		id := idOf(t, post(t, "/api/v2/priorities", map[string]any{
 			"title": "Line feeds of a description, " + strings.TrimPrefix(prefix, "/api/"), "description": sent,
 		}, "create the priority"))
 		requireLineFeeds(t, "the written description", apitest.ReadTestPriority(t, handler, id).Description, sent)
@@ -470,7 +470,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		name, at string
 		write    func(t *testing.T, at string)
 	}{
-		{"POST /api/v1/priorities and PATCH /api/v1/priorities/{id}: description and expected.description", "/api/v1", writePriority},
+		{"PATCH /api/v1/priorities/{id}: description and expected.description", "/api/v1", writePriority},
 		{"POST /api/v2/priorities and PATCH /api/v2/priorities/{id}: description and expected.description", "/api/v2", writePriority},
 		{"POST /api/v1/issues/{key}/results: observed", "/api/v1", recordReading},
 		{"POST /api/v2/issues/{key}/results: observed", "/api/v2", recordReading},
@@ -488,7 +488,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		{"PUT /api/v2/asks/{id}/state declined again over a note stored with a raw CR: no change", "declined", storedRawReason},
 		{"POST /api/v1/issues and PATCH /api/v1/issues/{key}: components.reason", "/api/v1", componentsReason},
 		{"POST /api/v2/issues and PATCH /api/v2/issues/{key}: components.reason", "/api/v2", componentsReason},
-		{"POST /api/v1/issues/{key}/lenses: verdict and findings", "/api/v1", lensTexts},
+		{"POST /api/v2/issues/{key}/lenses: verdict and findings", "/api/v2", lensTexts},
 		{"POST /api/v1/issues/{key}/nodes/{id}/findings: text", "/api/v1", addFinding},
 		{"POST /api/v2/issues/{key}/nodes/{id}/findings: text", "/api/v2", addFinding},
 		{"POST /api/v1/issues/{key}/risks: heading", "/api/v1", riskHeading},

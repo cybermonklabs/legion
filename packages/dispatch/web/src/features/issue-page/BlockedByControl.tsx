@@ -1,7 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import type { IssueDetails } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -10,6 +9,7 @@ import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
 import { FormActions, formHelp } from "./IssueFieldForms";
+import { neededIssues } from "./needed-issues";
 import { PageButton } from "./PageButton";
 import { PageField } from "./PageField";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
@@ -45,7 +45,7 @@ export function BlockedByControl({
   titleOf: (key: string) => string | undefined;
   write: BlockedByWrite;
 }): ReactNode {
-  const blockers = issue.blocked_by ?? [];
+  const blockers = neededIssues(issue);
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
@@ -160,9 +160,9 @@ export function IssueLine({
   title: string | undefined;
 }): ReactNode {
   return (
-    <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
+    <span className="block w-full min-w-0 [overflow-wrap:anywhere]" data-issue-line={issueKey}>
       <Link
-        className={`dispatch-inline-link mr-1.5 font-semibold ${ROW_LINK} ${pageInkText}`}
+        className={`dispatch-inline-link mr-2 font-semibold ${ROW_LINK} ${pageInkText}`}
         to={buildIssuePath({ key: issueKey, kind: "issue" })}
         {...authorText}
       >

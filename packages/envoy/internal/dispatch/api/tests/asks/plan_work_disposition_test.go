@@ -115,7 +115,7 @@ func TestTaskPlanEarlierRunWorkNeedsDisposition(t *testing.T) {
 				t.Fatalf("read selected plan after amendment: %+v, %v", selected, err)
 			}
 			if tc.refusal != "" {
-				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code != apicode.PlanInput.Name() || !strings.Contains(answer.Body.String(), tc.refusal) {
+				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code != apicode.PlanInput.Name() || !strings.Contains(answer.Body.String(), tc.refusal) {
 					t.Errorf("remove earlier-run work: HTTP %d %s, want PLAN_INPUT mentioning %q", answer.Code, answer.Body, tc.refusal)
 				}
 				if selected.ID != second || selected.Generation != 2 || selected.Document.Version != 2 ||
@@ -192,12 +192,12 @@ func TestTaskPlanTransferPreservesTheOriginalAttempt(t *testing.T) {
 				return map[string]any{"transfers": []map[string]string{{"task": "obsolete", "binding": target}}}
 			}
 			bad := apitest.WantStatus(t, "refuse to assign the old work to an existing task", selectPlan(2, tasks, transfer("consumer")), http.StatusBadRequest)
-			if apitest.DecodeBody[core.ErrorBodyForTest](t, bad).Code != apicode.PlanInput.Name() || !reflect.DeepEqual(before, workflow()) {
+			if apitest.DecodeBody[apitest.RefusalAnswer](t, bad).Code != apicode.PlanInput.Name() || !reflect.DeepEqual(before, workflow()) {
 				t.Fatalf("the refused transfer changed workflow state: %s", bad.Body)
 			}
 			changed := []map[string]any{apitest.WithFields(continued, map[string]any{"repository": "acme/other"}), consumer}
 			bad = apitest.WantStatus(t, "refuse to attach the old evidence to a changed implementation", selectPlan(2, changed, transfer("continued")), http.StatusBadRequest)
-			if apitest.DecodeBody[core.ErrorBodyForTest](t, bad).Code != apicode.PlanInput.Name() || !strings.Contains(bad.Body.String(), "original execution definition") ||
+			if apitest.DecodeBody[apitest.RefusalAnswer](t, bad).Code != apicode.PlanInput.Name() || !strings.Contains(bad.Body.String(), "original execution definition") ||
 				!reflect.DeepEqual(before, workflow()) {
 				t.Fatalf("the definition-changing transfer was not refused atomically: %s", bad.Body)
 			}
@@ -356,6 +356,7 @@ func checkTransferredCIFix(t *testing.T, f taskRepairTransferFixture) {
 		t.Fatalf("the same CI failure on a different revision allocated a repair: %+v", failures)
 	}
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failure)
+	f.TaskWorkflowRig.TakeReturned(t, "continued", "", *f.source.Report, nil, "build")
 	after := f.Workflow(t)
 	fix := f.requireRepair(t, after, plan)
 	if len(after.CIFailures) != 1 || len(after.FailureRounds) != 1 || fix.FixCheck != "build" ||
@@ -399,6 +400,7 @@ func checkTransferredRoundRepair(t *testing.T, f taskRepairTransferFixture) {
 	plan := f.transfer(t)
 	checkOpenRound()
 	completed := f.ReportReview(t, owed, owedBinding, other, "pass")
+	f.TaskWorkflowRig.TakeReturned(t, "continued", "", *f.source.Report, []string{finding.ID})
 	finished := f.Workflow(t)
 	fix := f.requireRepair(t, finished, plan)
 	if len(finished.FailureRounds) != 0 || len(finished.CIFailures) != 0 || fix.FixCheck != "" ||

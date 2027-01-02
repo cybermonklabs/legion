@@ -889,3 +889,18 @@ func TestTheHoldersOfAGroupThatMovesAwayStayInTheList(t *testing.T) {
 	require.Equal(t, native.RoleClaimResultUnavailable, hub.forSession("ses_a", named("ACME")).claim(t, acme("leaves"), hard, "").Result)
 	awaitReady(t, s.base, http.StatusOK)
 }
+
+func TestTheHoldersNameARoleWhoseLeaseALaterReleaseWrote(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	hub := s.listener(t, hubListener)
+	s.seen(t, "ses_a", "p1")
+	for _, name := range []string{"reviewer", "tester"} {
+		hub.forSession("ses_a", named("ACME")).takes(t, acme(name))
+	}
+	_, err := s.stream(t).Publish("$KV."+bus.RoleLeasesBucket+".ACME.later", []byte(`{"v":99}`), nats.ExpectLastSequencePerSubject(0))
+	require.NoError(t, err)
+	page := hub.holders(t)
+	require.Equal(t, map[string]string{"ACME/reviewer": "ses_a", "ACME/tester": "ses_a"}, holdersOf(page))
+	require.Equal(t, []native.RoleName{{Project: "ACME", Role: "later"}}, page.Unreadable)
+}

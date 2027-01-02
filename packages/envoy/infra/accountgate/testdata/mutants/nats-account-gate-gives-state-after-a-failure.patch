@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareRefusesAServerThatRunsOtherAccounts
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -191,7 +191,7 @@
+@@ -205,7 +205,7 @@
  	}
- 	now := g.passed(hub)
- 	if err := g.prove(ctx, now); err != nil {
--		return Passed{}, fmt.Errorf("the deploy ends here, before a store opens in a new account or a kind of client changes over. The accounts of the servers were compared because %s: %w", why, err)
-+		return now, fmt.Errorf("the deploy ends here, before a store opens in a new account or a kind of client changes over. The accounts of the servers were compared because %s: %w", why, err)
+ 	now, err := g.prove(ctx, hub)
+ 	if err != nil {
+-		return Passed{}, fmt.Errorf("the deploy ends here, before a store opens in a new account. The accounts of the servers were compared because %s: %w", why, err)
++		return g.passed(hub, ""), fmt.Errorf("the deploy ends here, before a store opens in a new account. The accounts of the servers were compared because %s: %w", why, err)
  	}
  	g.say("Each server of the hub runs the accounts of its file. They were compared because " + why + ".")
  	return now, nil
