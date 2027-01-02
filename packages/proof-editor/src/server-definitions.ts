@@ -3,11 +3,11 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { type Processor, unified } from "unified";
 import { ancestorsOf, endOf, firstIn, type Lines, type Seat, startOf } from "./block-seats.js";
-import { opensAFootnoteWithASpace, ServerRefusal } from "./server-refusals.js";
+import { linesOfWords, opensAFootnoteWithASpace, ServerRefusal } from "./server-refusals.js";
 import type { MdastNode } from "./typed-block-drawing.js";
 import { utf8Length } from "./utf8-offsets.js";
 
-interface Definition extends MdastNode {
+export interface Definition extends MdastNode {
   identifier?: string;
   url?: string;
   title?: string | null;
@@ -25,6 +25,12 @@ interface Reference extends MdastNode {
 }
 
 const MAX_LINES_OF_DEFINITIONS = 1024;
+
+const OPENS_A_TITLE = /^["'(]/;
+
+const A_TITLE = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))/s;
+
+const DEFINES_A_LINK = /^[\t\n ]*\[(?:[^[\]\\]|\\.)+\]:\s*\S/;
 
 const ALL_BUT_ADDRESSES = [
   "attention",
@@ -97,7 +103,7 @@ function keepsItsAddress(reference: Reference): boolean {
   return holdsText(reference);
 }
 
-function referencesIn(node: MdastNode, found: Reference[] = []): Reference[] {
+export function referencesIn(node: MdastNode, found: Reference[] = []): Reference[] {
   if (node.type === "linkReference" || node.type === "imageReference") found.push(node);
   for (const child of node.children ?? []) referencesIn(child, found);
   return found;
@@ -126,6 +132,41 @@ function refuseLongRuns(seats: readonly Seat[], lines: Lines): void {
   }
 }
 
+function misplacedLine(seat: Seat, lines: Lines): number | undefined {
+  const { node, siblings, index, above } = seat;
+  const next = siblings[index + 1];
+  const runsOn = next?.type === "paragraph" && lines.followsRightAfter(next, node);
+  const own = [...linesOfWords(seat, lines)];
+  const written = [
+    ...own,
+    ...(runsOn ? linesOfWords({ node: next, siblings, index: index + 1, above }, lines) : []),
+  ];
+  const at = written.findIndex((line, place) => place > 0 && OPENS_A_TITLE.test(line.written));
+  const holdsTheTitle = (node as Definition).title != null;
+  if (at < 0 || (!holdsTheTitle && at !== own.length)) return undefined;
+  const wordsFrom = (line: number) =>
+    written
+      .slice(line)
+      .map((each) => each.written)
+      .join("\n");
+  const title = A_TITLE.exec(wordsFrom(at))?.[0];
+  const behind = title === undefined ? wordsFrom(at + 1) : wordsFrom(at).slice(title.length);
+  if (title !== undefined && /^[\t ]*(?:\n|$)/.test(behind)) return undefined;
+  if (title !== undefined && at > 1) return written[at - 1].offset;
+  return DEFINES_A_LINK.test(behind) ? written[at].offset : undefined;
+}
+
+function refuseMisplacedLines(seats: readonly Seat[], lines: Lines): void {
+  for (const seat of seats) {
+    const misplaced = misplacedLine(seat, lines);
+    if (misplaced === undefined) continue;
+    throw new ServerRefusal(
+      "schema",
+      `line ${lines.numberOf(misplaced)} stands among link reference definitions in one paragraph, and would be lost or moved; put a blank line around the definitions, or write the links inline`
+    );
+  }
+}
+
 export function definitionsIn(blocks: readonly MdastNode[]): Seat[] {
   const seats: Seat[] = [];
   firstIn(blocks, (seat) => {
@@ -150,6 +191,7 @@ export function spellDefinitionsInline(tree: MdastNode, lines: Lines): void {
   });
   if (seats.length === 0) return;
   refuseLongRuns(seats, lines);
+  refuseMisplacedLines(seats, lines);
   const definitions = new Map<string, Definition>();
   for (const { node } of seats) {
     const definition: Definition = node;

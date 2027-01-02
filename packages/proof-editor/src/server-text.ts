@@ -1,69 +1,40 @@
+import type {
+  BlockOffset,
+  TextContext,
+  TextCounts,
+  TextPiece,
+  TextPlace,
+  TextReading,
+  TextRun,
+  TextWriting,
+} from "@legion/contracts/dispatch-editor-text";
 import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { BlockSchema } from "./block-schema.js";
-import { blockIdOf } from "./editor/schema/block-ids.js";
+import { BLOCK_ID_ATTR, blockIdOf, isIdentifiedBlock } from "./editor/schema/block-ids.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
-import type { Counts } from "./markdown-counts.js";
-import {
-  type Context,
-  labelKey,
-  type PieceOfText,
-  PieceReader,
-  type PieceReading,
-  type Place,
-  refusalReason,
-  STAND_IN,
-} from "./piece-reader.js";
-import { firstMisread, withoutUnwrittenMarks } from "./read-back.js";
+import { labelKey, PieceReader, refusalReason, STAND_IN } from "./piece-reader.js";
+import { asWritten, firstMisread } from "./read-back.js";
 import { ServerWriting } from "./server-writing.js";
 import { utf8Offsets } from "./utf8-offsets.js";
-import { withNamedBlocks } from "./written-blocks.js";
+import { placesOfBlocks, withNamedBlocks } from "./written-blocks.js";
 
-export interface Run extends Context {
-  readonly blocks: readonly ProseMirrorNode[];
-  readonly before?: readonly ProseMirrorNode[];
-  readonly everyEscape?: boolean;
-  readonly readBack?: boolean;
-}
-
-export interface BlockOffset {
-  readonly id: string;
-  readonly type: string;
-  readonly from: number;
-  readonly to: number;
-}
-
-export type { Place } from "./piece-reader.js";
-
-export interface Piece extends PieceOfText {
-  readonly writeBack?: boolean;
-}
-
-export type Reading = PieceReading & { readonly written?: Writing };
-
-export interface Refusal {
-  readonly kind: "refused";
-  readonly reason: string;
-}
-
-interface WrittenText {
-  readonly kind: "written";
-  readonly markdown: string;
-  readonly starts: readonly number[];
-  readonly offsets: readonly BlockOffset[];
-  readonly read?: readonly ProseMirrorNode[];
-}
-
-export type Writing =
-  | Refusal
-  | (WrittenText & { readonly same: true })
-  | (WrittenText & { readonly same: false; readonly misread: string })
-  | (WrittenText & { readonly same: false; readonly unreadable: string });
+export type Piece = TextPiece;
+export type Place = TextPlace;
+export type Reading = TextReading<ProseMirrorNode>;
+export type Run = TextRun<ProseMirrorNode>;
+export type Writing = TextWriting<ProseMirrorNode>;
 
 export interface ServerText {
   readonly editor: HeadlessProofEditor;
   readPieces(pieces: readonly Piece[]): readonly Reading[];
   writeRuns(runs: readonly Run[]): readonly Writing[];
-  countsOf(markdown: string, place: Place): Counts;
+  countsOf(markdown: string, place: Place): TextCounts;
+}
+
+function endedOnce(markdown: string): string {
+  let end = markdown.length;
+  while (markdown[end - 1] === "\n") end--;
+  return end === 0 ? "" : `${markdown.slice(0, end)}\n`;
 }
 
 function labelsBeside(blocks: readonly ProseMirrorNode[], labels: readonly string[] = []) {
@@ -84,11 +55,37 @@ function labelsBeside(blocks: readonly ProseMirrorNode[], labels: readonly strin
   });
 }
 
+function namedByPath(block: ProseMirrorNode, path: string): ProseMirrorNode {
+  const { type, attrs, marks } = block;
+  const named = isIdentifiedBlock(block)
+    ? { ...attrs, [BLOCK_ID_ATTR]: blockIdOf(block) ?? path }
+    : attrs;
+  const content = block.isTextblock
+    ? block.content
+    : block.children.map((child, index) => namedByPath(child, `${path}.${index}`));
+  return type.create(named, content, marks);
+}
+
 function isEmptyParagraph(block: ProseMirrorNode): boolean {
   return block.type.name === "paragraph" && block.childCount === 0;
 }
 
-function checkContext({ place, footnotes = [] }: Context, before: readonly unknown[] = []): void {
+function couldOpenFrontMatter(
+  blocks: readonly ProseMirrorNode[],
+  place: Place,
+  written: string
+): boolean {
+  if (blocks[0].type.name !== "hr" || place === "inside") return false;
+  const holdsAContainer = blocks.some(
+    ({ type }) => !type.isLeaf && !type.isTextblock && type.name !== "table"
+  );
+  return place === "opening" || holdsAContainer || /\n---[ \t]*(?:\n|$)/.test(written);
+}
+
+function checkContext(
+  { place, footnotes = [] }: TextContext,
+  before: readonly unknown[] = []
+): void {
   if (place !== "inside" && before.length > 0) {
     throw new TypeError("no block stands before the start of the document");
   }
@@ -97,8 +94,22 @@ function checkContext({ place, footnotes = [] }: Context, before: readonly unkno
   }
 }
 
-function lacksTypedId({ source }: PieceReading): boolean {
+function lacksTypedId({ source }: Reading): boolean {
   return source.some(({ attributes, id }) => attributes !== undefined && id === null);
+}
+
+interface Source {
+  readonly markdown: string | undefined;
+  readonly counts: TextCounts;
+}
+
+type WrittenRun = Extract<Writing, { kind: "written" }>;
+type SpelledRun = Pick<WrittenRun, "kind" | "markdown" | "starts" | "offsets">;
+
+interface RunInPlace {
+  readonly blocks: readonly ProseMirrorNode[];
+  readonly place: Place;
+  readonly lead: number;
 }
 
 class ServerTextEditor implements ServerText {
@@ -117,35 +128,48 @@ class ServerTextEditor implements ServerText {
       checkContext(piece);
       const reading = this.#reader.read(this.editor, piece);
       if (!piece.writeBack || reading.kind !== "answered" || lacksTypedId(reading)) return reading;
+      const { blocks, counts, links } = reading;
       const { place, footnotes } = piece;
-      const [written] = this.writeRuns([{ blocks: reading.blocks, place, footnotes }]);
+      const markdown = links ? undefined : endedOnce(piece.markdown);
+      const written = this.#written({ blocks, place, footnotes }, { markdown, counts });
       return { ...reading, written };
     });
   }
 
-  countsOf(markdown: string, place: Place): Counts {
+  countsOf(markdown: string, place: Place): TextCounts {
     return this.#reader.countsOf(markdown, place);
   }
 
   writeRuns(runs: readonly Run[]): readonly Writing[] {
     return runs.map((run) => {
       checkContext(run, run.before);
-      try {
-        return this.#write(run);
-      } catch (error) {
-        return { kind: "refused", reason: refusalReason(error) };
-      }
+      return this.#written(run);
     });
   }
 
-  #write(run: Run): Writing {
-    const { place, footnotes, before, readBack } = run;
-    const blocks = run.blocks.map(withoutUnwrittenMarks);
+  #written(run: Run, source?: Source): Writing {
+    try {
+      return this.#write(run, source);
+    } catch (error) {
+      return { kind: "refused", reason: refusalReason(error) };
+    }
+  }
+
+  #write(run: Run, source?: Source): Writing {
+    const { place, footnotes, before, everyEscape, readBack } = run;
+    const blocks = run.blocks.map(asWritten);
+    const named =
+      source === undefined ? blocks : blocks.map((block, index) => namedByPath(block, `/${index}`));
     const nothing = blocks.length === 0;
     if (nothing || (place !== "whole" && blocks.length === 1 && isEmptyParagraph(blocks[0]))) {
-      const starts = nothing ? [] : [0];
+      const starts = blocks.map(() => 0);
+      const offsets = named.flatMap((block): BlockOffset[] => {
+        const id = blockIdOf(block);
+        return id === null ? [] : [{ id, type: block.type.name, from: 0, to: 0 }];
+      });
+      const counts = this.countsOf("", place);
       const read = readBack ? { read: blocks } : {};
-      return { kind: "written", markdown: "", starts, offsets: [], same: true, ...read };
+      return { kind: "written", markdown: "", starts, offsets, same: true, counts, ...read };
     }
     const lead = place === "inside" ? this.#standInsBefore(before) : [];
     const beside = labelsBeside(blocks, footnotes);
@@ -153,44 +177,51 @@ class ServerTextEditor implements ServerText {
     const definitions = beside.map((label) =>
       footnote_definition.create({ label }, paragraph.create(null, this.#standInText()))
     );
-    const around = this.#documentOf([...lead, ...blocks, ...definitions]);
-    const write = () => this.editor.serializeMarkdown(around);
-    const text = run.everyEscape ? this.#writing.withEveryEscape(write) : write();
+    const around = this.#documentOf([...lead, ...named, ...definitions]);
+    const placed = { blocks, place, lead: lead.length };
+    const write = () => this.#spelled(around, placed);
+    const check = ({ markdown }: SpelledRun) =>
+      markdown === source?.markdown
+        ? { same: true as const, counts: source.counts }
+        : this.#readBack(run, blocks, markdown);
+    if (!everyEscape) return this.#writing.withFewestEscapes(write, check);
+    const written = this.#writing.withEscapes("every", write);
+    return { ...written, ...check(written) };
+  }
+
+  #spelled(around: ProseMirrorNode, { blocks, place, lead }: RunInPlace): SpelledRun {
+    const written = this.editor.serializeMarkdown(around);
+    const text = couldOpenFrontMatter(blocks, place, written) ? `***${written.slice(3)}` : written;
     const traced = this.#writing.trace.blocksIn(text);
-    const tops = traced
-      .filter(({ atTop }) => atTop)
-      .slice(lead.length, lead.length + blocks.length);
+    const tops = traced.filter(({ atTop }) => atTop).slice(lead, lead + blocks.length);
     const from = tops[0].from;
     const to = tops[tops.length - 1].to;
     const markdown = text.slice(from, to + 1);
     const bytes = utf8Offsets(markdown);
-    const offsets = traced.flatMap((written): BlockOffset[] => {
-      const id = blockIdOf(written.block);
-      if (id === null || written.from < from || written.to > to) return [];
-      const type = written.block.type.name;
-      return [{ id, type, from: bytes(written.from - from), to: bytes(written.to - from) }];
+    const run = around.children.slice(lead, lead + blocks.length);
+    const offsets = placesOfBlocks(run, traced, text).flatMap((placed): BlockOffset[] => {
+      const id = blockIdOf(placed.block);
+      if (id === null) return [];
+      const type = placed.block.type.name;
+      return [{ id, type, from: bytes(placed.from - from), to: bytes(placed.to - from) }];
     });
-    const written = {
-      kind: "written" as const,
-      markdown,
-      starts: tops.map((top) => bytes(top.from - from)),
-      offsets,
-    };
-    return { ...written, ...this.#readBack(run, blocks, markdown) };
+    const starts = tops.map((top) => bytes(top.from - from));
+    return { kind: "written", markdown, starts, offsets };
   }
 
   #readBack(run: Run, blocks: readonly ProseMirrorNode[], markdown: string) {
-    let read: readonly ProseMirrorNode[];
+    let back: ReturnType<PieceReader["blocksOf"]>;
     try {
-      read = this.#reader.blocksOf(this.editor, { ...run, markdown, source: "stored" });
+      back = this.#reader.blocksOf(this.editor, { ...run, markdown, source: "stored" });
     } catch (error) {
       return { same: false as const, unreadable: refusalReason(error) };
     }
+    const { blocks: read, counts } = back;
     const misread = firstMisread(this.#documentOf(blocks), this.#documentOf(read));
-    const back = run.readBack ? { read } : {};
+    const answer = run.readBack ? { counts, read } : { counts };
     return misread === undefined
-      ? { same: true as const, ...back }
-      : { same: false as const, misread: misread.reason, ...back };
+      ? { same: true as const, ...answer }
+      : { same: false as const, misread: misread.reason, ...answer };
   }
 
   #standInsBefore(before: readonly ProseMirrorNode[] = []): ProseMirrorNode[] {
@@ -227,5 +258,6 @@ export async function createServerText(blockSchema: BlockSchema): Promise<Server
     wrapRemark: reader.wrapRemark,
     writing: (settings) => writing.settings(settings),
   });
+  editor.parseMarkdown("");
   return new ServerTextEditor(editor, writing, reader);
 }

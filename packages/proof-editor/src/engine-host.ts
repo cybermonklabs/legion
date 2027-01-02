@@ -18,6 +18,7 @@ import {
   textblocksOf,
 } from "./engine-piece.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
+import { lineFeedText } from "./line-feeds.js";
 import { LAST, type Part, type PartReading, readPart } from "./part-reading.js";
 import { ServerWriting } from "./server-writing.js";
 import { withNamedBlocks } from "./written-blocks.js";
@@ -139,7 +140,7 @@ export class EngineHost {
   }
 
   read(markdown: string): ProseMirrorNode {
-    return this.#engine.parseMarkdown(markdown);
+    return this.#engine.parseMarkdown(lineFeedText(markdown).text);
   }
 
   write(doc: ProseMirrorNode): { markdown: string; lines: number[] } {
@@ -164,21 +165,29 @@ export class EngineHost {
     if (blocks.length === 0) {
       return { markdown: "", lines: [], content: [], open: false, same: true };
     }
-    const written = this.write(this.#docOf(blocks));
-    step("write");
-    let same = written.markdown === given;
-    if (!same) {
-      const back = this.#readPart({ ...part, markdown: written.markdown });
-      same =
+    const doc = this.#docOf(blocks);
+    const write = () => {
+      const written = this.write(doc);
+      step("write");
+      return written;
+    };
+    const readsBack = (markdown: string) => {
+      const back = this.#readPart({ ...part, markdown });
+      const same =
         !back.open &&
         back.blocks.length === blocks.length &&
         blocks.every((block, index) => sameTree(block, back.blocks[index] as ProseMirrorNode));
       step("read back");
-    }
-    return { ...written, content: blocks.map((block) => block.toJSON()), open: false, same };
+      return same;
+    };
+    const written = this.#writing.withFewestEscapes(write, ({ markdown }) => ({
+      same: markdown === given || readsBack(markdown),
+    }));
+    return { ...written, content: blocks.map((block) => block.toJSON()), open: false };
   }
 
-  upload(part: UploadPart, step: (name: string) => void): WrittenPart {
+  upload(given: UploadPart, step: (name: string) => void): WrittenPart {
+    const part = { ...given, markdown: lineFeedText(given.markdown).text };
     const { blocks, open } = this.#readPart(part);
     step("read");
     if (open) return { markdown: "", lines: [], content: [], open, same: false };
@@ -259,7 +268,7 @@ export class EngineHost {
 
   #writtenLines(paragraphs: readonly ProseMirrorNode[]): string[] {
     const write = () => this.write(this.#docOf(paragraphs));
-    return this.#writing.withEveryEscape(write).markdown.split("\n\n");
+    return this.#writing.withEscapes("every", write).markdown.split("\n\n");
   }
 
   editBlock(given: ChangedBlock, step: (name: string) => void): WrittenBlock {

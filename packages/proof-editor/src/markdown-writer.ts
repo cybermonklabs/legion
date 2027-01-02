@@ -5,7 +5,7 @@ import { codedNeighbourHandlers, withCodedNeighboursSettled } from "./coded-neig
 import { directiveLikeLineHandlers } from "./directive-like-lines.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
-import { footnoteHandlers, noteFootnoteReferences } from "./footnote-writer.js";
+import { footnoteHandlers } from "./footnote-writer.js";
 import { forgetWrittenHtml, hardBreakHandlers } from "./hard-break-before-html.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { tableHandlers } from "./table-writer.js";
@@ -46,7 +46,7 @@ const PLAIN = {
   emphasis: plainAttention("emphasis", 1),
 };
 
-function plainly(state: State, write: () => string): string {
+export function plainly(state: State, write: () => string): string {
   const { text, strong, emphasis } = state.handlers;
   Object.assign(state.handlers, PLAIN);
   try {
@@ -86,7 +86,6 @@ function plainWhereItReadsRight(handle: Handle): Handle {
 export function preparedRoot(write: Handle): Handle {
   return (node: Root, parent, state, info) => {
     const document = withoutEmptyTexts(node);
-    noteFootnoteReferences(document, state);
     noteFootnotes(document, state, info);
     return write(document, parent, state, info).replace(/^\uFEFF/, "&#xFEFF;");
   };

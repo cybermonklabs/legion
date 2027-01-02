@@ -17,6 +17,7 @@ export interface ReadBlock {
   readonly type: string;
   readonly id: string | null;
   readonly node?: MdastNode;
+  readonly within?: MdastNode;
 }
 
 export class BlockRecord {
@@ -78,32 +79,41 @@ export class BlockRecord {
       this.#within.push(opened);
       this.#within = opened.blocks;
     };
-    return Object.create(state, {
+    const recording: ReaderState = Object.create(state, {
       openNode: {
         value: (...args: Parameters<ReaderState["openNode"]>) => {
           add(args[0]);
-          return state.openNode(...args);
+          state.openNode(...args);
+          return recording;
         },
       },
       addNode: {
         value: (...args: Parameters<ReaderState["addNode"]>) => {
           add(args[0]);
-          return state.addNode(...args);
+          state.addNode(...args);
+          return recording;
         },
       },
     });
+    return recording;
   }
 
   blocksOf(tops: readonly ProseMirrorNode[], skipped = 0): ReadBlock[] {
     const blocks: ReadBlock[] = [];
-    const walk = (children: readonly ProseMirrorNode[], opened: OpenedBlock[], above: string) => {
+    const walk = (
+      children: readonly ProseMirrorNode[],
+      opened: OpenedBlock[],
+      above: string,
+      within?: MdastNode
+    ) => {
       let next = 0;
       for (const [index, child] of children.entries()) {
         if (child.isInline) continue;
         const own = opened[next]?.type === child.type.name ? opened[next++] : undefined;
         const path = `${above}${index}`;
-        blocks.push({ path, type: child.type.name, id: blockIdOf(child), node: own?.node });
-        walk(child.children, own?.blocks ?? [], `${path}.`);
+        const { name: type } = child.type;
+        blocks.push({ path, type, id: blockIdOf(child), node: own?.node, within });
+        walk(child.children, own?.blocks ?? [], `${path}.`, own?.node);
       }
     };
     walk(tops, this.#top.slice(skipped), "");

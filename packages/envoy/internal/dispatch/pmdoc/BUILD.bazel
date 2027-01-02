@@ -58,6 +58,7 @@ go_library(
         "attribute_json.go",
         "attrs.go",
         "authored.go",
+        "authored_blocks.go",
         "autolink_transform.go",
         "block_attributes.go",
         "block_ids.go",
@@ -905,6 +906,7 @@ exports_files(
     visibility = [
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/doctext/editorcode:__pkg__",
         "//packages/envoy/internal/dispatch/editorengine:__subpackages__",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
         "//packages/pi-legion:__pkg__",
