@@ -27,6 +27,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:          documentkit.V2DocumentIDs(),
 		AbsentFields: []asof.AbsentField{},
 		Refusals:     core.ListRefusals(core.DocumentMissingRefusal, core.DocumentDeletedRefusal),
-		RefusalForm:  routing.RefusalProblem,
 	}
 })
