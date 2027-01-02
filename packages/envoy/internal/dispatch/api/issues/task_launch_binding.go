@@ -2,6 +2,7 @@ package issues
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -67,6 +68,12 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		return nil, core.Errorf(apicode.RunReportInput, "the task launch names the branch %q, which is no branch of %s (legion/%s or legion/%s.<task>)",
 			input.Branch, write.Issue, write.Issue, write.Issue)
 	}
+	if input.WorkerKey != nil {
+		thumbprint, err := base64.RawURLEncoding.Strict().DecodeString(*input.WorkerKey)
+		if err != nil || len(thumbprint) != 32 || len(*input.WorkerKey) != 43 || input.Session == "" {
+			return nil, core.Errorf(apicode.RunReportInput, "a task launch's worker key requires a session and a valid thumbprint")
+		}
+	}
 	turn, err := workflow.LaunchTurn(ctx, write.tx, a, number)
 	if err != nil {
 		return nil, err
@@ -125,7 +132,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	}
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
-		Placement: placement, ReadinessRevision: slot.ReadinessRevision, DefaultHead: write.launchDefaultHead(placement),
+		Placement: placement, ReadinessRevision: slot.ReadinessRevision, DefaultHead: write.launchDefaultHead(placement), WorkerKey: input.WorkerKey,
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
 	if workflow.LaunchNeedsAssignedChecker(a, task, launch) {
 		// Check the exact binding, but commit only the notice when the launch is refused.
