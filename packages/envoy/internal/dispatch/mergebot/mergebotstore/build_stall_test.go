@@ -131,8 +131,10 @@ func TestAStalledEndRefusesABuildReadAfterItsRead(t *testing.T) {
 
 // A start of a Job of a staging in flight waits for the staging's row while a stalled end holds
 // it, so the end's check of the journal and the start's write have one order: the end refuses a
-// start that committed first, and a start that waits is written after the end. A Job that is only
-// intended, and a Job of an ended staging (a main build's), wait for nothing.
+// start that committed first, and a start that waits is written after the end. A Job's intent
+// and its create, and a result, of a staging in flight wait the same way for an end at the test
+// limit, which reads the journal in the transaction that holds the row. A Job or a result of an
+// ended staging (a main build's) waits for nothing.
 //
 //nolint:paralleltest // it asks pg_stat_activity for the backend that waits, which a parallel test's waits would blur.
 func TestABuildJobStartWaitsForTheStagingRowAStalledEndHolds(t *testing.T) {
@@ -144,8 +146,11 @@ func TestABuildJobStartWaitsForTheStagingRowAStalledEndHolds(t *testing.T) {
 	}{
 		{"an admission of a staging in flight", mergebot.BuildJobAdmitted, false, true},
 		{"a pod of a staging in flight", mergebot.BuildPodSeen, false, true},
-		{"an intent of a staging in flight", mergebot.BuildJobIntent, false, false},
+		{"an intent of a staging in flight", mergebot.BuildJobIntent, false, true},
+		{"a create of a staging in flight", mergebot.BuildJobCreated, false, true},
 		{"an admission of an ended staging's main build", mergebot.BuildJobAdmitted, true, false},
+		{"a result of a staging in flight", mergebot.BuildResult, false, true},
+		{"a result of an ended staging's main build", mergebot.BuildResult, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, p, g := sentBuildStaging(t)
@@ -287,15 +292,15 @@ func TestABuildReadStampWaitsForTheStagingRowAStalledEndHolds(t *testing.T) {
 
 // A start of a Job of a staging in flight holds the staging's row until its write commits, so a
 // stalled end that comes between the start's wait for the row and its write waits for the write,
-// and then refuses. A Job that is only intended holds no row: the end does not wait for its write,
-// and ends the staging.
+// and then refuses. A Job's intent holds the row the same way, so the end waits for its write too,
+// but an intent is no start: the end then ends the staging.
 //
 //nolint:paralleltest // it asks pg_stat_activity for the backend that waits, which a parallel test's waits would blur.
 func TestAJobStartHoldsTheStagingRowUntilItsWriteCommits(t *testing.T) {
 	for _, tc := range []struct {
-		kind  string
-		holds bool
-	}{{mergebot.BuildJobAdmitted, true}, {mergebot.BuildJobIntent, false}} {
+		kind           string
+		holds, refuses bool
+	}{{mergebot.BuildJobAdmitted, true, true}, {mergebot.BuildJobIntent, true, false}} {
 		t.Run(tc.kind, func(t *testing.T) {
 			s, p, g := sentBuildStaging(t)
 			ctx := t.Context()
@@ -329,8 +334,8 @@ func TestAJobStartHoldsTheStagingRowUntilItsWriteCommits(t *testing.T) {
 			if !returned {
 				got = <-ends
 			}
-			if got.err != nil || got.ended == tc.holds {
-				t.Fatalf("the stalled end gave %+v after the %s's write; want ended %t", got, tc.kind, !tc.holds)
+			if got.err != nil || got.ended == tc.refuses {
+				t.Fatalf("the stalled end gave %+v after the %s's write; want ended %t", got, tc.kind, !tc.refuses)
 			}
 		})
 	}

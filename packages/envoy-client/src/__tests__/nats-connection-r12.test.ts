@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { type NatsConnection, nkeys } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-import { natsConnectionOptions, natsDialedAddress } from "../nats-connection";
+import { natsConnectionOptions } from "../nats-connection";
 import { type FakeNatsBehaviour, type FakeNatsServer, startFakeNats } from "./fake-nats-server";
 
 const user = nkeys.createUser();
@@ -125,7 +125,6 @@ test("a WSS address that nats.js would dial at another address is refused", () =
         credential: { kind: "seed", seed },
       });
     expect(dialed).toThrow("must hold no second address");
-    expect(natsDialedAddress(server)).toBeUndefined();
   }
 });
 
@@ -137,13 +136,7 @@ test("a server address is dialed without the space around it", () => {
       credential: { kind: "seed", seed },
     });
     expect(servers).toEqual([address]);
-    expect(natsDialedAddress(`\n ${address} \n`)?.host).toBe("hub.example");
   }
-});
-
-test("the address a WSS dial reaches uses port 443 by default", () => {
-  expect(natsDialedAddress("wss://hub.example/")).toEqual({ host: "hub.example", port: 443 });
-  expect(natsDialedAddress("wss://hub.example:8443/")).toEqual({ host: "hub.example", port: 8443 });
 });
 
 // If this test fails because it is brittle, delete it.

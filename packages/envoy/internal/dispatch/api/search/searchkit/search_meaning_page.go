@@ -57,7 +57,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
    where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and ` + searchJoinedReadable("p.key") + `
-     and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
+     and ` + refs.VisibleKindGated("artifact", "a.ref_key", searchParam(seen)) +
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
    order by distance
    ` + searchWindowLimit + `
@@ -129,7 +129,7 @@ func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, s
 			arms.WriteString(kind)
 		}
 	}
-	return searchKindsCTE(arms.String(), exclude, seen) + `ranked as (
+	return searchKindsCTE(arms.String(), exclude, shown, seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
 ),
@@ -176,10 +176,7 @@ var searchOwnWindowComment = searchOwnWindowKind{kind: searchCommentKind, window
 	project: "coalesce((select ci.project_key from issues ci where ci.key = l.issue_key), l.owner_project)"}
 
 func (own searchOwnWindowKind) blocksSeen(window, owner, seen string) string {
-	return `not exists (
-           select from unnest(` + window + `.covers) covered(block_id)
-            where (` + refs.VisibleEnd(searchBlockKinds, "'"+own.blockKind+"'", own.blockOwner(owner)+" || '#' || covered.block_id", true, seen) + `) is not true
-         )`
+	return refs.VisibleBlocksGated(own.blockKind, window+".covers", own.blockOwner(owner), seen)
 }
 
 func searchOwnWindowLegs(kinds SearchKinds, seen, vectorParams int, lists SearchKeywordLists, extra ...string) string {
@@ -309,7 +306,7 @@ func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, see
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + searchLabelReadable("e.project_key", true) + `
-     and ` + refs.VisibleKind("comment", windowItemUUID+`::text`, searchParam(seen)) + `
+     and ` + refs.VisibleKindGated("comment", windowItemUUID+`::text`, searchParam(seen)) + `
    order by distance
    ` + searchWindowLimit + `
 ),
@@ -345,7 +342,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
-     and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
+     and ` + refs.VisibleKindGated("comment", "c.id::text", searchParam(seen)) +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by distance
    ` + searchWindowLimit + `

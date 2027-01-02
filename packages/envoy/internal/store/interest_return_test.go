@@ -49,7 +49,7 @@ func TestARowTakesTheTopicsOfAReturnOverOnce(t *testing.T) {
 				t.Fatalf("%s: the row is %+v, %v; want stay %d, stopped %t, topics %v", sessionID, row, err, stay, stopped, want)
 			}
 		}
-		if _, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, never, nil); err != nil {
+		if _, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, never); err != nil {
 			t.Fatal(err)
 		}
 		requireRow(8, !live, want)
@@ -57,12 +57,12 @@ func TestARowTakesTheTopicsOfAReturnOverOnce(t *testing.T) {
 		if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: "m1"}, []string{own, since}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, never, nil); err != nil {
+		if _, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, never); err != nil {
 			t.Fatal(err)
 		}
 		requireRow(8, false, []string{own, back, since})
 
-		if _, err := reg.TakeReturn(t.Context(), sessionID, 12, []string{before}, never, nil); err != nil {
+		if _, err := reg.TakeReturn(t.Context(), sessionID, 12, []string{before}, never); err != nil {
 			t.Fatal(err)
 		}
 		requireRow(12, false, []string{own, before})
@@ -71,16 +71,39 @@ func TestARowTakesTheTopicsOfAReturnOverOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		unread := errors.New("no answer")
-		if _, err := reg.TakeReturn(t.Context(), sessionID, 12, []string{before}, func() (bool, error) { return false, unread }, nil); !errors.Is(err, unread) {
+		if _, err := reg.TakeReturn(t.Context(), sessionID, 12, []string{before}, func() (bool, error) { return false, unread }); !errors.Is(err, unread) {
 			t.Fatalf("%s: with no answer about the row that is gone: %v, want %v", sessionID, err, unread)
 		}
 		if row, _, err := reg.RefreshAtLeader(t.Context(), sessionID); !errors.Is(err, nats.ErrKeyNotFound) {
 			t.Fatalf("%s: with no answer about the row that is gone it is %+v, %v; want none", sessionID, row, err)
 		}
-		if _, err := reg.TakeReturn(t.Context(), sessionID, 12, []string{before}, had, nil); err != nil {
+		if _, err := reg.TakeReturn(t.Context(), sessionID, 12, []string{before}, had); err != nil {
 			t.Fatal(err)
 		}
 		requireRow(12, true, nil)
+	}
+}
+
+func TestARowKeepsTheNoticeLaneOfTheRoleThatItsSessionHoldsThroughAReturn(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg := openRegistry(t, conn)
+	const holder, former, role, lane = "ses_holds_the_role", "ses_held_it_before", "legion-acme-controller", "notifications.legion.acme.controller"
+	const back = "notifications.dispatch.issue.KEY-2.>"
+	for _, sessionID := range []string{former, holder} {
+		if _, _, err := reg.SetRole(sessionID, "m1", role, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: "m1"}, []string{contracts.LegacyAgentSubject(sessionID), lane}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for sessionID, keeps := range map[string]bool{holder: true, former: false} {
+		row, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, never)
+		if err != nil || slices.Contains(row.Topics, lane) != keeps || !slices.Contains(row.Topics, back) {
+			t.Errorf("the row of %s has the topics %v, %v; want the lane there: %t", sessionID, row.Topics, err, keeps)
+		}
 	}
 }
 
@@ -105,7 +128,7 @@ func TestARowThatIsMadeWhileAReturnIsTakenOverGetsItsTopics(t *testing.T) {
 	}
 	waitFor(t, reg.roleWatcher.Ready)
 	makeRow.Store(&act)
-	row, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, had, nil)
+	row, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, had)
 	if want := []string{own, back}; err != nil || row.Stay != 8 || row.Stopped || !slices.Equal(row.Topics, want) {
 		t.Fatalf("the row is %+v, %v; want the topics %v of the stay 8", row, err, want)
 	}
