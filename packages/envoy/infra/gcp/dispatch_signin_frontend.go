@@ -235,14 +235,27 @@ func newDispatchSignInFrontendSecret(f *DispatchSignInFrontendArgs, s dispatchSe
 		dispatchSecretKey{s.dispatchSecretName(), dispatchSignInFrontendSecretKey})
 }
 
-func (f *dispatchSignInFrontend) env(base corev1.EnvVarArray, signIn, served [2]int, budget dispatchConnectionBudget) corev1.EnvVarArray {
+var dispatchSignInFrontendUnrendered = [...]string{"DISPATCH_COMMAND_BAR_MODEL_", "DISPATCH_DECISION_MODEL"}
+
+func (f *dispatchSignInFrontend) env(base corev1.EnvVarArray, signIn, served [2]int, budget dispatchConnectionBudget) (corev1.EnvVarArray, error) {
 	env := slices.Concat(base[:signIn[0]], corev1.EnvVarArray{
 		secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", f.clientSecret.name, f.clientSecret.key),
 		valueEnv("DISPATCH_SIGNIN_ISSUER", f.issuer),
 		valueEnv("DISPATCH_SIGNIN_CLIENT_ID", f.clientID),
 		valueEnv("DISPATCH_SIGNIN_GROUP", f.group),
 	}, base[signIn[1]:served[0]], corev1.EnvVarArray{valueEnv("DISPATCH_SERVED_ORIGINS", f.origin)}, base[served[1]:])
-	return dispatchRoleEnv(env, dispatchRole{roles: roles.Set(roles.API)}, budget)
+	rendered := make(corev1.EnvVarArray, 0, len(env))
+	for _, setting := range env {
+		args, ok := setting.(corev1.EnvVarArgs)
+		name, named := args.Name.(pulumi.String)
+		if !ok || !named {
+			return nil, fmt.Errorf("signInFrontend: a setting of the api entry has no plain name (%T), so the component cannot tell whether it starts the change planner", setting)
+		}
+		if !slices.ContainsFunc(dispatchSignInFrontendUnrendered[:], func(prefix string) bool { return strings.HasPrefix(string(name), prefix) }) {
+			rendered = append(rendered, setting)
+		}
+	}
+	return dispatchRoleEnv(rendered, dispatchRole{roles: roles.Set(roles.API)}, budget), nil
 }
 
 func (f *dispatchSignInFrontend) tls() (corev1.ContainerArgs, corev1.VolumeArgs) {

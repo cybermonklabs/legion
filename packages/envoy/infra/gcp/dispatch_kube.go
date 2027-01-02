@@ -1152,7 +1152,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if f := s.signInFrontend; f != nil {
 		api := s.roles[slices.IndexFunc(s.roles, dispatchRole.hasAPI)]
-		env := f.env(withEventStore(appEnv, true, false), [2]int{signInFrom, signInTo}, [2]int{servedFrom, servedTo}, s.connectionBudgets[f.name])
+		env, err := f.env(withEventStore(appEnv, true, false), [2]int{signInFrom, signInTo}, [2]int{servedFrom, servedTo}, s.connectionBudgets[f.name])
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
 		pod := servingPod(appContainer(api.cpu, api.memory, env))
 		tls, tlsVolume := f.tls()
 		pod.Containers = append(slices.Clone(pod.Containers.(corev1.ContainerArray)), tls)

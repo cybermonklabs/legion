@@ -343,7 +343,10 @@ func SignInFrontendEnvNames(apiEntry []string) ([]string, error) {
 	}
 	f := &dispatchSignInFrontend{issuer: "https://issuer.example.com", clientID: "example", group: "example",
 		origin: "https://frontend.example.com", clientSecret: dispatchSecretKey{"example", "example"}}
-	env := f.env(base, [2]int{0, 0}, [2]int{len(base), len(base)}, dispatchConnectionBudget{})
+	env, err := f.env(base, [2]int{0, 0}, [2]int{len(base), len(base)}, dispatchConnectionBudget{})
+	if err != nil {
+		return nil, err
+	}
 	names := make([]string, 0, len(env))
 	for i, setting := range env {
 		args, ok := setting.(corev1.EnvVarArgs)
