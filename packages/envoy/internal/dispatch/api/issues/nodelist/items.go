@@ -124,7 +124,7 @@ func (read reading) items(ctx context.Context, rows []row) ([]ops.Node, error) {
 
 func (read reading) item(ctx context.Context, r row) (item ops.Node, piece bool) {
 	node, answer := r.name.Node, r.answer
-	title, piece := r.name.Line, r.name.LinePiece
+	title, piece := r.name.Title, r.name.TitlePiece
 	if answer.Name != r.name.Name {
 		title, piece = refs.Title(answer.Name, read.Deps.Origins)
 	}

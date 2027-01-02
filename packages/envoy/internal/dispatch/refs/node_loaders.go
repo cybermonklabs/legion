@@ -159,7 +159,7 @@ func (r *issueNodeRow) node() (resolvedNode, error) {
 		return resolvedNode{}, err
 	}
 	setStored(&node, r.stored)
-	return resolvedNode{GraphNode: node, text: *r.title, status: *r.status}, nil
+	return resolvedNode{GraphNode: node, text: *r.title, named: true, status: *r.status}, nil
 }
 
 var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes).withAccess(artifactSourceReadable).withCountTest(referencedByArtifactTest))
@@ -285,7 +285,7 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 		case session != nil:
 			node.Parent = &model.NodeParent{Kind: "session", ID: *session, NamedDocument: noParentDocument()}
 		}
-		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
+		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, named: true, refKey: refKey}
 		return nil
 	})
 	if byRefKey {
@@ -724,7 +724,7 @@ func loadComponentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes ma
 		if parent != nil {
 			node.Parent = &model.NodeParent{Kind: "component", ID: project + "/" + *parent, Ref: componentRef(project, *parent), NamedDocument: noParentDocument()}
 		}
-		nodes[[2]string{"component", address}] = resolvedNode{GraphNode: node, text: title}
+		nodes[[2]string{"component", address}] = resolvedNode{GraphNode: node, text: title, named: true}
 		return nil
 	})
 	const address = `node_project || '/' || component_id`
