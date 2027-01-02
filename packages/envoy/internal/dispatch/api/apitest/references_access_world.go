@@ -874,10 +874,8 @@ func (s *referencesAccessSeeder) labelBlocks() {
 	for label, address := range s.world.addresses {
 		id := address[strings.LastIndex(address, "/")+1:]
 		switch {
-		case strings.Contains(address, "/comment/"):
+		case strings.Contains(address, "/comment/"), strings.Contains(address, "/message/"):
 			s.labelRows(tx, label, `select block_id, coalesce(position, -1) from comment_blocks where comment_id = $1::uuid order by position nulls last, block_id`, id)
-		case strings.Contains(address, "/message/"):
-			s.labelRows(tx, label, `select block_id, coalesce(position, -1) from message_blocks where message_id = $1::uuid order by position nulls last, block_id`, id)
 		case strings.Contains(address, "/ask/"):
 			s.labelRows(tx, label, `select block_id, coalesce(position, -1) from ask_blocks where ask_id = $1::uuid order by position nulls last, block_id`, id)
 		}
