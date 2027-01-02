@@ -58,7 +58,7 @@ func TestThreadPageRefusesAQueryItCannotAnswerExactly(t *testing.T) {
 			switch route.name {
 			case "asks":
 				cases = append(cases, refusalCase{"order=activity&person=in", must("person", route.person)})
-			case "comments", "messages":
+			default:
 				cases = append(cases, refusalCase{"person=in", absent("person", route.person)})
 			}
 			for _, c := range cases {
