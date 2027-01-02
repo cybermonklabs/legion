@@ -67,7 +67,7 @@ var ServerDecisionBlockChecksForTest = func(s *server, ctx context.Context, arti
 }
 
 var ServerDrainSearchItemsBeforeSearchForTest = func(s *server, ctx context.Context) error {
-	return searchkit.Of(s.Server).DrainSearchItemsBeforeSearch(ctx)
+	return s.Deps.TestHooks.BeforeSearchForAPI(ctx, s.Deps.Store)
 }
 
 func ServerQueryEmbeddingEndedForTest(v *server) *func() { return &v.Hooks.QueryEmbeddingEnded }

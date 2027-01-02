@@ -31,7 +31,7 @@ func RouteFromPolicy(method, pattern string, p routing.Policy, query any, body r
 		ProjectScopedCallers: p.ProjectScopedCallers,
 	}
 	row.BodyLimit = row.BodyLimitForAPI()
-	route := ApiRoute{RouteRow: row, Version: ApiV1}
+	route := ApiRoute{RouteRow: row, Version: ApiV1, TestHook: p.TestHook}
 	internal := route.AtInternal()
 	if internal || strings.HasPrefix(pattern, VersionPrefix(ApiV2)+"/") || pattern == VersionPrefix(ApiV2) {
 		route.Version = ApiV2

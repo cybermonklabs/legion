@@ -1,4 +1,4 @@
-// Package refsindex indexes a stored version's blocks and writes a document's windows at once, for a
+// Package refsindex indexes the blocks of a stored version or of a comment and writes a document's windows at once, for a
 // writer with no write phase to queue them on: the seeds, and a test that indexes a version itself.
 package refsindex
 
@@ -81,4 +81,34 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 			return err
 		}
 	}
+}
+
+// IndexItem indexes the blocks of the words body of a comment or an ask in tx, as refs.PlanItemIndex plans
+// them, and sends the index's statements as a batch of their own. It answers the targets of the block
+// mentions that it moved.
+func IndexItem(
+	ctx context.Context,
+	tx pgx.Tx,
+	kind refs.ItemKind,
+	itemID, body string,
+	origins text.Origins,
+	at time.Time,
+	located []text.Located,
+	carried *refs.CarriedEdit,
+) ([]refs.Target, error) {
+	index, err := refs.ReadItemIndex(ctx, tx, kind, itemID)
+	if err != nil {
+		return nil, err
+	}
+	indexing, err := refs.PlanItemIndex(index, kind, itemID, body, origins, at, located, carried)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		indexing.Queue(b)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return indexing.Moved(), nil
 }

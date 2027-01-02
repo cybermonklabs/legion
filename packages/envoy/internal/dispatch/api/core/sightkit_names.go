@@ -448,10 +448,6 @@ func PooledOwnerRead(q wirekit.Queryer) sightkit.OwnerRead {
 	return sightkit.PooledOwnerRead(q)
 }
 
-func ProjectOfCaller(headers http.Header, actor model.Actor) sightkit.ProjectTie {
-	return sightkit.ProjectOfCaller(headers, actor)
-}
-
 func ProjectPathOf(stated routing.ProjectPath, pattern string) routing.ProjectPath {
 	return sightkit.ProjectPathOf(stated, pattern)
 }

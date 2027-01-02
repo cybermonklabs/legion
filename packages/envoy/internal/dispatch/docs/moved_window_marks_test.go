@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -295,7 +296,7 @@ func deleteMovedComment(ctx context.Context, tx pgx.Tx, id string) error {
 		update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, id); err != nil {
 		return err
 	}
-	if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, "", testOrigins, time.Now(), nil, nil); err != nil {
+	if _, err := refsindex.IndexItem(ctx, tx, refs.ItemComment, id, "", testOrigins, time.Now(), nil, nil); err != nil {
 		return err
 	}
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error { return refs.TombstoneItem(b, refs.ItemComment, id) })

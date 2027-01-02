@@ -166,7 +166,7 @@ func (h priorityHandlers) delete(ctx context.Context, in *priorities.DeleteInput
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := prioritystore.SetState(ctx, tx, in.ID, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
+	if err := prioritystore.SetGone(ctx, tx, in.ID, actor, s.Clock().Now().UTC()); err != nil {
 		return nil, priorityWriteRefusal(in.ID, err)
 	}
 	event, err := s.AppendEvent(ctx, tx, priorityEvent(actor, in.ID, model.PriorityDeleted))
