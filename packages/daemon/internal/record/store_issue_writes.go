@@ -308,7 +308,7 @@ func (s *Postgres) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, 
 // ResumeStopped clears the stop of the explicitly resumed issue, and with it the sequence of the
 // event that held it (HoldStopSeq).
 func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
-	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_seq = 0, stop_actor = '' where key = $1 and stopped_by <> ''`, key)
+	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_seq = 0, stop_actor = '' where (key = $1 or stopped_by = $1) and stopped_by <> ''`, key)
 	if err != nil {
 		return nil, fmt.Errorf("clear the stop source of %s: %w", key, err)
 	}
