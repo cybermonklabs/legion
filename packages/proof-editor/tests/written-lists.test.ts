@@ -52,6 +52,8 @@ const LISTS = {
     "[^f]: w\n\n    [^g]: - a\n\n    > q",
     "[^f]: w\n\n    [^g]: - a\n    > q",
     "> [^f]: - a\n>\n>\n> p",
+    "> - [^f]: [^g]: \n> p",
+    "> - w\n>\n>   - [^f]: p\n>\n>\n>     # h",
   ],
   "before the next item": [
     "> - - a\n>\n>\n> - b",
@@ -66,6 +68,11 @@ const LISTS = {
     "[^f]: :::callout{}\n    - a\n      - b\n\n    - c\n    :::",
     "[^f]: > - a\n    >\n    > - b",
     "[^f]: > - a\n    >   - b\n    >\n    >\n    > - c",
+    "[^f]: - - a\n      > q\n\n    - b",
+    "[^f]: - - a\n\n      + b\n\n    - c",
+    "[^f]: > - - a\n    >   > q\n    >\n    > - b",
+    "> - a\n>\n> - [^f]: \n> - b",
+    "> - w\n>   - [^f]: \n>\n>   - b",
   ],
   "at the end of its container": [
     "> - a\n>\n>",
@@ -81,15 +88,37 @@ const LISTS = {
     "> - a\n>   [^n]: - k\n>\n>\n> - z",
     "[^f]: > - a\n    >\n    >",
     "[^f]: :::callout{}\n    > - a\n    >\n    >\n    :::",
+    "> - - a\n> - b\n>\n>",
+    "> - w\n>\n>   [^f]: p\n> - b\n>\n>",
+    "> - w\n>   - [^f]: \n>",
+    "> - w\n>   - [^f]: - a\n>\n>         > q\n>\n>",
+    "> [^f]: - a\n>\n>     - b\n>\n>",
+    "> :::callout{}\n> - w\n>\n>   > a\n>\n>\n> - b\n> :::",
   ],
 };
 
+const PANEL = ':::callout{#b-1 kind="note" title}';
+
 test.each([
-  ["> - a\n>\n> - b\n>   - c\n>\n> - d", "> * a\n>\n> * b\n>   * c\n>\n> * d\n"],
-  ["> [^f]: - a\n>\n> > q", "> [^f]: * a\n>\n> > q\n"],
-  ["* > - a\n  >\n  p", "*\n  > * a\n\n  p\n"],
-])("%j is written as %j", (text, written) => {
-  expect(write(engine.parseMarkdown(text).toJSON() as DocumentJSON)).toBe(written);
+  "> * a\n>\n> * b\n>   * c\n>\n> * d\n",
+  "> * * a\n>\n> > q\n",
+  "> * a\n>\n> *\n>\n> - b\n",
+  "> * * <b>\n>   p\n",
+  "> [^f]: * a\n>\n> > q\n",
+  "> [^f]: * * a\n>\n>       > q\n>\n>     - b\n",
+  "> * w\n>   * [^f]: \n>   - a\n",
+  "> * w\n>\n>   * [^f]: \n>\n>   ***\n",
+  "> * w\n>   * [^f]: p\n>\n>         q\n>   # h\n",
+  `> * w\n>   * [^f]: ${PANEL}\n>\n>         :::\n>   p\n`,
+  `[^f]: * w\n      * ${PANEL}\n\n        :::\n      * a\n`,
+  `> ${PANEL}\n> * w\n>   > a\n>\n> * b\n>\n> # h\n> :::\n`,
+])("%j keeps its bytes", (written) => {
+  expect(write(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toBe(written);
+});
+
+test("a paragraph stands apart from a tight list in a quote, as the server writes it", () => {
+  const document = engine.parseMarkdown("* > - a\n  >\n  p").toJSON() as DocumentJSON;
+  expect(write(document)).toBe("*\n  > * a\n\n  p\n");
 });
 
 describe.each(Object.entries(LISTS))("a list %s", (_place, texts) => {
