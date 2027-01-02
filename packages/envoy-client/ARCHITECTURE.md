@@ -1824,21 +1824,31 @@ So the order search of session mail has no message of this kind in it, and `nati
 `kept` says that nobody knows yet whether the message is stored: the library sends the same message again by itself until it knows, and `later` has the last word.
 An agent that sent a kept message again by itself would send it twice, so its host says that there is no need to.
 
-- A second call with the key of an earlier one is that message: it has its id, and where that message still waits, its answer.
-  A session that starts anew has forgotten its keys, and then only the reader's own check of the key is left.
+- A second call with the key of an earlier one for the same receiver is that message.
+  It gets that message's answer, also under other rights and without a connection, where that one waits, is stored or may be stored.
+  Otherwise nothing of it went out, and the call is a new message.
+  The library knows the last 1,000 keys of messages that are or may be stored, and a session that starts anew knows none.
+  Then only the reader's own check of the key is left.
 
 - A message that is refused or given up says whether a try of it had no answer (`may_be_stored`).
   Its agent then hears that it may have arrived, and not that it did not.
 
-- Each try has the same id, so the log takes the message once, whatever got lost on the way.
-  Each try also has the same reply address, so a late answer to an earlier one still counts.
+- Each try has the same id, by which the log knows a message again for 72 hours after it has stored it.
+  The library goes on after that too, since a message with an end to its tries could get lost in a long outage.
+  So a message can be stored a second time where its first answer got lost and no later try came through for three days.
+
+- Each try on one connection has the same reply address, so a late answer to an earlier one still counts.
+
+- A message gets its address and its bytes under the rights of the connection that it goes out on, and keeps them once a try of it may have been stored.
+  One that is said without a connection has none until then, since rights that have ended could put a private title on a topic that others read.
+  Its room is reserved for the longest body that it can have.
 
 - The hub says on the connection that it refuses a subject, and names nothing but that subject.
   It ends each message that is on its way there, since a message that waited for an answer would wait forever.
 
 - The address and the body of a message to a role hold the session's rights.
   Under other rights it is formed anew with its id, by which the role service knows it again.
-  A message to an agent or a team keeps its bytes, and the hub refuses it where the session has lost the right to its subject.
+  A message to an agent or a team that may be stored keeps its bytes, and the hub refuses it where the session has lost the right to its subject.
 
 - Messages that an outage kept go out in the order in which they were said.
   Otherwise one that is kept can be stored after a later one.
@@ -1847,6 +1857,7 @@ An agent that sent a kept message again by itself would send it twice, so its ho
   The log of the program names each one once it is kept, and again once it is stored, so a line of the first kind without one of the second names a message that can be lost.
 
 The connection outlives the mail while a message is kept, and dials again where it breaks, for eleven minutes at most.
+It serves those messages alone then: the live view and the session's mail have ended with the `close`.
 A host for which a person waits calls `sends.close` with a shorter time, and shows the messages that it gives up.
 On the old path the library has no connection, so it gives them up at once.
 

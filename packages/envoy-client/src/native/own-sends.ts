@@ -1,8 +1,9 @@
+import { NO_PROJECT } from "@legion/contracts";
 import {
   agentSend,
   agentSendOutcome,
   type CanonicalScope,
-  type EnvoyPresence,
+  PROJECT_KEY_MAX_BYTES,
   type RoleDeliveryMode,
   roleSend,
   roleSendOutcome,
@@ -18,14 +19,15 @@ import {
   sessionSendFits,
   sessionSendLine,
   sessionSendPauseMs,
+  TOKEN_ANSWER_LIMITS,
   teamSend,
 } from "@legion/contracts/envoy-native";
 import { InvalidArgumentError } from "@nats-io/nats-core";
 import type { NativeClock } from "./clock";
 import { failureText } from "./mail-log";
+import type { FittedPresence } from "./presence";
 import { randomToken } from "./reply-inbox";
 
-/** Who gets a message: an agent or the readers of a team's topic, through the log, or a role, through the role service. */
 export type SendTarget =
   | { readonly kind: "agent"; readonly session: string; readonly project?: string }
   | { readonly kind: "team"; readonly topic: string }
@@ -39,20 +41,15 @@ export type SendTarget =
 export interface SendRequest {
   readonly to: SendTarget;
   readonly said: SessionSendText;
-  /** The sender's own name for the message. A second call with it for the same target sends no second message. */
   readonly key?: string;
-  /** The address of the task subagent that speaks. */
   readonly subagent?: string;
-  /** The roles that the session holds, as the reader sees them. */
   readonly roles?: readonly string[];
 }
 
 interface Doubt {
-  /** A try of the message had no answer, so the message may be stored all the same. */
   readonly may_be_stored?: true;
 }
 
-/** A message that the library stopped trying to send. */
 export interface GivenUpSend extends Doubt {
   readonly id: string;
   readonly outcome: "given-up";
@@ -60,13 +57,11 @@ export interface GivenUpSend extends Doubt {
   readonly reason: string;
 }
 
-/** The last word about a message. `detail` says more about a refusal by the form, and holds nothing of the message. */
 export type SendEnd =
   | ({ readonly id: string; readonly detail?: string } & Doubt &
       Exclude<SessionSendOutcome, { readonly outcome: "again" }>)
   | GivenUpSend;
 
-/** With `kept` the library goes on sending the message by itself, and `later` has the last word about it. */
 export type SendAnswer =
   | SendEnd
   | {
@@ -76,17 +71,9 @@ export type SendAnswer =
       readonly later: Promise<SendEnd>;
     };
 
-/** The messages that the session stores itself. */
 export interface SessionSends {
-  /** Whether the stack lets the session store its own messages. Where it does not, they go through the listener. */
   readonly isAllowed: boolean;
-  /** It answers within ten seconds, and at once where there is no connection. It rejects for nothing that the hub says. */
   send(request: SendRequest): Promise<SendAnswer>;
-  /**
-   * Takes no more messages, and answers once nothing is kept or the time is over, with the messages it gave up.
-   * The session's connection stays until then, also after the end of its mail. The end of the mail calls it
-   * with the longest time where the host has not.
-   */
   close(withinMs?: number): Promise<readonly GivenUpSend[]>;
 }
 
@@ -95,7 +82,6 @@ export type SendWay = SendTarget["kind"];
 export interface SendLink {
   readonly rights: CanonicalScope;
   readonly context: string;
-  /** `answer` can come more than once, until the function that it returns is called. */
   post(
     way: SendWay,
     word: string,
@@ -106,13 +92,14 @@ export interface SendLink {
 
 export interface OwnSendsOptions {
   readonly session: string;
-  readonly presence: () => EnvoyPresence;
+  readonly presence: () => FittedPresence;
   readonly clock: NativeClock;
   readonly log: (level: "info" | "warn" | "error", text: string) => void;
   readonly isAllowed: () => boolean;
 }
 
 interface Open {
+  readonly name: string;
   readonly id: string;
   readonly to: SendTarget;
   readonly form: (rights: CanonicalScope) => SessionSend;
@@ -130,22 +117,47 @@ interface Open {
   forget: () => void;
 }
 
-const KEYS_REMEMBERED = 1_000;
+const ENDS_REMEMBERED = 1_000;
 const STORED_NOTHING: string = "stream_full" satisfies SessionSendWait;
 const nothing = (): void => {};
 const doubtOf = ({ isPosted, isInDoubt }: Open): Doubt =>
   isPosted || isInDoubt ? { may_be_stored: true } : {};
 const sizeOf = (text: string): number => new TextEncoder().encode(text).length;
+const isOrMayBeStored = (end: SendEnd): boolean =>
+  end.outcome === "stored" || end.may_be_stored === true;
+
+function nameOf(to: SendTarget, key: string): string {
+  switch (to.kind) {
+    case "agent":
+      return JSON.stringify([to.kind, to.session, key]);
+    case "team":
+      return JSON.stringify([to.kind, to.topic, key]);
+    case "role":
+      return JSON.stringify([to.kind, to.project, to.role, key]);
+  }
+}
+
+function widestRights(to: SendTarget): CanonicalScope {
+  const project = to.kind === "team" ? undefined : to.project;
+  return {
+    scope: "named",
+    read_only: false,
+    approve_only: false,
+    projects: project === NO_PROJECT ? [] : [project ?? "A".repeat(PROJECT_KEY_MAX_BYTES)],
+    binding_generation: 0,
+    on_behalf_of: "x".repeat(TOKEN_ANSWER_LIMITS.on_behalf_of),
+    member: "full",
+  };
+}
 
 export class OwnSends implements SessionSends {
   readonly #options: OwnSendsOptions;
   readonly #open = new Map<string, Open>();
-  readonly #ids = new Map<string, string>();
+  readonly #ends = new Map<string, SendEnd>();
   readonly #givenUp: GivenUpSend[] = [];
   readonly #closed = Promise.withResolvers<readonly GivenUpSend[]>();
   #bytes = 0;
   #link: SendLink | undefined;
-  #under: Pick<SendLink, "rights" | "context"> | undefined;
   #hasNoRights = false;
   #closeBy: number | undefined;
   #cancelClose = nothing;
@@ -163,9 +175,16 @@ export class OwnSends implements SessionSends {
   }
 
   send = async (request: SendRequest): Promise<SendAnswer> => {
-    const id = this.#idOf(request);
-    const standing = this.#open.get(id);
+    const { to, key } = request;
+    const id = randomToken();
+    const name = key === undefined ? id : nameOf(to, key);
+    const standing = this.#open.get(name);
     if (standing !== undefined) return standing.first;
+    const end = this.#ends.get(name);
+    if (end !== undefined) {
+      this.#remember(name, end);
+      return end.outcome === "stored" ? { ...end, repeat: true } : end;
+    }
     const refused = (reason: SessionSendRefusal, detail?: string): SendAnswer => ({
       id,
       outcome: "refused",
@@ -175,23 +194,25 @@ export class OwnSends implements SessionSends {
     if (this.#closeBy !== undefined) return refused("closing");
     if (this.#hasNoRights) return refused("not_allowed");
     const form = this.#formOf(id, request);
-    let formed: Open["formed"];
+    const link = this.#link;
+    let send: SessionSend;
     try {
-      formed = this.#under && { send: form(this.#under.rights), context: this.#under.context };
+      send = form(link?.rights ?? widestRights(to));
     } catch (error) {
       if (error instanceof SessionSendRefused) return refused(error.reason, error.message);
       throw error;
     }
-    const bytes = sizeOf(formed?.send.body ?? request.said.text);
+    const bytes = sizeOf(send.body);
     if (!sessionSendFits(this.#open.size, this.#bytes, bytes)) return refused("full");
     const first = Promise.withResolvers<SendAnswer>();
     const open: Open = {
+      name,
       id,
-      to: request.to,
+      to,
       form,
       first: first.promise,
       answer: first.resolve,
-      formed,
+      formed: link && { send, context: link.context },
       bytes,
       tries: 0,
       notBefore: 0,
@@ -202,20 +223,21 @@ export class OwnSends implements SessionSends {
       cancel: nothing,
       forget: nothing,
     };
-    this.#open.set(id, open);
+    this.#open.set(name, open);
     this.#bytes += bytes;
-    if (this.#link === undefined) this.#keep(open);
+    if (link === undefined) this.#keep(open);
     else this.#try(open);
     return first.promise;
   };
 
   close = (withinMs = SESSION_SEND_CLOSE_WAIT_MS): Promise<readonly GivenUpSend[]> => {
     const { clock } = this.#options;
-    const by = clock.now() + withinMs;
+    const within = withinMs < SESSION_SEND_CLOSE_WAIT_MS ? withinMs : SESSION_SEND_CLOSE_WAIT_MS;
+    const by = clock.now() + within;
     if (by < (this.#closeBy ?? Number.POSITIVE_INFINITY)) {
       this.#closeBy = by;
       this.#cancelClose();
-      this.#cancelClose = clock.setTimer(withinMs, () => this.giveUp());
+      this.#cancelClose = clock.setTimer(within, () => this.giveUp());
     }
     this.#lookForClose();
     return this.#closed.promise;
@@ -225,15 +247,13 @@ export class OwnSends implements SessionSends {
     for (const open of [...this.#open.values()]) {
       const { id, to, reason } = open;
       const end: GivenUpSend = { id, outcome: "given-up", to, reason, ...doubtOf(open) };
-      if (this.#closeBy !== undefined) this.#givenUp.push(end);
+      this.#givenUp.push(end);
       this.#end(open, end);
     }
   }
 
   connected(link: SendLink): void {
-    const { rights, context } = link;
     this.#link = link;
-    this.#under = { rights, context };
     this.#hasNoRights = false;
     for (const open of [...this.#open.values()]) this.#try(open);
   }
@@ -259,30 +279,30 @@ export class OwnSends implements SessionSends {
       }
   }
 
-  #idOf({ to, key }: SendRequest): string {
-    if (key === undefined) return randomToken();
-    const name = JSON.stringify([to, key]);
-    const id = this.#ids.get(name) ?? randomToken();
-    this.#ids.delete(name);
-    this.#ids.set(name, id);
-    for (const oldest of this.#ids.keys()) {
-      if (this.#ids.size <= KEYS_REMEMBERED) break;
-      this.#ids.delete(oldest);
-    }
-    return id;
+  #remember(name: string, end: SendEnd): void {
+    this.#ends.delete(name);
+    this.#ends.set(name, end);
+    const [oldest] = this.#ends.keys();
+    if (oldest !== undefined && this.#ends.size > ENDS_REMEMBERED) this.#ends.delete(oldest);
   }
 
   #formOf(id: string, { to, said, key, subagent, roles }: SendRequest): Open["form"] {
     const { session, presence, clock } = this.#options;
-    const { machine_id: machine, dir: cwd, title } = presence();
+    const fitted = presence();
+    const about =
+      "unfit" in fitted
+        ? {}
+        : {
+            machine: fitted.presence.machine_id,
+            cwd: fitted.presence.dir,
+            title: fitted.presence.title,
+          };
     const names = { id, at: Math.floor(clock.now()), ...(key === undefined ? {} : { key }) };
     return (rights) => {
       const sender = {
         session,
         rights,
-        machine,
-        cwd,
-        title,
+        ...about,
         ...(subagent === undefined ? {} : { subagent }),
         ...(roles === undefined ? {} : { roles }),
       };
@@ -321,11 +341,16 @@ export class OwnSends implements SessionSends {
   }
 
   #formed(open: Open, { rights, context }: SendLink): SessionSend | undefined {
-    if (open.formed !== undefined && (open.to.kind !== "role" || open.formed.context === context))
-      return open.formed.send;
+    const { formed, to, isInDoubt } = open;
+    if (formed !== undefined && (formed.context === context || (isInDoubt && to.kind !== "role")))
+      return formed.send;
     try {
       const send = open.form(rights);
       const bytes = sizeOf(send.body);
+      if (!sessionSendFits(this.#open.size - 1, this.#bytes - open.bytes, bytes)) {
+        this.#refuse(open, "full");
+        return undefined;
+      }
       this.#bytes += bytes - open.bytes;
       open.bytes = bytes;
       open.formed = { send, context };
@@ -382,7 +407,8 @@ export class OwnSends implements SessionSends {
   }
 
   #end(open: Open, end: SendEnd): void {
-    if (!this.#open.delete(open.id)) return;
+    if (!this.#open.delete(open.name)) return;
+    if (open.name !== open.id && isOrMayBeStored(end)) this.#remember(open.name, end);
     this.#rest(open);
     this.#bytes -= open.bytes;
     const wasKept = open.later !== undefined;

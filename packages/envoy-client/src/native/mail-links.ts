@@ -78,12 +78,12 @@ export class MailLinks implements SessionMailWire {
     this.#dial = new MailDial(clock, random);
     this.#stream = new MailAgentStream(
       options.session,
-      () => this.#current?.link,
+      () => this.#mailLink,
       (error) => this.#warn("the host failed on an order to the live view", error)
     );
     this.#sends = new OwnSends({
       session: options.session,
-      presence: options.presence,
+      presence: this.#presence,
       clock,
       log: this.#log,
       isAllowed: () => this.#current?.ownSends?.() === true,
@@ -108,14 +108,18 @@ export class MailLinks implements SessionMailWire {
 
   capabilities = (): readonly string[] => this.#capabilities;
 
+  get #mailLink(): MailLink | undefined {
+    return this.#mail && this.#current?.link;
+  }
+
   send: SessionMailWire["send"] = (request, answer) =>
-    this.#current?.link?.send(request, answer) ?? (() => {});
+    this.#mailLink?.send(request, answer) ?? (() => {});
 
   ask: SessionMailWire["ask"] = (request, answer, malformed) =>
-    this.#current?.link?.ask(request, answer, malformed) ?? (() => {});
+    this.#mailLink?.ask(request, answer, malformed) ?? (() => {});
 
   beat: SessionMailWire["beat"] = (end, answer, mail) =>
-    this.#current?.link?.beat(end, answer, mail) ?? (() => {});
+    this.#mailLink?.beat(end, answer, mail) ?? (() => {});
 
   signInAgain = (done: () => void): void => this.#signIns.ask(done);
 
@@ -130,6 +134,7 @@ export class MailLinks implements SessionMailWire {
       return;
     }
     this.#mail = undefined;
+    this.#current?.link?.endMail();
     void closed.then(() => this.#end());
   };
 
@@ -318,6 +323,7 @@ export class MailLinks implements SessionMailWire {
     this.#isDown = false;
     this.#unknownTold.clear();
     this.#dial.accepted();
+    if (this.#mail === undefined) link?.endMail();
     this.#stream.listen();
     this.#tellMail(before, current);
     if (link === undefined) this.#sends.noRights();

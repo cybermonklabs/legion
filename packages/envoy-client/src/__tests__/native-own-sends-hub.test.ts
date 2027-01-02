@@ -6,7 +6,7 @@ import { connect } from "@nats-io/transport-node";
 import grants from "../../../contracts/fixtures/native-session-grant.json";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { userOf } from "../../test/native/nats-users";
-import { toPeer } from "../../test/native/own-sends-bench";
+import { toPeer, toTeam } from "../../test/native/own-sends-bench";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import {
   NATS_START_HOOK_MS,
@@ -19,7 +19,7 @@ import {
 import { systemClock } from "../native/clock";
 import { MailLinks } from "../native/mail-links";
 
-const RIGHTS = rightsTo("ACME", "OPS");
+const RIGHTS = { ...rightsTo("ACME", "OPS"), member: "full" } as const;
 const CONTEXT = tokenAnswerContextId(RIGHTS, SESSION);
 const EVERYTHING = { publish: [">"], subscribe: [">"] };
 const STREAM = "ENVOY_NOTIFICATIONS";
@@ -118,10 +118,14 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("own sends at a NATS server",
 
   test("the hub refuses a subject that the session has no right to, and the sender hears so", async () => {
     const before = await stored();
-    expect(await links.sends.send(toPeerOf("OPS"))).toMatchObject({
-      outcome: "refused",
-      reason: "outside_grant",
-    });
+    const quoted = ['"a\\b"', "\u{200b}", "\u{e0001}"].map((word) =>
+      toTeam(`notifications.team.ops.${word}`)
+    );
+    for (const request of [toPeerOf("OPS"), ...quoted])
+      expect(await links.sends.send(request)).toMatchObject({
+        outcome: "refused",
+        reason: "outside_grant",
+      });
     expect(await stored()).toBe(before);
   });
 

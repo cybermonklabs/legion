@@ -5,7 +5,6 @@ import type { OtherPath } from "./mail-path";
 export interface SignedIn {
   readonly connection: NatsConnection;
   readonly rights: CanonicalScope | undefined;
-  /** Whether the present token says that the stack lets the session store its own messages. */
   readonly ownSends?: () => boolean;
   readonly pathChange?: () => bigint | undefined;
   /** What the present token says of the path, where that is not the new one. */

@@ -48,7 +48,6 @@ export interface MailLinkEvents {
   readonly push: (role: string, epoch: bigint) => void;
   readonly warn: (text: string) => void;
   readonly live?: (event: Extract<SessionEvent, { kind: "live" | "live-unreadable" }>) => void;
-  /** The hub refused a publish on this subject. It says so on the connection, and never to the reply address. */
   readonly refused?: (subject: string) => void;
 }
 
@@ -179,6 +178,10 @@ export class MailLink implements SendLink {
     this.#listeners.push(new Listener(this.#options.connection, subject, take));
   }
 
+  endMail(): void {
+    for (const listener of this.#listeners.splice(0)) listener.close();
+  }
+
   get rights(): CanonicalScope {
     return this.#options.rights;
   }
@@ -259,13 +262,24 @@ export class MailLink implements SendLink {
 
   #warnOf(error: Error): void {
     if (error instanceof PermissionViolationError) {
-      if (error.operation === "publish") this.#options.refused?.(error.subject);
+      if (error.operation === "publish") this.#options.refused?.(unquoted(error.subject));
       const refused = `${error.operation} ${error.subject}`;
       if (this.#refused.has(refused)) return;
       this.#refused.add(refused);
     }
     this.#options.warn(`the connection has an error: ${natsFailureReason(error)}`);
   }
+}
+
+const QUOTED = /\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|U([0-9a-f]{8})|(.))/g;
+const QUOTED_CONTROLS: Readonly<Record<string, string>> = { a: "\x07", b: "\b", v: "\v" };
+
+function unquoted(subject: string): string {
+  return subject.replace(QUOTED, (_all, two, four, eight, letter) =>
+    letter === undefined
+      ? String.fromCodePoint(Number.parseInt(two ?? four ?? eight, 16))
+      : (QUOTED_CONTROLS[letter] ?? letter)
+  );
 }
 
 function replyOf({ headers: fields, data }: Msg): SessionSendReply {
