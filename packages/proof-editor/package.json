@@ -78,6 +78,11 @@
       "bun": "./src/pending-edits.ts",
       "default": "./src/pending-edits.ts"
     },
+    "./table-frame-dom": {
+      "types": "./src/table-frame-dom.ts",
+      "bun": "./src/table-frame-dom.ts",
+      "default": "./src/table-frame-dom.ts"
+    },
     "./table-rows": {
       "types": "./src/table-rows.ts",
       "bun": "./src/table-rows.ts",
