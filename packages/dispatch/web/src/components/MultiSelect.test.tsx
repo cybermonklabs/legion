@@ -887,7 +887,7 @@ test.each([
 ])("a list of 101 options that %s leaves the reader where they are", (_, before) => {
   const view = render(<ScrolledChoices values={before} />);
   const box = screen.getByTestId("box");
-  Object.defineProperty(box, "offsetHeight", { value: 288 });
+  Object.defineProperty(box, "clientHeight", { value: 288 });
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
