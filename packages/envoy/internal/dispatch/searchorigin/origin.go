@@ -32,24 +32,28 @@ type Origin struct {
 type answererKey struct{}
 
 func FromRoute(r *http.Request, route Route) Origin {
-	if carried, ok := answererOn(r.Context()); ok {
+	return At(r.Context(), route, r.UserAgent())
+}
+
+func At(ctx context.Context, route Route, userAgent string) Origin {
+	if carried, ok := answererOn(ctx); ok {
 		return carried
 	}
-	return of(r, route.path)
+	return of(ctx, route.path, userAgent)
 }
 
 func ForAnswerRun(asking *http.Request) Origin {
-	return of(asking, AnswererSource)
+	return of(asking.Context(), AnswererSource, asking.UserAgent())
 }
 
 func ForStoredRun(callerKind, callerID, client string) Origin {
 	return Origin{source: AnswererSource, callerKind: callerKind, callerID: callerID, client: client}
 }
 
-func of(r *http.Request, source string) Origin {
-	kind, id := Caller(r.Context())
+func of(ctx context.Context, source, userAgent string) Origin {
+	kind, id := Caller(ctx)
 	return Origin{source: source, callerKind: kind, callerID: id,
-		actingSession: keepID(makerSession(r.Context())), client: accesslog.ClipShown(text.StorableReplacement(r.UserAgent()))}
+		actingSession: keepID(makerSession(ctx)), client: accesslog.ClipShown(text.StorableReplacement(userAgent))}
 }
 
 func makerSession(ctx context.Context) string {

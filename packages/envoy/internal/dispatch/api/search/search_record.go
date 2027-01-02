@@ -1,6 +1,8 @@
 package search
 
 import (
+	"cmp"
+	"context"
 	"net/http"
 	"time"
 
@@ -52,40 +54,51 @@ func RegisterSearchDegraded(registry *metrics.Registry) *metrics.Counter {
 
 const searchRecordWriteNote = "Writes nothing itself. Each search the route serves stores its record, one insert into search_records, on the server's own context once the handler has written its answer (storeSearchRecord), whatever the credential, a read-only token's included. The record changes nothing the route answers."
 
+type searchRecord struct {
+	server *core.Server
+	trace  *searchkit.SearchTrace
+}
+
+func (s *Server) openSearchRecord(ctx context.Context) (context.Context, searchRecord, error) {
+	reserved, admitted := s.Detached.Reserve()
+	if !admitted {
+		return ctx, searchRecord{}, core.ErrShuttingDown
+	}
+	trace := searchkit.NewSearchTrace()
+	trace.Record = reserved
+	return searchkit.WithSearchTrace(ctx, trace), searchRecord{server: s.Server, trace: trace}, nil
+}
+
+func (rec searchRecord) finish(ctx context.Context, status int) {
+	trace := rec.trace
+	trace.TotalUS = time.Since(trace.Started).Microseconds()
+	switch {
+	case accesslog.MarkedClosedByClient(ctx):
+		status = accesslog.StatusClientClosed
+	case accesslog.EndedByReadDeadline(ctx):
+		status = http.StatusServiceUnavailable
+	}
+	trace.HttpStatus = &status
+	searchkit.Of(rec.server).StoreSearchRecord(ctx, trace)
+}
+
 type searchRouteRecord struct {
-	server  *core.Server
-	trace   *searchkit.SearchTrace
+	searchRecord
 	writer  searchStatusWriter
 	request *http.Request
 }
 
 func (s *Server) startSearchRecord(w http.ResponseWriter, r *http.Request) (*searchRouteRecord, bool) {
-	record, admitted := s.Detached.Reserve()
-	if !admitted {
-		s.WriteHandlerError(w, r, core.ErrShuttingDown)
+	ctx, record, err := s.openSearchRecord(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return nil, false
 	}
-	trace := searchkit.NewSearchTrace()
-	trace.Record = record
-	return &searchRouteRecord{server: s.Server, trace: trace, writer: searchStatusWriter{ResponseWriter: w},
-		request: r.WithContext(searchkit.WithSearchTrace(r.Context(), trace))}, true
+	return &searchRouteRecord{searchRecord: record, writer: searchStatusWriter{ResponseWriter: w}, request: r.WithContext(ctx)}, true
 }
 
 func (rec *searchRouteRecord) finish() {
-	trace := rec.trace
-	trace.TotalUS = time.Since(trace.Started).Microseconds()
-	status := rec.writer.status
-	if status == 0 {
-		status = http.StatusOK
-	}
-	switch {
-	case accesslog.MarkedClosedByClient(rec.request.Context()):
-		status = accesslog.StatusClientClosed
-	case accesslog.EndedByReadDeadline(rec.request.Context()):
-		status = http.StatusServiceUnavailable
-	}
-	trace.HttpStatus = &status
-	searchkit.Of(rec.server).StoreSearchRecord(rec.request.Context(), trace)
+	rec.searchRecord.finish(rec.request.Context(), cmp.Or(rec.writer.status, http.StatusOK))
 }
 
 type searchStatusWriter struct {

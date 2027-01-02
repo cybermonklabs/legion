@@ -65,7 +65,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:    core.DeletedFor(http.MethodGet, "/search-results"),
 	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
-	AbsentFields: asof.SearchFields(),
+	AbsentFields: asof.SearchFields("/results/*"),
 })
 
 func searchTimingDescription() string {

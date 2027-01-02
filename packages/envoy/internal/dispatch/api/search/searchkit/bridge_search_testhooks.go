@@ -521,7 +521,7 @@ const SearchStepStatementForTest = searchStepStatement
 
 const SearchStepDisplayForTest = searchStepDisplay
 
-func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results []displaymodel.SearchResult, asks []string, trees bool) error {
+func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results []displaymodel.SearchResult, asks []string, hitsPointer string, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut || len(asks) == 0 {
 		return nil
@@ -531,7 +531,7 @@ func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results 
 	if err := pool.SendBatchInOneTrip(ctx, batch).Close(); err != nil {
 		return err
 	}
-	read.leaveOut(ctx, results, asks, trees)
+	read.leaveOut(ctx, results, asks, hitsPointer, trees)
 	return nil
 }
 
