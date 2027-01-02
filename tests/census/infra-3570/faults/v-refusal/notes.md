@@ -1,0 +1,4 @@
+# v-refusal and v-refusal-combined: notes of RefusalA
+
+- 2 (change the cannot-run cause): the mapped test TestPlanDependencyRefusesUnavailableTaskEndpoints asserts only status 400 and that the body names the reference, so a refusal that states a wrong cause passes it; the row uses TestArchitectPlanWritersRefuseCyclesAndUnavailableQualifiedInputs (same package family, not yet in the check's map), which asserts the exact cause for a missing task, an inaccessible task and planning prose through both writers (architect session and daemon relay) and that the workflow is unchanged. The patch makes the refusal name a dependency cycle instead; all six cases fail on the cause assertion.
+- 49: mutant: the launch check tests the type resolved at launch instead of the declared one, so the repository-identified implementation is confirmed (HTTP 200) where the refusal was due; RequireRefused fails in repository_only.
