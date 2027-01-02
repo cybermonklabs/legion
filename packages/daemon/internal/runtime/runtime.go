@@ -760,6 +760,9 @@ type TaskScopeStopper interface {
 
 var ErrTaskPodHeld = errors.New("the task's selected team pod or role slot is unavailable")
 
+// ErrStartupPodRecovered means the same pod is ready or its launcher has connected.
+var ErrStartupPodRecovered = errors.New("the pod recovered from its startup failure")
+
 var ErrTaskPreparation = errors.New("the task process was held before starting")
 
 type TaskPodPlacement interface {

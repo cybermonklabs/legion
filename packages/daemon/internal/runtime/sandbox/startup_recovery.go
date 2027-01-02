@@ -34,7 +34,18 @@ func (r *Runtime) failedStartupPod(ctx context.Context, name, issue, uid string)
 		return nil, nil, nil
 	}
 	status := containerStatus(pod, runtime.IssuePodContainer)
-	if status == nil || status.Ready || status.State.Waiting == nil || status.State.Waiting.Reason != "CrashLoopBackOff" {
+	if status != nil && status.Ready {
+		return nil, nil, runtime.ErrStartupPodRecovered
+	}
+	for _, session := range r.launchers.Sessions() {
+		if session.PodUID == uid {
+			return nil, nil, runtime.ErrStartupPodRecovered
+		}
+		if session.Issue == issue {
+			return nil, nil, nil
+		}
+	}
+	if status == nil || status.State.Waiting == nil || status.State.Waiting.Reason != "CrashLoopBackOff" {
 		return nil, nil, nil
 	}
 	if last := status.LastTerminationState.Terminated; last == nil || last.Reason != "StartError" || last.ExitCode != 128 {
@@ -42,11 +53,6 @@ func (r *Runtime) failedStartupPod(ctx context.Context, name, issue, uid string)
 	}
 	if len(builtRoles(pod.Spec)) == 0 {
 		return nil, nil, nil
-	}
-	for _, session := range r.launchers.Sessions() {
-		if session.PodUID == uid || session.Issue == issue {
-			return nil, nil, nil
-		}
 	}
 	return s, pod, nil
 }

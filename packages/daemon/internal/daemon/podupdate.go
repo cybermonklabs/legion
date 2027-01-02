@@ -161,6 +161,15 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		}
 	}
 	open := openPodRound(group)
+	if open != "" && roundReasons(group, open) == startupPodUpdateReasons {
+		if rt, ok := s.runtime.(startupPodRuntime); ok {
+			_, err := rt.StartupPodFailed(ctx, issue, supervise.PodOfRound(open))
+			if errors.Is(err, runtime.ErrStartupPodRecovered) {
+				s.endPodUpdateKeepingPod(ctx, issue, open, group)
+				return nil
+			}
+		}
+	}
 	if open != "" && sweep.roomWaits == 0 {
 		pod := supervise.PodOfRound(open)
 		if err := s.requireRoundStops(ctx, issue, pod); err != nil {
@@ -172,6 +181,15 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	requests := sweep.roomRequests[issue]
 	requestedPod, read := s.requestedRoomPod(ctx, issue, requests)
 	ownership, pod := walkOwnsPod(group)
+	if open == "" {
+		request := requestedPod
+		if request == "" && !read && slices.Contains(requests, pod) {
+			request = pod
+		}
+		if request != "" && s.reopenWithdrawnStartup(ctx, sweep, issue, group, request, read, clock) {
+			return nil
+		}
+	}
 	switch ownership {
 	case walkOwnsNoPod:
 		if requestedPod == "" {
@@ -210,7 +228,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		return nil
 	}
 	if open != "" && roundReasons(group, open) == startupPodUpdateReasons {
-		s.endPodUpdates(issue, wireRoundOf(group, open))
+		s.endPodUpdateKeepingPod(ctx, issue, open, group)
 		return nil
 	}
 	drift := s.groupDrift(ctx, issue, group, pod, waiting)
@@ -310,11 +328,11 @@ func (s *supervision) bootRoundUnread(group []supervise.Claim, round string) boo
 }
 
 func keepsItsTermsAtBoot(reasons string) bool {
-	return controllerAskedRound(reasons) || reasons == startupPodUpdateReasons || runtime.Breaks(reasons)
+	return controllerAskedRound(reasons) || runtime.Breaks(reasons)
 }
 
 func controllerAskedRound(reasons string) bool {
-	return reasons == requestedPodUpdateReasons
+	return reasons == requestedPodUpdateReasons || reasons == startupPodUpdateReasons
 }
 
 func (s *supervision) takeBootRound(round string) bool {
@@ -881,6 +899,9 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	if err := call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
 		switch {
 		case errors.Is(err, errPodUpdateWithdrawn):
+		case errors.Is(err, runtime.ErrStartupPodRecovered):
+			s.forgetReplacement(ctx, recorded)
+			s.endPodUpdateKeepingPod(ctx, issue, round, group)
 		case errors.Is(err, errReplacementNotDue) && scopeErr != nil:
 			if ctx.Err() == nil {
 				s.log.Warn("supervise: the update round keeps its pod until each outside task scope in it is ended against it; nothing was replaced and the round stays open",
@@ -1889,7 +1910,7 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 	if limit, reached, held := sweep.holds(issue); held {
 		return podOpeningStep{held: limit, heldSet: reached.set, heldNext: reached.next}
 	}
-	if !controllerAskedRound(reasons) && reasons != startupPodUpdateReasons {
+	if !controllerAskedRound(reasons) {
 		wait, unread := s.podUpdateCacheWait(ctx, issue, repository, false)
 		if wait != nil || unread != nil {
 			return podOpeningStep{cacheWait: wait, repositoryUnread: unread}

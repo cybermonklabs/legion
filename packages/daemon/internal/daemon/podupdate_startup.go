@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -72,17 +73,24 @@ func (s *supervision) failedPodStart(ctx context.Context, issue string, group []
 	return start, nil
 }
 
-func (s *supervision) startupPodRequest(ctx context.Context, issue string, group []supervise.Claim) (string, []supervise.Claim, error) {
+func (s *supervision) startupPodRequest(ctx context.Context, issue string, group []supervise.Claim, expected string) (string, []supervise.Claim, error) {
 	rt, ok := s.runtime.(startupPodRuntime)
 	if !ok {
 		return "", nil, nil
 	}
 	start, err := s.failedPodStart(ctx, issue, group, "")
-	if err != nil || start.pod == "" {
+	if err != nil {
 		return "", nil, err
 	}
-	failed, err := rt.StartupPodFailed(ctx, issue, start.pod)
-	if err != nil || !failed {
+	pod := expected
+	if pod == "" {
+		pod = start.pod
+	}
+	if pod == "" {
+		return "", nil, nil
+	}
+	failed, err := rt.StartupPodFailed(ctx, issue, pod)
+	if err != nil || !failed || start.pod != pod {
 		return "", nil, err
 	}
 	for _, c := range group {
@@ -91,6 +99,34 @@ func (s *supervision) startupPodRequest(ctx context.Context, issue string, group
 		}
 	}
 	return "", nil, nil
+}
+
+func (s *supervision) reopenWithdrawnStartup(ctx context.Context, sweep *podUpdateSweep, issue string,
+	group []supervise.Claim, pod string, podRead bool, clock roundClock) bool {
+	st := s.supervisor.store
+	room, err := st.ReadPodUpdateRoom(ctx, s.plan.project, issue, pod, clock.now)
+	if err != nil {
+		s.log.Warn("supervise: cannot read the reason for the pending pod replacement", "issue", issue, "pod", pod, "error", err)
+		return true
+	}
+	if room.RequestReason != startupPodUpdateReasons {
+		return false
+	}
+	if !podRead {
+		return true
+	}
+	failedPod, asked, err := s.startupPodRequest(ctx, issue, s.noticeGroup(group), pod)
+	switch {
+	case errors.Is(err, runtime.ErrStartupPodRecovered):
+		if err := st.CancelPodUpdateRoomRequest(ctx, s.plan.project, issue, pod, room.RequestReason); err != nil {
+			s.log.Warn("supervise: cannot clear the recovered startup pod's pending replacement", "issue", issue, "pod", pod, "error", err)
+		}
+	case err != nil:
+		s.log.Warn("supervise: cannot confirm the pending startup replacement", "issue", issue, "pod", pod, "error", err)
+	case failedPod != "":
+		s.openPodUpdateUnderLimits(ctx, sweep, issue, asked, pod, room.RequestReason, ghrepo.Repository{}, clock)
+	}
+	return true
 }
 
 func (s *supervision) replaceStartupPod(ctx context.Context, issue, pod string, due func(context.Context) error) error {

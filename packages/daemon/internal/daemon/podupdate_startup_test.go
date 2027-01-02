@@ -332,3 +332,73 @@ func TestStartupReplacementRechecksThePodAndHonorsEvictionRefusal(t *testing.T) 
 		})
 	}
 }
+
+func TestStartupReplacementStaysPendingWhileTheClusterIsFull(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t)
+	cluster, token := failedStartup(t, rig, podUpdatePreviousPod, "")
+	rig.tokens[claim.RoleArchitect] = token
+	capacityPod, _ := seedCapacitySandbox(t, cluster, podUpdateIssue)
+	openStartupRound(t, rig, cluster, nil)
+	pods := rig.s.runtime.(*sandbox.Runtime)
+	setCapacityWait(t, cluster, pods, capacityPod, true)
+
+	sweepCapacityRound(rig)
+	m, _ := rig.sup.Machine(token)
+	requests, err := rig.st.PodUpdateRoomRequests(rig.ctx, podUpdateProject)
+	if err != nil || !slices.Equal(requests[startupIssue], []string{podUpdatePreviousPod}) || m.Claim().UpdateRound != "" {
+		t.Errorf("after capacity withdrawal: requests %v, round %q, error %v; want the startup replacement pending without a round",
+			requests, m.Claim().UpdateRound, err)
+	}
+	name := sandbox.SandboxName(token)
+	if got := cluster.podUIDOf(name); got != podUpdatePreviousPod {
+		t.Fatalf("while the cluster is full the original startup pod was displaced: %s", got)
+	}
+
+	setCapacityWait(t, cluster, pods, capacityPod, false)
+	sweepCapacityRound(rig)
+	if got := m.Claim(); got.UpdateReasons != startupPodUpdateReasons || got.UpdateWireRound() == supervise.PodRound(podUpdatePreviousPod) {
+		t.Errorf("after capacity returned: round %q, reasons %q; want a new round for the startup replacement",
+			got.UpdateWireRound(), got.UpdateReasons)
+	}
+	rig.tick()
+	if got := cluster.podUIDOf(name); got == "" || got == podUpdatePreviousPod {
+		t.Fatalf("after capacity returned the startup pod was not replaced: %s", got)
+	}
+}
+
+func TestRecoveredStartupPodReleasesTheUpdateSlot(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t)
+	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+	cluster, token := failedStartup(t, rig, podUpdatePreviousPod, "")
+	rig.tokens[claim.RoleArchitect] = token
+	openStartupRound(t, rig, cluster, nil)
+	slotHeld := func() bool {
+		_, byIssue := rig.sup.podUpdateGroups(rig.sweptClaims())
+		sweep := rig.s.readPodUpdateSweep(rig.clock.Now(), byIssue)
+		_, _, held := sweep.holds(podUpdateIssue)
+		return held
+	}
+	if !slotHeld() {
+		t.Fatal("the open startup round did not take the update slot")
+	}
+
+	name := sandbox.SandboxName(token)
+	cluster.mu.Lock()
+	pod := kubeClone(cluster.objects["pods"][name])
+	pod["status"] = sandboxPodStatus(pod["spec"].(map[string]any))
+	cluster.putLocked("pods", name, pod)
+	cluster.mu.Unlock()
+	sweepCapacityRound(rig)
+	m, _ := rig.sup.Machine(token)
+	if got := cluster.podUIDOf(name); got != podUpdatePreviousPod {
+		t.Fatalf("the recovered pod was displaced: %s", got)
+	}
+	if update := m.Claim().UpdateRound; update != "" {
+		t.Errorf("the recovered pod still holds round %q", update)
+	}
+	if slotHeld() {
+		t.Error("the recovered startup still prevents another issue from opening a round")
+	}
+}

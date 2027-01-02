@@ -399,7 +399,7 @@ func TestUpgradeDoesNotRequeueARetiredControllerRoundOpenedByTheCurrentDaemon(t 
 	if before.UpdateWireRound() != podUpdateRound || before.UpdateReasons != requestedPodUpdateReasons {
 		t.Fatalf("the first controller round was not recorded: %+v", before)
 	}
-	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0); err != nil {
+	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0, false); err != nil {
 		t.Fatalf("retire the first epoch before its claims clear: %v", err)
 	}
 
