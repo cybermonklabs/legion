@@ -73,7 +73,7 @@ func (rig seenRig) projectTokens(t *testing.T, project string) []projectToken {
 
 func (rig seenRig) forgetMarks(t *testing.T) {
 	t.Helper()
-	for _, table := range []string{"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_reply_read", "agreements"} {
+	for _, table := range []string{"user_agent_comment_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_reply_read", "agreements"} {
 		apitest.SeedExec(t, rig.database, "forget the reader's marks", `delete from `+table+` where login = $1`, seenReader)
 	}
 	apitest.SeedExec(t, rig.database, "forget the reader's threads", `update user_threads set read_through = '2000-01-01', dismissed_at = null where login = $1`, seenReader)

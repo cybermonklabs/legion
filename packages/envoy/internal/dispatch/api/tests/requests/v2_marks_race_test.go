@@ -296,7 +296,7 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 		t.Fatalf("s1's reply under %s answered %d %s, want 201", root.ID, replied.Code, replied.Body.String())
 	}
 	held := apitest.BeginGateHold(t, database, "the Agent thread's root")
-	if _, err := held.Tx.Exec(ctx, `select 1 from messages where id = $1 for key share`, root.ID); err != nil {
+	if _, err := held.Tx.Exec(ctx, `select 1 from comments where id = $1 for key share`, root.ID); err != nil {
 		t.Fatalf("hold the root %s: %v", root.ID, err)
 	}
 	selected.Release()

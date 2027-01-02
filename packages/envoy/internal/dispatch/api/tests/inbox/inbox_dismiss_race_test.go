@@ -263,7 +263,7 @@ func TestARestoreThatWaitsBehindAnotherWriteKeepsANewerDismissal(t *testing.T) {
 			response := pressBehindAnotherWrite(t, seed, aheadAtTheIssue(t, seed), func(held pgx.Tx) {
 				for _, dismissal := range []string{
 					`update user_threads set dismissed_at = $1 where login = 'alice' and thread_id = $2`,
-					`update user_agent_thread_dismissed set dismissed_at = $1 where login = 'alice' and message_id = $2`,
+					`update user_agent_comment_thread_dismissed set dismissed_at = $1 where login = 'alice' and comment_id = $2`,
 				} {
 					thread := seed.First
 					if strings.Contains(dismissal, "agent") {
@@ -397,10 +397,11 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 	t.Run("the reply holds the root first", func(t *testing.T) {
 		seed := testserver.SeedHeldInboxRead(t)
 		body := testserver.DismissBodyV2(t, seed.Database, "alice", apitest.MessageV2(seed.Agent))
-		held := apitest.HoldGateRow(t, seed.Database, "the session reply alice answers",
-			`select 1 from messages where id = $1 for update`, seed.AgentReply)
+		held := apitest.HoldGateRow(t, seed.Database, "a read mark of the session reply alice answers", `
+			insert into user_agent_reply_read (login, session_id, reply_id)
+			select 'alice', direct_session_id, id from comments where id = $1`, seed.AgentReply)
 		reply := apitest.StartOwnAgentReply(t, seed.Handler, seed.AgentReply)
-		apitest.AwaitWaitersBehind(t, held.Tx, 1, "the own reply", "its parent", func() {
+		apitest.AwaitWaitersBehind(t, held.Tx, 1, "the own reply", "the read mark", func() {
 			select {
 			case response := <-reply:
 				t.Fatalf("the own reply answered %d %s before it queued", response.Code, response.Body.String())

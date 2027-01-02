@@ -255,7 +255,7 @@ func markTargetID(kind, id string) string {
 var (
 	threadHeldSQL  = `select exists (` + threadsHeld(`= $1`) + `)`
 	threadSeenSQL  = `select exists (` + threadsSeen(`= $1`) + `)`
-	messageSeenSQL = `select exists (select 1 from messages m where m.id = $1 and ` + core.MarkedMessageSeen("m", "$2") + `)`
+	messageSeenSQL = `select exists (select 1 from comments c where c.id = $1 and ` + core.MarkedMessageSeen("c", "$2") + `)`
 )
 
 func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id, sent string) bool {
@@ -265,7 +265,7 @@ func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id, sen
 }
 
 func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id, sent string) bool {
-	statement, viewer := core.HeldStatement(r.Context(), conversationkit.MessageHeldSQL, messageSeenSQL)
+	statement, viewer := core.HeldStatement(r.Context(), core.CommentHeldSQL, messageSeenSQL)
 	return s.requireSeen(w, r, id, "message", statement, conversationkit.MissingMessageV2(sent), viewer)
 }
 

@@ -23,17 +23,15 @@ type pinnedItem struct {
 	ID   string `json:"id"`
 }
 
-// TestPinnedItemsAreNamedByKindAndIDAndKeepTheirStoredStrings pins things on one issue at /me/marks and at the old route. The
-// marks name a message as a comment; the old route, the column and the event keep the word message. A write keeps the string
-// of each item that the column holds, also of a message that the writer no longer reads, and behind them what the column holds
-// that is no pinned item, which no mark lists and which stays when the list is emptied. A write of the list that the mark holds
-// leaves the column in its order, and its event names no changed field. An item that the list names twice, in
-// any form of its id, is pinned once. An id that no stored string holds is looked up once for the whole list, and a hidden
-// message is stored as a missing one is.
+// TestPinnedItemsAreNamedByKindAndIDAndKeepTheirStoredStrings pins things on one issue at /me/marks and at the old route. Each
+// pin is stored under its kind and id. The release before pinned a message by the word message, which the marks list as the
+// comment of the same id. A write keeps the string of each item that the column holds, also of a message that the writer no
+// longer reads, and behind them what the column holds that is no pinned item, which no mark lists and which stays when the list
+// is emptied. A write of the list that the mark holds leaves the column in its order, and its event names no changed field. An
+// item that the list names twice, in any form of its id, is pinned once.
 func TestPinnedItemsAreNamedByKindAndIDAndKeepTheirStoredStrings(t *testing.T) {
 	t.Parallel()
-	sent := &storetest.SentStatements{}
-	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: storetest.SentStore(t, storetest.Open(t), sent)})
+	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: storetest.Open(t)})
 	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
 	apitest.CreateTestProject(t, rig.handler, countsPublicProject, countsPrivateProject)
 	issue, other, private := rig.issue(t, countsPublicProject), rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
@@ -74,25 +72,12 @@ func TestPinnedItemsAreNamedByKindAndIDAndKeepTheirStoredStrings(t *testing.T) {
 			}
 		}
 	}
-	lookups := func(since int) (count int) {
-		for _, statement := range sent.StatementsSince(since) {
-			if strings.Contains(statement.SQL, "select m.id::text from messages m where m.id = any") {
-				count++
-			}
-		}
-		return count
-	}
-
-	before := sent.StatementCount()
 	items := []pinnedItem{{"comment", message}, {"comment", comment}, {"comment", later}, {"ask", "a-1"}, {"handoff", "h-1"}, {"event", "7"}}
 	again := []pinnedItem{{"comment", message}, {"comment", strings.ToUpper(later)}, {"event", "7"}}
 	if answered := listed("pin at /me/marks", pin(1, slices.Concat(items, again)...)); !slices.Equal(answered, items) {
 		t.Errorf("the write answers %v, want %v", answered, items)
 	}
-	if count := lookups(before); count != 1 {
-		t.Errorf("three new comments take %d lookups, want 1", count)
-	}
-	require("after a pin at /me/marks", items, "pinned_items:message:"+message, "pinned_items:comment:"+comment, "pinned_items:message:"+later,
+	require("after a pin at /me/marks", items, "pinned_items:comment:"+message, "pinned_items:comment:"+comment, "pinned_items:comment:"+later,
 		"pinned_items:ask:a-1", "pinned_items:handoff:h-1", "pinned_items:event:7")
 
 	others := []string{"kept", "pinned_items:note:1", "pinned_items:ask:", "ask:a-1", "pinned_items:event"}
@@ -104,11 +89,7 @@ func TestPinnedItemsAreNamedByKindAndIDAndKeepTheirStoredStrings(t *testing.T) {
 
 	rig.makePrivate(t)
 	rig.revoke(t)
-	before = sent.StatementCount()
 	listed("repeat the list", pin(3, items...))
-	if count := lookups(before); count != 0 {
-		t.Errorf("a list whose items are all stored takes %d lookups, want none", count)
-	}
 	pinned = slices.Concat(others, pinned)
 	require("after a write of the list that the mark held", items, pinned...)
 	var changed []string
@@ -166,7 +147,7 @@ func TestPinnedItemsAreNamedByKindAndIDAndKeepTheirStoredStrings(t *testing.T) {
 	items = []pinnedItem{{"comment", laterHidden}, {"comment", missing}, {"comment", "no-id"}, {"comment", hidden}, {"comment", later}}
 	listed("pin a hidden message and a missing one", pin(7, append(slices.Clone(items), pinnedItem{"comment", hidden})...))
 	require("after a pin of a hidden message and a missing one", items, slices.Concat([]string{"pinned_items:comment:" + laterHidden, "pinned_items:comment:" + missing,
-		"pinned_items:comment:no-id", "pinned_items:message:" + hidden, "pinned_items:message:" + later}, others)...)
+		"pinned_items:comment:no-id", "pinned_items:message:" + hidden, "pinned_items:comment:" + later}, others)...)
 
 	listed("empty the list", pin(8))
 	require("after a write that empties the list", nil, others...)

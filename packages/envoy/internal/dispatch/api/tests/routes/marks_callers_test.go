@@ -177,11 +177,11 @@ func marksMoves(t *testing.T, w *callerfixture.CallerWorld, placed string) []mar
 	}
 	conversation := func() string {
 		name := session()
-		root := w.Strings(t, `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Which way?', 'session:' || $1::text) returning id::text`, name)[0]
-		apitest.SeedExec(t, w.Database, "reply as the agent", `insert into messages (author, body, in_reply_to, target)
-			values (jsonb_build_object('kind', 'session', 'id', $1::text), 'Left.', $2, 'session:' || $1::text)`, name, root)
+		root := w.Strings(t, `insert into comments (author, body, direct_session_id) values ('{"kind":"user","id":"alice"}', 'Which way?', $1) returning id::text`, name)[0]
+		apitest.SeedExec(t, w.Database, "reply as the agent", `insert into comments (author, body, direct_session_id, reply_to, answers)
+			values (jsonb_build_object('kind', 'session', 'id', $1::text), 'Left.', $1, $2::uuid, $2::uuid)`, name, root)
 		apitest.SeedExec(t, w.Database, "the conversation's nodes", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-			select 'message', id::text, 'message', 'project', 'live', created_at, author, 0, array['person:alice', target] from messages where target = 'session:' || $1::text`, name)
+			select 'comment', id::text, 'comment', 'project', 'live', created_at, author, 0, array['person:alice', 'session:' || $1::text] from comments where direct_session_id = $1::text`, name)
 		return name
 	}
 
@@ -230,7 +230,7 @@ func marksMoves(t *testing.T, w *callerfixture.CallerWorld, placed string) []mar
 
 var (
 	marksVolatile = regexp.MustCompile(`"\d{4}-\d\d-\d\dT[^"]*"|"(seq|ask_id|answer_event_id|last_reply_id|message_id|reply_id|token_id)": ("[^"]*"|\d+)`)
-	marksTables   = []string{"user_threads", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_agent_state",
+	marksTables   = []string{"user_threads", "user_agent_comment_thread_dismissed", "user_document_reads", "user_issue_state", "user_agent_state",
 		"user_agent_read", "user_agent_reply_read", "user_agent_pin", "agreements"}
 )
 
@@ -241,7 +241,7 @@ func marksStored(t *testing.T, w *callerfixture.CallerWorld, id string) []string
 		tables = append(tables, `select '`+table+`' as place, m.login, (to_jsonb(m) - 'id')::text as held from `+table+` m
 			where exists (select from jsonb_each_text(to_jsonb(m)) field where field.value in (select id from named))`)
 	}
-	return w.Strings(t, `with named as (select $1::text as id union select id::text from messages where target = 'session:' || $1::text)
+	return w.Strings(t, `with named as (select $1::text as id union select id::text from comments where direct_session_id = $1::text)
 		select place || ' ' || held from (`+strings.Join(tables, " union all ")+`) marks order by place, login, held`, id)
 }
 

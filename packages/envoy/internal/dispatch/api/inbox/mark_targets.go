@@ -23,9 +23,7 @@ func threadsHeld(match string) string {
 	return `
 		select a.id::text from ` + askrows.Judged(askrows.ID) + ` a where a.id ` + match + `
 		union all
-		select id::text from comments where id ` + match + ` and ask_id is null and reply_to is null
-		union all
-		select id::text from messages where id ` + match + ` and in_reply_to is null`
+		select id::text from comments where id ` + match + ` and ask_id is null and reply_to is null`
 }
 
 func threadsSeen(match string) string {
@@ -33,16 +31,13 @@ func threadsSeen(match string) string {
 		select a.id::text from ` + askrows.Seen("$2", askrows.ID) + ` a where a.id ` + match + `
 		union all
 		select c.id::text from comments c where c.id ` + match + ` and c.ask_id is null and c.reply_to is null
-		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `
-		union all
-		select m.id::text from messages m where m.id ` + match + ` and m.in_reply_to is null
-		  and ` + access.ConversationClause("m", "$2")
+		  and ` + access.ConversationClause("c", "$2")
 }
 
 const (
 	anyMarkedID     = `= any($1::uuid[])`
 	markedIssues    = `select i.key from issues i where i.key = any($1::text[])`
-	markedMessages  = `select m.id::text from messages m where m.id ` + anyMarkedID
+	markedMessages  = `select c.id::text from comments c where c.id ` + anyMarkedID
 	markedDocuments = `select a.id::text from artifacts a where a.id ` + anyMarkedID + `
 		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
 )
@@ -51,7 +46,7 @@ var markTargetsOf = map[string]struct{ held, seen string }{
 	"issue":    {markedIssues, markedIssues + ` and ` + access.IssueProjectClause("i.key", "$2")},
 	"artifact": {markedDocuments, markedDocuments + ` and ` + access.DocumentClause("a", "$2")},
 	"thread":   {threadsHeld(anyMarkedID), threadsSeen(anyMarkedID)},
-	"message":  {markedMessages, markedMessages + ` and ` + core.MarkedMessageSeen("m", "$2")},
+	"message":  {markedMessages, markedMessages + ` and ` + core.MarkedMessageSeen("c", "$2")},
 	"ask": {
 		`select a.id::text from ` + askrows.Judged(askrows.ID) + ` a where a.id ` + anyMarkedID,
 		`select a.id::text from ` + askrows.Seen("$2", askrows.ID) + ` a where a.id ` + anyMarkedID,
