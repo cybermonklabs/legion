@@ -16,6 +16,8 @@ body: |-
   pull request that decides it, with `repository`, `pr`, `head`, `check_run_id`, `conclusion` and
   the `revision` of that pull request's own decision. The writer keeps the run it logged last at
   each head in `verification_logged_runs`, so a post whose read failed is logged by the retry.
+  The check states follow the issue's Verification document: a write of a document's role that
+  makes or ends it, and a retirement of a `verification.md` with no role or its end, mark them owed.
 time: 2027-01-02T07:50:05Z
 custom:
   Issue: INFRA-4843

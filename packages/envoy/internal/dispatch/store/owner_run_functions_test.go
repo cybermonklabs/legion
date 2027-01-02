@@ -19,6 +19,8 @@ var ownerRunFunctions = []string{
 	"check_scope_owe_head",
 	"check_scope_owe_link",
 	"check_scope_owe_window_repository",
+	"check_states_owe_document_retirement",
+	"check_states_owe_document_role",
 	"check_states_owe_issue_tree",
 	"check_states_owe_merge_basis",
 	"check_states_owe_project",
