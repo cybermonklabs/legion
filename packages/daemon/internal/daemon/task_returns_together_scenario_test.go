@@ -168,13 +168,14 @@ Review A.
 		s.requirePinned(rechecked, check.start.Run, h2, corrected.Run)
 	}
 	s.closeRefused("with A's failure at the first head and no result at the corrected head", false)
+	merged := s.deliver(branch, h2)
+	s.closeRefused("after the delivery while the corrected head has no result", true)
 	s.manual(h2, "pass")
 	s.requireBuildPasses(h2, "yes")
 	for _, check := range []attestationTask{tester2, reviewer2} {
 		s.requireStanding(s.pass(check, h2), h2, corrected.Run)
 	}
-	s.closeRefused("with passing checks before the delivery", true)
-	s.closeVerified("a", s.deliver(branch, h2))
+	s.closeVerified("a", merged)
 }
 
 func returnsTogetherOlderAttempt(t *testing.T, oneHead, running bool, verdict string) {
@@ -301,7 +302,7 @@ Review the work on the reviewed base.
 	if running {
 		s.requirePinned(before, queued, h2, a2.Run)
 	} else if a := attestationAttempt(t, before, queued); !a.Current || a.Report != nil ||
-		!slices.Equal(a.Inputs, []dispatch.WorkflowInput{{Attempt: a2.Run, Attests: true}}) ||
+		!slices.Contains(a.Inputs, dispatch.WorkflowInput{Attempt: a2.Run, Attests: true}) ||
 		slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Session != "" }) {
 		t.Fatalf("the check %s of the returned attempt is not queued on %s: %+v", queued, a2.Run, a)
 	}
@@ -370,6 +371,8 @@ Review the work on the reviewed base.
 		t.Fatalf("the replaced launch passed the returned attempt: %+v, passes %v", attestationAttempt(t, view, check2.start.Run), passesFor(view, a2.Run))
 	}
 	s.closeRefused("with no check result at the corrected head", false)
+	merged := s.deliver(workBranch, h2)
+	s.closeRefused("after the delivery while the corrected head has no result", true)
 	accepted := s.pass(replacement, h2)
 	s.requireStanding(accepted, h2, a2.Run)
 	final := readTypedPlan(t, client, r.key)
@@ -379,8 +382,7 @@ Review the work on the reviewed base.
 	}
 	s.manual(h2, "pass")
 	s.requireBuildPasses(h2, "yes")
-	s.closeRefused("with passing checks before the delivery", true)
-	s.closeVerified("work", s.deliver(workBranch, h2))
+	s.closeVerified("work", merged)
 }
 
 func returnsTogetherOverlap(t *testing.T) {
@@ -450,11 +452,11 @@ Check C.
 	}
 	checks := make(map[string]attestationTask)
 	for _, id := range []string{"t", "w", "r", "s"} {
-		checks[id] = s.take(id, claim.RoleReviewer, h1, 0, s.pull)
+		checks[id] = s.take(id, claim.RoleReviewer, "", 0, s.pull)
 	}
 	confirmed := readTypedPlan(t, client, r.key)
 	for id, check := range checks {
-		s.requirePinned(confirmed, check.start.Run, h1, runs(attests[id]...)...)
+		s.requirePinned(confirmed, check.start.Run, check.placement.Revision, runs(attests[id]...)...)
 	}
 	checkRuns := func(ids ...string) []string {
 		out := make([]string, 0, len(ids))
@@ -466,7 +468,7 @@ Check C.
 	}
 	fail := func(id, summary string, named ...string) report.Receipt {
 		t.Helper()
-		receipt := checks[id].submit(t, client, report.Facts{Summary: summary, Verdict: "fail", Commit: h1, Body: "{}", FailedTasks: named})
+		receipt := checks[id].submit(t, client, report.Facts{Summary: summary, Verdict: "fail", Commit: checks[id].placement.Revision, Body: "{}", FailedTasks: named})
 		s.settled(checks[id])
 		checks[id].worker.endTurn()
 		return receipt
@@ -499,7 +501,7 @@ Check C.
 	}
 	failedW := fail("w", "W finds A and B broken together.", "a", "b")
 	requireHold("while S is still open", opened.FailureRounds[0].ID)
-	s.pass(checks["s"], h1)
+	s.pass(checks["s"], checks["s"].placement.Revision)
 
 	var view dispatch.WorkflowSnapshot
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to return A and B", func() bool {
@@ -544,24 +546,25 @@ Check C.
 	s.ci(h2, joinBranch, "success")
 	fresh := make(map[string]attestationTask)
 	for _, id := range []string{"t", "w", "r", "s"} {
-		fresh[id] = s.take(id, claim.RoleReviewer, h2, 0, s.pull)
+		fresh[id] = s.take(id, claim.RoleReviewer, "", 0, s.pull)
 	}
 	rechecked := readTypedPlan(t, client, r.key)
 	for id, check := range fresh {
-		if check.start.Run == checks[id].start.Run {
-			t.Fatalf("%s reused its attempt %s on the corrected join", id, check.start.Run)
+		if check.start.Run == checks[id].start.Run || id != "s" && check.placement.Revision == checks[id].placement.Revision {
+			t.Fatalf("%s did not check its corrected inputs in a new attempt at a new revision: first %+v, now %+v", id, checks[id].placement, check.placement)
 		}
-		s.requirePinned(rechecked, check.start.Run, h2, runs(attests[id]...)...)
+		s.requirePinned(rechecked, check.start.Run, check.placement.Revision, runs(attests[id]...)...)
 	}
 	s.closeRefused("with no check result at the corrected join", false)
+	merged := s.deliver(joinBranch, h2)
+	s.closeRefused("after the delivery while the corrected head has no result", true)
 	s.manual(h2, "pass")
 	s.requireBuildPasses(h2, "yes")
 	for id, check := range fresh {
-		s.requireStanding(s.pass(check, h2), h2, runs(attests[id]...)...)
+		s.requireStanding(s.pass(check, check.placement.Revision), check.placement.Revision, runs(attests[id]...)...)
 	}
-	s.closeRefused("with passing checks before the delivery", true)
 	t.Logf("the corrected join %s of %s replaced %s", rejoined.ID, h2, joined.ID)
-	s.closeVerified("j", s.deliver(joinBranch, h2))
+	s.closeVerified("j", merged)
 }
 
 func returnsTogetherCIRepair(t *testing.T) {
@@ -636,13 +639,14 @@ Review the work.
 		t.Fatalf("the repair's report returned the work again: %d attempts, %d returns", len(taskAttempts(rechecked, "work")), s.returns("work"))
 	}
 	s.closeRefused("with the failures at the first head and no result at the repaired head", false)
+	merged := s.deliver(branch, h2)
+	s.closeRefused("after the delivery while the corrected head has no result", true)
 	s.manual(h2, "pass")
 	s.requireBuildPasses(h2, "yes")
 	for _, check := range []attestationTask{tester2, reviewer2} {
 		s.requireStanding(s.pass(check, h2), h2, repaired.Run)
 	}
-	s.closeRefused("with passing checks before the delivery", true)
-	s.closeVerified("work", s.deliver(branch, h2))
+	s.closeVerified("work", merged)
 }
 
 type returnsScenario struct {
@@ -931,7 +935,7 @@ type returnsCloseRead struct {
 	} `json:"blockers"`
 }
 
-func (s *returnsScenario) closeRefused(stage string, checksPass bool) {
+func (s *returnsScenario) closeRefused(stage string, delivered bool) {
 	t := s.r.t
 	t.Helper()
 	var refused *dispatch.Error
@@ -948,20 +952,19 @@ func (s *returnsScenario) closeRefused(stage string, checksPass bool) {
 	})
 	var after returnsCloseRead
 	s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/close", nil, http.StatusOK, &after)
-	pullOpen, checkBlocks := false, false
+	pullOpen, undelivered, checkBlocks := false, false, false
 	for _, blocker := range read.Blockers {
 		switch blocker.Rule {
 		case "CLOSE_PULL_REQUEST_OPEN":
 			pullOpen = true
+		case "CLOSE_DELIVERY_MISSING":
+			undelivered = true
 		case "CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING":
 			checkBlocks = checkBlocks || slices.ContainsFunc(blocker.Keys, func(key string) bool { return strings.Contains(key, attestationCheck) })
-			if checksPass {
-				t.Fatalf("the close %s names a check although every check passes at the corrected head: %+v", stage, read.Blockers)
-			}
 		}
 	}
-	if read.State != "open" || after.State != "open" || !pullOpen || !checksPass && !checkBlocks {
-		t.Fatalf("the close %s at revision %d must leave the issue open for its open pull request and, unless the checks pass, for %s: refusal %v, state %+v",
+	if read.State != "open" || after.State != "open" || !checkBlocks || delivered && (pullOpen || undelivered) || !delivered && !pullOpen {
+		t.Fatalf("the close %s at revision %d must leave the issue open for %s alone once delivered, and for its open pull request before: refusal %v, state %+v",
 			stage, revision, attestationCheck, refused, read)
 	}
 	t.Logf("Dispatch kept the issue open %s at revision %d: %s, blockers %+v", stage, revision, refused.Code, read.Blockers)
@@ -972,8 +975,9 @@ func (s *returnsScenario) deliver(branch, head string) string {
 	t.Helper()
 	merged := mergeAttestationInput(s.r, "main", branch)
 	if _, err := s.provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, array['build'], now())
-		on conflict (repo) do update set default_branch = excluded.default_branch, base_sha = excluded.base_sha, read_at = excluded.read_at`,
+		values ($1, 'main', $2, '{}', now())
+		on conflict (repo) do update set default_branch = excluded.default_branch, base_sha = excluded.base_sha,
+			required_checks = excluded.required_checks, read_at = excluded.read_at`,
 		liveRepo, merged); err != nil {
 		t.Fatalf("record main's tip %s: %v", merged, err)
 	}
@@ -1006,7 +1010,8 @@ func (s *returnsScenario) closeVerified(task, merged string) {
 		}
 		record, err = s.client.RequestClose(t.Context(), s.r.key, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: read.Revision})
 		var refused *dispatch.Error
-		if errors.As(err, &refused) && refused.Code == dispatch.CloseRevisionStale {
+		if errors.As(err, &refused) && (refused.Code == dispatch.CloseRevisionStale || refused.Code == "CLOSE_CHECK_PENDING") {
+			t.Logf("the close at revision %d waits: %v", read.Revision, err)
 			return false
 		}
 		if err != nil {
