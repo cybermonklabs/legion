@@ -35,11 +35,11 @@ const mainEnrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.ex
 		order by expires_at nulls last, created_at, request_id`
 
 // mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main, with e.issuer
-// among its columns, and p.name and p.slot after g.id in its order by, as the statement orders
+// and e.role_projects among its columns, and p.name and p.slot after g.id in its order by, as the statement orders
 // them: with g.id alone the rows of one grant tie, and two plans can answer them in two orders.
 const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, e.role_projects, c.service
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
@@ -51,13 +51,13 @@ const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_a
 
 // frozenGrantsForApproverQuery is GrantsForApprover's statement, which selects a person's grants
 // by three relationships alone: the grant's approver is $1, the person, or one of $2, the person's
-// group approvers, or its enrollment records $1 as its operator. It selects e.issuer, enr.issuer
-// and the service of each enrollment's login among its columns, which decide whom a person's pod
+// group approvers, or its enrollment records $1 as its operator. It selects e.issuer, enr.issuer,
+// each enrollment's role_projects and the service of each enrollment's login among its columns, which decide whom a person's pod
 // of a role namespace acts for. grantsForApproverQuery is the same text; grants_live_expiry is the
 // index that serves its expiry test.
 const frozenGrantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, e.issuer, (select c.service from launcher_credentials c where c.id = e.launcher_credential_id), r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}'), (select c.service from launcher_credentials c where c.id = enr.launcher_credential_id)
+		coalesce(e.projects, '{}'), e.role_projects, e.subject, e.issuer, (select c.service from launcher_credentials c where c.id = e.launcher_credential_id), r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}'), enr.role_projects, (select c.service from launcher_credentials c where c.id = enr.launcher_credential_id)
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id
