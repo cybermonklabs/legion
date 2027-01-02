@@ -1142,7 +1142,7 @@ test("a mounted target follows issue, document, agent artifact and message route
     );
     hook.rerender({ route: { key: "CORE-2", kind: "issue" } });
     expect(hook.result.current.target.title).toBeUndefined();
-    expect(reads.getIssueSummary).toHaveBeenCalledWith("CORE-2");
+    await waitFor(() => expect(reads.getIssueSummary).toHaveBeenCalledWith("CORE-2"));
     hook.rerender({ route: { key: "CORE-3", kind: "issue" } });
     await waitFor(() => expect(hook.result.current.target.title).toBe("Confirm the release"));
     expect(hook.result.current.target.status).toBe("done");

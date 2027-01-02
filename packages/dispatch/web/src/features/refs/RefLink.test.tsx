@@ -17,7 +17,7 @@ const summary: IssueWithDocuments = {
       latest_version: 5,
       name: "core-1.md",
       primary: true,
-      slug: "core-1-md",
+      slug: "spec",
     },
     {
       id: "core-design",
@@ -95,7 +95,7 @@ const TARGETS = [
   [
     "a pinned spec block",
     "dispatch://CORE-1/spec#b-p1@v3",
-    "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1",
+    "/issues/CORE-1/artifacts/spec?v=3#b-p1",
   ],
   ["an artifact", "dispatch://CORE-1/artifact/design", "/issues/CORE-1/artifacts/design"],
   [
@@ -166,8 +166,8 @@ test("a linked picture follows its text reference from a pending spec lookup to 
       read.resolve(summary);
     });
     await waitFor(() => {
-      expect(anchor).toHaveAttribute("href", "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1");
-      expect(words).toHaveAttribute("href", "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1");
+      expect(anchor).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=3#b-p1");
+      expect(words).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=3#b-p1");
     });
     expect(within(view.container).getByRole("img", { name: "badge" })).toBe(image);
   } finally {
@@ -227,7 +227,7 @@ test.each([
 });
 
 test.each([
-  ["dispatch://CORE-1/spec#b-p1@v3", "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1"],
+  ["dispatch://CORE-1/spec#b-p1@v3", "/issues/CORE-1/artifacts/spec?v=3#b-p1"],
   ["dispatch://CORE-1/artifact/design#b-p1@v3", "/issues/CORE-1/artifacts/design?v=3#b-p1"],
   ["dispatch://CORE-1/artifact/design#b-p1", null],
   ["dispatch://CORE-1/artifact/design#b-p1@v9", null],
@@ -273,19 +273,13 @@ test("a preserving repaint changes a linked picture without reverting its resolv
   try {
     const first = await within(view.container).findByRole("img", { name: "first" });
     await waitFor(() =>
-      expect(first.closest("a")).toHaveAttribute(
-        "href",
-        "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1"
-      )
+      expect(first.closest("a")).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=3#b-p1")
     );
     view.repaint(`See [![second](https://example.com/second.png)](${reference}) here.`);
     const second = await within(view.container).findByRole("img", { name: "second" });
     expect(second).toHaveAttribute("src", "https://example.com/second.png");
     await waitFor(() =>
-      expect(second.closest("a")).toHaveAttribute(
-        "href",
-        "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1"
-      )
+      expect(second.closest("a")).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=3#b-p1")
     );
     expect(within(view.container).queryByRole("img", { name: "first" })).toBeNull();
   } finally {

@@ -264,7 +264,7 @@ test("a reference to a deleted document says who deleted it, on an issue and on 
     "dispatch://CORE/artifact/launch-notes",
   ]) {
     const queryClient = freshClient();
-    seedLinkedIssue(queryClient, summary);
+    seedLinkedIssue(queryClient, summary, "launch-notes");
     const view = render(
       withQueries(
         queryClient,
@@ -294,7 +294,7 @@ test("a reference to a document nothing answers to reads as the words its author
     )
   );
   const queryClient = freshClient();
-  seedLinkedIssue(queryClient, summary);
+  seedLinkedIssue(queryClient, summary, "launch-notes");
   const written = "dispatch://CORE-1/artifact/launch-notes";
   const view = render(
     withQueries(queryClient, <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />)

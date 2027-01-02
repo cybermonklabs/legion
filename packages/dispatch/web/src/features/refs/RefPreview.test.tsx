@@ -1358,11 +1358,11 @@ test("a version-pinned document preview draws the version's tree with each block
   const view = render(
     <Harness>
       <Link
-        to="/issues/CORE-1/artifacts/design-md?v=1"
+        to="/issues/CORE-1/artifacts/spec?v=1"
         {...referenceTriggerProps({
           key: "CORE-1",
           kind: "artifact",
-          slug: "design-md",
+          slug: "spec",
           version: 1,
         })}
       >
@@ -1491,7 +1491,7 @@ function summaryWithSpec(): IssueWithDocuments {
         latest_version: 3,
         name: "Design.md",
         primary: true,
-        slug: "design-md",
+        slug: "spec",
       },
     ],
     key: "CORE-1",
@@ -1563,7 +1563,7 @@ test.each([
       expect(getIssue).not.toHaveBeenCalled();
       expect(card.querySelector("a")).toHaveAttribute(
         "href",
-        "/issues/CORE-1/artifacts/design-md?v=2#b-p1"
+        "/issues/CORE-1/artifacts/spec?v=2#b-p1"
       );
     } finally {
       view.unmount();

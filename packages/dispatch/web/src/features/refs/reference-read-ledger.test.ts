@@ -224,6 +224,7 @@ function commentReadOf(id: string): CommentRead {
 
 const readLinkedIssues = api.getLinkedIssues;
 const readLinkedDocument = api.getLinkedDocument;
+const readTogether = api.getReferenceReads;
 
 function stubReads(): string[] {
   const sent: string[] = [];
@@ -236,6 +237,14 @@ function stubReads(): string[] {
     spyOn(api, "getLinkedDocument").mockImplementation((key, slug) => {
       sent.push(`document ${key} ${slug}`);
       return readLinkedDocument(key, slug);
+    }),
+    spyOn(api, "getReferenceReads").mockImplementation((reads) => {
+      for (const read of reads) {
+        const url = new URL(read, location.origin);
+        const [, key] = /^\/api\/v2\/issues\/([^/]+)\/artifacts$/.exec(url.pathname) ?? [];
+        if (key !== undefined) sent.push(`document ${key} ${url.searchParams.get("slug")}`);
+      }
+      return readTogether(reads);
     }),
     spyOn(api, "getIssue").mockResolvedValue({ artifacts: [], key: "CORE-1" } as never),
     spyOn(api, "getAsk").mockImplementation((id) => {

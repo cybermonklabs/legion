@@ -357,6 +357,7 @@ test("a hit inside a reference's own words is drawn inside the reference, in the
     expect(mark?.textContent).toBe("CORE-1");
     expect(mark?.closest("[data-dispatch-ref]")?.textContent).toBe("dispatch://CORE-1");
     expect(parses).toBe(0);
+    await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
     await act(async () => {
       await getIssueSummary.mock.results[0]?.value;
     });

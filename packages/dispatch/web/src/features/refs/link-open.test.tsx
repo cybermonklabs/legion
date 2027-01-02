@@ -26,7 +26,7 @@ const summary: IssueWithDocuments = {
       latest_version: 3,
       name: "design.md",
       primary: true,
-      slug: "design",
+      slug: "spec",
     },
   ],
   key: "CORE-1",
@@ -35,9 +35,9 @@ const summary: IssueWithDocuments = {
 };
 
 const PINNED = "dispatch://CORE-1/spec#b-x@v2";
-const PINNED_PATH = "/issues/CORE-1/artifacts/design?v=2";
+const PINNED_PATH = "/issues/CORE-1/artifacts/spec?v=2";
 const BLOCK_PATH = `${PINNED_PATH}#b-x`;
-const OLD_DOWNLOAD = "/api/v1/issues/CORE-1/artifacts/design/versions/2?download=true";
+const OLD_DOWNLOAD = "/api/v1/issues/CORE-1/artifacts/spec/versions/2?download=true";
 
 function observeReservedTab() {
   const location = {
@@ -133,7 +133,7 @@ async function finishRead(client: QueryClient, key: string, answer: () => void):
     answer();
   });
   await waitFor(() =>
-    expect(client.getQueryState(["issue-summary", key])?.fetchStatus).toBe("idle")
+    expect(client.getQueryState(["issue-document", key, "spec"])?.fetchStatus).toBe("idle")
   );
   await act(async () => {});
 }
@@ -183,7 +183,7 @@ for (const [older, readable] of [
       expect(view.getByTestId("location").textContent).toBe("/");
       await finishRead(client, "CORE-2", () => second.resolve({ ...summary, key: "CORE-2" }));
       expect(view.getByTestId("location").textContent).toBe(
-        "/issues/CORE-2/artifacts/design?v=2#b-x"
+        "/issues/CORE-2/artifacts/spec?v=2#b-x"
       );
     } finally {
       first.resolve(summary);
@@ -362,7 +362,7 @@ test("the editor's opener takes an old address of a file by its slug to the file
   });
   try {
     act(() =>
-      view.result.current.open("/api/v1/issues/CORE-1/artifacts/design/versions/2", {
+      view.result.current.open("/api/v1/issues/CORE-1/artifacts/spec/versions/2", {
         newTab: false,
       })
     );

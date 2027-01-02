@@ -10,7 +10,11 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
@@ -389,10 +393,7 @@ describe("Dispatch pictures", () => {
         ).not.toBeInTheDocument()
       );
       act(() => {
-        queryClient.setQueryData(
-          ["issue-summary", "CORE-1"],
-          issueSummary([{ ...picture, latest_version: 3 }])
-        );
+        seedLinkedIssue(queryClient, issueSummary([{ ...picture, latest_version: 3 }]));
       });
       const v3 = await within(view.container).findByRole("img", { name: "shot.png" });
       expect(v3).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/3");
@@ -549,10 +550,14 @@ describe("Dispatch pictures", () => {
     }
   });
 
-  test("ten pictures that pin a version of one issue's files share one read of the issue", async () => {
+  test("ten pictures that pin a version of one issue's files go in one request", async () => {
     const files = Array.from({ length: 10 }, (_, index) => pictureDocument(`shot-${index}`));
     const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary(files));
-    getIssueSummary.mockClear();
+    const requests = [
+      spyOn(api, "getReferenceReads"),
+      spyOn(api, "getLinkedIssues"),
+      spyOn(api, "getLinkedDocument"),
+    ] as const;
     const view = render(
       withQueries(
         <MarkdownBody
@@ -569,8 +574,9 @@ describe("Dispatch pictures", () => {
       expect(shots.map((shot) => shot.getAttribute("src"))).toEqual(
         files.map(({ id }) => `/api/v2/artifacts/${id}/versions/1`)
       );
-      expect(getIssueSummary).toHaveBeenCalledTimes(1);
+      expect(requests.map(({ mock }) => mock.calls.length)).toEqual([1, 0, 0]);
     } finally {
+      for (const request of requests) request.mockRestore();
       getIssueSummary.mockRestore();
       view.unmount();
     }
@@ -1507,7 +1513,7 @@ test("a block reference reads as the headline of its text: the pinned version's,
   await warmMarkdownRenderer();
   const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(
     issueSummary([
-      { ...picture, id: "spec", kind: "doc", name: "Design.md", primary: true, slug: "design-md" },
+      { ...picture, id: "spec", kind: "doc", name: "Design.md", primary: true, slug: "spec" },
     ])
   );
   const getIssue = spyOn(api, "getIssue");
@@ -1557,7 +1563,7 @@ test("a block reference reads as the headline of its text: the pinned version's,
     expect(current).toHaveAttribute("href", "/issues/CORE-1/spec#b-p1");
     const pinned = await within(view.container).findByRole("link", { name: "Ship it on Friday." });
     await waitFor(() =>
-      expect(pinned).toHaveAttribute("href", "/issues/CORE-1/artifacts/design-md?v=2#b-p1")
+      expect(pinned).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=2#b-p1")
     );
     expect(pinned).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1/spec#b-p1@v2");
     expect(getIssue).not.toHaveBeenCalled();
