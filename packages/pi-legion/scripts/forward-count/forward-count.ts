@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import type { Comment, IssueCoverage, MessageRead, StepRecord } from "@legion/contracts";
 import type {
-  CheckV2,
-  IssueChecksV2,
+  CheckWithHeads,
+  IssueReadV2,
   PageOfStepTask,
   StepTask,
 } from "@legion/contracts/dispatch-api-v2";
@@ -1463,14 +1463,16 @@ function issueStepTasks(dispatch: DispatchReader, issue: string): Promise<StepTa
   );
 }
 
-function issueChecksAt(dispatch: DispatchReader, issue: string, head: string): Promise<CheckV2[]> {
-  const route = ["api", "v2", "issues", issue, "checks"];
-  return everyRow<CheckV2>(
-    ({ limit, offset }) =>
-      dispatch.get<IssueChecksV2>(`/${route.join("/")}?at=${head}&limit=${limit}&offset=${offset}`),
-    ({ block_id }) => block_id,
-    listMoved(route)
+async function issueChecksAt(
+  dispatch: DispatchReader,
+  issue: string,
+  head: string
+): Promise<CheckWithHeads[]> {
+  const { check_heads } = await dispatch.get<IssueReadV2>(
+    `/api/v2/issues/${issue}?include=check_heads&exclude=artifacts&at=${head}`
   );
+  if (!Array.isArray(check_heads)) throw new ReadFailed("the response holds no check_heads array");
+  return check_heads;
 }
 
 async function issueEvents(dispatch: DispatchReader, issue: string): Promise<EventRead[]> {
