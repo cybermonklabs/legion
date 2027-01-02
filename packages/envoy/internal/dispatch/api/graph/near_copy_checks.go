@@ -14,7 +14,7 @@ import (
 func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.NearCopyCheck, error) {
 	var checks [1]model.NearCopyCheck
 	err := graphkit.ScanNearCopyCheck(q.QueryRow(ctx, `
-		select `+graphkit.NearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
+		select `+graphkit.NearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid and kind = 'issue'
 	`, id), &checks[0])
 	if err != nil {
 		return model.NearCopyCheck{}, err

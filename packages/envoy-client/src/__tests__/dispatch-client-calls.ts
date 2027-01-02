@@ -38,6 +38,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   issueTreeViewPage: (client) => client.issueTreeViewPage("DSP-1", "plan", "next-page"),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
+  outsideDeadline: (client) => client.outsideDeadline(() => client.whoami()),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
   projectIssues: (client) => client.projectIssues("DSP", "todo"),
@@ -79,6 +80,14 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssueEvents: (client) => client.getIssueEvents("DSP-1", 0, 200, AT),
   read: (client) => client.read("DSP-1", [], {}, AT),
   ask: (client) => client.ask("DSP-1", { question: "Which?", actor } as never),
+  compareAsk: (client) => {
+    const { signal } = new AbortController();
+    const ask = { question: "Which?", actor } as never;
+    return Promise.allSettled([
+      client.compareAsk({ kind: "issue", issue: "DSP-1" }, ask, signal),
+      client.compareAsk({ kind: "document", id: "artifact-1" }, ask, signal),
+    ]);
+  },
   openAsks: (client) => client.openAsks("session-1", undefined, AT),
   openAsksForProject: (client) => client.openAsksForProject("DSP", AT),
   priorities: (client) => client.priorities(["DSP"]),

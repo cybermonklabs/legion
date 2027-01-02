@@ -40,6 +40,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
 			visibilityWiderRefusal, nodeAttributeInvalidRefusal, authorProvedRefusal,
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })
