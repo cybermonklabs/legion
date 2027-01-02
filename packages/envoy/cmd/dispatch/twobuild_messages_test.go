@@ -252,7 +252,7 @@ func seedPullRequestDeliveries(t *testing.T, builds *twoBuilds) {
 		insert into project_repository_ids (project, repo, repository_id) values ('DEPLOY', 'acme/deploy', 4242)`)
 }
 
-func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number int, delivery string) uint64 {
+func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number int, message, delivery string) uint64 {
 	t.Helper()
 	payload, err := json.Marshal(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true",
@@ -264,19 +264,20 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 		t.Fatalf("encode the payload: %v", err)
 	}
 	envelope := contracts.Envelope{
-		EventID:   delivery,
-		Source:    "github",
-		Topic:     contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
-		DedupeKey: delivery,
-		IssuedAt:  time.Now().UnixMilli(),
-		Payload:   string(payload),
-		TraceID:   delivery,
+		EventID:       message,
+		Source:        "github",
+		SourceEventID: delivery,
+		Topic:         contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
+		DedupeKey:     message,
+		IssuedAt:      time.Now().UnixMilli(),
+		Payload:       string(payload),
+		TraceID:       message,
 	}
 	data, err := json.Marshal(envelope)
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)
 	}
-	ack, err := js.Publish(envelope.Topic, data, natsgo.MsgId(delivery), natsgo.Context(testwait.Context(t)))
+	ack, err := js.Publish(envelope.Topic, data, natsgo.MsgId(message), natsgo.Context(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("publish %s: %v", envelope.Topic, err)
 	}
@@ -606,11 +607,26 @@ func deliveredAgainBy(overs []handOver, handlings []handling) (int, bool) {
 	return 0, false
 }
 
+func (r *messagesRow) deliver(t *testing.T, number int, to string) {
+	t.Helper()
+	delivery := fmt.Sprintf("the-delivery-of-%d", number)
+	sent := publishMergedPullRequest(t, r.js, number, delivery+"-to-the-"+strings.ReplaceAll(to, " ", "-"), delivery)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the %s to acknowledge the delivery of pull request #%d", to, number), func() (string, bool) {
+		info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, natsgo.Context(reading))
+		if err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
+		}
+		return fmt.Sprintf("the ack floor is %d, the delivery stands at %d", info.AckFloor.Stream, sent), info.AckFloor.Stream >= sent
+	})
+}
+
 func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, standby *dispatchProcess) handOver {
 	t.Helper()
 	ready, release := r.fake.holdCommits(t, r.builds.buildName(holder), numbers)
 	for _, number := range numbers {
-		r.sequences[number] = publishMergedPullRequest(t, r.js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))))
+		r.sequences[number] = publishMergedPullRequest(t, r.js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))), "")
 	}
 	testwait.UntilChanged(t, "the holder to reach its blocked pull request", func() (withOutput[int], bool, <-chan struct{}) {
 		count, _ := r.fake.handledCount(numbers)
@@ -746,10 +762,14 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	if window <= 0 {
 		t.Fatalf("the delivery durable's in-flight window is %d, want a positive capacity", window)
 	}
+	const appliedByCurrent, appliedByPrevious = 901, 902
+	row.deliver(t, appliedByCurrent, builds.currentName())
 	half := max(2*window+1, pullsBeforeStop+window+1)
 	total := 2 * half
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, consumernames.DispatchDeliveryDurable, "after the first hand-over")
+	row.deliver(t, appliedByCurrent, builds.previousName())
+	row.deliver(t, appliedByPrevious, builds.previousName())
 
 	binding, err := consumerBinding(testnats.Context(t), js, consumernames.DispatchDeliveryDurable)
 	if err != nil {
@@ -794,7 +814,14 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 
 	waitForIntakeDecision(t, builds.previous(), 0, "after the previous build restarted", nil)
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, consumernames.DispatchDeliveryDurable, "after the second hand-over")
+	row.deliver(t, appliedByPrevious, builds.currentName())
 	done, abandoned := fake.handled()
+	for number, applied := range map[int]string{appliedByCurrent: builds.currentName(), appliedByPrevious: builds.previousName()} {
+		if got := done[number]; len(got) != 1 || got[0].build != applied {
+			t.Errorf("the delivery of pull request #%d, sent to each build in turn, was handled %v, want once, by the %s", number, got, applied)
+		}
+		delete(done, number)
+	}
 	handOvers := []handOver{currentHandOver, previousHandOver}
 	for index := range handOvers {
 		handOvers[index].start = deliveredFrom(handOvers[index], done, row.sequences)

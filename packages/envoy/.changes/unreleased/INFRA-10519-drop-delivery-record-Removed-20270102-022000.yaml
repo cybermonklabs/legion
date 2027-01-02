@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  This release deletes the eleven tables of the delivery record with their rows: `delivery_settings`, `delivery_pull_requests`, `delivery_runs`, `delivery_run_jobs`, `delivery_run_warnings`, `delivery_reconcile_progress`, `delivery_session_groups`, `delivery_session_group_members`, `pull_request_deploys`, `delivery_changes` and `delivery_changes_pending`. Only a deployment that saved the delivery settings has rows of merges and deploy runs in them, and the release before this one already left them unused. To keep the rows, export the tables before you install this release, with the command in the notes of that release.
+
+  Install this release only once every server runs the release before it: an older server still reads the tables and fails without them. After the install, you cannot go back to such an older release.
+
+  The snapshot and the delta of an issue's or a board's Legion view on the live socket no longer carry `seq` and `changed_at`, which said nothing since the record went: `seq` was always `"0"` and `changed_at` always `null`. The server still takes a `resume` that names a `seq`. A page that stays open through the update goes on without a reload.
+time: 2027-01-02T02:20:00Z
+custom:
+  Issue: INFRA-10519
