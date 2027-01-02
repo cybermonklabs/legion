@@ -616,12 +616,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer charge.settle()
 		sender := senderOf(r, item)
 		if aliasSource {
-			registered, err := taskSubagentRegistered(ctx, d.registry, senderSession, sourceSession)
+			sends, err := d.taskSubagentSends(ctx, senderSession, sourceSession)
 			if err != nil {
 				record.refuseBusUnavailable(w, err)
 				return
 			}
-			if !registered {
+			if !sends {
 				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "the parent has not registered this task subagent address", "source_session")
 				return
 			}
@@ -656,12 +656,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 		}
 		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
-		var away nativeRecipient
-		if !aliasTarget {
-			away = d.recipientOf(ctx, recipientSession, found, err)
+		away := d.recipientOf(ctx, recipientSession, found, err)
+		if aliasTarget {
+			away = away.ofSubagent()
 		}
 		hidden, confErr := edgeScopeOf(r, nil).hidesRecipient(ctx, d.sessions, recipientSession, found, err, away)
-		if hidden && !aliasTarget {
+		if hidden {
 			confErr = d.recipientAsUnknown(ctx, recipientSession, away).err
 		}
 		if confErr != nil {
@@ -674,22 +674,26 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		hold, registered := d.privateProjects.holdOf(r), err == nil
 		sought, err := d.soughtAway(ctx, hold, recipientSession, found, foundState, err, away)
-		if untold := sought.unseen != nil || !sought.recorded && (sought.away.path == onNewPath || registered && err != nil); untold && !aliasTarget {
+		if untold := sought.unseen != nil || !sought.recorded && (sought.away.path == onNewPath || registered && err != nil); untold {
 			sought.away = d.recipientAsUnknown(ctx, recipientSession, sought.away)
 		}
 		if unread := cmp.Or(sought.recordErr, err); unread != nil && !errors.Is(unread, nats.ErrKeyNotFound) {
 			record.refuseBusUnavailable(w, unread)
 			return
 		}
-		if aliasTarget && err != nil {
-			if _, needsList := sought.withAgent(legionEntryRead{}, hold); needsList {
+		if aliasTarget && !sought.onNewPath() {
+			if _, needsList := sought.withAgent(legionEntryRead{}, hold); err != nil && needsList {
 				refuseWithoutList(w, record)
 				return
 			}
-			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
-			return
-		}
-		if aliasTarget {
+			if sought.away.path == pathNotKnown {
+				record.refuseBusUnavailable(w, sought.away.err)
+				return
+			}
+			if err != nil {
+				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
+				return
+			}
 			registered, interestErr := taskSubagentRegistered(ctx, d.registry, recipientSession, targetSession)
 			if interestErr != nil {
 				record.refuseBusUnavailable(w, interestErr)
@@ -776,7 +780,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		wake := func() {
 			if decision.wakeOwed {
 				if target.unseen == nil {
-					woken, agent := target.away.woken(targetSession, entryRead)
+					woken, agent := target.away.woken(recipientSession, entryRead)
 					reportAgentWake(d, logger, woken, wakeKey, agent)
 				}
 				charge.woke()
@@ -829,7 +833,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuseBusUnavailable(w, err)
 				return
 			}
-			if (request.ConnectedOnly || aliasTarget) && !target.judged.connected() {
+			if (request.ConnectedOnly || aliasTarget && !target.onNewPath()) && !target.judged.connected() {
 				wake()
 				record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 				return

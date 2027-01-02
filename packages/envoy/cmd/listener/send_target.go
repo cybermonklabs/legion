@@ -233,6 +233,9 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 				return stopped, err
 			}
 			decision = stopped
+			if target.alias && target.away.err != nil {
+				target.judged = sessionUnanswered
+			}
 		}
 	}
 	if verdict := target.verdict(duty.address, duty.item.Payload); target.repeat == nil && verdict.refusal != "" {
@@ -260,6 +263,9 @@ func decideStopped(ctx context.Context, d *listenerDeps, target *sendTarget, dut
 	}
 	if !target.recorded {
 		return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil
+	}
+	if target.alias && target.away.err == nil {
+		return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown}, nil
 	}
 	if refusal := d.client.UndeployedRefusal(ctx, duty.subject); refusal != nil {
 		return sendDecision{}, refusal
