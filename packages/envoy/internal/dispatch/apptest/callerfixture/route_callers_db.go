@@ -33,6 +33,9 @@ func (w *CallerWorld) Probe(t *testing.T, mount CallerMount, request *http.Reque
 	case !mount.Socket:
 		route := mount.Route
 		route.Handler = counter
+		if route.Ref.NamesOperation() {
+			route.Hooks = w.servedRoute(t, mount).Hooks
+		}
 		if route.AuthorizeRequestKey != nil {
 			route.AuthorizeRequestKey = w.servedRoute(t, mount).AuthorizeRequestKey
 		}

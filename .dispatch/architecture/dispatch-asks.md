@@ -19,6 +19,7 @@ depends_on:
   dispatch-store: build
   dispatch-text: build
 paths:
+  - packages/envoy/dispatchops/asks
   - packages/envoy/internal/dispatch/asks
   - packages/envoy/internal/dispatch/answerswindow
   - packages/envoy/internal/dispatch/model/asks_model.go

@@ -1,0 +1,112 @@
+package asks
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+// List lists the asks of every project that the caller reads.
+var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodGet,
+		Path:   "/asks",
+		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
+			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +
+			"resolved or all. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
+			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
+			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
+			"signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. " +
+			"author_session=<session> keeps one session's own asks. " +
+			"from and to (RFC3339) window created_at, from inclusive and to exclusive. source=<kind>:<id> (kind artifact, " +
+			"ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of " +
+			"the document that source's text belongs to: one row for each `:::ask{#id}` block the document's latest version " +
+			"declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text " +
+			"names, of every state where no state is given; the document's id is beside the page as document, a source on " +
+			"no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 " +
+			"INVALID_QUERY). " + RowText + " sort=priority (the default: the issue's priority, unset last, then whose " +
+			"turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest " +
+			"first), each reversed after a -. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; " +
+			"{items, total, limit, offset, count, " +
+			"waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, " +
+			"one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent " +
+			"count the rows among " +
+			"them whose state is open by whose turn it is (under state=open, the open asks on open " +
+			"issues and project documents; under another state, every ask of state open it keeps, one on a closed issue " +
+			"among them), and as_of the database time the read was made at, or the past time that it answers. Dispatch-As-Of gives " +
+			"that time too, so as_of= with the time of the first page reads the other pages of a list that a past time serves as the list stood then.",
+	},
+	Policy: routing.Policy{
+		Resource: "asks", Kind: routing.KindCollection, Key: "{id}", Versions: routing.OnlyV2,
+		TimeFields: []string{"created_at"}, CrossProject: true,
+		Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:  routing.SightOpenOnly,
+		Read: routing.Read{
+			Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers,
+			AtACut: "At a cut the list holds the asks that were open then, of one project (one project=) or of one session " +
+				"(author_session=), each at its newest state event at or before the cut, with its newest reply then; include=thread gives each thread as it stood at the cut. " +
+				"total, count, waiting_on_human and waiting_on_agent count the asks open then, and as_of is the cut. sort=created_at is the one order: " +
+				"every other sort, the default among them, is 400 " + contracts.DispatchAsOfNotServed + ", and so are waiting_on, source, from, to, a state other than open, " +
+				"and a request that names neither a project nor a session, both, or more than one project.",
+		},
+		AbsentFields: absent.AskV2Fields("/items/*"),
+		Authorities: []routing.AuthorityRule{
+			{Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "waiting_on"}, Value: "me", Scopes: routing.Scopes{model.ScopePerson}},
+			MarkAuthority,
+		},
+		Refusals: []apicode.Refusal{
+			queryKeyUnknown,
+			{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit},
+			{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset},
+			actingSessionMismatch, assigneeNotSignedIn,
+			{Condition: apicode.RefPrefixAmbiguous, Code: apicode.IDAmbiguous},
+			documentDeleted,
+			{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed},
+			{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},
+			{Condition: apicode.AskListSourceMalformed, Code: apicode.InvalidQuery},
+		},
+	},
+	Answers: routing.AnswerForm{NoETag: "At the present its as_of is the read's statement_timestamp() (asking.Asks.List)."},
+})
+
+type ListInput struct {
+	routing.Chain
+	routing.PastTime
+	Limit         int                         `query:"limit" minimum:"1" maximum:"200" default:"50"`
+	Offset        int                         `query:"offset" minimum:"0" default:"0"`
+	State         string                      `query:"state" closedset:"ask_state_or_all"`
+	Project       []string                    `query:"project,explode"`
+	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
+	AuthorSession string                      `query:"author_session"`
+	Source        string                      `query:"source"`
+	From          routing.Optional[time.Time] `query:"from"`
+	To            routing.Optional[time.Time] `query:"to"`
+	Include       []string                    `query:"include" enum:"thread,mark" renders:"thread"`
+	Sort          string                      `query:"sort" enum:"priority,-priority,created_at,-created_at" default:"priority"`
+}
+
+// Query is the page that the input names.
+func (in ListInput) Query() routing.PageQuery {
+	return routing.PageQuery{Limit: in.Limit, Offset: in.Offset}
+}
+
+type ListAnswer struct{ Body AskListV2 }
+
+// AskListV2 is a page of asks, with how many wait on whom.
+type AskListV2 struct {
+	dispatchwire.Page[displaymodel.AskV2]
+	Count          int     `json:"count"`
+	WaitingOnHuman int     `json:"waiting_on_human"`
+	WaitingOnAgent int     `json:"waiting_on_agent"`
+	AsOf           string  `json:"as_of"`
+	Document       *string `json:"document,omitempty"`
+}

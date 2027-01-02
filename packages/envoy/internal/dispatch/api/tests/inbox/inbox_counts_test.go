@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -473,7 +474,7 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 	}
 	checkIDs("v1 open asks", ids)
 	listed := read("/api/v2/asks?author_session=" + session + "&include=thread")
-	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/asks"), listed)
+	contract.Hold(t, apptest.TableRoute(t, "GET /api/v2/asks"), listed)
 	page := apitest.DecodeBody[askroutes.AskListV2](t, listed)
 	ids = nil
 	for _, row := range page.Items {

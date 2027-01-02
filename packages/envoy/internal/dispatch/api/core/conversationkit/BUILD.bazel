@@ -71,6 +71,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchops/asks",
         "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",

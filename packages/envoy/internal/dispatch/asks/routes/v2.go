@@ -8,12 +8,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/contracts"
+	askops "github.com/sjawhar/envoy/dispatchops/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -29,36 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-// AskListV2Query asks for asks across the projects that the caller reads.
-type AskListV2Query struct {
-	routing.AsOfQuery
-	routing.PageQuery
-	State         string                      `query:"state" closedset:"ask_state_or_all"`
-	Project       []string                    `query:"project"`
-	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
-	AuthorSession string                      `query:"author_session"`
-	Source        string                      `query:"source"`
-	From          *time.Time                  `query:"from"`
-	To            *time.Time                  `query:"to"`
-	Include       []string                    `query:"include,comma" enum:"thread,mark" renders:"thread"`
-	Sort          routing.QuerySort           `query:"sort" enum:"priority,created_at" default:"priority"`
-}
-
 // AskListV2 is a page of asks, with how many wait on whom.
-type AskListV2 struct {
-	dispatchwire.Page[displaymodel.AskV2]
-	Count          int     `json:"count"`
-	WaitingOnHuman int     `json:"waiting_on_human"`
-	WaitingOnAgent int     `json:"waiting_on_agent"`
-	AsOf           string  `json:"as_of"`
-	Document       *string `json:"document,omitempty"`
-}
-
-// AskReadV2Query says what the read of an ask holds beside it.
-type AskReadV2Query struct {
-	routing.AsOfQuery
-	Include []string `query:"include,comma" enum:"thread,mark"`
-}
+//
+//go:fix inline
+type AskListV2 = askops.AskListV2
 
 // IssueAsksV2Query asks for the asks on an issue or a document.
 type IssueAsksV2Query struct {
@@ -78,16 +50,16 @@ var inPage = asof.ElementsOf("/items")
 
 func alone(int) string { return "" }
 
-func (h *Routes) including(w http.ResponseWriter, r *http.Request, include []string, at func(index int) string) (including, bool) {
+func (h *Routes) including(r *http.Request, include []string, at func(index int) string) (including, error) {
 	read := including{threads: slices.Contains(include, "thread"), trees: texttrees.Wanted(r), at: at}
 	if slices.Contains(include, marked) {
-		person, ok := h.personWithCredential(w, r)
-		if !ok {
-			return including{}, false
+		person, err := h.Kit.Person(r)
+		if err != nil {
+			return including{}, err
 		}
 		read.marks = person.ID
 	}
-	return read, true
+	return read, nil
 }
 
 const marked = "mark"
@@ -103,108 +75,109 @@ func (i including) showing() asking.Showing {
 	}
 }
 
-func (h *Routes) heldAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (h *Routes) heldAsk(r *http.Request) (string, error) {
 	id := r.PathValue("id")
-	return id, h.holds(w, r, id, NoAsk(id))
+	return id, h.holds(r, id, NoAsk(id))
 }
 
-func (h *Routes) holds(w http.ResponseWriter, r *http.Request, id string, missing error) bool {
+func (h *Routes) holds(r *http.Request, id string, missing error) error {
 	held, err := h.Asks.Reads.Held(r.Context(), id)
 	switch {
 	case err != nil:
-		h.Kit.Refuse(w, r, fmt.Errorf("read whether the ask exists: %w", err))
+		return fmt.Errorf("read whether the ask exists: %w", err)
 	case !held:
-		h.Kit.Refuse(w, r, missing)
+		return missing
 	}
-	return held
+	return nil
 }
 
-func (h *Routes) readableAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (h *Routes) readableAsk(r *http.Request) (string, error) {
 	id := r.PathValue("id")
-	if !h.Kit.RequireRead(w, r, NoAsk(id)) {
-		return "", false
+	if err := h.Kit.RequireRead(r, NoAsk(id)); err != nil {
+		return "", err
 	}
 	if _, err := uuid.Parse(id); err != nil {
-		h.Kit.Refuse(w, r, NoAsk(id))
-		return "", false
+		return "", NoAsk(id)
 	}
-	return id, true
+	return id, nil
 }
 
 // NoAsk refuses an ask that is not there on /api/v2.
-func NoAsk(id string) *apicode.Refused {
-	return apicode.Refuse(apicode.AskNotFound, "no ask has the id %s", id)
-}
+//
+//go:fix inline
+func NoAsk(id string) *apicode.Refused { return askops.NoAsk(id) }
 
 // ListV2 lists the asks that the caller may open, on /api/v2.
-func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Query) {
-	if err := refuseListAtCut(r.Context(), query); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error) {
+	if err := refuseListAtCut(r.Context(), in); err != nil {
+		return AskListV2{}, err
 	}
-	caller, ok := h.caller(w, r)
-	if !ok {
-		return
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return AskListV2{}, err
 	}
-	include, ok := h.including(w, r, query.Include, inPage)
-	if !ok {
-		return
+	include, err := h.including(r, in.Include, inPage)
+	if err != nil {
+		return AskListV2{}, err
 	}
-	list := asking.List{Page: asks.Page(query.PageQuery), Snoozes: include.marks, Show: include.showing(), Filter: asks.Filter{
-		State: query.State, Projects: query.Project, Session: query.AuthorSession, From: query.From, To: query.To,
-		Created: query.Sort.Field == "created_at", Descending: query.Sort.Descending,
+	sort, descending := strings.CutPrefix(in.Sort, "-")
+	list := asking.List{Page: asks.Page(in.Query()), Snoozes: include.marks, Show: include.showing(), Filter: asks.Filter{
+		State: in.State, Projects: in.Project, Session: in.AuthorSession, From: given(in.From), To: given(in.To),
+		Created: sort == "created_at", Descending: descending,
 	}}
-	if query.Source != "" {
-		source, err := h.source(r.Context(), caller, query.Source)
+	if in.Source != "" {
+		source, err := h.source(r.Context(), caller, in.Source)
 		if err != nil {
-			h.Kit.Refuse(w, r, err)
-			return
+			return AskListV2{}, err
 		}
 		list.Source, list.Filter.State = &source, cmp.Or(list.Filter.State, asks.StateAll)
 	}
 	list.Filter.State = cmp.Or(list.Filter.State, asks.StateOpen)
-	switch waitingOn := query.WaitingOn; {
+	switch waitingOn := in.WaitingOn; {
 	case waitingOn.None:
 		list.Filter.WaitsOnNobody = true
 	case waitingOn.Value == "":
 	case waitingOn.Value == "me":
-		person, ok := h.personWithCredential(w, r)
-		if !ok {
-			return
+		person, err := h.Kit.Person(r)
+		if err != nil {
+			return AskListV2{}, err
 		}
 		list.Filter.WaitsOn = &person.ID
 	default:
 		login, err := h.Kit.SignedIn(r.Context(), waitingOn.Value)
 		if err != nil {
-			h.Kit.Refuse(w, r, err)
-			return
+			return AskListV2{}, err
 		}
 		list.Filter.WaitsOn = &login
 	}
 	listed, err := h.Asks.List(r.Context(), caller.Actor, list)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+		return AskListV2{}, err
 	}
 	reader := h.Kit.Trees(r.Context(), texttrees.Wanted(r))
 	rows, err := h.finishedV2(r.Context(), caller.Actor, listed.Shown, include, reader)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+		return AskListV2{}, err
 	}
 	answer := AskListV2{Count: listed.Total, WaitingOnHuman: listed.OnHuman, WaitingOnAgent: listed.OnAgent, AsOf: apiform.Timestamp(listed.AsOf)}
 	if list.Source == nil {
-		answer.Page = routing.NewPage(rows, listed.Total, query.PageQuery)
+		answer.Page = routing.NewPage(rows, listed.Total, in.Query())
 	} else {
-		answer.questions(rows, listed)
-		answer.Page = routing.PageOf(answer.Items, query.PageQuery)
+		fillQuestions(&answer, rows, listed)
+		answer.Page = routing.PageOf(answer.Items, in.Query())
 		answer.Count = answer.Total
 	}
-	w.Header().Set(contracts.DispatchAsOfHeader, answer.AsOf)
-	h.Kit.Answer(w, http.StatusOK, answer)
+	return answer, nil
 }
 
-func (a *AskListV2) questions(rows []displaymodel.AskV2, listed asking.Listed) {
+func given[T any](sent routing.Optional[T]) *T {
+	if !sent.Set {
+		return nil
+	}
+	return &sent.Value
+}
+
+func fillQuestions(a *AskListV2, rows []displaymodel.AskV2, listed asking.Listed) {
 	blocks := map[string][]string{}
 	for _, question := range listed.Questions {
 		blocks[question.Ask] = append(blocks[question.Ask], question.BlockID)
@@ -253,25 +226,23 @@ func (h *Routes) source(ctx context.Context, caller Caller, named string) (askin
 
 // GetV2 reads an ask on /api/v2. The answer names the document the ask is on only where namesDocument
 // is set.
-func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Query, namesDocument bool) {
-	caller, ok := h.caller(w, r)
-	if !ok {
-		return
+func (h *Routes) GetV2(r *http.Request, in *askops.ReadInput, namesDocument bool) (displaymodel.AskV2, error) {
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return displaymodel.AskV2{}, err
 	}
-	if slices.Contains(query.Include, marked) {
-		if _, held := h.heldAsk(w, r); !held {
-			return
+	if slices.Contains(in.Include, marked) {
+		if _, err := h.heldAsk(r); err != nil {
+			return displaymodel.AskV2{}, err
 		}
 	}
-	include, ok := h.including(w, r, query.Include, alone)
-	if !ok {
-		return
-	}
-	id := r.PathValue("id")
-	found, err := h.one(r.Context(), include.reader(caller.Actor), id, asks.One(id).Resolved(), include.showing())
+	include, err := h.including(r, in.Include, alone)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+		return displaymodel.AskV2{}, err
+	}
+	found, err := h.one(r.Context(), include.reader(caller.Actor), in.ID, asks.One(in.ID).Resolved(), include.showing())
+	if err != nil {
+		return displaymodel.AskV2{}, err
 	}
 	if !namesDocument {
 		found.Asks[0].Document = nil
@@ -281,10 +252,9 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 		err = h.anchor(r.Context(), rows, found.UndatedBlocks)
 	}
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+		return displaymodel.AskV2{}, err
 	}
-	h.Kit.Answer(w, http.StatusOK, rows[0])
+	return rows[0], nil
 }
 
 func (h *Routes) one(ctx context.Context, reader asks.Reader, id string, ask asks.Case, showing asking.Showing) (asking.Shown, error) {
@@ -311,8 +281,9 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 			return
 		}
 	}
-	include, ok := h.including(w, r, query.Include, inPage)
-	if !ok {
+	include, err := h.including(r, query.Include, inPage)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
 		return
 	}
 	show := include.showing()

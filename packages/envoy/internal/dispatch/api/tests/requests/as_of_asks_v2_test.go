@@ -656,7 +656,7 @@ func (w *inheritedAsks) requireEveryRead(t *testing.T, reads map[string][]string
 	for _, route := range api.ServerRoutesForTest(w.Served) {
 		if holdsAskRow(reflect.TypeOf(route.ShapeForAPI().Response), map[reflect.Type]bool{}) {
 			pattern := route.Method + " " + route.Pattern
-			routes.HandleFunc(pattern, route.Handler)
+			routes.Handle(pattern, http.NotFoundHandler())
 			unread[pattern] = true
 		}
 	}
