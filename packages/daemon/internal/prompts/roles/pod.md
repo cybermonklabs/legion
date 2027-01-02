@@ -28,7 +28,6 @@
 - **Recorded decisions.** Record questions, departures from the task, spec or plan, and decisions in the affected task's Dispatch thread. Use the issue if no thread fits. A comment that mentions no role reaches none. Mention the responsible role with `dispatch comment --mention-role <role>`, using the last part of its role topic, after the last dot. Or send only the comment link to that topic. The architect also puts each later decision in its task's text and, for a running task, sends a message that links the recorded decision. Act on architect decisions once recorded, without waiting for a plan revision. Only the root architect posts in the person's issue-tree status thread.
 - **Overlapping work.** Send overlapping paths and evidence to the architect of the other issue tree in a Dispatch comment, without waiting.
 - **Repeat checks.** Give the reader the diff since the same scope was last checked, the last verdict and any open findings, including when its session changed. Check unresolved findings, anything the diff can affect and anything not checked before. Include unchanged callers the diff can affect. Report blocking defects noticed elsewhere without searching for them. Repeat the full check only if a shared assumption changed. Explain why it affects the whole.
-  Use “Manual checks” below for the separate results in Verification.
   - After three rounds, report open findings to whoever uses the work next. The tester and reviewer follow “Three rounds, then a step back” after three returns. If no review task attests the implementation, give each fix to a new reader until it passes.
 
 #### Three rounds, then a step back
@@ -51,6 +50,7 @@
   Diagnose a failed required CI job, a conflict, or a staging failure the merge bot attributes to the change.
 - **Verification checks.** For a pull request, use the Verification checks that name its branch in `branches`. If none name it, use the checks without `branches`.
 - **Manual checks.** Assign each manual pre-merge check for the submitted work using the plan's checking assignment.
+  Use this procedure for manual results in Verification, including after a repeat test or review.
   If both a tester and a reviewer cover the work, only the tester decides.
   If no tester covers the work, only its assigned reviewer decides, even when a tester covers other work.
   Use the same checking assignment rule for joined work, custom checking roles and replacement workers.
