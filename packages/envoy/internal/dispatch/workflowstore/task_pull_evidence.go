@@ -169,8 +169,7 @@ var branchPullsQuery = `
 	join pull_request_heads h on h.issue_key = $1
 		and case when r.repository_id > 0 and coalesce(h.pull_repository_id, 0) > 0 then h.pull_repository_id = r.repository_id
 			else lower(h.repo) = r.repo end
-		and (r.number = 0 and h.head_ref = r.branch or r.number > 0 and h.number = r.number)` +
-	store.PullRequestRepositoryProofJoins + `
+		and (r.number = 0 and h.head_ref = r.branch or r.number > 0 and h.number = r.number)
 	where h.attribution_complete
 	  and (h.state in ('open', 'merged') and (h.head_sha = r.head or exists (
 		select from pull_request_former_heads former
