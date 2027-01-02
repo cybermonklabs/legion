@@ -53,9 +53,10 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 	seed.itemBlockLink(ItemAsk, parted, "b1", 0, "ACME-1", seed.at(110))
 	seed.itemBlockLink(ItemAsk, parted, "b2", 1, "ACME-1", seed.at(110))
 
-	for _, at := range []int{109, 108} {
-		seed.itemBlockLink(ItemComment, seed.comment("ACME-1", nil, seed.at(8)), "b1", 0, "ACME-1", seed.at(at))
-	}
+	ownMessage := seed.message("ACME-1", seed.at(7))
+	seed.itemBlockLink(ItemComment, ownMessage, "b1", 0, "ACME-1", seed.at(109))
+	ownComment := seed.comment("ACME-1", nil, seed.at(8))
+	seed.itemBlockLink(ItemComment, ownComment, "b1", 0, "ACME-1", seed.at(108))
 	ownAsk := seed.ask("ACME-1", seed.at(9))
 	seed.itemBlockLink(ItemAsk, ownAsk, "b1", 0, "ACME-1", seed.at(107))
 
@@ -68,8 +69,8 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 	tie := seed.comment("ACME-5", nil, seed.at(12))
 	seed.itemBlockLink(ItemComment, tie, "b1", 0, "ACME-1", seed.at(105))
 
-	later := seed.comment("ACME-2", nil, seed.at(13))
-	seed.itemBlockLink(ItemComment, later, "b1", 0, "ACME-1", seed.at(100))
+	otherMessage := seed.message("ACME-2", seed.at(13))
+	seed.itemBlockLink(ItemComment, otherMessage, "b1", 0, "ACME-1", seed.at(100))
 
 	for number := range 10 {
 		at := seed.at(20 + 8*number)
@@ -99,18 +100,22 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 			{"mentions", "artifact", fixture.privateDocument},
 			{"mentions", "ask", seed.ask("PRIV-2", seed.at(172))},
 			{"mentions", "comment", seed.comment("PRIV-2", nil, seed.at(173))},
+			{"mentions", "comment", seed.message("PRIV-2", seed.at(174))},
 		}
 		for at, row := range fixture.privateRows[2:] {
 			seed.mention(row.nodeKind, row.nodeID, "ACME-1", seed.at(171+at))
 		}
 		privateAsk := seed.ask("PRIV-2", seed.at(177))
 		fixture.privateRows = append(fixture.privateRows,
-			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemAsk, privateAsk, "b1", 0, "ACME-1", seed.at(177))})
+			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemAsk, privateAsk, "b1", 0, "ACME-1", seed.at(177))},
+			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemComment, privateMessage, "b1", 0, "ACME-1", seed.at(178))})
 		private := referencedByItem{name: "the project PRIV", hidden: readsPRIVNot}
 		private.removal = append(private.removal, referencedByHiddenPost(ItemComment, privateComment)...)
 		private.removal = append(private.removal, referencedByHiddenPost(ItemAsk, fixture.privateRows[3].nodeID)...)
 		private.removal = append(private.removal, referencedByHiddenPost(ItemComment, fixture.privateRows[4].nodeID)...)
+		private.removal = append(private.removal, referencedByHiddenPost(ItemComment, fixture.privateRows[5].nodeID)...)
 		private.removal = append(private.removal, referencedByHiddenPost(ItemAsk, privateAsk)...)
+		private.removal = append(private.removal, referencedByHiddenPost(ItemComment, privateMessage)...)
 		private.removal = append(private.removal, referencedByHiddenDocument("", nil, fixture.privateDocument).removal...)
 		blockDocument, _ := seed.documentIn("PRIV", "", "secret-blocks-md", seed.at(190))
 		seed.indexedBlockLinks(blockDocument, 1, seed.at(190), "The private document cites dispatch://ACME-1.\n")
@@ -209,12 +214,6 @@ const referencedByMissingUUID = "00000000-0000-4000-8000-000000000404"
 func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	t.Helper()
 	database := storetest.Open(t)
-	// A later release stores a post to one session as a comment with no issue and no document, on a
-	// schema without comments_one_owner_or_session, and this build's loaders resolve neither it nor its blocks.
-	// The seed's transaction cannot drop the constraint once it holds a comment's pending triggers.
-	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner_or_session`); err != nil {
-		t.Fatalf("drop comments_one_owner_or_session, as that release's schema does: %v", err)
-	}
 	seed := beginReferencedBySeed(t, database)
 	createReferenceProject(t, seed.tx, "ACME")
 	seed.issue("ACME-1", nil, seed.at(0))
@@ -231,16 +230,25 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 		dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: kind, fromID: referencedByMissingUUID})
 	}
 
-	seed.itemBlockLink(ItemComment, seed.comment("ACME-2", nil, seed.at(3)), "b1", 0, "ACME-1", next())
-	seed.itemBlockLink(ItemAsk, seed.ask("ACME-2", seed.at(3)), "b1", 0, "ACME-1", next())
+	items := map[ItemKind]func(issue string, at time.Time) string{
+		ItemAsk:     seed.ask,
+		ItemComment: func(issue string, at time.Time) string { return seed.comment(issue, nil, at) },
+	}
+	for _, kind := range itemKinds {
+		item := items[kind]("ACME-2", seed.at(3))
+		seed.itemBlockLink(kind, item, "b1", 0, "ACME-1", next())
+	}
 
-	post, partedPost := seed.comment("ACME-2", nil, seed.at(4)), seed.comment("ACME-2", nil, seed.at(4))
-	execFixture(t, seed.tx, "take the posts' issue away", `update comments set issue_key = null where id = any($1::uuid[])`, []string{post, partedPost})
-	seed.mention("comment", post, "ACME-1", next())
-	postBlock := seed.itemBlockLink(ItemComment, partedPost, "b1", 0, "ACME-1", next())
-	dropped = append(dropped,
-		inEdgeKey{kind: "mentions", fromKind: "comment", fromID: post},
-		inEdgeKey{kind: "mentions", fromKind: ItemComment.BlockKind(), fromID: postBlock})
+	direct := scanFixture(t, seed.tx, "send alice's message to one session", `
+		insert into comments (author, body, direct_session_id, created_at)
+		values ('{"kind":"user","id":"alice"}', 'A direct message.', 's1', $1) returning id::text`, seed.at(4))
+	partedDirect := scanFixture(t, seed.tx, "send alice's message in parts to one session", `
+		insert into comments (author, body, direct_session_id, created_at)
+		values ('{"kind":"user","id":"alice"}', 'A direct message in parts.', 's1', $1) returning id::text`, seed.at(4))
+	seed.mention("comment", direct, "ACME-1", next())
+	directBlock := seed.itemBlockLink(ItemComment, partedDirect, "b1", 0, "ACME-1", next())
+	dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: "comment", fromID: direct},
+		inEdgeKey{kind: "mentions", fromKind: ItemComment.BlockKind(), fromID: directBlock})
 
 	gone := seed.comment("ACME-2", nil, seed.at(5))
 	goneAt := next()
@@ -258,7 +266,7 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	unsent := seed.comment("ACME-2", nil, seed.at(7))
 	unsentAt := next()
 	seed.itemBlockLink(ItemComment, unsent, "b1", 0, "ACME-1", unsentAt)
-	execFixture(t, seed.tx, "delete a comment whose block's link stands", `
+	execFixture(t, seed.tx, "delete a message whose block's link stands", `
 		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, unsent, unsentAt)
 
 	deleted, deletedRefKey := seed.document("", "deleted-md", seed.at(8))
@@ -271,13 +279,15 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	seed.mention("comment", ownComment, "ACME-1", next())
 	ownAsk := seed.ask("ACME-1", seed.at(10))
 	seed.mention("ask", ownAsk, "ACME-1", next())
+	ownMessage := seed.message("ACME-1", seed.at(11))
+	seed.mention("comment", ownMessage, "ACME-1", next())
 	notes, _ := seed.document("", "notes-md", seed.at(17))
 	seed.indexedBlockLinks(notes, 1, next(), "A note on dispatch://ACME-1.\n")
 
 	otherAsk := seed.ask("ACME-2", seed.at(13))
 	seed.mention("ask", otherAsk, "ACME-1", next())
-	otherComment := seed.comment("ACME-2", nil, seed.at(14))
-	seed.mention("comment", otherComment, "ACME-1", next())
+	otherMessage := seed.message("ACME-2", seed.at(14))
+	seed.mention("comment", otherMessage, "ACME-1", next())
 	project, _ := seed.document("", "project-md", seed.at(15))
 	unowned := scanFixture(t, seed.tx, "comment on a project document", `
 		insert into comments (artifact_id, author, body, created_at)
@@ -373,6 +383,13 @@ func (s *referencedBySeed) comment(issue string, artifact *string, at time.Time)
 	return scanFixture(s.t, s.tx, "create a comment of "+issue, `
 		insert into comments (issue_key, artifact_id, author, body, created_at)
 		values (nullif($1, ''), $2::uuid, '{"kind":"user","id":"alice"}', 'A comment.', $3) returning id::text`, issue, artifact, at)
+}
+
+func (s *referencedBySeed) message(issue string, at time.Time) string {
+	s.t.Helper()
+	return scanFixture(s.t, s.tx, "create a message of "+issue, `
+		insert into comments (issue_key, author, body, created_at)
+		values ($1, '{"kind":"user","id":"alice"}', 'A message.', $2) returning id::text`, issue, at)
 }
 
 func (s *referencedBySeed) ask(issue string, at time.Time) string {

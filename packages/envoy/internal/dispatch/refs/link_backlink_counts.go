@@ -12,7 +12,8 @@ func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
 		sources = linkSourcesAtBlocks
 	}
 	into := func(toIDIs string) string {
-		return `select l.to_id, ` + linkSourceKind + ` as kind, ` + linkSourceID + ` as id, block.address
+		return `select ` + target.countedAt(`l.to_id`) + ` as to_id, ` + linkSourceKind + ` as kind, ` + linkSourceID + ` as id, block.address,
+			case l.from_kind when '` + string(ItemComment) + `' then l.from_id end as comment
 			from text_links l
 			` + sources + `
 			where l.to_kind = '` + graphstore.StoredLinkKind(target.kind) + `' and l.to_id collate "C"` + toIDIs + ` and l.from_kind = any($2)` + exclude + ` and ` + linkAllowed
@@ -20,9 +21,11 @@ func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
 	links := into(target.addressed())
 	if target.blocks != "" {
 		counted, keyed := target.currentBlockOfItem()
-		links = `select ` + counted + ` as to_id, r.kind, r.id, r.address from ` + target.blocks + ` part
-			cross join lateral (` + into(` = part.node_id`) + ` offset 0) r
-			where ` + keyed
+		links = `select part.item as to_id, r.kind, r.id, r.address, r.comment from (
+				select ` + counted + ` as item, ` + target.partAddress() + ` as linked from ` + target.blocks + ` part where ` + keyed + `
+				offset 0
+			) part
+			cross join lateral (` + into(` = part.linked`) + ` offset 0) r`
 	}
 	refused := refusedBlocks(BlockNodeKind, `node.state = '`+graphstore.StateGone+`' or `)
 	for _, item := range itemKinds {
@@ -32,9 +35,11 @@ func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
 	}
 	return `select linked.to_id from (
 		with links as materialized (` + links + `),
+		direct_posts as materialized (` + directPostsAmong(`select distinct links.comment from links where links.comment is not null`) + `),
 		refused (id) as materialized (` + refused + `)
 		select links.to_id from links
-		where (links.address is null or links.address not in (select refused.id from refused))
+		where (links.comment is null or links.comment not in (select direct.id from direct_posts direct))
+			and (links.address is null or links.address not in (select refused.id from refused))
 			and (links.kind in ` + blockNodeKinds + ` or ` + VisibleEnd(refsSources, `links.kind`, `links.id`, false, backlinkSeen) + `)
 	) linked`
 }

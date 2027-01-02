@@ -26,11 +26,6 @@ func sameRoleHolders(a, b []model.IssueRoleHolderRecord) bool {
 	})
 }
 
-type issueRoleHolder struct {
-	Role    string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session string `json:"session" required:"true"`
-}
-
 type issueRoleHolders struct {
 	Issue    string                        `json:"issue"`
 	Holders  []model.IssueRoleHolderRecord `json:"holders"`

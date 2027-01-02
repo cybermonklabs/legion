@@ -48,7 +48,7 @@ func DocumentIsCited(ctx context.Context, q store.Queryer, artifactID, refKey st
 		select exists(select 1 from text_links l
 			where (`+LinkedTo("l", "'artifact'", "$2")+`
 					or l.to_kind = 'block' and l.to_id collate "C" >= $2 || '#' and l.to_id collate "C" < $2 || '$')
-				and not (l.from_kind = 'artifact' and l.from_id = $1))
+				and not (l.from_kind = 'artifact' and l.from_id = $1) and not `+linkOfDirectPost("l")+`)
 	`, artifactID, refKey).Scan(&cited); err != nil {
 		return false, fmt.Errorf("read what cites the document %s: %w", artifactID, err)
 	}

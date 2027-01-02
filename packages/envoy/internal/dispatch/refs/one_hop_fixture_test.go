@@ -185,10 +185,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	}
 	item := func(kind ItemKind, issueKey, words string, parts ...string) uuid.UUID {
 		id := seededUUID(random)
-		tables, err := kind.tables()
-		if err != nil {
-			t.Fatal(err)
-		}
+		tables := testTables(t, kind)
 		add(tables.items, id.String(), issueKey, edgesFixtureActor, words)
 		for position, part := range parts {
 			add(tables.blocks, fixtureItemBlockRow(kind, id.String(), "b"+strconv.Itoa(position+1), position, part, words, at)...)
@@ -197,6 +194,9 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		return id
 	}
 	itemLink := func(kind ItemKind, id uuid.UUID, block, toKind, toID string) {
+		if kind == ItemMessage {
+			kind = ItemComment
+		}
 		link(string(kind), id.String(), block, "mentions", toKind, toID, nil)
 	}
 
@@ -257,10 +257,17 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	plain := item(ItemMessage, "CORE-2", "A message.")
 	blocked := item(ItemMessage, "CORE-2", "Intro.\n\nA message of two blocks.", "paragraph", "paragraph")
 	otherAsk := item(ItemAsk, "OPS-1", "The other project's ask", AskQuestionPart)
+	postKind := func(kind ItemKind) string {
+		if kind == ItemMessage {
+			return string(ItemComment)
+		}
+		return string(kind)
+	}
 	own := map[[2]string]bool{
 		{"issue", "CORE-2"}: true, {"artifact", spec.id.String()}: true, {"artifact", notes.id.String()}: true,
 		{"ask", question.String()}: true, {"ask", second.String()}: true,
 		{"comment", unindexed.String()}: true, {"comment", indexed.String()}: true,
+		{"comment", plain.String()}: true, {"comment", blocked.String()}: true,
 		{"message", plain.String()}: true, {"message", blocked.String()}: true,
 	}
 
@@ -289,7 +296,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	itemLinks := func(kind ItemKind, id uuid.UUID, block string, js ...int) {
 		for _, j := range js {
 			itemLink(kind, id, block, "artifact", first[j].refKey)
-			out(model.ReferenceVia{Kind: string(kind), ID: id.String()}, "mentions", "artifact", first[j].refKey)
+			out(model.ReferenceVia{Kind: postKind(kind), ID: id.String()}, "mentions", "artifact", first[j].refKey)
 		}
 	}
 	itemLinks(ItemComment, unindexed, "", 1, 2, 3, 4, 8, 9, 10)
@@ -307,7 +314,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		return model.ReferenceVia{Kind: "artifact", ID: doc.refKey}
 	}
 	itemVia := func(kind ItemKind, id uuid.UUID) model.ReferenceVia {
-		return model.ReferenceVia{Kind: string(kind), ID: id.String()}
+		return model.ReferenceVia{Kind: postKind(kind), ID: id.String()}
 	}
 	type ownTarget struct {
 		kind, id string

@@ -862,8 +862,11 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 							return nil
 						})
 					})
+					statements = slices.DeleteFunc(statements, func(statement explaintest.Statement) bool {
+						return slices.Contains([]string{store.SavePlanCacheMode, store.LocalSettingSQL, store.RestorePlanCacheMode}, statement.SQL)
+					})
 					if len(statements) != 1 {
-						t.Fatalf("queued %d statements, want one", len(statements))
+						t.Fatalf("queued %d statements beside those that set how it is planned, want one", len(statements))
 					}
 					statement := statements[0]
 					if operation.name != "insert" {

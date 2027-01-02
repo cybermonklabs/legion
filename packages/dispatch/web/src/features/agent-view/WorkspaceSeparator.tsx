@@ -1,7 +1,6 @@
 import { type ReactNode, useRef } from "react";
-
+import { useKeymap } from "../../hooks/keymap";
 import { borderDefault, focusVisibleRing } from "../../theme/shell-classes";
-import { useKeymap } from "../shell/keymap";
 import { WORKSPACE_WIDTH_STEP } from "./workspace-width";
 
 export function WorkspaceSeparator({

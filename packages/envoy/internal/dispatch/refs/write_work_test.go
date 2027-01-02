@@ -32,6 +32,14 @@ type otherDocuments struct {
 	named string
 }
 
+type listedStatistics int
+
+const (
+	noStatistics listedStatistics = iota
+	ofTheRows
+	ofNoRowYet
+)
+
 var namingEightEach = otherDocuments{2000, "1, 2, 3, 4, 5, 6, 7, 8"}
 
 func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
@@ -41,16 +49,17 @@ func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 		name        string
 		links, most int
 		others      otherDocuments
-		statistics  bool
+		statistics  listedStatistics
 		control     func(listedWrite) explaintest.Statement
 	}{
-		{"a long list with statistics", 1500, 1500 * 1500 / 10, namingEightEach, true, listedWrite.deleteNamingItsDocumentByAConstant},
-		{"a long list without statistics", 1500, 1500 * 1500 / 10, namingEightEach, false, nil},
-		{"a long list without statistics and no other document", 1500, 1500 * 1500 / 10, otherDocuments{0, "1"}, false, nil},
-		{"a short list with statistics", 8, 500, namingEightEach, true, nil},
-		{"a short list without statistics", 8, 500, namingEightEach, false, listedWrite.deleteNamingItsDocumentInText},
-		{"a short list without statistics in a table small enough to read whole", 8, 5000, otherDocuments{100, namingEightEach.named}, false, nil},
-		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, false, listedWrite.deleteNamingItsDocumentInText},
+		{"a long list with statistics", 1500, 1500 * 1500 / 10, namingEightEach, ofTheRows, listedWrite.deleteNamingItsDocumentByAConstant},
+		{"a long list without statistics", 1500, 1500 * 1500 / 10, namingEightEach, noStatistics, nil},
+		{"a long list without statistics and no other document", 1500, 1500 * 1500 / 10, otherDocuments{0, "1"}, noStatistics, nil},
+		{"a short list with statistics", 8, 500, namingEightEach, ofTheRows, nil},
+		{"a short list without statistics", 8, 500, namingEightEach, noStatistics, listedWrite.deleteNamingItsDocumentInText},
+		{"a short list without statistics in a table small enough to read whole", 8, 5000, otherDocuments{100, namingEightEach.named}, noStatistics, nil},
+		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, noStatistics, listedWrite.deleteNamingItsDocumentInText},
+		{"1,000 links in tables analyzed before their rows were committed", 1000, 1000 * 1000 / 10, otherDocuments{0, "1"}, ofNoRowYet, nil},
 	} {
 		t.Run(stored.name, func(t *testing.T) {
 			t.Parallel()
@@ -117,7 +126,7 @@ var listedTables = map[string]string{
 	"comment_blocks": "comment_id",
 }
 
-func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherDocuments, statistics bool) listedWrite {
+func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherDocuments, statistics listedStatistics) listedWrite {
 	t.Helper()
 	write := listedWrite{database: storetest.Open(t), at: time.Now().UTC().Truncate(time.Microsecond), links: links}
 	for table := range listedTables {
@@ -131,13 +140,10 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 		write.document, write.refKey = createReferenceArtifact(t, tx, "CORE-1", "CORE", "listed")
 		write.comment = createReferenceComment(t, tx, "CORE-1")
 		body := listedBody("Said", 1, links)
-		_, err := IndexItem(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{}), nil)
-		return err
-	}); err != nil {
-		t.Fatalf("store the document and the comment: %v", err)
-	}
-	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, fmt.Sprintf(`
+		if _, err := IndexItem(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{}), nil); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			set local session_replication_role = replica;
 			create temporary table source on commit drop as
 				select md5('other document ' || d)::uuid::text as id, n from generate_series(1, %[4]d) d, unnest(array[%[5]s]) n
@@ -156,13 +162,20 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 				select id::uuid, 'b' || n, id || '#b' || n, n, 'paragraph', '', '', 1, now() from source where id <> '%[1]s';
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
 				select 'comment', id::uuid, 'b' || n, 'mentions', 'issue', 'CORE-' || n, now() from source where id <> '%[1]s';
-		`, write.document, links, write.refKey, others.count, others.named))
-		return err
+		`, write.document, links, write.refKey, others.count, others.named)); err != nil {
+			return err
+		}
+		if statistics == ofNoRowYet {
+			for table := range listedTables {
+				analyzeRelations(t, write.database, table)
+			}
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("store the document among %d others: %v", others.count, err)
+		t.Fatalf("store the document and the comment among %d other documents: %v", others.count, err)
 	}
 	for table, source := range listedTables {
-		if !statistics {
+		if statistics != ofTheRows {
 			break
 		}
 		if _, err := write.database.Pool.Exec(ctx, fmt.Sprintf(`alter table %s alter %s set (n_distinct = -1)`, table, source)); err != nil {
@@ -175,7 +188,7 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 		slices.Collect(maps.Keys(listedTables))).Scan(&analyzed); err != nil {
 		t.Fatalf("count the tables with statistics: %v", err)
 	}
-	if want := map[bool]int{true: len(listedTables)}[statistics]; analyzed != want {
+	if want := map[listedStatistics]int{ofTheRows: len(listedTables)}[statistics]; analyzed != want {
 		t.Fatalf("%d of the write's tables have statistics, want %d", analyzed, want)
 	}
 	return write

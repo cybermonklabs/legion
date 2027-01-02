@@ -24,12 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-func requireMessageFacts(t *testing.T, what string, node model.GraphNode, want apitest.NodeFacts) {
-	t.Helper()
-	want.ParentVersion = node.ParentVersion
-	apitest.RequireFacts(t, what, node, want)
-}
-
 func requireSameNode(t *testing.T, what string, got, want model.GraphNode) {
 	t.Helper()
 	if got.Kind != want.Kind || got.ID != want.ID {
@@ -184,7 +178,7 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 		{"the comment in the ask's thread", itemRef("comment", inThread.ID), unchanged(alice, inThread.CreatedAt, &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: itemRef("ask", ask.ID), NamedDocument: namesSpec}, nil)},
 		{"the anchored ask", itemRef("ask", anchoredAsk.ID), unchanged(alice, anchoredAsk.CreatedAt, ofSpec, new(1))},
 		{"the message", itemRef("message", message.ID), unchanged(alice, message.CreatedAt, ofChild, nil)},
-		{"the reply message", itemRef("message", replyMessage.ID), unchanged(alice, replyMessage.CreatedAt, &model.NodeParent{Kind: "message", ID: message.ID, Ref: itemRef("message", message.ID), NamedDocument: namesSpec}, nil)},
+		{"the reply message", itemRef("message", replyMessage.ID), unchanged(alice, replyMessage.CreatedAt, &model.NodeParent{Kind: "comment", ID: message.ID, Ref: itemRef("comment", message.ID), NamedDocument: namesSpec}, nil)},
 		{"the file", childRef + "/artifact/" + file.Slug, apitest.NodeFacts{MadeBy: alice, MadeAt: &file.CreatedAt, ChangedBy: alice, ChangedAt: new(apitest.VersionOf(t, database, file.ID, 1).CreatedAt), Parent: ofChild}},
 		{"the image", childRef + "/artifact/" + image.Slug, apitest.NodeFacts{MadeBy: alice, MadeAt: &image.CreatedAt, ChangedBy: alice, ChangedAt: new(apitest.VersionOf(t, database, image.ID, 1).CreatedAt), Parent: ofChild}},
 		{"the approval request", itemRef("ask", approval.ID), unchanged(session, approval.CreatedAt, ofSpec, new(2))},
@@ -356,9 +350,9 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message.\n\nIts second paragraph."}, "alice")
 	messageRef := issueRef + "/message/" + message.ID
-	ofMessage := &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef,
+	ofMessage := &model.NodeParent{Kind: "comment", ID: message.ID, Ref: issueRef + "/comment/" + message.ID,
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}
-	requireMessageFacts(t, "the message as sent", apitest.ReadNode(t, handler, messageRef),
+	apitest.RequireFacts(t, "the message as sent", apitest.ReadNode(t, handler, messageRef),
 		apitest.NodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofIssue})
 	messageBlockRefs := func(step string) map[string]string {
 		t.Helper()
@@ -371,25 +365,25 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 		return refs
 	}
 	sent := messageBlockRefs("read the message's blocks as sent")
-	requireMessageFacts(t, "a block of the message as sent", apitest.ReadNode(t, handler, sent["Its second paragraph."]),
-		apitest.NodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofMessage})
+	apitest.RequireFacts(t, "a block of the message as sent", apitest.ReadNode(t, handler, sent["Its second paragraph."]),
+		apitest.NodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofMessage, ParentVersion: new(1)})
 	edited := apitest.EditIssueMessage(t, handler, message.ID, "A message.\n\nIts second paragraph, reworded.\n\nAnd a third.", "alice")
 	if edited.EditedAt == nil || !edited.EditedAt.After(message.CreatedAt) {
 		t.Fatalf("the message's edit at %v is not after it was sent at %s", edited.EditedAt, message.CreatedAt)
 	}
-	requireMessageFacts(t, "the message alice edited", apitest.ReadNode(t, handler, messageRef),
+	apitest.RequireFacts(t, "the message alice edited", apitest.ReadNode(t, handler, messageRef),
 		apitest.NodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofIssue})
 	corrected := messageBlockRefs("read the message's blocks after the edit")
 	if corrected["A message."] != sent["A message."] {
 		t.Fatalf("the block the edit left alone is %s, want the block the message was sent with, %s",
 			corrected["A message."], sent["A message."])
 	}
-	requireMessageFacts(t, "the message block the edit left alone", apitest.ReadNode(t, handler, corrected["A message."]),
-		apitest.NodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofMessage})
-	requireMessageFacts(t, "the message block the edit reworded", apitest.ReadNode(t, handler, corrected["Its second paragraph, reworded."]),
-		apitest.NodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofMessage})
-	requireMessageFacts(t, "the message block the edit added", apitest.ReadNode(t, handler, corrected["And a third."]),
-		apitest.NodeFacts{MadeBy: alice, MadeAt: edited.EditedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofMessage})
+	apitest.RequireFacts(t, "the message block the edit left alone", apitest.ReadNode(t, handler, corrected["A message."]),
+		apitest.NodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofMessage, ParentVersion: new(1)})
+	apitest.RequireFacts(t, "the message block the edit reworded", apitest.ReadNode(t, handler, corrected["Its second paragraph, reworded."]),
+		apitest.NodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofMessage, ParentVersion: new(2)})
+	apitest.RequireFacts(t, "the message block the edit added", apitest.ReadNode(t, handler, corrected["And a third."]),
+		apitest.NodeFacts{MadeBy: alice, MadeAt: edited.EditedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofMessage, ParentVersion: new(2)})
 
 	unclaimed := apitest.ReadNode(t, handler, issueRef)
 	apitest.Succeeded(t, "claim the issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/claim", map[string]any{}, "bob"))
@@ -419,8 +413,8 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 	body := "One.\n\nSee " + citedRef + "."
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": body}, "alice")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
-	posts := []struct{ kind, id, table string }{
-		{"comment", comment.ID, "comments"}, {"message", message.ID, "messages"},
+	posts := []struct{ kind, id string }{
+		{"comment", comment.ID}, {"message", message.ID},
 	}
 	requireEdited := func(step string, node model.GraphNode, want *time.Time) {
 		t.Helper()
@@ -460,7 +454,7 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 	apitest.EditIssueMessage(t, handler, message.ID, "One, reworded.\n\nSee "+citedRef+".", "alice")
 	for _, post := range posts {
 		var editedAt time.Time
-		if err := database.Pool.QueryRow(ctx, `select edited_at from `+post.table+` where id = $1`, post.id).Scan(&editedAt); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select edited_at from comments where id = $1`, post.id).Scan(&editedAt); err != nil {
 			t.Fatalf("read the edit of %s %s: %v", post.kind, post.id, err)
 		}
 		requirePost("after the edit", post.kind, post.id, &editedAt)

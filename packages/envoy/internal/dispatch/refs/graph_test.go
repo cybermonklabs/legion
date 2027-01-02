@@ -527,10 +527,7 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 	blockKind, blocks := "block", `select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $4`
 	if query.Kind != "artifact" {
 		item := ItemKind(query.Kind)
-		tables, err := item.tables()
-		if err != nil {
-			t.Fatalf("the count case reads no blocks of kind %q: %v", query.Kind, err)
-		}
+		tables := testTables(t, item)
 		blockKind = item.BlockKind()
 		blocks = `select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = $4::uuid and b.position is not null`
 	}
@@ -773,7 +770,7 @@ func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, po
 	if position == nil {
 		removedAt = at
 	}
-	tables, _ := kind.tables()
+	tables := fixtureTables(kind)
 	if kind == ItemMessage {
 		w.add(tables.blocks, itemID, blockID, node, position, "paragraph", "sha", "excerpt", at, at, removedAt, at)
 	} else {
@@ -1157,7 +1154,10 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	subject.hidden = append(subject.hidden, edgeAt("part_of", subject.blockKind, gone, "", at))
 	w.cite(&subject, &edgesSubject{})
 
-	replies := repliesFrom(kind)
+	replies := ItemComment
+	if kind == ItemMessage {
+		replies = ItemMessage
+	}
 	for _, block := range []string{subject.blocks[0], "", subject.gone} {
 		row := edgesItem{issue: new("CORE-1")}
 		var named *string

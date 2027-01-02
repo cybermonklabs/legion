@@ -108,7 +108,7 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		{"an item whose project cannot be read, the list unread", "dispatch", unread, unlisted, false, true},
 		{"a public item that asks for a login while no project is private", "dispatch", asksLogin, listed(), false, false},
 		{"a public item that asks for a login on a listener with no list", "dispatch", asksLogin, nil, false, false},
-		{"a public item that asks for a login while the list is unread", "dispatch", asksLogin, unlisted, false, false},
+		{"a public item that asks for a login while the list is unread", "dispatch", asksLogin, unlisted, false, true},
 		{"a public item that asks for a login which cannot be read, on a listener with no list", "dispatch", asksUnreadably, nil, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

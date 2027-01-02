@@ -293,8 +293,9 @@ func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want
 	}
 }
 
-// Postgres expects few rows of a text that it has no statistics of. Where it reads the rows of the
-// document for each named link, one of these statements handles over a hundred million rows.
+// Postgres expects few rows of a text that it has no statistics of, and one row in all of a table that was analyzed
+// before its rows were committed. Where it reads the rows of the document for each named link, one of these statements
+// handles over a hundred million rows.
 func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 	t.Parallel()
 	const links, rowsForEach = 13107, 20
@@ -317,8 +318,19 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 			blockID: fmt.Sprintf("block-%d", i), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)},
 		}, createdAt: time.Now(), sourceSeq: &position})
 	}
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-		t.Run(mode, func(t *testing.T) {
+	dropping := BlockIndexing{artifactID: document, refKey: refKey, version: 2}
+	for _, link := range indexing.added {
+		dropping.dropped = append(dropping.dropped, link.blockPair)
+	}
+	for _, planned := range []struct {
+		name, mode string
+		analyzed   bool
+	}{
+		{"force_custom_plan", "force_custom_plan", false},
+		{"force_generic_plan", "force_generic_plan", false},
+		{"force_generic_plan, analyzed before the rows were committed", "force_generic_plan", true},
+	} {
+		t.Run(planned.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -332,19 +344,23 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 			`, document, links); err != nil {
 				t.Fatalf("store the links of the whole text and of other blocks: %v", err)
 			}
+			if planned.analyzed {
+				analyzeRelations(t, database, "text_links")
+			}
 			statements := explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
 				return store.RunWrite(ctx, recorded, func(b *store.WriteBatch) error {
 					indexing.queueBlockRefs(b)
+					dropping.queueBlockRefs(b)
 					return nil
 				})
 			})
-			for index, plan := range explaintest.ExplainEach(t, ctx, tx, statements, mode) {
+			for index, plan := range explaintest.ExplainEach(t, ctx, tx, statements, planned.mode) {
 				if handled := explaintest.RowsHandled(explaintest.Nodes(t, plan)); handled > rowsForEach*links {
 					t.Errorf("statement %d handled %.0f rows for %d links, want at most %d:\n%s",
 						index+1, handled, links, rowsForEach*links, explaintest.Outline(t, plan))
 				}
 			}
-			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true)`, mode); err != nil {
+			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true)`, planned.mode); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -377,4 +393,53 @@ func randText(n int) string {
 		b[i] = alphabet[int(b[i])%len(alphabet)]
 	}
 	return string(b)
+}
+
+// PostgreSQL checks a key with a statement of its own for each written row. Under the plan_cache_mode
+// of a long list it plans that statement again each time, and no plan of the write shows it.
+func TestTheKeysOfALongListAreCheckedUnderTheSettingBeforeIt(t *testing.T) {
+	t.Parallel()
+	const blocks = 100
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	document, refKey := createReferenceArtifact(t, tx, "", "CORE", "design")
+	if _, err := tx.Exec(ctx, `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+		select $1::uuid, 'block-' || i, $2 || '#block-' || i, 'paragraph', '', '', 1, now() from generate_series(1, $3::int) as i
+	`, document, refKey, blocks); err != nil {
+		t.Fatalf("store the blocks: %v", err)
+	}
+	for _, statement := range []string{
+		`create temporary table key_checks (mode text)`,
+		`create function note_key_check() returns trigger language plpgsql as $$ begin
+			insert into key_checks values (current_setting('plan_cache_mode'));
+			return null;
+		end $$`,
+		`create trigger note_key_check after update of node_id, node_kind, node_address on document_blocks for each row execute function note_key_check()`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("note the setting that each key is checked under: %v", err)
+		}
+	}
+	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2,
+		placedParents: make([]*string, blocks), placedPositions: make([]*int32, blocks)}
+	for i := 1; i <= blocks; i++ {
+		indexing.placedIDs = append(indexing.placedIDs, fmt.Sprintf("block-%d", i))
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		indexing.queueBlockParents(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("place the blocks: %v", err)
+	}
+	checked := linesIn(t, tx, `select count(*) || ' under ' || mode from key_checks group by mode order by 1`)
+	if want := []string{"100 under auto"}; !slices.Equal(checked, want) {
+		t.Errorf("the keys of the placed blocks are checked under %q, want %q", checked, want)
+	}
 }

@@ -31,8 +31,6 @@ var nodeLoadsBySelect = []struct{ kind, holds string }{
 	{refs.ItemComment.BlockKind(), "from comment_blocks b\n\t\tjoin comments t"},
 	{refs.ItemAsk.BlockKind(), "from ask_blocks b\n\t\tjoin asks t"},
 	{graphstore.KindIssue, "select " + refs.IssueNodesTag},
-	{string(refs.ItemMessage), "select m.id::text, m.issue_key"},
-	{refs.ItemMessage.BlockKind(), "from message_blocks b\n\t\tjoin messages m"},
 }
 
 func nodeLoadKind(sql string) string {

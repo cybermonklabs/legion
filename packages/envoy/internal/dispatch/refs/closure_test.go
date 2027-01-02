@@ -575,10 +575,7 @@ func issueMembersDiff(t *testing.T, database *store.Store, issueKey string, vias
 
 func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey string) {
 	t.Helper()
-	tables, err := kind.tables()
-	if err != nil {
-		t.Fatal(err)
-	}
+	tables := testTables(t, kind)
 	column := "body"
 	if kind == ItemAsk {
 		column = "question"

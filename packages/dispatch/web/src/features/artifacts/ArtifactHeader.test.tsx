@@ -92,7 +92,7 @@ function version(number: number): Version {
 test("the version list's last row reads a failed page again, then the older versions", async () => {
   const user = userEvent.setup();
   const listArtifactVersions = spyOn(api, "listArtifactVersions")
-    .mockRejectedValueOnce(new ApiError(400, { code: "INVALID", error: "refused" }))
+    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "no" }))
     .mockResolvedValueOnce({ items: [version(3), version(2)], limit: 2, offset: 0, total: 3 })
     .mockResolvedValueOnce({ items: [version(1)], limit: 2, offset: 2, total: 3 });
   const view = render(

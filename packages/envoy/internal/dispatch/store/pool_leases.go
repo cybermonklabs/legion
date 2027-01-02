@@ -79,9 +79,8 @@ import (
 // of them can be inside Exclusive at once.
 // The key, meaning vector and anchor artifact spelling fills are not loops of a cadence: each runs
 // until its progress reads done. Each holds a connection for its pass and retries after a failed or
-// skipped pass; an operator can pause the key fill, and the meaning fill can pause while an operator
-// takes a backup. Each connection goes back once its pass is done, so each fill is counted like any
-// other caller.
+// skipped pass; an operator can pause the key fill and the meaning fill. Each connection goes back
+// once its pass is done, so each fill is counted like any other caller.
 // The search items worker (search.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
@@ -147,7 +146,7 @@ import (
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 141 connections
+// A process running all roles at the default sizes opens at most 140 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -163,7 +162,7 @@ import (
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 51
+const LeasePoolSize = 50
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

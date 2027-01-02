@@ -137,13 +137,13 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 	link("comment", privateComment, "", "mentions", "issue", issue)
 
 	message := scan("create the message", `
-		insert into messages (issue_key, author, body) values ($1, $2::jsonb, 'a message') returning id::text
+		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'a message') returning id::text
 	`, host, author)
 	exec("index the message's block", `
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-		values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 0, 'paragraph', 'sha', 'excerpt', now(), now())
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
+		values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 0, 'paragraph', 'sha', 'excerpt', now(), 1, now())
 	`, message)
-	link("message", message, "b1", "mentions", "issue", issue)
+	link("comment", message, "b1", "mentions", "issue", issue)
 
 	link("ask", citingAsk, "seed-1", "mentions", "issue", issue)
 

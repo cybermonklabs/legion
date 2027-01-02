@@ -264,15 +264,15 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 
 var ruleProbedTables = []string{
 	"issues", "artifacts", "document_blocks", "asks", "ask_blocks", "comments", "comment_blocks",
-	"messages", "message_blocks", "check_results", "components", "graph_nodes", "graph_tuples",
+	"check_results", "components", "graph_nodes", "graph_tuples",
 }
 
 var ruleAliases = []string{
 	"source_document", "source_block", "source_component", "source_result", "source_item",
-	"owner_document", "source_node", "clause_issue", "post_node", "hidden_node",
+	"owner_document", "source_node", "clause_issue", "direct_post", "direct_root", "hidden_node",
 }
 
-var ownRowRuleAliases = []string{"source_node", "post_node"}
+var ownRowRuleAliases = []string{"source_node"}
 
 var (
 	planAliasCopy = regexp.MustCompile(`_\d+$`)
@@ -594,7 +594,7 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	}
 
 	loaders := held(listedStoredNodeAlias)
-	for _, kind := range []string{"issue", "artifact", "ask", "comment", "message"} {
+	for _, kind := range []string{"issue", "artifact", "ask", "comment"} {
 		if !slices.ContainsFunc(loaders, func(statement explaintest.Statement) bool {
 			return strings.Contains(statement.SQL, listedStoredNodeAlias+".kind = '"+kind+"'")
 		}) {
