@@ -21,9 +21,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func TestRollbackColumnReads(t *testing.T) {
@@ -2899,6 +2901,58 @@ func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing
 	}
 	if err := readReplayColumns(filepath.Join(dir, "missing"), map[string]bool{}); err == nil {
 		t.Error("readReplayColumns read a file that does not exist")
+	}
+}
+
+// TestTheReadColumnsHookWritesEachLiveColumnOfEachTable runs the checker's main() as a process with
+// --read-columns, as the template hook runs it, on a PostgreSQL database that holds a table with a
+// live and a dropped column, a table with no column, a table in another schema, a view, an index and
+// a sequence. The file gets each live column of each table as a quoted <table>.<column> line, and
+// nothing else.
+func TestTheReadColumnsHookWritesEachLiveColumnOfEachTable(t *testing.T) {
+	t.Parallel()
+	testdb.RequireUnderBazel(t)
+	database := testdb.PlainDatabase(t, "rollback_columns")
+	conn, err := pgx.Connect(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	for _, statement := range []string{
+		"create table kept (id bigint primary key, note text, gone integer)",
+		"alter table kept drop column gone",
+		"create table empty ()",
+		"create schema other",
+		"create table other.remote (value integer)",
+		"create view kept_ids as select id from kept",
+		"create index kept_note on kept (note)",
+		"create sequence kept_mark",
+	} {
+		if _, err := conn.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "columns")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(checker, "--read-columns", path)
+	cmd.Env = append(os.Environ(), runAsChecker+"=1", replayDSN+"="+database)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("migration-rollback-check --read-columns = %v: %s", err, output)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(contents), "\n"), "\n")
+	slices.Sort(got)
+	if want := []string{`"kept.id"`, `"kept.note"`, `"remote.value"`}; !slices.Equal(got, want) {
+		t.Errorf("migration-rollback-check --read-columns wrote %q, want %q", got, want)
 	}
 }
 
