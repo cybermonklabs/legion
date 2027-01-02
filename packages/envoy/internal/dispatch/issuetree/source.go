@@ -325,7 +325,7 @@ func treeNodeListedAlone(alias string) string {
 func treeNodeBelow(parent, alias, actor, viewer, test string) string {
 	return `exists (
 		select from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
-		`t.to_kind=`+parent+`.kind and t.to_id=`+parent+`.id and t.kind='part_of'`) + `) ` + alias + `_edge
+		`t.to_kind=`+parent+`.kind and t.to_id=`+parent+`.id and t.kind='part_of' and t.to_kind<>'value'`) + `) ` + alias + `_edge
 		join graph_nodes ` + alias + ` on ` + alias + `.kind=` + alias + `_edge.from_kind and ` + alias + `.id=` + alias + `_edge.from_id
 		where ` + alias + `_edge.asserted and ` + refs.VisibleNode(alias+".kind", alias+".id", actor) + `
 		and ` + access.ProjectClause(alias+".project_key", viewer) + ` and ` + test + `)`
