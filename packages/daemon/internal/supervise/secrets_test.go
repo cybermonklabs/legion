@@ -468,8 +468,12 @@ func TestATaskThatNamesNoLeaseIsAnsweredToItsAskAndItsTurnTakesNoStep(t *testing
 				if !h.m.restoredTurn {
 					t.Fatal("control: the restored claim does not hold the turn that the restart left open")
 				}
-				h.helloWithIdentity()
+				h.conns.Register(h.token, h.conn)
+				h.must(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true,
+					AgentSecrets: &AgentSecretsIdentity{Thumbprint: testIdentity.Thumbprint, PodToken: testIdentity.PodToken}})
 				noGitHubRoleStep(t, h, broker, peer, asked, 0, "the shim's hello after a restart in the turn")
+				h.observe(runtime.Alive)
+				h.wantState(StateWorking)
 				carry()
 				noGitHubRoleStep(t, h, broker, peer, asked, 0, "the carried word of the ask that the restart forgot")
 				return
@@ -487,9 +491,10 @@ func TestATaskThatNamesNoLeaseIsAnsweredToItsAskAndItsTurnTakesNoStep(t *testing
 
 // A role step that an unprompted turn left unsent through a Cipher outage does not start for a task message whose
 // role's type names no lease: the message is sent as main sends it, also where Cipher would refuse the step, and
-// the task's turn keeps the owner route, whether the task was sent or answered to an ask with no connection.
+// the task's turn keeps the owner route, whether the task was sent, answered to an ask with no connection, or
+// sent at the shim's hello after it waited with no connection.
 func TestATaskThatNamesNoLeaseDropsAStepThatNoSendReached(t *testing.T) {
-	for _, way := range []string{"Sent", "Asked"} {
+	for _, way := range []string{"Sent", "Asked", "Reconnected"} {
 		t.Run(way, func(t *testing.T) {
 			broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
 			asked := 0
@@ -506,13 +511,14 @@ func TestATaskThatNamesNoLeaseDropsAStepThatNoSendReached(t *testing.T) {
 			task := RequestDeliver{Claim: h.token, ID: "curate-task", Role: "curator", Task: "Curate the corpus.", GitHubLeaseRole: NoGitHubRoleStep,
 				TaskLaunch:      &claim.TaskLaunch{Issue: h.claim().Issue, Task: "curate", Attempt: "attempt-1", Launch: 1},
 				TaskLaunchProof: claim.TaskLaunchProof{TeamRun: "team-run-1", BindingID: "binding-1"}}
-			if way == "Sent" {
+			switch way {
+			case "Sent":
 				broker.roleErr = permanentErr{msg: "the role is not allowed"}
 				h.must(task)
 				if sent := h.wantPrompts(1)[0]; sent.DeliveryID != task.ID {
 					t.Fatalf("the prompt carries the delivery %q, want the task message %q", sent.DeliveryID, task.ID)
 				}
-			} else {
+			case "Asked":
 				broker.roleErr = nil
 				h.conns.Remove(h.token)
 				h.must(task)
@@ -521,6 +527,17 @@ func TestATaskThatNamesNoLeaseDropsAStepThatNoSendReached(t *testing.T) {
 					t.Fatalf("the ask with no connection to the shim = %+v, %v; want the task %q", answer, err, task.ID)
 				}
 				h.conns.Register(h.token, h.conn)
+			case "Reconnected":
+				broker.roleErr = permanentErr{msg: "the role is not allowed"}
+				h.conns.Remove(h.token)
+				h.must(task)
+				if prompts := h.prompts(); len(prompts) != 0 {
+					t.Fatalf("control: the task was sent with no connection to the shim: %+v", prompts)
+				}
+				h.helloWithIdentity()
+				if sent := h.wantPrompts(1)[0]; sent.DeliveryID != task.ID {
+					t.Fatalf("the prompt at the shim's hello carries the delivery %q, want the task message %q", sent.DeliveryID, task.ID)
+				}
 			}
 			h.must(StreamTurnStart{Claim: h.token})
 			h.m.mu.Lock()

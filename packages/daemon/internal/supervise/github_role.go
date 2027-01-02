@@ -225,6 +225,20 @@ func (m *Machine) turnMayCarryNoStepTask(p *Delivery) bool {
 		(!p.ConfirmedAt.IsZero() || m.asked.delivery == p.ID || m.outstandingPrompt(p.ID) || m.restoredTurn)
 }
 
+// holdsNoStepTask reports whether the claim holds p, a task that takes no role step, for its worker to run next
+// or now: p waits to be sent or asked for in a ready or idle claim, or the working turn may carry it
+// (turnMayCarryNoStepTask). A role step that no send reached does not start for it.
+func (m *Machine) holdsNoStepTask(p *Delivery) bool {
+	if p == nil || p.GitHubLeaseRole != NoGitHubRoleStep {
+		return false
+	}
+	switch m.claim.State {
+	case StateReady, StateIdle:
+		return p.ConfirmedAt.IsZero()
+	}
+	return m.turnMayCarryNoStepTask(p)
+}
+
 // dropUnsentGitHubRole ends the claim's role step where no send of it or of a step before it reached Cipher,
 // so that it does not start for a task that takes no role step: the worker keeps the owner route that main
 // serves it. A step that was sent stays, as does one that replaces a sent step, since the shim ends the owner
@@ -492,7 +506,7 @@ func (m *Machine) restoreGitHubRole(ctx context.Context) error {
 			desired = m.claim.GitHubRole
 		}
 	}
-	if delivery == "" && m.turnMayCarryNoStepTask(p) {
+	if delivery == "" && m.holdsNoStepTask(p) {
 		if err := m.dropUnsentGitHubRole(ctx); err != nil {
 			return err
 		}

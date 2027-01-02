@@ -1188,9 +1188,9 @@ func TestTheOneRoleReadOfAnHourOfPassesMakesTheseRequests(t *testing.T) {
 		want   counts
 	}{
 		{name: "a pass every 30 s with no push", passes: everyHalfMinute, want: counts{2, 1, 1, 0, 4}},
-		{name: "a pass every 30 s, each after a push to a commit that GitHub does not know yet", passes: everyHalfMinute, push: true,
+		{name: "a pass every 30 s, each after the first after a push to a commit that GitHub does not know yet", passes: everyHalfMinute, push: true,
 			want: counts{120, 120, 120, 238, 598}},
-		{name: "a pass at each retry of the issue reconcile, each after such a push", passes: retrySpacing, push: true,
+		{name: "a pass at each retry of the issue reconcile, each after the first after such a push", passes: retrySpacing, push: true,
 			want: counts{10, 10, 10, 18, 48}},
 		{name: "a pass every 30 s while GitHub answers each head read 502", passes: everyHalfMinute, status: http.StatusBadGateway,
 			want: counts{120, 0, 0, 0, 120}},
@@ -1238,7 +1238,7 @@ func TestTheOneRoleReadOfAnHourOfPassesMakesTheseRequests(t *testing.T) {
 			}
 			charged, total := github.requests()
 			got.total = total
-			t.Logf("HOUR %s: %d passes: %d head reads, %d listing reads, %d file reads, %d reads again of a commit that GitHub did not know yet; %d requests, %d charged",
+			t.Logf("HOUR %s: %d passes: %d head reads, %d listing reads, %d file reads, %d reads again of a path at a commit already read; %d requests, %d charged",
 				tc.name, len(tc.passes), got.heads, got.listings, got.files, got.readsAgain, total, charged)
 			if got != tc.want || got.total != got.heads+got.listings+got.files+got.readsAgain {
 				t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
