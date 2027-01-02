@@ -72,6 +72,8 @@ func (f *composedOutside) dependencyOrder(root string, first, second composedPla
 	if _, err := barrier.Exec(ctx, `select pg_advisory_xact_lock(`+composedTreeLock+`)`, root); err != nil {
 		f.t.Fatal(err)
 	}
+	// Dispatch keeps the writes that need one issue tree in a queue, in which only the first waits in PostgreSQL.
+	mark := f.proxy.count()
 	var answers [2]composedPlanResponse
 	var pending [2]chan composedPlanResponse
 	for i, wr := range []composedPlanWrite{first, second} {
@@ -89,7 +91,7 @@ func (f *composedOutside) dependencyOrder(root string, first, second composedPla
 				and classid = x'54524545'::int::oid`).Scan(&waiting); err != nil {
 				f.t.Fatal(err)
 			}
-			return waiting == i+1
+			return waiting > 0 && f.proxy.unanswered(mark, wr.request.Method, wr.request.URL.Path) == 1
 		})
 	}
 	if err := barrier.Commit(ctx); err != nil {
