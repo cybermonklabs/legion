@@ -86,7 +86,6 @@ func TestOneDocumentInTwoSpellings(t *testing.T) {
 	}
 }
 
-// readWhole is what two texts read as a whole say of them, by another path than SameDocument's.
 func readWhole(t *testing.T, one, other doctext.Text, emptyLines bool) bool {
 	t.Helper()
 	sums := func(markdown string) []string {
