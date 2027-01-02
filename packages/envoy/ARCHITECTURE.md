@@ -4408,7 +4408,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where one answer for several events fails or takes too long, the outbox asks for each alone with a limit of its own, so the events of one issue do not hold up those of another.
   It asks for the first event of each issue or project before any second one, for those with the fewest attempts first, and for none behind one that failed.
   The reads of one pass have one limit together, since a batch that waits holds up every message behind it: an event that they leave no time for waits for a later pass and counts no attempt.
-  The outbox reads the text of an event that is due alone.
+  The outbox reads only the texts of events that are due.
   An event that waits for its next try keeps its place before the later events of its issue or project, unless what it owes (`owed_keys`) does not name its own subject: it has no message there, so it holds nothing back.
   The message is quiet where the whole event is, though the text may no longer say why.
   An event whose stored text the lists can never read has no message there either, so it holds up nothing.

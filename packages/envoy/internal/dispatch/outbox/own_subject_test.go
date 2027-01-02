@@ -97,8 +97,12 @@ func (r *ownSubjectRig) says(t *testing.T, issue string) int64 {
 
 func (r *ownSubjectRig) scan(t *testing.T) {
 	t.Helper()
-	if _, err := scanBatch(t.Context(), r.outbox.deps, unfenced{}, r.outbox.instance); err != nil {
+	result, err := scanBatch(t.Context(), r.outbox.deps, unfenced{}, r.outbox.instance)
+	if err != nil {
 		t.Fatalf("scan the batch: %v", err)
+	}
+	if result.blocked {
+		t.Error("the batch is blocked, so the scan reads no other batch behind it")
 	}
 }
 
@@ -202,19 +206,21 @@ func TestAnEventThatItsPassHadNoTimeToReadWaitsAndCountsNoAttempt(t *testing.T) 
 	t.Parallel()
 	rig := newOwnSubjectRig(t, "TT-1")
 	rig.reader.fails = errOwnSubjectLater
-	event := rig.says(t, "TT-1")
+	event, later := rig.says(t, "TT-1"), rig.says(t, "TT-1")
 	before := databaseNow(t, rig.database)
 	rig.scan(t)
 	after := databaseNow(t, rig.database)
-	if attempts, due := nextAttempt(t, rig.database, event); attempts != 0 || !waitsFromScan(due, before, after) {
-		t.Errorf("the event has %d attempts and is due at %v, want none and %v from the scan", attempts, due, mentionPendingDelay)
+	for _, id := range []int64{event, later} {
+		if attempts, due := nextAttempt(t, rig.database, id); attempts != 0 || !waitsFromScan(due, before, after) {
+			t.Errorf("event %d has %d attempts and is due at %v, want none and %v from the scan", id, attempts, due, mentionPendingDelay)
+		}
 	}
 	requireIDs(t, "on the issue's subject", rig.told("TT-1"), []int64{})
 
 	rig.reader.fails = nil
-	rig.triesAt(t, "null", event)
+	rig.triesAt(t, "null", event, later)
 	rig.scan(t)
-	requireIDs(t, "on the issue's subject once it is read", rig.told("TT-1"), []int64{event})
+	requireIDs(t, "on the issue's subject once it is read", rig.told("TT-1"), []int64{event, later})
 }
 
 func TestTheReadsOfOnePassAreBoundAndReachEachIssueInLaterPasses(t *testing.T) {

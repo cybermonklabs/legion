@@ -86,7 +86,7 @@ func encoded(value any) string {
 	return string(text)
 }
 
-const publicProject, otherPublicProject = "PUB", "PUC"
+const publicProject, otherPublicProject, otherPrivateProject = "PUB", "PUC", "PRU"
 
 var authors = []struct {
 	agent          string
@@ -205,6 +205,7 @@ func recordOwnMessages(t *testing.T, private ...string) ownMessages {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	rig.CreateProject(t, publicProject)
 	rig.CreateProject(t, otherPublicProject)
+	rig.CreateProject(t, otherPrivateProject)
 	names := hiddenNames{
 		owner:   rig.Issue(t, apitest.BrokerTestProject, "The issue of every event", nil),
 		issue:   rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil),
@@ -408,8 +409,8 @@ func texts(value any, counts map[string]int) map[string]int {
 func TestAMessageOnItsOwnSubjectTellsItsProjectNothingOfAPrivateOne(t *testing.T) {
 	t.Parallel()
 	for project, private := range map[string][]string{
-		"an event of a public project":  {apitest.PrivateTestProject},
-		"an event of a private project": {apitest.PrivateTestProject, apitest.BrokerTestProject},
+		"an event of a public project":  {apitest.PrivateTestProject, otherPrivateProject},
+		"an event of a private project": {apitest.PrivateTestProject, otherPrivateProject, apitest.BrokerTestProject},
 	} {
 		t.Run(project, func(t *testing.T) {
 			t.Parallel()
@@ -498,7 +499,7 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 		}
 	})
 
-	t.Run("the texts of more events, or of more public projects, ask the database no more often", func(t *testing.T) {
+	t.Run("the texts of more events, or of more public projects, ask the database no more often, and each private project asks once more", func(t *testing.T) {
 		statements := &storetest.StatementCounter{}
 		deps := messages.rig.Deps
 		deps.Store = storetest.TracedStore(t, messages.rig.Database, statements)
@@ -512,10 +513,6 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 		}
 		ofEachType := slices.CompactFunc(slices.SortedFunc(slices.Values(messages.events), func(a, b model.Event) int { return strings.Compare(a.Type, b.Type) }),
 			func(a, b model.Event) bool { return a.Type == b.Type })
-		once, twice := asked(ofEachType), asked(append(slices.Clone(ofEachType), ofEachType...))
-		if once == 0 || twice > once {
-			t.Errorf("%d events asked %d statements, and twice as many events %d", len(ofEachType), once, twice)
-		}
 		of := func(projects ...string) (events []model.Event) {
 			for _, project := range projects {
 				for _, event := range ofEachType {
@@ -525,13 +522,25 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 			}
 			return events
 		}
-		public, private := asked(of(publicProject)), asked(of(apitest.PrivateTestProject))
-		if both := asked(of(publicProject, otherPublicProject)); both > public {
-			t.Errorf("the events of one public project asked %d statements, and those of two %d", public, both)
+		const whoSeesWhat = 1
+		page := asked(of(publicProject)) - whoSeesWhat
+		if page < 1 {
+			t.Fatalf("the events of one public project asked %d statements beside the one of who sees what", page)
 		}
-		if all := asked(of(publicProject, apitest.PrivateTestProject, otherPublicProject)); all > public+private {
-			t.Errorf("the events of two public projects and a private one asked %d statements, want %d for the public ones and %d for the private one at most",
-				all, public, private)
+		for _, batch := range []struct {
+			projects []string
+			pages    int64
+		}{
+			{[]string{publicProject}, 1},
+			{[]string{publicProject, otherPublicProject}, 1},
+			{[]string{apitest.PrivateTestProject}, 1},
+			{[]string{apitest.PrivateTestProject, otherPrivateProject}, 2},
+			{[]string{publicProject, apitest.PrivateTestProject, otherPublicProject, otherPrivateProject}, 3},
+		} {
+			events, want := of(batch.projects...), whoSeesWhat+batch.pages*page
+			if once, twice := asked(events), asked(append(slices.Clone(events), events...)); once != want || twice != want {
+				t.Errorf("%d events of %v asked %d statements, and twice as many events %d; want %d both times", len(events), batch.projects, once, twice, want)
+			}
 		}
 	})
 
