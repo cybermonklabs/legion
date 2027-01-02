@@ -273,6 +273,9 @@ const (
 )
 
 func judgeCI(st cistore.State, required []string, result *CIResult) {
+	if st.SHA != "" {
+		return
+	}
 	outcomes, links, runLevel := ciOutcomes(st)
 	required = slices.DeleteFunc(slices.Clone(required), func(name string) bool { return ciOwnCheck(st, name) })
 	slices.Sort(required)

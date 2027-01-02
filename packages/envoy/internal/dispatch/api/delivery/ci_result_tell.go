@@ -44,6 +44,9 @@ func NewCIResultTeller(deps core.Deps) *CIResultTeller {
 }
 
 func (t *CIResultTeller) TellCIResult(ctx context.Context, result delivery.CIResult) error {
+	if result.Issue != "" {
+		return nil
+	}
 	s := t.s
 	pool, err := s.ReadyPool()
 	if err != nil {
