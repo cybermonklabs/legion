@@ -3289,11 +3289,13 @@ func TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf(t *t
 // the full repository with no attributes file, and git asks the origin for the missing blobs once,
 // not once for each blob, also when a promisor remote listed before the origin cannot serve them.
 // That remote's git error goes to the checker's stderr after a line that names the remote and the
-// fetch's exit status; the checker keeps the last 64 KiB of a failed fetch's stderr. Two rows stand
-// a git on PATH in for the prefetch, which fails with nothing on its stderr or with more than that.
-// The checker's stderr is otherwise empty. The rows count each remote's requests by the end of the
-// git-upload-pack line in GIT_TRACE, the quoted path it serves, because the directories above that
-// path come from TMPDIR, which may hold any text.
+// fetch's exit status. In two rows a git on PATH fails each blob prefetch of the checker, with
+// nothing on its stderr or with 70000 bytes there, and hands every other command to the real
+// git. The checker's stderr then holds the line for the origin and the last 64 KiB of the fake's
+// stderr, and cat-file fetches the blobs itself, so those two rows count no requests. In the
+// other rows the checker's stderr holds nothing else, and they count each remote's requests by
+// the end of the git-upload-pack line in GIT_TRACE, the quoted path it serves, because the
+// directories above that path come from TMPDIR, which may hold any text.
 func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
 	const claims = daemon + "/store/claims.go"
