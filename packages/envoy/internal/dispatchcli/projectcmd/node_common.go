@@ -240,6 +240,10 @@ func runNodeLeaf(ctx context.Context, x dispatchcli.Exec, leaf nodeLeaf, operand
 	if len(found) > 0 {
 		return clikit.Usage(found...)
 	}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return printNodeDryRun(x, issue, own, first)
 	}
@@ -254,10 +258,6 @@ func runNodeLeaf(ctx context.Context, x dispatchcli.Exec, leaf nodeLeaf, operand
 			return err
 		}
 		key = resolved
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
-	if err != nil {
-		return err
 	}
 	var written issues.NodeOperationsWritten
 	answer, err := x.Step(ctx, "apply-node-operation", dispatchcli.StepInput{
