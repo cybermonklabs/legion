@@ -1,0 +1,18 @@
+{
+  "name": "disabled",
+  "hook": "no-native-ask",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "no-native-ask"
+  ],
+  "stdin": "{\"tool_name\":\"AskUserQuestion\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "note": "6.4 row 3",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

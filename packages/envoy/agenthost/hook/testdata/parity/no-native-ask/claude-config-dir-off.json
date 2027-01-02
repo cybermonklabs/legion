@@ -1,0 +1,31 @@
+{
+  "name": "claude-config-dir-off",
+  "hook": "no-native-ask",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "no-native-ask"
+  ],
+  "stdin": "{\"tool_name\":\"AskUserQuestion\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "${ROOT}/claude"
+  },
+  "files": [
+    {
+      "path": "claude/envoy.json",
+      "text": "{\"dispatch\":{\"enabled\":false}}"
+    },
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\":{\"serverUrl\":\"${DISPATCH_URL}\",\"token\":\"tok-literal-0001\"}}"
+    }
+  ],
+  "note": "6.4: the profile file turns Dispatch off over the user file",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
