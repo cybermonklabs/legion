@@ -1,0 +1,1 @@
+{"name": "the list of events", "routes": ["GET /api/v2/events"], "tables": ["events"]}
