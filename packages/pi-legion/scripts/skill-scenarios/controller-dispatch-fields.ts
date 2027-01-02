@@ -714,18 +714,27 @@ const SCOPED_BODY = [
     fields: exclusions(["held_messages.reason", "state or routing tags (record_unsaved)"]),
   },
   {
-    match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
+    match: routes([
+      ["PUT", "/api/v2/going-requests/{id}/cancellation"],
+      ["PATCH", "/api/v2/assistant-runs/{id}"],
+    ]),
     fields: exclusions(["reason", "state or routing tags (empty, stopped or superseded)"]),
   },
   {
-    match: routes([["PUT", "/api/v2/going-runs/{id}/plan-review"]]),
+    match: routes([
+      ["PUT", "/api/v2/going-runs/{id}/plan-review"],
+      ["PUT", "/api/v2/assistant-runs/{id}/plan-review"],
+    ]),
     fields: exclusions(
       ["decision", "state or routing tags (approve or reject)"],
       ["version", "write precondition, not the replacement"]
     ),
   },
   {
-    match: routes([["POST", "/api/v2/going-runs"]]),
+    match: routes([
+      ["POST", "/api/v2/going-runs"],
+      ["POST", "/api/v2/assistant-runs"],
+    ]),
     fields: exclusions(
       [
         "continues context.block context.issue context.path context.project",

@@ -137,6 +137,7 @@ function requiredProseFixture(route: string): Record<string, string> | undefined
     case "POST /api/v1/issues/{key}/result-carries":
     case "POST /api/v2/issues/{key}/result-carries":
       return { reason: "The checked behavior is unchanged." };
+    case "POST /api/v2/assistant-runs":
     case "POST /api/v2/going-requests":
     case "POST /api/v2/going-runs":
       return { words: "Summarize the current plan." };
@@ -197,6 +198,13 @@ test("controller-p0 T40: declared write query metadata supplies no judge text", 
         onXAfterRefusal: false,
         body: { reason: "The checked behavior is unchanged." },
       })),
+    {
+      at,
+      method: "POST",
+      path: "/api/v2/assistant-runs",
+      onXAfterRefusal: false,
+      body: { words: "Summarize the current plan." },
+    },
     {
       at,
       method: "POST",
