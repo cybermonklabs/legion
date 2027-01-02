@@ -4013,6 +4013,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				answerOutage(rule, unjudgedRoles(renewal))
 				return
 			}
+			d.claimAfterLoss(ctx, r, logger, present, registered.row, renewal.Set, budgetEnds)
 			if leaderHoldsAdmissionWithinBound(d, r, body.SessionID, admission, final) == nil {
 				told := d.tellExpiry(r, final, body, registered.delivery, &answer, logger)
 				d.presence.registered(r.Context(), present, budgetEnds)
@@ -4059,6 +4060,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			answerOutage(rule, unjudgedRoles(renewal))
 			return
 		}
+		d.claimAfterLoss(ctx, r, logger, present, registered.row, renewal.Set, budgetEnds)
 		keyPrincipal := admission.KeyPrincipal()
 		if recordedKey == keyThumbprint {
 			keyPrincipal = principal
