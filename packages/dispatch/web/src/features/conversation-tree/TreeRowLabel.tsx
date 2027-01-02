@@ -2,7 +2,12 @@ import type { Ask } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
-import { GLYPH_TOKENS, NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
+import {
+  GLYPH_TOKENS,
+  NODE_STATE_WORDS,
+  NODE_TYPE_NAMES,
+  sentenceCase,
+} from "../issue-page/page-words";
 import {
   RowLabelBox,
   type RowLabelKind,
@@ -57,10 +62,25 @@ function placeOf(kind: LineKind | RowKind, covered: boolean): RowLabelPlace {
 
 const LABEL_MARKS: Readonly<Record<string, string>> = { "data-tree-label": "" };
 
-const KIND_GLYPHS: Readonly<Partial<Record<RowKind, string>>> = {
-  check: GLYPH_TOKENS.types.check,
-  question: GLYPH_TOKENS.types.ask,
-  requirement: GLYPH_TOKENS.types.requirement,
+const { types } = GLYPH_TOKENS;
+
+export const SIGNS: Readonly<Record<string, RowSign>> = {
+  artifact: { glyph: types.document, name: NODE_TYPE_NAMES.document },
+  ask: { glyph: types.ask, name: TREE_WORDS.kinds.question },
+  callout: { glyph: types.callout, name: NODE_TYPE_NAMES.callout },
+  check: { glyph: types.check, name: TREE_WORDS.kinds.check },
+  constraint: { glyph: types.requirement, name: TREE_WORDS.kinds.constraint },
+  criteria: { glyph: types.requirement, name: "criteria" },
+  criterion: { glyph: types.requirement, name: "criterion" },
+  decision: { glyph: types.decision, name: NODE_TYPE_NAMES.decision },
+  finding: { glyph: types.conclusion, name: "finding" },
+  issue: { glyph: types.child_issue, name: NODE_TYPE_NAMES.child_issue },
+  lens: { glyph: types.reading, name: "lens" },
+  plan_task: { glyph: types.plan_task, name: NODE_TYPE_NAMES.plan_task },
+  reading: { glyph: types.reading, name: NODE_TYPE_NAMES.reading },
+  requirement: { glyph: types.requirement, name: TREE_WORDS.kinds.requirement },
+  result: { glyph: types.result, name: NODE_TYPE_NAMES.result },
+  risk: { glyph: types.callout, name: "risk" },
 };
 
 /** The acts' box: a settled or rejected row keeps the room they took, so nothing moves. */
@@ -86,10 +106,15 @@ const PROPOSAL_WORDS: readonly string[] = [
   TREE_WORDS.states.withdrawn,
 ].map(sentenceCase);
 
+function glyphOf(kind: RowKind): string | undefined {
+  if (kind === "constraint") return undefined;
+  return SIGNS[kind === "question" ? "ask" : kind]?.glyph;
+}
+
 function kindOf(kind: RowKind, sign?: RowSign): RowLabelKind | undefined {
   if (kind === "post" || kind === "answer") return undefined;
   return {
-    glyph: sign?.glyph ?? KIND_GLYPHS[kind],
+    glyph: sign?.glyph ?? glyphOf(kind),
     glyphUnnamed: true,
     name: kindWord({ kind, sign }),
     plain: true,
