@@ -155,14 +155,33 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 			operation.Policy.Internal = routing.InternalAddress{Programs: []routing.Program{routing.WebPage}, Pattern: "/paints/{key}"}
 		}), testserver.Paints, routing.Hooks{})), "scratch: POST /projects/{key}/paints is served under /api/internal alone, and states another method or path for it"},
 		{"the keys of an address that nobody served", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
-			operation.Policy.SharedKeysOf = "PUT /api/v2/projects/{key}/rusts"
-		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of PUT /api/v2/projects/{key}/rusts, which is no address of /api/v2 that holds keys of its own or has ended"},
+			operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "PUT /api/v2/projects/{key}/rusts"
+		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of PUT /api/v2/projects/{key}/rusts, which is no write of /api/v2 that holds keys of its own or has ended"},
 		{"the keys of an address of /api/internal", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
-			operation.Policy.SharedKeysOf = "PUT /api/internal/projects/{key}/fence"
-		}), testserver.Paints, routing.Hooks{})), "PUT /api/internal/projects/{key}/fence, which is no address of /api/v2 that holds keys of its own or has ended"},
+			operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "PUT /api/internal/projects/{key}/fence"
+		}), testserver.Paints, routing.Hooks{})), "PUT /api/internal/projects/{key}/fence, which is no write of /api/v2 that holds keys of its own or has ended"},
 		{"the keys of an address with other path values", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
-			operation.Policy.SharedKeysOf = "POST /api/v2/issues"
+			operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "POST /api/v2/issues"
 		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of POST /api/v2/issues, and holds the path values [key] where that address holds []"},
+		{"the keys of a read", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "GET /api/v2/projects/{key}/membership"
+		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of GET /api/v2/projects/{key}/membership, which is no write of /api/v2 that holds keys of its own or has ended"},
+		{"the keys of a write that takes none", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "POST /api/v2/projects/{key}/delivery-rank"
+		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of POST /api/v2/projects/{key}/delivery-rank, which is no write of /api/v2 that holds keys of its own or has ended"},
+		{"shared keys at an address that takes none", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions, operation.Policy.NoRequestKey, operation.Policy.SharedKeysOf = routing.OnlyV2, true, "PATCH /api/v2/projects/{key}"
+		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of PATCH /api/v2/projects/{key}, and takes no Idempotency-Key itself"},
+		{"shared keys at an address of /api/v1 too", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.SharedKeysOf = "PATCH /api/v2/projects/{key}"
+		}), testserver.Paints, routing.Hooks{})), "shares the Idempotency-Keys of PATCH /api/v2/projects/{key}, and /api/v1 serves it too, where its keys are its own"},
+		{"a session's own keys at one of two addresses", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions, operation.Policy.SessionOwnsKey, operation.Policy.SharedKeysOf = routing.OnlyV2, true, "PATCH /api/v2/projects/{key}"
+		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of PATCH /api/v2/projects/{key}, and only one of the two gives a session its own keys (SessionOwnsKey)"},
+		{"a test hook under /api/internal alone", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions, operation.Policy.TestHook = routing.OnlyInternal, true
+			operation.Policy.Internal.Programs = []routing.Program{routing.WebPage}
+		}), testserver.Paints, routing.Hooks{})), "scratch: POST /projects/{key}/paints is served under /api/internal alone, and a test hook stands under /api/v2/_test"},
 		{"a served address that none of its operations has", app.Module{Name: "scratch", Served: []string{"GET /rusts"}, Build: func(core.Deps) app.Built {
 			return app.Built{Operations: []routing.Binding{bound}}
 		}}, "scratch: its line says that GET /rusts was served before, and it binds no such operation"},

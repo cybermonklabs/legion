@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/app/docbuild"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -195,6 +196,8 @@ func internalFaults(module string, facts routing.OperationFacts) []string {
 	switch {
 	case facts.Policy.Versions != routing.OnlyInternal && address.Stated():
 		return []string{named + " states an address under " + core.InternalPrefix + " beside its public one, and no operation has two"}
+	case facts.Policy.Versions == routing.OnlyInternal && facts.Policy.TestHook:
+		return []string{named + " is served under " + core.InternalPrefix + " alone, and a test hook stands under /api/v2/_test"}
 	case facts.Policy.Versions == routing.OnlyInternal && len(address.Programs) == 0:
 		return []string{named + " is served under " + core.InternalPrefix + " and names no program that it is for"}
 	case address.Method != "" || address.Pattern != "":
@@ -204,26 +207,44 @@ func internalFaults(module string, facts routing.OperationFacts) []string {
 }
 
 func sharedKeyFaults(composed []ComposedRoute) []string {
-	keyed := map[string]bool{}
+	holders := map[string]core.ApiRoute{}
 	for _, route := range composed {
-		if served := route.Route.Route; served.Version == core.ApiV2 && !served.AtInternal() && served.SharedKeysOf == "" {
-			keyed[route.Key()] = true
+		served := route.Route.Route
+		if served.Version == core.ApiV2 && !served.AtInternal() && served.SharedKeysOf == "" && usecases.KeyedMethod(served) {
+			holders[route.Key()] = served
 		}
 	}
 	var faults []string
 	for _, route := range composed {
-		shared := route.Policy().SharedKeysOf
+		sharing := route.Route.Route
+		shared := sharing.SharedKeysOf
 		if shared == "" {
 			continue
 		}
-		named := fmt.Sprintf("%s: %s shares the Idempotency-Keys of %s", route.Module, route.Key(), shared)
-		if _, ended := routes.EndedV2Routes[shared]; !ended && !keyed[shared] {
-			faults = append(faults, named+", which is no address of /api/v2 that holds keys of its own or has ended")
-		} else if held, want := routing.PatternWildcards(route.Pattern()), routing.PatternWildcards(shared); !slices.Equal(held, want) {
-			faults = append(faults, fmt.Sprintf("%s, and holds the path values %v where that address holds %v", named, held, want))
+		holder, served := holders[shared]
+		fault := ""
+		switch held, want := routing.PatternWildcards(route.Pattern()), routing.PatternWildcards(shared); {
+		case sharing.Versions != routing.OnlyV2 && sharing.Versions != routing.OnlyInternal:
+			fault = ", and /api/v1 serves it too, where its keys are its own"
+		case !usecases.KeyedMethod(sharing):
+			fault = ", and takes no Idempotency-Key itself"
+		case !served && !endedWrite(shared):
+			fault = ", which is no write of /api/v2 that holds keys of its own or has ended"
+		case !slices.Equal(held, want):
+			fault = fmt.Sprintf(", and holds the path values %v where that address holds %v", held, want)
+		case served && holder.SessionOwnsKey != sharing.SessionOwnsKey:
+			fault = ", and only one of the two gives a session its own keys (SessionOwnsKey)"
+		}
+		if fault != "" {
+			faults = append(faults, fmt.Sprintf("%s: %s shares the Idempotency-Keys of %s%s", route.Module, route.Key(), shared, fault))
 		}
 	}
 	return faults
+}
+
+func endedWrite(address string) bool {
+	_, ended := routes.EndedV2Routes[address]
+	return ended && !strings.HasPrefix(address, http.MethodGet+" ")
 }
 
 func policyFaults(route ComposedRoute, what string) []string {
