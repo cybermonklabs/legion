@@ -478,7 +478,7 @@ test("on a phone an opened item's strip comes first in the focus order and stays
 
 // SLOW(>=2s): two questions and a thread seeded, then the keys from the list and the item.
 // If this test fails because it is brittle, delete it.
-test("on a phone f opens the search and h focuses the question's Snooze without opening More @phone @phone-only", async ({
+test("on a phone f opens the search and h opens the question's Snooze menu without opening More @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
@@ -496,6 +496,8 @@ test("on a phone f opens the search and h focuses the question's Snooze without 
     await inboxRow(page, seed.shortId).focus();
     await page.keyboard.press("h");
     await expect(view).toHaveAttribute("data-inbox-reading-row", seed.shortId);
+    await expect(snooze).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
 
@@ -504,6 +506,8 @@ test("on a phone f opens the search and h focuses the question's Snooze without 
     await expect(paneScroller(page)).toBeFocused();
     await expect(headMenu(page)).toBeHidden();
     await page.keyboard.press("h");
+    await expect(snooze).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
   } finally {

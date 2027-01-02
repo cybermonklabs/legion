@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { Ask, AskRead } from "@legion/contracts";
+import type { Artifact, Ask, AskRead, InboxRow } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -7,8 +7,14 @@ import { api } from "../../api/client";
 import { appKeymap, type KeymapScope } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { answerEntry, answeringV2, answersPage, SHIP_ANSWER, threadsV2Of } from "./done-fixture";
-import { installInboxApiMocks } from "./inbox-fixture";
-import { mockIssueReads, renderInbox, setInboxViewport, shortRow } from "./inbox-page-fixture";
+import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
+import {
+  inboxIssue,
+  mockIssueReads,
+  renderInbox,
+  setInboxViewport,
+  shortRow,
+} from "./inbox-page-fixture";
 import { layDismissedRows } from "./inbox-window-fixture";
 
 beforeAll(async () => {
@@ -31,12 +37,16 @@ type Binding = readonly [scope: KeymapScope, id: string];
 
 const DONE_PAIRS = {
   a: [
-    ["ask", "hand-on"],
+    ["inbox", "approve"],
     ["inbox", "agree"],
   ],
   r: [
     ["ask", "rewrite"],
     ["inbox", "change-answer"],
+  ],
+  "Shift+R": [
+    ["ask", "rewrite-with-instructions"],
+    ["inbox", "request-changes"],
   ],
 } as const satisfies Record<string, readonly [upper: Binding, lower: Binding]>;
 
@@ -74,6 +84,7 @@ function acting(): Record<keyof typeof DONE_PAIRS, readonly [upper: boolean, low
   return {
     a: [live(DONE_PAIRS.a[0]), live(DONE_PAIRS.a[1])],
     r: [live(DONE_PAIRS.r[0]), live(DONE_PAIRS.r[1])],
+    "Shift+R": [live(DONE_PAIRS["Shift+R"][0]), live(DONE_PAIRS["Shift+R"][1])],
   };
 }
 
@@ -137,7 +148,7 @@ async function doneRowDrawn(): Promise<HTMLElement> {
   return waitFor(() => shortRow("ask-1"));
 }
 
-test("in Done beside the column, the card's Hand on and Agree never both hold a, nor its Rewrite and Change answer r, from the row, the card's Change answer, the change form's option, or the body", async () => {
+test("in Done beside the column, Approve and Agree never both hold a, nor the card's Rewrite and Change answer r, nor Rewrite with instructions and Request changes Shift+R, from the row, the card's Change answer, the change form's option, or the body", async () => {
   const user = openDone(1440);
   const row = await doneRowDrawn();
   const pane = await screen.findByTestId("inbox-pane");
@@ -158,14 +169,20 @@ test("in Done beside the column, the card's Hand on and Agree never both hold a,
   await afterFrameAndTasks();
 
   expect(seen).toEqual([
-    ["the Done row", { a: [false, true], r: [false, true] }],
-    ["the card's Change answer", { a: [false, false], r: [false, false] }],
-    ["an option of the change form", { a: [false, false], r: [false, false] }],
-    ["the body", { a: [false, true], r: [false, true] }],
+    ["the Done row", { a: [false, true], r: [false, true], "Shift+R": [false, false] }],
+    [
+      "the card's Change answer",
+      { a: [false, false], r: [false, false], "Shift+R": [false, false] },
+    ],
+    [
+      "an option of the change form",
+      { a: [false, false], r: [false, false], "Shift+R": [false, false] },
+    ],
+    ["the body", { a: [false, true], r: [false, true], "Shift+R": [false, false] }],
   ]);
 });
 
-test("in Done below the split width, the card's Hand on and Agree never both hold a, nor its Rewrite and Change answer r, from the row or the reading view's change form", async () => {
+test("in Done below the split width, Approve and Agree never both hold a, nor the card's Rewrite and Change answer r, from the row or the reading view's change form", async () => {
   const user = openDone(900);
   const row = await doneRowDrawn();
   const seen: [string, ReturnType<typeof acting>][] = [];
@@ -181,7 +198,102 @@ test("in Done below the split width, the card's Hand on and Agree never both hol
   await afterFrameAndTasks();
 
   expect(seen).toEqual([
-    ["the Done row", { a: [false, true], r: [false, true] }],
-    ["an option of the change form", { a: [false, false], r: [false, false] }],
+    ["the Done row", { a: [false, true], r: [false, true], "Shift+R": [false, false] }],
+    [
+      "an option of the change form",
+      { a: [false, false], r: [false, false], "Shift+R": [false, false] },
+    ],
+  ]);
+});
+
+const SPEC: Artifact = {
+  approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+  created_at: "2026-09-10T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  id: "artifact-1",
+  issue_key: "CORE-3",
+  kind: "doc",
+  name: "spec.md",
+  primary: true,
+  project: "CORE",
+  ref_key: "CORE-3/spec",
+  session_id: null,
+  slug: "spec",
+  versions: [
+    {
+      authors: [{ id: "alice", kind: "user" }],
+      created_at: "2026-09-10T00:00:00Z",
+      named: false,
+      number: 4,
+      summary: null,
+    },
+  ],
+};
+
+const APPROVAL: InboxRow = inboxIssue("ask-c", "CORE-3", "Approve spec.md (version 4)?", {
+  approval: {
+    artifact_id: "artifact-1",
+    documents: null,
+    name: "spec.md",
+    requested_version: 4,
+    version: 4,
+  },
+  approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+  kind: "approval",
+  options: [{ label: "Approve" }, { label: "Request changes" }],
+});
+
+const QUESTION: InboxRow = inboxIssue("ask-a", "CORE-1", "Which approach?");
+
+function openInbox(item: string) {
+  const rows = [QUESTION, APPROVAL];
+  restores.push(
+    { mockRestore: setInboxViewport({ width: 1440 }) },
+    spyOn(api, "getInbox").mockResolvedValue(rows),
+    mockAskReads(rows),
+    mockIssueReads(),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(SPEC),
+    spyOn(api, "getArtifactVersion").mockReturnValue(new Promise<never>(() => {}))
+  );
+  const { unmount } = renderInbox(`/?group=none&item=${item}`);
+  restores.push({ mockRestore: unmount });
+}
+
+test("in the Inbox beside the column, an approval request's Approve holds a and its Request changes Shift+R, where Agree and Rewrite with instructions hold neither, from the row, the column and the body", async () => {
+  openInbox("ask-c");
+  const pane = await screen.findByTestId("inbox-pane");
+  const approve = await within(pane).findByRole("button", { name: "Approve" });
+  await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled", "true"));
+  const seen: [string, ReturnType<typeof acting>][] = [];
+
+  act(() => shortRow("ask-c").focus());
+  seen.push(["the row", acting()]);
+  act(() => screen.getByTestId("inbox-pane-scroller").focus());
+  seen.push(["the column", acting()]);
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  seen.push(["the body", acting()]);
+
+  expect(seen).toEqual([
+    ["the row", { a: [true, false], r: [false, false], "Shift+R": [false, true] }],
+    ["the column", { a: [true, false], r: [false, false], "Shift+R": [false, true] }],
+    ["the body", { a: [true, false], r: [false, false], "Shift+R": [false, true] }],
+  ]);
+});
+
+test("in the Inbox beside the column, a question draws no Approve, so a is nobody's there and Shift+R is Rewrite with instructions alone", async () => {
+  openInbox("ask-a");
+  const pane = await screen.findByTestId("inbox-pane");
+  await within(pane).findByText("Which approach?");
+  await afterFrameAndTasks();
+  const seen: [string, ReturnType<typeof acting>][] = [];
+
+  act(() => shortRow("ask-a").focus());
+  seen.push(["the row", acting()]);
+  act(() => screen.getByTestId("inbox-pane-scroller").focus());
+  seen.push(["the column", acting()]);
+
+  expect(seen).toEqual([
+    ["the row", { a: [false, false], r: [true, false], "Shift+R": [true, false] }],
+    ["the column", { a: [false, false], r: [true, false], "Shift+R": [true, false] }],
   ]);
 });

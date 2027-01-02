@@ -1,4 +1,11 @@
 import type { RefObject } from "react";
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+import {
+  APPROVAL_READING_SELECTOR,
+  APPROVE_SELECTOR,
+  REQUEST_CHANGES_SELECTOR,
+  usable,
+} from "../../components/list-pane/key-targets";
 import { ROW_OWNER_SELECTOR } from "../../components/list-pane/row-pane-keys";
 import type { ListMarks } from "../../components/MultiSelect";
 import type { SelectionOverflow } from "../../components/SelectionBar";
@@ -32,6 +39,22 @@ function doneControlInHand(list: InboxListPane, selector: string): HTMLElement |
 function focusedAskToSnooze(list: InboxListPane): boolean {
   const row = list.handRow();
   return row?.kind === "ask" && !isSnoozed(row.ask);
+}
+
+function focusedApproval(list: InboxListPane): boolean {
+  const row = list.handRow();
+  return row?.kind === "ask" && row.ask.kind === "approval";
+}
+
+function focusedAskWithIssue(list: InboxListPane): boolean {
+  const row = list.handRow();
+  return row?.kind === "ask" && row.ask.issue_key !== null;
+}
+
+function pressInHand(list: InboxListPane, selector: string): void {
+  const control = list.inHand(selector);
+  control?.focus({ preventScroll: true });
+  control?.click();
 }
 
 /** The row `x` marks, by its own `rowId`: asks and threads alike, since the bulk bar now offers
@@ -235,20 +258,19 @@ export function inboxKeys(
       run: (event) => {
         if (selectedAsks.length > 0) {
           if (list.phoneReading) {
-            phoneOverflow.current?.focus(BULK_PICKER_SELECTOR);
+            phoneOverflow.current?.press(BULK_PICKER_SELECTOR);
           } else {
-            bulkPicker()?.focus();
+            const picker = bulkPicker();
+            picker?.focus();
+            picker?.click();
           }
           return;
         }
         if (mode === "list") {
-          list.openFocused({ kind: "snooze" }, event);
+          list.openFocused({ kind: "snooze-menu" }, event);
           return;
         }
-        // The selected short row carries no Snooze of its own: the card in the reading column
-        // has one in its head band, for the row it is showing.
-        const snooze = list.inHand(ROW_SNOOZE_SELECTOR);
-        snooze?.focus();
+        pressInHand(list, ROW_SNOOZE_SELECTOR);
       },
       // The selection's key works from wherever marking leaves the reader - a row, the checkbox
       // they just ticked, the bar - but not from inside an ask they are answering: an option
@@ -262,6 +284,58 @@ export function inboxKeys(
         (list.inHand(ROW_SNOOZE_SELECTOR) !== null && (!list.keysOnShownRow || outsideAskCard())),
     },
     {
+      action: "inbox.priority",
+      effect: "moves the reader",
+      label: `Open the priority menu of the ${acted} ask's issue`,
+      run: (event) => {
+        if (mode === "list") list.openFocused({ kind: "priority-menu" }, event);
+        else pressInHand(list, PRIORITY_TRIGGER_SELECTOR);
+      },
+      when: () =>
+        outsideAskCard() &&
+        (mode === "list"
+          ? focusedAskWithIssue(list)
+          : list.inHand(usable(PRIORITY_TRIGGER_SELECTOR)) !== null),
+    },
+    {
+      action: "inbox.approve",
+      effect: "moves the reader",
+      label: `Approve the ${acted} approval request`,
+      run: (event) => {
+        if (mode === "list") list.openFocused({ kind: "approve" }, event);
+        else list.inHand(usable(APPROVE_SELECTOR))?.click();
+      },
+      suppressRepeat: true,
+      when: () =>
+        outsideAskCard() &&
+        (mode === "list" ? focusedApproval(list) : list.inHand(usable(APPROVE_SELECTOR)) !== null),
+    },
+    {
+      action: "inbox.request-changes",
+      effect: "moves the reader",
+      label: `Request changes to the ${acted} approval request`,
+      run: (event) => {
+        if (mode === "list") list.openFocused({ kind: "request-changes" }, event);
+        else list.inHand(usable(REQUEST_CHANGES_SELECTOR))?.click();
+      },
+      suppressRepeat: true,
+      when: () =>
+        outsideAskCard() &&
+        (mode === "list"
+          ? focusedApproval(list)
+          : list.inHand(usable(REQUEST_CHANGES_SELECTOR)) !== null &&
+            list.inHand(APPROVAL_READING_SELECTOR) === null),
+    },
+    {
+      action: "inbox.open-new-tab",
+      effect: "moves nothing",
+      run: () => {
+        const address = list.newTabAddress();
+        if (address !== undefined) window.open(address, "_blank", "noopener");
+      },
+      when: () => list.newTabAddress() !== undefined,
+    },
+    {
       // Plain keys otherwise belong to the open panel, not the Inbox behind it.
       action: "inbox.snooze",
       effect: "moves the reader",
@@ -269,7 +343,7 @@ export function inboxKeys(
       inEditable: true,
       label: "Snooze every selected ask",
       palette: false,
-      run: () => phoneOverflow.current?.focus(BULK_PICKER_SELECTOR),
+      run: () => phoneOverflow.current?.press(BULK_PICKER_SELECTOR),
       when: () => {
         const focus = document.activeElement;
         return (

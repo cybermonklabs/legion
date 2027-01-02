@@ -727,7 +727,7 @@ test("Hand this question to on a card drawn from the list says it waits for the 
     await user.click(item);
     await user.keyboard("{Escape}");
     act(() => card.getByRole("radio", { name: /^Ship/ }).focus());
-    await user.keyboard("a");
+    await user.keyboard("{Shift>}A{/Shift}");
     expect(shownWait(pane.container)).toEqual([]);
     await user.click(await page.findByRole("option", { name: /^bob/ }));
     expect(sent).toEqual([]);

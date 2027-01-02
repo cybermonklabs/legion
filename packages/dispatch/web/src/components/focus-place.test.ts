@@ -2722,3 +2722,21 @@ test("a control in a dialog counts as being where the dialog was opened, through
   expect(controlBehind(page, at("in-third"))).toBe(at("in-third"));
   document.body.innerHTML = "";
 });
+
+test("a control in an anchored panel counts as being at the control that opened the panel, and a panel no control names counts as itself", () => {
+  document.body.innerHTML = `
+    <main><button id="trigger" aria-controls="menu-panel"></button></main>
+    <div id="menu-panel" data-anchored-panel=""><input id="in-panel" /></div>
+    <div data-anchored-panel=""><button id="in-unnamed"></button></div>`;
+  const at = (id: string): Element => {
+    const element = document.getElementById(id);
+    if (element === null) throw new Error(`no #${id}`);
+    return element;
+  };
+  const page = at("trigger").parentElement;
+  if (page === null) throw new Error("the trigger stands in no page");
+
+  expect(controlBehind(page, at("in-panel"))).toBe(at("trigger"));
+  expect(controlBehind(page, at("in-unnamed"))).toBe(at("in-unnamed"));
+  document.body.innerHTML = "";
+});

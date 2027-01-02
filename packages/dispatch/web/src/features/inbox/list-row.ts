@@ -20,8 +20,10 @@ import {
   askInDocument,
   commentInDocument,
   type DispatchReferenceRoute,
+  type DocumentPlace,
   documentAddress,
   type InboxRowType,
+  type ItemInDocument,
 } from "../refs/routes";
 import { isDecisionAsk } from "./ask-decision";
 import { askIssueKey } from "./ask-name";
@@ -221,23 +223,71 @@ export function askPagePath(ask: InboxRow): string | undefined {
   return key === null ? undefined : buildIssuePath({ id: ask.id, key, kind: "ask" });
 }
 
+function rowItemInDocument(row: InboxListRow): ItemInDocument | undefined {
+  if (row.kind === "ask") return askInDocument(row.ask);
+  if (row.kind !== "thread") return undefined;
+  const thread = inboxThreadRow(row.thread);
+  return thread.kind === "comment"
+    ? commentInDocument({ anchor: thread.anchor, id: thread.thread_id })
+    : undefined;
+}
+
+function itemPage(row: InboxListRow): string | undefined {
+  if (row.kind === "ask") return askPagePath(row.ask);
+  return row.kind === "thread" ? inboxThreadRow(row.thread).ref : undefined;
+}
+
 export function rowDocumentAddress(
   row: InboxListRow | undefined,
   artifacts: readonly Artifact[] | null | undefined
 ): string | undefined {
-  if (row?.kind === "ask") {
-    const item = askInDocument(row.ask);
-    return item === undefined
-      ? undefined
-      : (documentAddress(item, artifacts) ?? askPagePath(row.ask));
-  }
-  if (row?.kind !== "thread") return undefined;
-  const thread = inboxThreadRow(row.thread);
-  const item =
-    thread.kind === "comment"
-      ? commentInDocument({ anchor: thread.anchor, id: thread.thread_id })
-      : undefined;
-  return item === undefined ? undefined : (documentAddress(item, artifacts) ?? thread.ref);
+  const item = row === undefined ? undefined : rowItemInDocument(row);
+  return row === undefined || item === undefined
+    ? undefined
+    : (documentAddress(item, artifacts) ?? itemPage(row));
+}
+
+function askPlaces(ask: InboxRow): DocumentPlace[] {
+  const issueKey = askIssueKey(ask);
+  const own = (
+    id: string | undefined,
+    place:
+      | { readonly primary: boolean; readonly project?: string; readonly slug: string }
+      | undefined
+  ): DocumentPlace[] => {
+    const project = place?.project ?? ask.document?.project;
+    return id === undefined || place === undefined || project === undefined
+      ? []
+      : [
+          {
+            id,
+            issue_key: issueKey,
+            kind: "doc",
+            primary: place.primary,
+            project,
+            session_id: null,
+            slug: place.slug,
+          },
+        ];
+  };
+  return [
+    ...own(ask.anchor?.artifact_id, ask.anchor_artifact),
+    ...own(ask.block_artifact?.id, ask.block_artifact),
+    ...own(ask.approval?.artifact_id, ask.approval_artifact),
+  ];
+}
+
+export function rowTabAddress(
+  row: InboxListRow | undefined,
+  issueArtifacts: readonly Artifact[] | null | undefined
+): string | undefined {
+  const item = row === undefined ? undefined : rowItemInDocument(row);
+  if (row === undefined || item === undefined) return undefined;
+  return (
+    documentAddress(item, issueArtifacts) ??
+    (row.kind === "ask" ? documentAddress(item, askPlaces(row.ask)) : undefined) ??
+    itemPage(row)
+  );
 }
 
 export function isInboxRow<Row extends { readonly kind: string }>(

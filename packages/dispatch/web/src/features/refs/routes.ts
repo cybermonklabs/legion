@@ -638,9 +638,14 @@ export function commentInDocument(
     : { artifactID, id: comment.id, kind: "comment" };
 }
 
+export type DocumentPlace = Pick<
+  Artifact,
+  "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
+>;
+
 export function documentAddress(
   item: ItemInDocument,
-  artifacts: readonly Artifact[] | null | undefined
+  artifacts: readonly DocumentPlace[] | null | undefined
 ): string | undefined {
   const artifact = artifacts?.find((candidate) => candidate.id === item.artifactID);
   return artifact === undefined || artifact.kind !== "doc"

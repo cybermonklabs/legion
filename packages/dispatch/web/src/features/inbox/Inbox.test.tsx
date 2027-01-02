@@ -6855,7 +6855,7 @@ test("Escape from the bulk picker while its snooze is out passes over the rows i
     await screen.findByText("2 selected");
     await user.keyboard("h");
     const picker = screen.getByLabelText("Snooze selected asks");
-    expect(picker).toHaveFocus();
+    await waitFor(() => expect(picker).toHaveAttribute("aria-expanded", "true"));
     await pickIn(user, () => picker, "Tomorrow");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
     expect(screen.getByText("Snoozing 2…")).toBeTruthy();
@@ -6903,7 +6903,7 @@ test("Escape from the bar's Snooze list while its write is out goes to the row h
   const snoozeFromHere = async () => {
     await user.keyboard("h");
     const picker = screen.getByLabelText("Snooze selected asks");
-    expect(picker).toHaveFocus();
+    await waitFor(() => expect(picker).toHaveAttribute("aria-expanded", "true"));
     await pickIn(user, () => picker, "Tomorrow");
   };
   const land = async () => {
@@ -7329,7 +7329,7 @@ test("the bar's Snooze, held while its write is out, keeps the focus and sends n
     await screen.findByText("2 selected");
     await user.keyboard("h");
     const trigger = screen.getByRole("button", { name: "Snooze selected asks" });
-    expect(trigger).toHaveFocus();
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "true"));
     await pickIn(user, () => trigger, "Tomorrow");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
     expect(trigger).toHaveFocus();
@@ -8305,8 +8305,7 @@ test("bulk Snooze select hands the focus on once its write lands", async () => {
     act(() => rowOf(ask.id).focus());
     await user.keyboard("xh");
     const picker = screen.getByLabelText("Snooze selected asks");
-    expect(picker).toHaveFocus();
-    await user.keyboard("{Enter}");
+    await waitFor(() => expect(picker).toHaveAttribute("aria-expanded", "true"));
     await user.keyboard("tom");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
@@ -10155,8 +10154,10 @@ test("the keys act on the selected row and the pane: Enter, 1-9, x, h and Escape
     expect(shortRow("ask-a")).toHaveFocus();
 
     await user.keyboard("h");
-    expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true);
-    expect(pane.contains(document.activeElement)).toBe(true);
+    const snooze = pane.querySelector<HTMLElement>("[data-inbox-snooze]");
+    await waitFor(() => expect(snooze).toHaveAttribute("aria-expanded", "true"));
+    await user.keyboard("{Escape}");
+    expect(snooze).toHaveFocus();
 
     shortRow("ask-a").focus();
     await user.keyboard("x");
@@ -10928,8 +10929,9 @@ test("a snooze under h drops the record: Escape lands on the question the column
     expect(scroller()).toHaveFocus();
 
     await user.keyboard("h");
-    const snooze = document.activeElement;
-    expect(snooze?.matches("[data-inbox-snooze]")).toBe(true);
+    const inPane = screen.getByTestId("inbox-pane");
+    const snooze = inPane.querySelector<HTMLElement>("[data-inbox-snooze]");
+    await waitFor(() => expect(snooze).toHaveAttribute("aria-expanded", "true"));
     await pickIn(user, () => snooze as HTMLElement, "Tomorrow");
 
     await waitFor(() => expect(selectedIds()).toEqual(["ask-c"]));
@@ -11060,9 +11062,11 @@ test("the focus moving inside the column keeps the record: Escape still returns 
     expect(scroller()).toHaveFocus();
 
     await user.keyboard("h");
-    const snooze = document.activeElement;
-    expect(snooze?.matches("[data-inbox-snooze]")).toBe(true);
-    expect(screen.getByTestId("inbox-pane").contains(snooze)).toBe(true);
+    const inPane = screen.getByTestId("inbox-pane");
+    const snooze = inPane.querySelector<HTMLElement>("[data-inbox-snooze]");
+    await waitFor(() => expect(snooze).toHaveAttribute("aria-expanded", "true"));
+    await user.keyboard("{Escape}");
+    expect(snooze).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(shortRow("ask-a")).toHaveFocus();
     expect(selectedIds()).toEqual(["ask-b"]);
@@ -11740,7 +11744,7 @@ test("a bulk snooze of the selected row keeps the list and the picker the reader
     await user.keyboard("h");
     const list = screen.getByTestId("inbox-list");
     const picker = screen.getByLabelText("Snooze selected asks");
-    expect(picker).toHaveFocus();
+    await waitFor(() => expect(picker).toHaveAttribute("aria-expanded", "true"));
 
     await pickIn(user, () => picker, "Tomorrow");
     expect(screen.getByLabelText("Snooze selected asks")).toBe(picker);
@@ -14166,7 +14170,12 @@ describe("selection bar line pointer focus and Inbox keymap", () => {
 
       focusLineByPointer();
       await user.keyboard("h");
-      expect(screen.getByLabelText("Snooze selected asks")).toHaveFocus();
+      await waitFor(() =>
+        expect(screen.getByLabelText("Snooze selected asks")).toHaveAttribute(
+          "aria-expanded",
+          "true"
+        )
+      );
 
       focusLineByPointer();
       await user.keyboard("?");

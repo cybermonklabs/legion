@@ -410,7 +410,7 @@ test("b on Ask back instead keeps focus through the send and hands it to the anc
   }
 });
 
-test("a on Ask back instead opens no list of people, and keeps the focus, so Enter asks back and hands the question to no one", async ({
+test("Shift+A on Ask back instead opens no list of people, and keeps the focus, so Enter asks back and hands the question to no one", async ({
   browser,
 }) => {
   await seedProject();
@@ -432,7 +432,7 @@ test("a on Ask back instead opens no list of people, and keeps the focus, so Ent
       .first();
     await expect(instead).toHaveText("Ask back instead");
     await expect(instead).toBeFocused();
-    await page.keyboard.press("a");
+    await page.keyboard.press("Shift+A");
     await nextFrames(page);
     await expect(page.getByRole("combobox", { name: "Search people" })).toHaveCount(0);
     await expect(instead).toBeFocused();

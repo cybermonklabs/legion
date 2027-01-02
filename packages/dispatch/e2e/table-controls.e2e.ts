@@ -925,10 +925,10 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   ).toBeFocused();
   await escapeToRow(ask, "the Escape key, back to the row");
   await page.keyboard.press("h");
-  await expect(
-    readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
-    "the h key"
-  ).toBeFocused();
+  const viewSnooze = readingViewOf(page, ledger.id).locator("[data-inbox-snooze]");
+  await expect(viewSnooze, "the h key").toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(viewSnooze, "Escape closes the menu h opened").toBeFocused();
   const readingMore = readingViewOf(page, ledger.id).locator(
     "[data-ask-card-head] [data-ask-more]"
   );
@@ -2264,7 +2264,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
   await page.keyboard.press("Escape");
   await expect(ask, "the Escape key, back to the row").toBeFocused();
   await page.keyboard.press("h");
-  await expect(ask.locator("[data-inbox-snooze]"), "the h key").toBeFocused();
+  const ownSnooze = ask.locator("[data-inbox-snooze]");
+  await expect(ownSnooze, "the h key").toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(ownSnooze, "Escape closes the menu h opened").toBeFocused();
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");
@@ -2283,10 +2286,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
   await page.keyboard.press("x");
   await expect(bar, "the x key").toContainText("1 selected");
   await page.keyboard.press("h");
-  await expect(
-    listTrigger(peek, "Snooze selected asks"),
-    "the h key, with a row marked"
-  ).toBeFocused();
+  const bulkSnooze = listTrigger(peek, "Snooze selected asks");
+  await expect(bulkSnooze, "the h key, with a row marked").toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(bulkSnooze, "Escape closes the menu h opened").toBeFocused();
   await page.keyboard.press("Escape");
   await expect(ask, "the Escape key, out of the bulk picker").toBeFocused();
   await page.keyboard.press("Escape");

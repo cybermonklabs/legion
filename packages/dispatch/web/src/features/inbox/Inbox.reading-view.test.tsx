@@ -978,7 +978,7 @@ test.each([false, true])(
   }
 );
 
-test("at 390 px h focuses Snooze selected asks with More selection actions already open", async () => {
+test("at 390 px h opens the menu of Snooze selected asks in More selection actions, open or not", async () => {
   const user = userEvent.setup();
   const restoreViewport = phoneViewport();
   const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
@@ -990,13 +990,15 @@ test("at 390 px h focuses Snooze selected asks with More selection actions alrea
     viewMark().focus();
     await user.keyboard("x");
     await user.keyboard("h");
-    const panel = within(screen.getByRole("dialog", { name: "More selection actions" }));
+    const panel = within(await screen.findByRole("dialog", { name: "More selection actions" }));
     const snooze = panel.getByLabelText("Snooze selected asks");
+    await waitFor(() => expect(snooze).toHaveAttribute("aria-expanded", "true"));
+    await user.keyboard("{Escape}");
     expect(snooze).toHaveFocus();
     await user.tab();
     expect(panel.getByRole("button", { name: "Select all" })).toHaveFocus();
     await user.keyboard("h");
-    expect(snooze).toHaveFocus();
+    await waitFor(() => expect(snooze).toHaveAttribute("aria-expanded", "true"));
   } finally {
     unmount();
     restoreViewport();
@@ -1781,7 +1783,7 @@ test("below the split width the reading view's scroller answers x, j, k and Ente
   }
 });
 
-test("below the split width `h` on a focused ask row opens its view at the head's Snooze, and with rows marked reaches the bar the view shows", async () => {
+test("below the split width `h` on a focused ask row opens its view with the head's Snooze menu open, and with rows marked reaches the bar the view shows", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -1798,15 +1800,23 @@ test("below the split width `h` on a focused ask row opens its view at the head'
     await user.keyboard("h");
     const view = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-b");
-    await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
-    expect(view.contains(document.activeElement)).toBe(true);
+    const snooze = await waitFor(() => {
+      const trigger = view.querySelector<HTMLElement>("[data-inbox-snooze]");
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      return trigger as HTMLElement;
+    });
+    expect(screen.getByRole("listbox", { name: /^Snooze CORE-2/ })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(snooze).toHaveFocus();
 
     screen.getByTestId("inbox-pane-scroller").focus();
     await user.keyboard("x");
     expect(within(view).queryByRole("checkbox", { name: /^Select / })).toBeNull();
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toHaveTextContent("1 selected");
     await user.keyboard("h");
-    expect(screen.getByLabelText("Snooze selected asks")).toHaveFocus();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Snooze selected asks")).toHaveAttribute("aria-expanded", "true")
+    );
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -2194,7 +2204,7 @@ test("a search typed over a row opened below the split width keeps its way back:
   }
 });
 
-test("below the split width Escape on the view head's Snooze goes back to the list, at the row", async () => {
+test("below the split width Escape closes the Snooze menu h opened in the view's head, and the next Escape goes back to the list, at the row", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -2210,8 +2220,15 @@ test("below the split width Escape on the view head's Snooze goes back to the li
     shortRow("ask-b").focus();
     await user.keyboard("h");
     await screen.findByTestId("inbox-reading-view");
-    await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
+    const snooze = await waitFor(() => {
+      const trigger = document.querySelector<HTMLElement>("[data-inbox-snooze]");
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      return trigger as HTMLElement;
+    });
 
+    await user.keyboard("{Escape}");
+    expect(snooze).toHaveFocus();
+    expect(screen.getByTestId("inbox-reading-view")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
@@ -2224,7 +2241,7 @@ test("below the split width Escape on the view head's Snooze goes back to the li
   }
 });
 
-test("beside the list h on the card head's issue link or its closed More puts the focus on the head's Snooze, and an open More keeps its keys and its Escape", async () => {
+test("beside the list h on the card head's issue link or its closed More opens the head's Snooze menu, whose Escape leaves the focus on the Snooze, and an open More keeps its keys and its Escape", async () => {
   const width = setInboxViewport({ width: 1440 });
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
@@ -2232,7 +2249,7 @@ test("beside the list h on the card head's issue link or its closed More puts th
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox("/?item=ask-a");
-  const onSnooze = () => document.activeElement?.matches("[data-inbox-snooze]") === true;
+  const snoozeIn = (head: HTMLElement) => head.querySelector<HTMLElement>("[data-inbox-snooze]");
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -2247,11 +2264,10 @@ test("beside the list h on the card head's issue link or its closed More puts th
       act(() => from.focus());
       expect(from).toHaveFocus();
       await user.keyboard("h");
-      const landed = onSnooze();
-      if (document.activeElement?.getAttribute("aria-expanded") === "true") {
-        await user.keyboard("{Escape}");
-      }
-      return landed;
+      const trigger = snoozeIn(head);
+      const opened = trigger?.getAttribute("aria-expanded") === "true";
+      if (opened) await user.keyboard("{Escape}");
+      return opened && document.activeElement === trigger;
     };
     expect({ link: await snoozeFrom(link), more: await snoozeFrom(more) }).toEqual({
       link: true,

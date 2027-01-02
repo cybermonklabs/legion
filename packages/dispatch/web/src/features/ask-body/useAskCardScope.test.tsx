@@ -101,7 +101,7 @@ test("the letter keys of a question drawn in another question's document act on 
   const { nested, outer, unmount } = drawOuterThenNested();
   try {
     screen.getByRole("button", { name: "nested option" }).focus();
-    await user.keyboard("rban");
+    await user.keyboard("rb{Shift>}A{/Shift}n");
     expect({ nested, outer }).toEqual({
       nested: ["rewrite", "askBack", "handOn", "decline"],
       outer: [],
@@ -206,7 +206,7 @@ test("the letter keys of a question answered in its document act on it when anot
   );
   try {
     screen.getByRole("button", { name: "own option" }).focus();
-    await user.keyboard("rban");
+    await user.keyboard("rb{Shift>}A{/Shift}n");
     expect({ other: other.calls, own: own.calls }).toEqual({
       other: [],
       own: ["rewrite", "askBack", "handOn", "decline"],

@@ -70,8 +70,8 @@ test("with Snooze on u h, typing uh in the reading pane's answer box keeps the u
   }
 });
 
-test("with Reply on u a, on a question's row u then a still waits for the chord and hands nothing on, while a alone opens Hand this question to", async () => {
-  const { leave, user } = openInboxWith({ "inbox.reply": ["u a"] });
+test("with Reply on u Shift+A, on a question's row u then Shift+A still waits for the chord and hands nothing on, while Shift+A alone opens Hand this question to", async () => {
+  const { leave, user } = openInboxWith({ "inbox.reply": ["u Shift+A"] });
   try {
     await screen.findByTestId("inbox-pane");
     const row = shortRow("ask-a");
@@ -80,12 +80,12 @@ test("with Reply on u a, on a question's row u then a still waits for the chord 
       .describe()
       .filter(({ id, scope }) => id === "reply" && scope === "inbox")
       .map(({ enabled, keys }) => ({ enabled, keys }));
-    expect(reply).toEqual([{ enabled: false, keys: ["u a"] }]);
-    await user.keyboard("ua");
+    expect(reply).toEqual([{ enabled: false, keys: ["u Shift+A"] }]);
+    await user.keyboard("u{Shift>}A{/Shift}");
     expect(handOnPicker()).toBeNull();
     expect(row).toHaveFocus();
 
-    await user.keyboard("a");
+    await user.keyboard("{Shift>}A{/Shift}");
     expect(handOnPicker()).toBeInTheDocument();
   } finally {
     leave();

@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  The Inbox has new keys. On an approval request, `a` approves, and Shift+R opens Request changes
+  with the cursor in the reason box, where Escape closes the box. Both keys act once per press, on
+  the request of the focused row, and only after its documents are read. A press that meets a
+  request which took the place of one just approved sends nothing, and the request shows "Not
+  approved: this appeared just as you pressed. Press again." Below 1024 px a row shows no version,
+  so there `a` opens the request with the focus on Approve and sends nothing. `a` still agrees with
+  an answer in Done, and Rewrite with instructions is not offered on an approval request. `h` opens
+  the Snooze menu of the focused item, or of every selected item. `p` opens the priority menu.
+  Shift+O opens in a new tab what `o` opens; for an item in a document, that is the document at the
+  item. Hand this question to… is now Shift+A by default, since `a` approves. On the live issue page
+  `a` already approves, and in the Conversation `a` accepts a proposal. An approval cannot be taken
+  back, so `a` must not mean two things. A key a person chose for Hand this question to… is kept,
+  and both keys can be changed in Settings. `b` stays Ask back.
+time: 2027-01-02T14:05:47Z
+custom:
+    Issue: INFRA-6253

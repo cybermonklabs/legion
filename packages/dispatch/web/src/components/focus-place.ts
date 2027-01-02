@@ -383,12 +383,17 @@ function panelTriggerOf(control: Element | null): Element | null {
   return document.querySelector(`[aria-controls~="${CSS.escape(panel.id)}"]`) ?? control;
 }
 
+function openerOf(element: Element): Element | null {
+  const trigger = panelTriggerOf(element);
+  return trigger !== element ? trigger : panelTriggerOf(dialogOpenerAround(element));
+}
+
 function dialogOpenersOf(element: Element): Element[] {
   const openers: Element[] = [];
-  let opener = panelTriggerOf(dialogOpenerAround(element));
+  let opener = openerOf(element);
   while (opener !== null && !openers.includes(opener)) {
     openers.push(opener);
-    opener = panelTriggerOf(dialogOpenerAround(opener));
+    opener = openerOf(opener);
   }
   return openers;
 }

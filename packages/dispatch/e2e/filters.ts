@@ -287,3 +287,8 @@ export async function pickFromList(trigger: Locator, option: string | RegExp): P
   await clickWithRendererDiagnosis("the list trigger", trigger);
   await listOf(trigger).getByRole("option", { exact: true, name: option }).click();
 }
+
+export async function pickFromOpenList(trigger: Locator, option: string | RegExp): Promise<void> {
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await listOf(trigger).getByRole("option", { exact: true, name: option }).click();
+}

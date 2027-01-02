@@ -51,6 +51,7 @@ const MORE_SELECTION_ACTIONS = "More selection actions";
 export interface SelectionOverflow {
   readonly contains: (element: Element) => boolean;
   readonly focus: (selector: string) => void;
+  readonly press: (selector: string) => void;
 }
 
 export type SelectionBarPlace =
@@ -730,6 +731,12 @@ function armOnBarKey(
   }
 }
 
+function pressControl(scope: ParentNode, selector: string): void {
+  const control = scope.querySelector<HTMLElement>(selector);
+  control?.focus();
+  control?.click();
+}
+
 function DrawnBar({
   barRef,
   children,
@@ -754,7 +761,15 @@ function DrawnBar({
   useFootInset(ref, atFoot, "page", roomProperty);
   useFloatEdges(ref, phone === undefined);
   const [more, setMore] = useState<"closed" | "notice" | "actions">("closed");
-  const overflowContent = useRef<HTMLDivElement>(null);
+  const overflowContent = useRef<HTMLDivElement | null>(null);
+  const pressOnOpen = useRef<string | null>(null);
+  const holdOverflow = useCallback((node: HTMLDivElement | null) => {
+    overflowContent.current = node;
+    const selector = pressOnOpen.current;
+    if (node === null || selector === null) return;
+    pressOnOpen.current = null;
+    pressControl(node, selector);
+  }, []);
   useImperativeHandle(
     phone?.overflowRef,
     () => ({
@@ -762,6 +777,15 @@ function DrawnBar({
       focus: (selector) => {
         if (more === "closed") setMore("actions");
         else overflowContent.current?.querySelector<HTMLElement>(selector)?.focus();
+      },
+      press: (selector) => {
+        const content = overflowContent.current;
+        if (more !== "closed" && content !== null) {
+          pressControl(content, selector);
+          return;
+        }
+        pressOnOpen.current = selector;
+        if (more === "closed") setMore("actions");
       },
     }),
     [more]
@@ -887,7 +911,7 @@ function DrawnBar({
               stacked
             >
               {(close) => (
-                <div className="contents" ref={overflowContent}>
+                <div className="contents" ref={holdOverflow}>
                   {hasPhoneNotice ? (
                     <p className={dangerText} role="alert">
                       {notice}

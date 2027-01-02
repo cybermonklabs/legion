@@ -4,6 +4,7 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
+import { APPROVE_MARK, APPROVE_READING_MARK } from "../../components/list-pane/key-targets";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
@@ -414,7 +415,7 @@ export function ApprovalRequestReview({
           ref={approveButton}
           refusal={noteRefusal}
           refusalShownBy={refusalShownBy}
-          wordsMark={{ "data-approval-request-approve": "" }}
+          wordsMark={reading ? APPROVE_READING_MARK : APPROVE_MARK}
         >
           {APPROVAL_REQUEST_WORDS.approve}
         </RefusableButton>

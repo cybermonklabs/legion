@@ -595,6 +595,38 @@ test("a click on the Send request for changes at its new place, after Dispatch r
   await changesRefusedForANewVersion(page, asked, card, "click");
 });
 
+for (const width of [1024, 1440] as const) {
+  // SLOW(>=2s): seeds two documents, approves one by its key, and waits out the hold on the other.
+  // If this test fails because it is brittle, delete it.
+  test(`at ${width} px a second a just after a approved the focused request never approves the request that took its place, and says why`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width });
+    await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+    const asked = [await approval("Ledger"), await approval("Mirror")];
+    await page.goto("/");
+    const [first, next] = await inListOrder(inboxList(page), asked);
+    for (const id of [next, first]) {
+      await selectRow(page, id);
+      await expect(paneApprove(page, id)).not.toHaveAttribute("aria-disabled", "true");
+    }
+    await inboxList(page).locator(`[data-inbox-row="${first}"]`).focus();
+
+    await page.keyboard.press("a");
+    await expect(paneApprove(page, next)).not.toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.press("a");
+    await expect(
+      inboxPane(page)
+        .locator(`[data-ask-card="${next}"]`)
+        .getByText("Not approved: this appeared just as you pressed. Press again.")
+    ).toBeVisible();
+    await expectOnlyTheFirst(page, first, next);
+
+    await page.keyboard.press("a");
+    await expect.poll(() => stateOf(next)).toBe("answered");
+  });
+}
+
 test.describe("on a phone", () => {
   test.use({ isMobile: true, viewport: { height: 664, width: 390 } });
 

@@ -474,7 +474,7 @@ export function useListFocus<Row extends ListRow>({
           return;
         }
       } else if (
-        !/^[0-9abdhlnoqrwy]$/.test(event.key) ||
+        !/^[0-9abdhlnopqrwy]$/.test(event.key) ||
         (target !== document.body &&
           target !== paneScroller() &&
           !listRef.current?.contains(target))

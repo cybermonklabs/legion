@@ -48,7 +48,7 @@ export const ASK_ACTIONS = {
   },
   "hand-on": {
     label: "Hand this question to…",
-    keys: ["a"],
+    keys: ["Shift+A"],
     palette: true,
     surface: "ask",
   },

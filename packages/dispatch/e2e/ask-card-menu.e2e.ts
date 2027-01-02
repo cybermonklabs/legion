@@ -35,7 +35,7 @@ const GROUPS = [
   [
     ["rewrite", "Rewrite", "r"],
     ["rewrite-with-instructions", "Rewrite with instructions…", "⇧R"],
-    ["hand-on", "Hand this question to…", "a"],
+    ["hand-on", "Hand this question to…", "⇧A"],
   ],
   [["decline", "Decline to answer", "n"]],
   [["define", "Define selected words", "d"]],
@@ -185,7 +185,7 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expect(decline).toHaveCount(0);
   await expect(card.getByRole("radio")).not.toHaveCount(0);
   await hand.grab();
-  await page.keyboard.press("a");
+  await page.keyboard.press("Shift+A");
   const picker = page.getByRole("dialog", { name: "Hand this question to" });
   await expect(picker).toBeVisible();
   await page.keyboard.press("Escape");
@@ -527,7 +527,7 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     };
     await grab();
     await expectMenu(page, card, [
-      [["hand-on", "Hand this question to…", "a"]],
+      [["hand-on", "Hand this question to…", "⇧A"]],
       [["define", "Define selected words", "d"]],
     ]);
 
@@ -566,7 +566,7 @@ test("a question handed on names who handed it on and when, and whose turn it is
     const hand = await openSurface(page, "conversation", seeded);
     await expect(hand.card.locator("[data-ask-handed-on]")).toHaveCount(0);
     await hand.grab();
-    await page.keyboard.press("a");
+    await page.keyboard.press("Shift+A");
     const picker = page.getByRole("dialog", { name: "Hand this question to" });
     await handOnPerson(picker, "bob").click();
     const handedOn = hand.card.locator("[data-ask-handed-on]");

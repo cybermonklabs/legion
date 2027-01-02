@@ -27,7 +27,7 @@ import { useAddressNavigate } from "../../lib/page-address";
 import { closestMatching } from "../../lib/roving";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX, type ReadingViewTarget } from "./ReadingView";
-import { rowPaneKeys } from "./row-pane-keys";
+import { rowAddress, rowPaneKeys } from "./row-pane-keys";
 import type { ListRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
 import { focusedRow, rowAround } from "./useListFocus";
@@ -76,6 +76,7 @@ export function useListKeys<Row extends ListRow>({
   scroller,
   searchAvailable,
   searchField,
+  tabAddress,
 }: {
   active: boolean;
   answerKeysReach: "page" | "list";
@@ -113,6 +114,7 @@ export function useListKeys<Row extends ListRow>({
   scroller: RefObject<HTMLElement | null> | undefined;
   searchAvailable: () => boolean;
   searchField: () => HTMLElement | null;
+  tabAddress: (row: Row | undefined) => string | undefined;
 }) {
   const table = keymapScope === "threads" ? "threads" : "inbox";
   const handFacts = (): RowFacts | undefined => {
@@ -414,5 +416,8 @@ export function useListKeys<Row extends ListRow>({
     cardScope,
     keys: { ...keys, openOption },
     listKeys,
+    newTabAddress: () =>
+      tabAddress(handRow()) ??
+      rowAddress({ documentAddress: () => documentAddress(handRow()), hand, ownPage }),
   };
 }

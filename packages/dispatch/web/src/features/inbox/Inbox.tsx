@@ -17,6 +17,7 @@ import {
   askThreadQuery,
   inboxKey,
   inboxThreadsKey,
+  issueQuery,
   threadMutedQuery,
   whoAmIQuery,
 } from "../../api/queries";
@@ -141,6 +142,7 @@ import {
   rowId,
   rowIssueKey,
   rowLastActivityAt,
+  rowTabAddress,
 } from "./list-row";
 import { MARK_ALL_REFUSED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
@@ -1329,6 +1331,12 @@ function InboxBody({
     },
     split: pane,
     stillListed: inInbox,
+    tabAddress: (row: InboxListRow | undefined) => {
+      const key = row === undefined ? undefined : rowIssueKey(row);
+      const issue =
+        key === undefined ? undefined : queryClient.getQueryData(issueQuery(key).queryKey);
+      return rowTabAddress(row, issue?.artifacts);
+    },
     undrawn: { indexOf: dismissedRowIndex, window: dismissedWindow, windowed: done },
     viewport: (list: InboxListPane) => {
       const unfolded = unfolding.current;

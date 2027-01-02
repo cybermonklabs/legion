@@ -8,7 +8,7 @@ import { createAsk, createComment, createIssue, createProject, getInbox, patchIs
 import { recordClipboard } from "./clipboard";
 import { readsTextWithBlocks } from "./document-reads";
 import { indexedBlockAsk } from "./editor";
-import { listTrigger, pickFromList } from "./filters";
+import { listTrigger, pickFromList, pickFromOpenList } from "./filters";
 import { clearAssigneeFilter, closeAssigneeFilter, pickAssignee } from "./inbox-filter";
 import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
@@ -84,9 +84,8 @@ test.describe("inbox selection", () => {
 
       const picker = listTrigger(bar, "Snooze selected asks");
       await page.keyboard.press("h");
-      await expect(picker).toBeFocused();
       const writes = Promise.all([snoozeRequest(page, first), snoozeRequest(page, second)]);
-      await pickFromList(picker, "Later today");
+      await pickFromOpenList(picker, "Later today");
       for (const request of await writes) {
         expect(Date.parse(request.postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
       }
@@ -239,8 +238,7 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("2 selected");
       await page.keyboard.press("h");
       const picker = listTrigger(bar, "Snooze selected asks");
-      await expect(picker).toBeFocused();
-      await pickFromList(picker, "Tomorrow");
+      await pickFromOpenList(picker, "Tomorrow");
       await requested.promise;
       await expect(bar).toContainText("Snoozing 2…");
 
@@ -380,8 +378,7 @@ test.describe("inbox selection", () => {
       await rows.nth(0).focus();
       await page.keyboard.press("h");
       const picker = listTrigger(bar, "Snooze selected asks");
-      await expect(picker).toBeFocused();
-      await pickFromList(picker, "Next week");
+      await pickFromOpenList(picker, "Next week");
       await expect(bar).toContainText("Could not snooze 1 of 1: snoozed_until must be a moment.");
 
       await later.click();
@@ -431,7 +428,7 @@ test.describe("inbox selection", () => {
       await page.mouse.move(0, 0);
       await page.keyboard.press("h");
       const retry = answerTo(page, "PATCH", path);
-      await pickFromList(listTrigger(bar, "Snooze selected asks"), "Next week");
+      await pickFromOpenList(listTrigger(bar, "Snooze selected asks"), "Next week");
       expect((await runClockUntil(page, retry)).status()).toBe(200);
       expect(await firstAnswer).toBe(200);
       await expect.poll(() => moment(live.id)).toBeTruthy();
@@ -466,8 +463,7 @@ test.describe("inbox selection", () => {
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
       const picker = listTrigger(bar, "Snooze selected asks");
       await page.keyboard.press("h");
-      await expect(picker).toBeFocused();
-      await pickFromList(picker, "Tomorrow");
+      await pickFromOpenList(picker, "Tomorrow");
 
       await expect(bar).toContainText("Snoozing 2…");
       await expect(picker).toBeDisabled();

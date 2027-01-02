@@ -23,6 +23,10 @@ import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { askUrgency } from "../../components/list/urgency-words";
+import {
+  REQUEST_CHANGES_MARK,
+  REQUEST_CHANGES_SELECTOR,
+} from "../../components/list-pane/key-targets";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton, refusableLook } from "../../components/RefusableButton";
 import { KindBullet } from "../../components/RowMarks";
@@ -435,7 +439,7 @@ export function AskBody({
     changesCancelledIn.current = null;
     if (!reasonRequired && cancelledIn !== null) {
       cancelledIn
-        .querySelector<HTMLElement>("[data-ask-request-changes]")
+        .querySelector<HTMLElement>(REQUEST_CHANGES_SELECTOR)
         ?.focus({ preventScroll: true });
     }
   }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
@@ -867,7 +871,7 @@ export function AskBody({
                   onRefusedPress={refusedPress.approve}
                   refusal={versionHold}
                   refusalShownBy={reasonId.approve}
-                  wordsMark={{ ...marks?.pageChrome, "data-ask-request-changes": "" }}
+                  wordsMark={{ ...marks?.pageChrome, ...REQUEST_CHANGES_MARK }}
                 >
                   {ASK_APPROVAL_WORDS.request_changes}
                 </RefusableButton>
@@ -1160,6 +1164,21 @@ export function AskBody({
       onKeyDownCapture={(event) => {
         if (inInbox) ARM_ON_PRESS.onKeyDownCapture(event);
         answerPress.onKeyDownCapture(event);
+      }}
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          approvalFoot === undefined ||
+          !reasonRequired
+        ) {
+          return;
+        }
+        const cancel = event.currentTarget.querySelector<HTMLElement>("[data-ask-approval-cancel]");
+        if (cancel === null) return;
+        event.preventDefault();
+        cancel.click();
       }}
       onSubmit={(event) => {
         const press = answerPress.take(event);

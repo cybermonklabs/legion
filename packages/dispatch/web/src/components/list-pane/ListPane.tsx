@@ -178,6 +178,7 @@ export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
     onFocus?: (id: string) => void,
     deferPane?: boolean
   ) => void;
+  readonly newTabAddress: () => string | undefined;
   readonly openFocused: (target?: ReadingViewTarget, event?: Event) => void;
   readonly openWithoutRow: (id: string, opener?: HTMLElement) => void;
   readonly openRow: (id: string, event?: Event, target?: ReadingViewTarget) => void;
@@ -282,6 +283,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly split?: boolean;
   readonly stillListed: (id: string) => boolean;
   readonly subject?: (list: ListPaneState<Row>) => Row | ReadingItem | undefined;
+  readonly tabAddress?: (row: Row | undefined) => string | undefined;
   readonly undrawn?: UndrawnRows;
   readonly viewport?: (list: ListPaneState<Row>) => ListViewport;
   // biome-ignore lint/plugin/free-element-prop: what the page shows while its reads are loading or failed, in the list's place
@@ -401,6 +403,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   split = true,
   stillListed,
   subject: subjectOf,
+  tabAddress = noAddress,
   undrawn = NO_UNDRAWN,
   viewport: pageViewport,
   waiting,
@@ -729,44 +732,46 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
           : drawnControl(around, opened.control);
     element?.focus({ preventScroll: true });
   });
-  const { answerReach, backApplies, cardHand, cardScope, keys, listKeys } = useListKeys({
-    active,
-    answerKeysReach,
-    BULK_PICKER_SELECTOR: marks.picker,
-    bulkBarShown: marks.shown,
-    composing,
-    documentAddress,
-    done: windowed,
-    facts,
-    focusInList,
-    focusInPane,
-    hand,
-    handRow,
-    inHand,
-    keymapScope,
-    keysOnShownRow,
-    landOnRow,
-    listRef,
-    listScroller,
-    mode,
-    move,
-    openFocused,
-    openPhoneSearch: search.open ?? doNothing,
-    ownPage: ownPage === undefined ? undefined : () => ownPage(list),
-    paneIsBehind,
-    paneRef,
-    paneReturn,
-    paneScroller,
-    paneSelection,
-    paneWayBack,
-    phonePage,
-    rowFocus,
-    rowFocusPlace,
-    rows,
-    scroller,
-    searchAvailable: search.available ?? never,
-    searchField: search.field,
-  });
+  const { answerReach, backApplies, cardHand, cardScope, keys, listKeys, newTabAddress } =
+    useListKeys({
+      active,
+      answerKeysReach,
+      BULK_PICKER_SELECTOR: marks.picker,
+      bulkBarShown: marks.shown,
+      composing,
+      documentAddress,
+      done: windowed,
+      facts,
+      focusInList,
+      focusInPane,
+      hand,
+      handRow,
+      inHand,
+      keymapScope,
+      keysOnShownRow,
+      landOnRow,
+      listRef,
+      listScroller,
+      mode,
+      move,
+      openFocused,
+      openPhoneSearch: search.open ?? doNothing,
+      ownPage: ownPage === undefined ? undefined : () => ownPage(list),
+      paneIsBehind,
+      paneRef,
+      paneReturn,
+      paneScroller,
+      paneSelection,
+      paneWayBack,
+      phonePage,
+      rowFocus,
+      rowFocusPlace,
+      rows,
+      scroller,
+      searchAvailable: search.available ?? never,
+      searchField: search.field,
+      tabAddress,
+    });
   // Below 1280 px with a row open, the page draws that row's reading view in the list's place and
   // hides the list (`page`'s `readingView`), and a focus put in the hidden list falls to the
   // page's body. So there the hand-off reads the open row alone, as the pane selection names it
@@ -848,6 +853,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     listWidth,
     mode,
     move,
+    newTabAddress,
     openFocused,
     openRow,
     openWithoutRow,

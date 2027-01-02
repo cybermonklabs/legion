@@ -94,6 +94,17 @@ const SCROLLS: readonly {
 
 const PRESSED_BY_SPACE = "button, a[href], summary, input, [aria-haspopup]";
 
+export function rowAddress(
+  page: Pick<RowsBesidePane, "documentAddress" | "hand" | "ownPage">
+): string | undefined {
+  const owner = page.hand()?.querySelector(ROW_OWNER_SELECTOR);
+  return (
+    page.documentAddress() ??
+    page.ownPage?.() ??
+    (owner instanceof HTMLAnchorElement ? owner.href : undefined)
+  );
+}
+
 export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
   const { acts, showsRow, table } = page;
   const acted = showsRow ? "selected" : "focused";

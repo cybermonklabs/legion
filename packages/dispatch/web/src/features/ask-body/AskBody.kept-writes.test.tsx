@@ -86,7 +86,7 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
 
 const picker = () => within(document.body).queryByRole("dialog", { name: "Hand this question to" });
 
-test("while a kept hand-on's Retry is out, Hand this question to… is refused, a opens no picker, and no second hand-on goes out", async () => {
+test("while a kept hand-on's Retry is out, Hand this question to… is refused, Shift+A opens no picker, and no second hand-on goes out", async () => {
   const ask = openAsk();
   const handedOn = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
@@ -147,7 +147,7 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
       expect(picker()).toBeNull();
       await user.keyboard("{Escape}");
       act(() => body.getByRole("radio", { name: "Ship" }).focus());
-      await user.keyboard("a");
+      await user.keyboard("{Shift>}A{/Shift}");
       expect(picker()).toBeNull();
       expect(handedOn).toHaveBeenCalledTimes(2);
 
@@ -156,7 +156,7 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
         expect(body.queryByText(/^Dispatch has not confirmed the hand-on/)).toBeNull()
       );
       act(() => body.getByRole("radio", { name: "Ship" }).focus());
-      await user.keyboard("a");
+      await user.keyboard("{Shift>}A{/Shift}");
       await waitFor(() => expect(picker()).not.toBeNull());
       expect(handedOn).toHaveBeenCalledTimes(2);
     } finally {

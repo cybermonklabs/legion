@@ -1143,7 +1143,7 @@ const CARD_KEYS = [
   "Shift+R",
   "b",
   "n",
-  "a",
+  "Shift+A",
   "d",
   "w",
   "1",
@@ -1232,7 +1232,7 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
       ).toEqual([]);
     }
     first.element.focus();
-    for (const key of ["r", "Shift+R", "b", "a", "n", "d", "w", "1"]) pressInApp(key);
+    for (const key of ["r", "Shift+R", "b", "Shift+A", "n", "d", "w", "1"]) pressInApp(key);
     pressInApp("Enter");
     expect(ran).toEqual([
       "first rewrite",

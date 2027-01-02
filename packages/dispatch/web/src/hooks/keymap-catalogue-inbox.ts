@@ -64,8 +64,32 @@ export const INBOX_ACTIONS = {
     surface: "inbox",
   },
   snooze: {
-    label: "Snooze the focused ask, or every selected ask",
+    label: "Open the snooze menu of the focused ask, or of every selected ask",
     keys: ["h"],
+    palette: true,
+    surface: "inbox",
+  },
+  priority: {
+    label: "Open the priority menu of the focused ask's issue",
+    keys: ["p"],
+    palette: true,
+    surface: "inbox",
+  },
+  approve: {
+    label: "Approve the focused approval request",
+    keys: ["a"],
+    palette: true,
+    surface: "inbox",
+  },
+  "request-changes": {
+    label: "Request changes to the focused approval request",
+    keys: ["Shift+R"],
+    palette: true,
+    surface: "inbox",
+  },
+  "open-new-tab": {
+    label: "Open its document at this item, or its issue, in a new tab",
+    keys: ["Shift+O"],
     palette: true,
     surface: "inbox",
   },
