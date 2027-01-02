@@ -360,12 +360,18 @@ func taskOpening(issue record.Issue, at Standing) string {
 	return at.workingCopy + workingCopyEnd + at.offer + continueLine(issue, at.phase)
 }
 
-const ownerAcceptanceGuidance = "\n\nRead the current issue record and decision threads. Read the head named in the task, if there is one. " +
+const ownerAcceptanceReads = "\n\nRead the current issue record and decision threads. Read the head named in the task, if there is one. " +
 	"For a stack, wait until the prerequisite merges and the pull request targets the default branch. " +
 	"Read the `base-merged` notice if Legion tracks the prerequisite. Otherwise confirm the merge on GitHub. Read the diff from that merge. " +
 	"On a repeated notice, check the current phase and approved version. For a parent, confirm that the tested base contains each needed child merge. " +
-	"Check that a role independent of any neutral cleanup judged the carried results. Record each passing check that you decide before `sign_off`. " +
-	"If a statement is unmet, use `request_backward_move`. Give the approved version and statement."
+	"Check that a role independent of any neutral cleanup judged the carried results. Record each passing check that you decide before `sign_off`. "
+
+const (
+	ownerAcceptanceGuidance = ownerAcceptanceReads +
+		"If a statement is unmet, use `request_backward_move`. Give the approved version and statement."
+	legacyOwnerAcceptanceGuidance = ownerAcceptanceReads +
+		"If a requirement is unmet, use `request_backward_move`. Give the approved version and requirement."
+)
 
 func WithOwnerAcceptanceGuidance(task string) string {
 	before, _, _, hasPlanText := ownersPart(task)
@@ -375,7 +381,7 @@ func WithOwnerAcceptanceGuidance(task string) string {
 	if strings.HasSuffix(before, ownerAcceptanceGuidance) {
 		return task
 	}
-	return before + ownerAcceptanceGuidance + task[len(before):]
+	return strings.TrimSuffix(before, legacyOwnerAcceptanceGuidance) + ownerAcceptanceGuidance + task[len(before):]
 }
 
 func phaseTaskGuidance(at phase.Phase) string {

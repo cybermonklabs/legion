@@ -21,11 +21,11 @@ import {
   readSessionAnswers,
   recoverSessionAnswersSnapshot,
   SESSION_ANSWERS_DEADLINE_MS,
-  SESSION_ANSWERS_MARKER,
   SESSION_ANSWERS_READ_TIMEOUT_MS,
   type SessionAnswersFilterable,
   type SessionAnswersSnapshot,
   sessionAnswersAfterTakes,
+  sessionAnswersList,
   sessionAnswersPrintedTargeted,
   sessionAnswersReadLineFailure,
   sessionAnswersSettled,
@@ -564,16 +564,17 @@ async function refreshedAnswers(
   const notice = outcome.notice ?? undefined
   const reason =
     outcome.reason ?? (text === undefined ? undefined : sessionAnswersReadLineFailure(text))
-  if (outcome.snapshot !== undefined || text?.startsWith(SESSION_ANSWERS_MARKER) !== true) {
+  const list = text === undefined ? undefined : sessionAnswersList(text)
+  if (outcome.snapshot !== undefined || list === undefined) {
     return { text, notice, snapshot: outcome.snapshot ?? undefined, reason }
   }
-  const snapshot = recoverSessionAnswersSnapshot(text, {
+  const snapshot = recoverSessionAnswersSnapshot(list, {
     session,
     url: left.url,
     env: process.env,
     reason,
   })
-  if (snapshot !== undefined) return { text, notice, snapshot, reason }
+  if (snapshot !== undefined) return { text: list, notice, snapshot, reason }
   return {
     reason:
       "the refresher's list came from an earlier release and could not be checked against this session's takes",
