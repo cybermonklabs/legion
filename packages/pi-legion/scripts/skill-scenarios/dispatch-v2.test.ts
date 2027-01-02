@@ -617,6 +617,7 @@ const suggested = (accepted: boolean | null) => ({
   replies: [],
 });
 const issueRow = { ...counted, open_asks: 1 };
+const laterIssueRow = { ...issueRow, key: "DEMO-2" };
 const listed = { issues: [issueRow], total: 1, limit: 50, offset: 0 };
 const openAsks = {
   as_of: at,
@@ -751,6 +752,30 @@ const GAPS: readonly {
       capturedAnswer("/api/v1/issues?q=nothing-matches-this&limit=50", listed),
     ],
   },
+  ...(
+    [
+      ["/api/v1/issues?limit=50", { ...listed, issues: [issueRow, laterIssueRow], total: 2 }],
+      ["/api/v1/issues?limit=1", { ...listed, total: 2, limit: 1 }],
+      ["/api/v1/issues?limit=1", [issueRow]],
+    ] as const
+  ).map(([path, more]) => ({
+    read: "/api/v2/issues?limit=1",
+    partial: [capturedAnswer(path, more)],
+    whole: [capturedAnswer(path, listed)],
+    answer: { items: [{ key: "DEMO-1" }], total: 1, limit: 1, next: null },
+  })),
+  {
+    read: "/api/v2/issues?limit=1&offset=1",
+    partial: [capturedAnswer("/api/v1/issues?limit=1", { ...listed, total: 2, limit: 1 })],
+    whole: [
+      capturedAnswer("/api/v1/issues?limit=50", {
+        ...listed,
+        issues: [issueRow, laterIssueRow],
+        total: 2,
+      }),
+    ],
+    answer: { items: [{ key: "DEMO-2" }], total: 2, offset: 1, next: null },
+  },
   {
     read: "/api/v2/lens-kinds",
     partial: [ended("/api/v1/lens-kinds")],
@@ -870,6 +895,9 @@ const GAPS: readonly {
     whole: recording,
     answer: { name: "spec.md", markdown: "# Spec\n", unsettled: false },
   },
+  { read: "/api/v2/artifacts/art-1?version=1", partial: recording },
+  { read: "/api/v2/artifacts/art-1?include=text&version=1", partial: recording },
+  { read: "/api/v2/artifacts/art-1?include=blocks,task_identities", partial: recording },
   {
     read: "/api/v2/artifacts/art-1/versions/1?include=blocks",
     partial: replaced("/api/v1/artifacts/art-1/versions/1?blocks=true", {
@@ -1015,10 +1043,14 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
     capturedAnswer("/api/v1/artifacts/art-3", { ...spec, id: "art-3", kind: "image" }),
   ]);
   const wanted: readonly (readonly [string, Json])[] = [
-    ["/api/v2/issues", { items: [{ key: "DEMO-1", last_event_id: null }], total: 1 }],
+    ["/api/v2/issues", { items: [{ key: "DEMO-1", last_event_id: null }], total: 1, next: null }],
     [
       "/api/v2/issues?ref=DEMO-1",
-      { items: [{ key: "DEMO-1", open_asks: 1, eligible: true, unmet_blockers: [] }], total: 1 },
+      {
+        items: [{ key: "DEMO-1", open_asks: 1, eligible: true, unmet_blockers: [] }],
+        total: 1,
+        next: null,
+      },
     ],
     ["/api/v2/events", { items: [{ seq: 1 }], total: null }],
     ["/api/v2/me", { person: "alice", session: "ses-run", admin: false }],

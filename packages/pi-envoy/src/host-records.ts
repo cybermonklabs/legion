@@ -59,7 +59,7 @@ export type CardIdentity = HandledIdentity & {
   readonly endedSubagentMessages?: readonly HandledIdentity[];
 };
 
-type JournalManager = Pick<
+export type JournalManager = Pick<
   SessionContext["sessionManager"],
   | "ensureOnDisk"
   | "flushSyncThenConfirm"

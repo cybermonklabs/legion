@@ -3,13 +3,20 @@ export {
   Button,
   type ButtonProps,
   type ButtonVariant,
-  COMPACT_SECONDARY,
   type InlineButtonProps,
 } from "./Button";
+export { ButtonLink, type ButtonLinkProps } from "./ButtonLink";
 export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
-export { Chip, type ChipProps, ChipText, type ChipTextProps, type ChipTone } from "./Chip";
+export {
+  Chip,
+  type ChipProps,
+  ChipSize,
+  ChipText,
+  type ChipTextProps,
+  type ChipTone,
+} from "./Chip";
 export { ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
 export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
@@ -83,6 +90,7 @@ export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton
 export { DragHandle, type DragHandleProps } from "./DragHandle";
 export { type DialogPlacement, dialogTitleLook } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
+export { EarlyPopoverPopup, type EarlyPopoverPopupProps } from "./EarlyPopoverPopup";
 export {
   Description,
   ErrorText,
@@ -103,9 +111,12 @@ export {
   Listbox,
   ListboxAction,
   type ListboxActionProps,
+  ListboxFoot,
   ListboxGroup,
   type ListboxGroupProps,
+  ListboxHead,
   type ListboxMark,
+  ListboxNote,
   ListboxOption,
   type ListboxOptionProps,
   type ListboxProps,
@@ -150,7 +161,8 @@ export {
   type MenuTriggerProps,
 } from "./Menu";
 export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
-export { PaletteEnd, PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
+export { PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
+export { PickerTrigger, type PickerTriggerLook, type PickerTriggerProps } from "./PickerTrigger";
 export {
   Popover,
   type PopoverChangeEventDetails,
@@ -192,6 +204,7 @@ export {
   SelectValue,
   type SelectValueProps,
 } from "./Select";
+export { Skeleton, type SkeletonProps } from "./Skeleton";
 export { SortButton, type SortButtonProps, type SortDirection } from "./SortButton";
 export { Switch, type SwitchProps } from "./Switch";
 export {
@@ -217,7 +230,11 @@ export { Tooltip, type TooltipProps } from "./Tooltip";
 export { TooltipsOff } from "./TooltipsOff";
 export {
   type ListboxKeys,
+  type ListboxReach,
+  type ListboxRowsState,
   type ListboxState,
   type UseListboxOptions,
+  type UseListboxRowsOptions,
   useListbox,
+  useListboxRows,
 } from "./use-listbox";

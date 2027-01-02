@@ -9,6 +9,8 @@ import (
 )
 
 type searchTestHooks struct {
+	meaningTestHooks
+
 	BeforeSearchAskStates  func(ctx context.Context) error   `json:"-" dispatch:"private"`
 	SearchScanned          func(displaymodel.SearchResponse) `json:"-" dispatch:"private"`
 	BeforeCrossProjectRead func(ctx context.Context) error   `json:"-" dispatch:"private"`
