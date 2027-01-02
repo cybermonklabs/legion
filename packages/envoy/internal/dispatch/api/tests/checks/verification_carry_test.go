@@ -447,6 +447,55 @@ func TestTheVerificationDecisionCarriesOnAStackedBaseFromItsStoredHead(t *testin
 	}
 }
 
+// TestTheVerificationDecisionReadsTheStackedBaseAgainWhenItsPullRequestCloses moves #70, whose base
+// is the head branch of #72, past every task's report, and the decision carries the reports from
+// #72's stored head. Where #72 closes, the close alone marks #70's issue owed to the verification
+// writer, and the decision reads #70's base again: no open pull request has that head branch, and
+// Dispatch holds no push of it nor a base commit of #70, so the base is unread, the decision fails
+// and asks the worker nothing. Where #72 opens again, the reopen marks #70's issue again, and the
+// decision carries the reports from #72's stored head again (spec R41).
+func TestTheVerificationDecisionReadsTheStackedBaseAgainWhenItsPullRequestCloses(t *testing.T) {
+	t.Parallel()
+	r, worker := passEveryTaskAtTheHead(t, cleanMerge)
+	apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
+	r.onStackedBase(t)
+	r.stackedPull(t, 72, apitest.SettlementRepo)
+	carried := verificationCarried{From: taskVerificationHead, Answer: carryForwardMergeOnly}
+	carries := func(decided verificationAnswer) bool {
+		accepted := countedKinds(decided, "acceptance")
+		return decided.Pass && len(accepted) == 1 && accepted[0].Carried != nil && *accepted[0].Carried == carried
+	}
+	if decided := r.decided(t); !carries(decided) {
+		t.Fatalf("with #72 open: the decision %+v; want a pass that counts accept's acceptance carried from %s", decided, taskVerificationHead)
+	}
+	worker.requireOneRead(t, carryStackedHead, movedPair)
+	for _, step := range []struct {
+		state string
+		pass  bool
+		reads int
+	}{
+		{state: "closed", reads: 1},
+		{state: "open", pass: true, reads: 2},
+	} {
+		r.exec(t, `delete from verification_owed`)
+		r.exec(t, `update pull_request_heads set state = $3 where repo = $1 and number = $2`, apitest.SettlementRepo, 72, step.state)
+		var owed int
+		if err := r.Database.Pool.QueryRow(t.Context(), `select count(*) from verification_owed where issue_key = $1`, r.Issue.Key).Scan(&owed); err != nil || owed != 1 {
+			t.Fatalf("with #72 %s: %d marks of %s owed (%v); want the one that #72's state change makes", step.state, owed, r.Issue.Key, err)
+		}
+		decided := r.decided(t)
+		if step.pass && !carries(decided) {
+			t.Fatalf("with #72 %s: the decision %+v; want a pass that counts accept's acceptance carried from %s", step.state, decided, taskVerificationHead)
+		}
+		if !step.pass && (decided.Pass || len(countedKinds(decided, "acceptance")) != 0 || !missingHas(decided, "is unread: the base ")) {
+			t.Fatalf("with #72 %s: the decision %+v; want a failure that counts no acceptance and names the unread base", step.state, decided)
+		}
+		if taken := worker.taken(); len(taken) != step.reads || taken[len(taken)-1].Base != carryStackedHead {
+			t.Fatalf("with #72 %s: the conflict worker took %+v; want %d reads, the last against %s", step.state, taken, step.reads, carryStackedHead)
+		}
+	}
+}
+
 func (r taskVerificationRig) exec(t *testing.T, statement string, args ...any) {
 	t.Helper()
 	if _, err := r.Database.Pool.Exec(t.Context(), statement, args...); err != nil {
