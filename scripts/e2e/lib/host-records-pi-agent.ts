@@ -154,7 +154,7 @@ if (launch.inATerminal === true) {
       seen = `${seen}${decoder.decode(bytes, { stream: true })}`.slice(-400_000);
     },
   });
-  const typed = Bun.spawn(argv, { cwd: `${root}/cwd`, env: { ...env, TERM: "xterm-256color", OMP_SKIP_SETUP: "1" }, terminal: tty });
+  const typed = Bun.spawn(["/bin/sh", "-c", 'exec "$@" 2>>"$0"', `${root}/host-stderr.log`, ...argv], { cwd: `${root}/cwd`, env: { ...env, TERM: "xterm-256color", OMP_SKIP_SETUP: "1" }, terminal: tty });
   const shown = (): string => seen.replace(new RegExp(`${String.fromCharCode(27)}(?:\\[[0-9;?<>=]*[ -/]*[@-~]|\\][^${String.fromCharCode(7)}]*?(?:${String.fromCharCode(7)}|${String.fromCharCode(27)}\\\\)|[@-Z_])`, "g"), "");
   const person = Bun.serve({
     hostname: launch.bind,

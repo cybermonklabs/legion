@@ -271,7 +271,9 @@ export const piDeletes = (scenarios: PiScenarios, dir: string): Promise<void> =>
         }
         throw new Refusal(`The terminal opened no other conversation at the /delete: ${JSON.stringify(screens)}`);
       },
-      isGone: async (old) => (await host.journal(old).catch(() => "")) === "",
+      isGone: async (old) => (await host.journal(old).catch((error: unknown) => (/holds 0 journals/.test(String(error)) ? "" : Promise.reject(error as Error)))) === "",
+      requestsWithBoth: (one, other) => (model.requests as readonly Json[]).filter((request) => [one, other].every((words) => JSON.stringify(request.input ?? request).includes(words))).length,
+      saves: async (last) => writeFileSync(join(host.dir, "next-conversation-journal.jsonl"), await host.journal(last), { mode: 0o600 }),
     })
   );
 };

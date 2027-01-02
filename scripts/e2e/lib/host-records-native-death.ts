@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { A_LOSS, AFTER_A_KILL_MS, ANY_LOSS, arrives, asks, inTheMailbox, judged, lossesIn, MAIL_MS, type NativeSession, owedLines, relayFrames, rowsWith, shows, storesOf, told, waitsUnread } from "./host-records-native-checks";
+import { A_LOSS, AFTER_A_KILL_MS, ANY_LOSS, arrives, asks, HANDLED_ELSEWHERE, inTheMailbox, judged, lossesIn, MAIL_MS, type NativeSession, owedLines, relayFrames, rowsWith, shows, storesOf, told, waitsUnread } from "./host-records-native-checks";
 import { LATE_COPY_MS, marker, rolesTo, servicesOf } from "./host-records-pi-real-native";
 import { claimedRole } from "./host-records-role";
 import { type Json, Refusal, until } from "./host-records-runtime";
@@ -227,6 +227,10 @@ export interface DeletingTerminal {
   /** The person deletes the conversation, and the program goes on in another one. */
   readonly deletes: () => Promise<Json>;
   readonly isGone: (session: string) => Promise<boolean>;
+  /** How many requests to the model hold both words. */
+  readonly requestsWithBoth: (one: string, other: string) => number;
+  /** Keeps the conversation of the session with the evidence. */
+  readonly saves: (session: string) => Promise<void>;
 }
 
 /** A message waits behind a turn in the terminal, and the person deletes the conversation. The message shows once, in the conversation that follows. */
@@ -258,20 +262,27 @@ export async function deletesOnNative(session: NativeSession, terminal: Deleting
   const last = session.id();
   const from = Date.now();
   const shownAfterMs = await until("the next conversation to show the unread message", async () => ((await rowsWith(session, last, unread)) > 0 ? Date.now() - from : undefined), AFTER_A_KILL_MS, session.log).catch(() => null);
+  const readAfterMs = await until("the agent to read the unread message", () => (session.requests(unread) > 0 ? Date.now() - from : undefined), MAIL_MS, session.log).catch(() => null);
   const own = marker("for-the-next-conversation");
   await relay.publish(last, own);
   await shows(session, own, MAIL_MS).catch(() => undefined);
-  await until("the agent to read both", () => ([unread, own].every((words) => session.requests(words) > 0) ? true : undefined), MAIL_MS, session.log).catch(() => undefined);
+  await until("the agent to read the next message", () => (session.requests(own) > 0 ? true : undefined), MAIL_MS, session.log).catch(() => undefined);
   await Bun.sleep(LATE_COPY_MS);
   const isOldGone = await terminal.isGone(old);
   const counts = { handled: await rowsWith(session, last, handled), again: await rowsWith(session, last, again), unread: await rowsWith(session, last, unread), own: await rowsWith(session, last, own) };
-  const losses = lossesIn(ANY_LOSS, await told(session, last));
+  const losses = lossesIn(ANY_LOSS, await told(session, last), await owedLines(session, last));
+  const cards = (await session.rows(last)).filter((row) => row.includes(unread)).map((row) => row.slice(0, 1_500));
+  const inTheOldOne = terminal.requestsWithBoth(unread, again);
+  await terminal.saves(last);
   const frames = relayFrames(session, [old, last], [handled, again, unread, own]);
-  judged(session, "deletes.jsonl", "native-deletes", { old, last, deleted, isOldGone, shownAfterMs, counts, read: { unread: session.requests(unread), own: session.requests(own) }, losses, frames });
+  judged(session, "deletes.jsonl", "native-deletes", { old, last, deleted, isOldGone, shownAfterMs, readAfterMs, inTheOldOne, cards, counts, read: { unread: session.requests(unread), own: session.requests(own) }, losses, frames });
   if (!isOldGone) throw new Refusal("The older conversation is still there, so the program did not delete it");
   assert(shownAfterMs !== null, "The unread message of the deleted conversation never shows, and nobody can open that conversation again");
   assert.deepEqual(counts, { handled: 0, again: 0, unread: 1, own: 1 }, "A message does not show once in the next conversation");
-  assert(session.requests(unread) > 0, "The agent never read the unread message");
+  assert(!cards.some((card) => card.includes(HANDLED_ELSEWHERE)), "The card says that the message was handled, although nobody had handled it");
+  assert(readAfterMs !== null, "The unread message shows, but the agent does not read it by itself");
+  assert.equal(inTheOldOne, 0, "The agent had read the message in the deleted conversation already");
+  assert(session.requests(own) > 0, "The agent never read the next message");
   assert.deepEqual(losses, [], "The next session is told of a loss although nothing was lost");
   assert.equal(frames, 0, "The relay carried a message");
 }
