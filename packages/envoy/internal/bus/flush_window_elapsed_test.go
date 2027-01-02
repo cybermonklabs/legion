@@ -93,3 +93,69 @@ func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestAWordOfTheHubThatCameUnderTheFlushIsGivenThoughTheTimeIsOver(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	type answer struct {
+		msg *nats.Msg
+		err error
+	}
+	for name, row := range map[string]struct {
+		subject, answer string
+		refused         error
+	}{
+		"an answer": {subject: "test.request.answered", answer: "the answer"},
+		"the word that nobody serves the subject": {subject: "test.request.unserved", refused: nats.ErrNoResponders},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			other := testnats.Connect(t, url)
+			if row.answer != "" {
+				if _, err := other.Subscribe(row.subject, func(msg *nats.Msg) { _ = msg.Respond([]byte(row.answer)) }); err != nil {
+					t.Fatalf("serve %s: %v", row.subject, err)
+				}
+			}
+			hold := testnats.StartReplyHold(t, url)
+			conn := testnats.Connect(t, hold.URL())
+			behind, err := conn.SubscribeSync("behind." + row.subject)
+			if err != nil {
+				t.Fatalf("subscribe to what comes behind the hub's word: %v", err)
+			}
+			for _, subscribed := range []*nats.Conn{other, conn} {
+				if err := subscribed.FlushWithContext(testwait.Context(t)); err != nil {
+					t.Fatalf("flush a subscription: %v", err)
+				}
+			}
+			flush, passed := hold.HoldFlush(row.subject), hold.WatchReply(row.subject)
+			now := clocktest.New(time.Now())
+			ctx, end := now.WithTimeout(testwait.Context(t), time.Hour)
+			defer end()
+			answered := make(chan answer, 1)
+			go func() {
+				msg, err := RequestConfirmedOnConn(ctx, conn, row.subject, nil)
+				answered <- answer{msg, err}
+			}()
+			testwait.Receive(t, "the hub's word to pass the hold", passed)
+			testwait.Receive(t, "the PONG of the request's flush to be withheld", flush.Withheld())
+			if err := other.Publish(behind.Subject, nil); err != nil {
+				t.Fatalf("publish behind the hub's word: %v", err)
+			}
+			if _, err := behind.NextMsgWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("UNKNOWN: whether the hub's word is in the inbox: %v", err)
+			}
+
+			now.Advance(time.Hour)
+			got := testwait.Receive(t, "the end of the request", answered)
+			if row.refused != nil {
+				if got.msg != nil || !errors.Is(got.err, row.refused) || errors.Is(got.err, ErrUnanswered) {
+					t.Errorf("the request says %v, %v, want the hub's word alone: %v", got.msg, got.err, row.refused)
+				}
+				return
+			}
+			if got.err != nil || got.msg == nil || string(got.msg.Data) != row.answer {
+				t.Errorf("the request says %v, %v, want the answer that lay in its inbox", got.msg, got.err)
+			}
+		})
+	}
+}
