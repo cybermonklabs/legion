@@ -85,7 +85,7 @@ That role still runs some statements without a request: the run first watches bo
 While the sums differ the turns go on, up to 15, so that a difference stands only where it stays.
 A read that both builds answer with 404 is left out, and one that a single build answers with 404 fails the run.
 
-A page counts whether it was in memory or on disk.
+A page counts whether it was in memory or on disk, and so does a temporary page, which a large sort or hash writes and reads.
 The run first does a `vacuum (analyze)`, without the limit of 30 seconds that Dispatch gives its role for each statement: a large database takes longer.
 The pages that planning touches do not count, and each statement is planned for its own values (`plan_cache_mode=force_custom_plan`), so that both builds plan alike.
 It runs without parallel workers and without shared sequential scans, which return rows in another order on each run: the next statement looks its ids up in that order, and touches a page more or less.

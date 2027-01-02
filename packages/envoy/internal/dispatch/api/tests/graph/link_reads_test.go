@@ -127,6 +127,13 @@ func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
 	}
 	spec, choice := apitest.ReadDecisionDocument(t, database, issue.Key, "spec"), apitest.ReadDecisionDocument(t, database, issue.Key, "choice-md")
 
+	var part string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select block_id from ask_blocks where ask_id = $1::uuid and position is not null order by position limit 1
+	`, question).Scan(&part); err != nil {
+		t.Fatalf("read a part of the question: %v", err)
+	}
+
 	kinds := "&kind=mentions,shaped,serves,anchored_to,attached_to,child_of,blocked_by&node_kind=artifact,ask,ask_block,block,comment,comment_block,issue,message,message_block"
 	ofDecision := map[string]string{
 		"{block}": "decision_kinds", "{" + choice.Address("d1") + "}": "decision_ids", "{0}": "decision_numbers", "{" + choice.Id + "}": "decision_documents", "{d1}": "decision_blocks",
@@ -136,6 +143,7 @@ func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
 		"document": {choice.Id: "document_id", choice.RefKey: "document_ref", spec.Id: "other_id", spec.RefKey: "other_ref"},
 		"block":    {spec.Address("r1"): "block"},
 		"question": {question: "question"},
+		"part":     {"ask/" + question + "#" + part: "part"},
 	}
 	var reads []linkRead
 	for _, row := range []struct{ read, target, route string }{
@@ -160,6 +168,7 @@ func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
 		{"the links from a document to another", "document", "/api/v1/block-links?from=" + url.QueryEscape(target+"/artifact/choice-md") + "&to=" + url.QueryEscape(target+"/spec")},
 		{"what refers to a block", "block", "/api/v1/references?to=" + url.QueryEscape(target+"/spec#b-r1")},
 		{"what refers to a question", "question", "/api/v1/references?to=" + url.QueryEscape(target+"/ask/"+question)},
+		{"what refers to a part of a question", "part", "/api/v1/references?to=" + url.QueryEscape(target+"/ask/"+question+"#b-"+part)},
 		{"the count of what refers to a question", "question", "/api/v1/asks/" + question},
 	} {
 		tracer.take()

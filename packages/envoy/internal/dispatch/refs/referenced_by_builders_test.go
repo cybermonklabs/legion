@@ -101,7 +101,7 @@ func referencedByHiddenNode(name string, hidden func(referencedByReader) bool, k
 
 func referencedByHiddenItemLinks(kind ItemKind, item string) []referencedByRemoval {
 	tables, _ := kind.tables()
-	return []referencedByRemoval{{`delete from ` + tables.refs + ` where ` + tables.item + ` = $1::uuid`, []any{item}}}
+	return []referencedByRemoval{{`delete from ` + oldLinkTable(kind) + ` where ` + tables.item + ` = $1::uuid`, []any{item}}}
 }
 
 func referencedByHiddenItemBlocks(kind ItemKind, item string) []referencedByRemoval {

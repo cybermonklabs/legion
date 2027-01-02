@@ -46,13 +46,16 @@ var textLinkSources = func() []textLinkSource {
 	sources := []textLinkSource{{
 		kind: graphstore.KindArtifact, items: "artifacts", links: "block_refs", item: "artifact_id", blocks: "document_blocks", blockStands: "true",
 	}}
-	for _, kind := range []ItemKind{ItemAsk, ItemComment} {
-		tables, err := kind.tables()
+	for _, of := range []struct {
+		kind  ItemKind
+		links string
+	}{{ItemAsk, "ask_block_refs"}, {ItemComment, "comment_block_refs"}} {
+		tables, err := of.kind.tables()
 		if err != nil {
 			panic(err)
 		}
 		sources = append(sources, textLinkSource{
-			kind: string(kind), items: tables.items, links: tables.refs, item: tables.item, blocks: tables.blocks, blockStands: itemBlockCurrent,
+			kind: string(of.kind), items: tables.items, links: of.links, item: tables.item, blocks: tables.blocks, blockStands: itemBlockCurrent,
 		})
 	}
 	return sources

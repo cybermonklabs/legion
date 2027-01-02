@@ -209,8 +209,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 			ref(string(kind), id.String(), toKind, toID)
 		}
 		if block != "" {
-			tables := testTables(t, kind)
-			add(tables.refs, id.String(), block, itemBlockNodeID(kind, id.String(), block), toKind, toID, "mentions")
+			add(oldLinkTable(kind), id.String(), block, itemBlockNodeID(kind, id.String(), block), toKind, toID, "mentions")
 		}
 	}
 

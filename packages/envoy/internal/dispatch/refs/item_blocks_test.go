@@ -32,6 +32,8 @@ func indexItemAsAWriteDoes(t *testing.T, tx pgx.Tx, kind ItemKind, itemID, body 
 
 var baseMessageTables = itemTables{items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state", refs: "message_block_refs"}
 
+func oldLinkTable(kind ItemKind) string { return string(kind) + "_block_refs" }
+
 func testTables(t testing.TB, kind ItemKind) itemTables {
 	t.Helper()
 	if kind == ItemMessage {

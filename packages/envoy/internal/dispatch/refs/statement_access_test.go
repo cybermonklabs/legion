@@ -81,7 +81,7 @@ func linkToOwnBlocks(t *testing.T, ctx context.Context, pool *store.Pool, issue,
 				t.Fatalf("index the block of the %s of %s: %v", kind, issue, err)
 			}
 			if _, err := tx.Exec(ctx, `
-				insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind) values ($1::uuid, 'b1', $2, $3, $4, 'mentions')
+				insert into `+oldLinkTable(kind)+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind) values ($1::uuid, 'b1', $2, $3, $4, 'mentions')
 			`, id, node, target.kind, target.node); err != nil {
 				t.Fatalf("link the %s of %s to %s: %v", kind, issue, target.node, err)
 			}
