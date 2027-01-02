@@ -16,7 +16,7 @@ import { useLocation } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { useFilePageReads } from "../../api/file-bytes";
-import { usePageRead, usePageReads, useReadState } from "../../api/page-error";
+import { useKeptRead, useKeptReads, usePageRead, useReadState } from "../../api/page-error";
 import { useReadsOfPins } from "../../api/pin-reads";
 import { issueCommentsKey, issueQuery, userStateQuery } from "../../api/queries";
 import { sameRead } from "../../api/read-purpose";
@@ -466,7 +466,7 @@ export function useMarginItems(
     ...freshness,
   });
   const commentsRead = usePageRead(commentsQueryKey, comments);
-  const commentRows = commentsRead.replaced ? undefined : comments.data;
+  const commentsOfPins = useKeptRead(commentsQueryKey, comments);
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -474,16 +474,14 @@ export function useMarginItems(
   const readsPins = tab === "pinned" && issueKey !== undefined;
   const eventPinQueries = readsPins ? pinnedEventQueries(issueKey, pinnedIds) : [];
   const pinnedEventResults = useQueries({ queries: eventPinQueries });
-  const pinnedEventReads = usePageReads(
+  const pinnedEventReads = useKeptReads(
     eventPinQueries.map(({ queryKey }) => queryKey),
     pinnedEventResults
   );
   const pinned = useSameRows(
-    shownEvents(
-      pinnedEventResults.flatMap(({ data }, at) =>
-        pinnedEventReads[at]?.replaced === true ? [] : (data ?? [])
-      )
-    ).sort((left, right) => left.seq - right.seq)
+    shownEvents(pinnedEventResults.flatMap(({ data }) => data ?? [])).sort(
+      (left, right) => left.seq - right.seq
+    )
   );
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
@@ -506,18 +504,14 @@ export function useMarginItems(
     ? pinnedMessageIds.map((id) => messageQuery(issueKey, id))
     : [];
   const pinnedMessageResults = useQueries({ queries: pinnedMessageQueries });
-  const pinnedMessageReads = usePageReads(
+  const pinnedMessageReads = useKeptReads(
     pinnedMessageQueries.map(({ queryKey }) => queryKey),
     pinnedMessageResults
   );
-  const pinnedMessageRows = useSameRows(
-    pinnedMessageResults.map(({ data }, at) =>
-      pinnedMessageReads[at]?.replaced === true ? undefined : data
-    )
-  );
+  const pinnedMessageRows = useSameRows(pinnedMessageResults.map(({ data }) => data));
   const scopedComments = useMemo(
-    () => new Map((commentRows ?? []).map((comment) => [comment.id, comment])),
-    [commentRows]
+    () => new Map((comments.data ?? []).map((comment) => [comment.id, comment])),
+    [comments.data]
   );
   const pinnedCommentQueries =
     readsPins && !(comments.isPending && comments.isFetching)
@@ -526,15 +520,11 @@ export function useMarginItems(
           .map(({ id }) => commentQuery(id))
       : [];
   const pinnedCommentResults = useQueries({ queries: pinnedCommentQueries });
-  const pinnedCommentReads = usePageReads(
+  const pinnedCommentReads = useKeptReads(
     pinnedCommentQueries.map(({ queryKey }) => queryKey),
     pinnedCommentResults
   );
-  const pinnedCommentRows = useSameRows(
-    pinnedCommentResults.map(({ data }, at) =>
-      pinnedCommentReads[at]?.replaced === true ? undefined : data?.comment
-    )
-  );
+  const pinnedCommentRows = useSameRows(pinnedCommentResults.map(({ data }) => data?.comment));
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
     const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
     const pinnedComments = new Map<string, CommentWithTrees>();
@@ -586,7 +576,7 @@ export function useMarginItems(
   ]);
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const takenOut = useAsksTakenOut();
-  const askComments = owner?.kind === "document" ? commentRows : undefined;
+  const askComments = owner?.kind === "document" ? comments.data : undefined;
   const [drawnAsks, setDrawnAsks] = useState<{
     pathname: string;
     artifactId: string | undefined;
@@ -641,12 +631,12 @@ export function useMarginItems(
   const allThreads = useMemo(() => {
     const visibleComments =
       ownerKind === "document"
-        ? (commentRows ?? [])
-        : anchoredThreadComments(commentRows ?? [], visibleArtifact?.id);
+        ? (comments.data ?? [])
+        : anchoredThreadComments(comments.data ?? [], visibleArtifact?.id);
     return commentThreads(withoutAskThreadReplies(visibleComments)).filter((thread) =>
       isInBlock(thread.anchor, blockFilterId)
     );
-  }, [blockFilterId, commentRows, ownerKind, visibleArtifact?.id]);
+  }, [blockFilterId, comments.data, ownerKind, visibleArtifact?.id]);
   const compareThreads = useCallback(
     (left: Thread, right: Thread) =>
       byPlacementThenNewest(
@@ -683,14 +673,14 @@ export function useMarginItems(
     () => sortedThreads.filter((thread) => placement.get(thread.key) ?? thread.resolved),
     [placement, sortedThreads]
   );
-  const decisionsRead = issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks");
-  const decisionsView = useQuery({ ...decisionsRead, ...freshness });
-  const decisionsState = usePageRead(decisionsRead.queryKey, decisionsView);
-  const decisionEntries = decisionsState.replaced ? undefined : decisionsView.data?.entries;
+  const decisionsView = useQuery({
+    ...issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks"),
+    ...freshness,
+  });
   const specRefKey = visibleArtifact?.ref_key;
   const decisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
-    const decisionItems = (decisionEntries ?? []).flatMap((decision) => {
+    const decisionItems = (decisionsView.data?.entries ?? []).flatMap((decision) => {
       if (decision.replaced || !isDecisionEntry(decision)) return [];
       const nodes = new Map<string, string>();
       for (const link of decision.shaped ?? []) {
@@ -720,7 +710,7 @@ export function useMarginItems(
   }, [
     blockFilterId,
     blockPlacements,
-    decisionEntries,
+    decisionsView.data,
     issue,
     markPlacements,
     showsDecisions,
@@ -769,10 +759,8 @@ export function useMarginItems(
       ),
     commentsFailure: commentsRead.error === undefined ? undefined : commentsRead,
     commentsPending: readsComments && comments.isPending,
-    commentRecords: commentRows ?? [],
+    commentRecords: comments.data ?? [],
     decisions,
-    decisionsFailure:
-      showsDecisions && decisionsState.kind === "refused" ? decisionsState : undefined,
     editComment,
     items,
     marginItems,
@@ -789,7 +777,9 @@ export function useMarginItems(
       ...pinnedMessageReads,
       ...pinnedCommentReads,
       ...(answeredAsks.pinned === undefined ? [] : [answeredAsks.pinned]),
-      ...(readsComments && pins("comment") && commentsRead.kind !== "failed" ? [commentsRead] : []),
+      ...(readsComments && pins("comment") && commentsOfPins.kind !== "failed"
+        ? [commentsOfPins]
+        : []),
     ],
     pinnedIds,
     resolvedThreads,

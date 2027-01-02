@@ -1,11 +1,12 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { onlineManager } from "@tanstack/react-query";
+import { hashKey, onlineManager, type Query } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { changedLines, drawnIn, drawnOutside } from "../../__tests__/drawn-outside";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
@@ -13,7 +14,6 @@ import { PICK_WAYS, pickBy, signedInHolding } from "../../__tests__/issue-picks"
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import {
   answerArtifactReviews,
@@ -24,19 +24,16 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueQuery } from "../../api/queries";
+import { issueQuery, prioritiesQuery } from "../../api/queries";
 import { trackQueryFetches } from "../../api/query-refresh";
 import type {
   ArchitectureComponentRead,
   ArchitectureSource,
-  ArtifactBlock,
   Ask,
   Comment,
   CommentRead,
-  HandoffSummary,
   IssueDetails,
-  MessageRead,
-  PriorityRow,
+  UserState,
 } from "../../api/types";
 import { pressOfSave, pressSaveStarts } from "../../components/focus-place";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
@@ -46,26 +43,25 @@ import { decision } from "../decision-card/decision-fixture";
 import { Margin } from "../margin/Margin";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import {
-  artifact,
-  decisionsRead,
-  issueDetails,
-  SPEC_DOCUMENT,
-  shaped,
-  specRef,
-} from "./decisions-filter/decisions-fixtures";
+import { artifact, issueDetails, SPEC_DOCUMENT } from "./decisions-filter/decisions-fixtures";
 import { blockedByControlName } from "./details-names";
 import { IssueOutlinePage } from "./IssueOutlinePage";
 import { MarginSlotProvider, useMarginDrawerState } from "./margin-slot";
 import { TWO_THREADS } from "./outline-fixtures";
 import { ANSWER_LINES, DASHBOARD_WORDS, NODE_STATE_WORDS, STATE_LINES } from "./page-words";
 import { AppProviders, stubReads, stubViewRowReads } from "./slots/stage-fixtures";
-import { coverageRead } from "./spec-filter/spec-fixtures";
-import { commentThreadsQuery } from "./threads/thread-reads";
+import { askThreadsQuery, commentThreadsQuery, messageThreadsQuery } from "./threads/thread-reads";
 import { stubWindow } from "./threads/threads-view-fixture";
-import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
+import {
+  ASKS_APPROVAL,
+  EVALS,
+  PINNED,
+  PLAN,
+  ROW_ANSWERS,
+  VERIFICATION,
+  WITH_DOCUMENTS,
+} from "./whole-issue-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -90,6 +86,7 @@ function openOutlinePage({
   at = "/issues/CORE-1",
   details = false,
   of = issue,
+  pinned = {},
   firstRead = () => Promise.resolve(of),
 }: {
   answers?: () => { mockRestore(): void }[];
@@ -97,6 +94,7 @@ function openOutlinePage({
   details?: boolean;
   firstRead?: () => Promise<IssueDetails>;
   of?: IssueDetails;
+  pinned?: UserState;
 } = {}) {
   const getIssue = spyOn(api, "getIssue").mockImplementation(firstRead);
   const restoreReads = stubViewRowReads([
@@ -104,7 +102,7 @@ function openOutlinePage({
     getIssue,
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getMyState").mockResolvedValue(pinned),
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],
@@ -504,23 +502,6 @@ test.each([
   }
 );
 
-const EVALS: PriorityRow = {
-  description: "",
-  id: "evals-now",
-  made_at: "2026-11-01T00:00:00Z",
-  made_by: { id: "alice", kind: "user" },
-  owner: "INFRA controller",
-  rank: "a",
-  state: "live",
-  title: "Evals collecting data now",
-  work: {
-    by_status: {},
-    claimed: 0,
-    closed_last_7_days: 0,
-    newest_event_at: null,
-    open_asks: 0,
-  },
-};
 const LIBRARY: ArchitectureSource = {
   branch: "main",
   components: 1,
@@ -940,110 +921,6 @@ for (const network of [true, false]) {
   );
 }
 
-const PLAN = artifact("artifact-plan", "plan-md");
-const VERIFICATION = artifact("artifact-verification", VERIFICATION_SLUG);
-const WITH_DOCUMENTS: IssueDetails = {
-  ...issue,
-  artifacts: [SPEC_DOCUMENT, PLAN, VERIFICATION],
-  plan_artifact_id: PLAN.id,
-  verification_artifact_id: VERIFICATION.id,
-};
-
-const ofIssue = <Row extends object>(rows: readonly Row[]) =>
-  rows.map((row) => ({ ...row, issue_key: "CORE-1" }));
-
-const planTask: ArtifactBlock = {
-  attributes: [],
-  from: 0,
-  id: "t-lanterns",
-  references: { asks: 0, comments: 0 },
-  to: 1,
-  token: "t-lanterns",
-  type: "plan_task",
-};
-
-const noThreads = { before: null, remaining: 0, threads: [] };
-
-const REQUESTED_CHANGE: Comment = {
-  ...(TWO_THREADS[0] as Comment),
-  anchor: {
-    artifact_id: SPEC_DOCUMENT.id,
-    block_id: null,
-    mark_id: "mark-tile",
-    orphaned: false,
-    quote: "The decision tile.",
-    version: 1,
-  },
-  author: { id: "alice", kind: "user" },
-  body: "Name the glaze.",
-  created_at: "2026-12-01T09:00:00Z",
-  id: "change-tile",
-};
-
-const ROW_ANSWERS: Partial<Record<keyof typeof api, (id: string) => unknown>> = {
-  getArtifactBlocks: (id) => (id === PLAN.id ? [planTask] : []),
-  getAsk: (id) => ofIssue(asksOpenBody).find((ask) => ask.id === id),
-  getIssueCoverage: () => coverageRead(["lanterns"]),
-  getIssueDecisions: () =>
-    decisionsRead([decision("tile", { links: [shaped(specRef("lanterns"))] })]),
-  getIssueResults: () => ({
-    checks: [check({ block_id: "c-hung" })],
-    issue: "CORE-1",
-    verification_artifact_id: VERIFICATION.id,
-  }),
-  listAskThreads: () => noThreads,
-  listCommentThreads: () => ({
-    ...noThreads,
-    threads: TWO_THREADS.slice(0, 1).map((comment) => ({
-      comment,
-      last_activity_at: comment.created_at,
-      replies: [],
-    })),
-  }),
-  listComments: () => ofIssue([...TWO_THREADS, REQUESTED_CHANGE]),
-  listHandoffs: () => [
-    {
-      author: { id: "planner", kind: "session" },
-      created_at: "2026-11-25T10:00:00Z",
-      id: "handoff-plan",
-      issue_key: "CORE-1",
-      phase: "plan",
-      version: 1,
-    } satisfies HandoffSummary,
-  ],
-  listIssueAsks: () => ofIssue(asksOpenBody),
-  listIssueMessages: () => [
-    {
-      message: {
-        author: { id: "alice", kind: "user" },
-        body: "The words of message-a.",
-        broadcast_id: null,
-        created_at: "2026-11-25T10:00:00Z",
-        deliveries: [],
-        ...messageCorrectionFields(),
-        id: "message-a",
-        in_reply_to: null,
-        issue_key: "CORE-1",
-        reply_block: null,
-        target: null,
-      },
-      replies: [],
-    } satisfies MessageRead,
-  ],
-  listMessageThreads: () => noThreads,
-  listSteps: () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        document: null,
-        needs: null,
-        steps: [stepRecord({ id: "run-1" })],
-        task: "default",
-      },
-    ],
-  }),
-};
-
 const PAGE_LINE = "Could not refresh this issue. Showing what was last loaded.";
 const DECISIONS_LINE = "Could not refresh the decisions. Showing what was last loaded.";
 
@@ -1158,7 +1035,7 @@ const answerAgain = (method: MethodName) =>
 
 const PAGE_CHOICE = userPreferenceStorageKey("alice", "issue.page");
 
-function openWithRows(view: string, details = false) {
+function openWithRows(view: string, details = false, of = WITH_DOCUMENTS) {
   window.localStorage.setItem(PAGE_CHOICE, "outline");
   const page = openOutlinePage({
     answers: () =>
@@ -1169,7 +1046,8 @@ function openWithRows(view: string, details = false) {
       }),
     at: `/issues/CORE-1/${view}`,
     details,
-    of: WITH_DOCUMENTS,
+    of,
+    ...(details ? { pinned: PINNED } : {}),
   });
   trackQueryFetches(page.queryClient);
   act(() =>
@@ -1199,7 +1077,7 @@ const shown = () => screen.getByRole("main").textContent ?? "";
 const said = () => screen.queryAllByRole("alert").map((alert) => alert.textContent);
 
 test.each(ROWS)(
-  "$at keeps its rows under one line while a later $method gets no answer, and gives them up at a refusal",
+  "$at keeps its rows under one line while a later $method gets no answer, and gives them up at a refusal until a read answers",
   async ({ at, line = PAGE_LINE, method, queryKey, unread, words }) => {
     const user = userEvent.setup();
     const page = openWithRows(at);
@@ -1217,10 +1095,149 @@ test.each(ROWS)(
       await waitFor(() => expect(said()).toEqual([]));
       expect(shown()).toContain(words);
 
-      readOf(method).mockRejectedValue(refusal());
+      for (const ending of [refusal(), noAnswer()]) {
+        readOf(method).mockRejectedValue(ending);
+        await page.readAgain(queryKey);
+        expect(said().map((words) => words?.replace(/Retry$/, ""))).toEqual([unread]);
+        expect(shown()).not.toContain(words);
+      }
+
+      answerAgain(method);
       await page.readAgain(queryKey);
-      expect(said()).toEqual([unread]);
-      expect(shown()).not.toContain(words);
+      expect(said()).toEqual([]);
+      expect(shown()).toContain(words);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+const ISSUE = ["issue", "CORE-1"] as const;
+const COMMENTS = ["comments", "CORE-1"] as const;
+const DECISIONS = ["decisions", "CORE-1"] as const;
+const QUESTIONS = ["asks", "CORE-1"] as const;
+const COVERAGE = [...ISSUE, "coverage"] as const;
+const RESULTS = [...ISSUE, "results"] as const;
+const STEPS = [...ISSUE, "steps"] as const;
+const blocksOf = ({ id }: { readonly id: string }) => ["artifact", id, "blocks"] as const;
+
+type OwnView =
+  | "conversation"
+  | "dashboard"
+  | "decisions"
+  | "plan"
+  | "spec"
+  | "threads"
+  | "verification";
+
+const ROWS_OF: Record<"activity" | OwnView, readonly (readonly unknown[])[]> = {
+  activity: [
+    COMMENTS,
+    QUESTIONS,
+    ["events", "CORE-1", "history"],
+    ["handoffs", "CORE-1"],
+    ["issue-messages", "CORE-1"],
+    STEPS,
+  ],
+  conversation: [
+    COMMENTS,
+    QUESTIONS,
+    ["issue-messages", "CORE-1"],
+    DECISIONS,
+    COVERAGE,
+    RESULTS,
+    blocksOf(SPEC_DOCUMENT),
+    blocksOf(PLAN),
+    blocksOf(VERIFICATION),
+  ],
+  dashboard: [
+    [...QUESTIONS, "open"],
+    DECISIONS,
+    COVERAGE,
+    ["me", "replies", "dashboard", "CORE-1"],
+    ["handoffs", "CORE-1"],
+    [...COMMENTS, { artifact: SPEC_DOCUMENT.id }],
+    [...RESULTS, "standing", false],
+  ],
+  decisions: [QUESTIONS, DECISIONS],
+  plan: [blocksOf(SPEC_DOCUMENT), blocksOf(PLAN), STEPS],
+  spec: [QUESTIONS, DECISIONS, COVERAGE, RESULTS, blocksOf(SPEC_DOCUMENT), blocksOf(VERIFICATION)],
+  threads: [
+    commentThreadsQuery("CORE-1").queryKey,
+    messageThreadsQuery("CORE-1", "in").queryKey,
+    askThreadsQuery("CORE-1").queryKey,
+  ],
+  verification: [COVERAGE, RESULTS, blocksOf(VERIFICATION)],
+};
+
+const OWN_VIEWS = Object.keys(ROWS_OF).filter((part) => part !== "activity") as OwnView[];
+
+const readAlone = (query: Query, queryFn: Query["options"]["queryFn"]) =>
+  act(async () => {
+    await query.fetch({ ...query.options, queryFn }).catch(() => undefined);
+    await afterFrameAndTasks();
+  });
+
+// SLOW(>=2s): refuses each read of the whole page alone, and answers it again.
+test.each(OWN_VIEWS)(
+  "on %s, one refused read takes rows only from the view and the history that it makes, and nothing else from the page",
+  async (at) => {
+    const page = openWithRows(at, true, ASKS_APPROVAL);
+    try {
+      const view = () => screen.getByTestId("issue-column").firstElementChild;
+      const history = () => screen.getByTestId("issue-history");
+      const parts = {
+        activity: () => drawnIn(history()),
+        elsewhere: () => drawnOutside(view(), history()),
+        view: () => drawnIn(view()),
+      };
+      const words = ROWS.filter((row) => row.at === at).map((row) => row.words);
+      await waitFor(() => {
+        for (const word of words) expect(shown()).toContain(word);
+      });
+      await act(afterFrameAndTasks);
+      const [before, drawn] = [
+        parts.elsewhere(),
+        { activity: parts.activity(), view: parts.view() },
+      ];
+      for (const words of ["Approve", "Request changes", "Waiting on you"])
+        expect(before).toContain(words);
+      const apart = new Set(
+        [issueQuery("CORE-1", true), legionIssueQuery("CORE-1")].map(({ queryKey }) =>
+          hashKey(queryKey)
+        )
+      );
+      const reads = page.queryClient.getQueryCache().findAll({
+        predicate: ({ observers, options, queryHash, state }) =>
+          !apart.has(queryHash) &&
+          observers.length > 0 &&
+          options.queryFn !== undefined &&
+          state.data !== undefined,
+      });
+      const lost: Record<"activity" | "view", string[]> = { activity: [], view: [] };
+      const changed: Record<string, readonly string[]> = {};
+      for (const read of reads) {
+        const { queryFn } = read.options;
+        await readAlone(read, () => Promise.reject(refusal()));
+        for (const part of ["activity", "view"] as const)
+          if (changedLines(drawn[part], parts[part]()).length > 0) lost[part].push(read.queryHash);
+        const lines = changedLines(before, parts.elsewhere());
+        if (lines.length > 0) changed[read.queryHash] = lines;
+        await readAlone(read, () => Promise.reject(noAnswer()));
+        if (changedLines(before, parts.elsewhere()).length !== lines.length)
+          changed[`${read.queryHash} then with no answer`] = parts.elsewhere();
+        await readAlone(read, queryFn);
+        const left = changedLines(before, parts.elsewhere());
+        if (left.length > 0) changed[`${read.queryHash} answered`] = left;
+      }
+      expect(changed).toEqual({
+        [hashKey(prioritiesQuery().queryKey)]: ["new: Could not load the priorities."],
+      });
+      for (const part of Object.values(lost)) part.sort();
+      expect(lost).toEqual({
+        activity: ROWS_OF.activity.map(hashKey).sort(),
+        view: ROWS_OF[at].map(hashKey).sort(),
+      });
     } finally {
       page.restore();
     }
@@ -1230,33 +1247,17 @@ test.each(ROWS)(
 const CHANGE_REQUESTED = NODE_STATE_WORDS.decision.change_requested;
 
 test.each([
-  {
-    method: "listComments",
-    queryKey: ["comments", "CORE-1"],
-    standing: false,
-    unread: STATE_LINES.comments_unreadable,
-  },
-  {
-    method: "getArtifactBlocks",
-    queryKey: ["artifact", SPEC_DOCUMENT.id, "blocks"],
-    standing: true,
-    unread: STATE_LINES.spec_unreadable,
-  },
+  { method: "listComments", queryKey: ["comments", "CORE-1"] },
+  { method: "getArtifactBlocks", queryKey: ["artifact", SPEC_DOCUMENT.id, "blocks"] },
 ] as const)(
-  "decisions says so while the $method that places a requested change is refused, and shows the change as the page opened it once Retry reads it",
-  async ({ method, queryKey, standing, unread }) => {
-    const user = userEvent.setup();
+  "decisions keeps a requested change and shows no line while the $method that places it is refused",
+  async ({ method, queryKey }) => {
     const page = openWithRows("decisions");
     try {
       await waitFor(() => expect(shown()).toContain(CHANGE_REQUESTED));
       readOf(method).mockRejectedValue(refusal());
       await page.readAgain(queryKey);
-      expect(said()).toEqual([unread]);
-      expect(shown().includes(CHANGE_REQUESTED)).toBe(standing);
-
-      answerAgain(method);
-      await user.click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect(said()).toEqual([]));
+      expect(said()).toEqual([]);
       expect(shown()).toContain(CHANGE_REQUESTED);
     } finally {
       page.restore();
@@ -1345,43 +1346,18 @@ test.each(VIEWS_OF_TWO_READS)(
   }
 );
 
-const READ_IN_DETAILS = ["asks", "comments", "issue-messages"] as const;
-
-const wholeListsOf = (lists: readonly unknown[]) =>
-  ROWS.filter(({ queryKey: [list, ...of] }) => lists.includes(list) && of.length === 1);
-
-test.each([
-  ...wholeListsOf(["asks"]).map((row) => ({ ...row, chosen: false, details: "reads it too" })),
-  ...wholeListsOf(READ_IN_DETAILS).map((row) => ({
-    ...row,
-    chosen: true,
-    details: "begins to read it for the chosen row while the read is out",
-  })),
-])(
-  "$at gives the rows of its $method up at a refusal where Details $details",
-  async ({ at, chosen, method, queryKey, unread, words }) => {
+test.each(
+  ROWS.filter(({ queryKey: [list] }) => ["asks", "comments", "issue-messages"].includes(`${list}`))
+)(
+  "$at gives the rows of its $method up at a refusal beside the facts of the chosen row",
+  async ({ at, method, queryKey, unread, words }) => {
     const user = userEvent.setup();
     const page = openWithRows(at, true);
     try {
       await waitFor(() => expect(shown()).toContain(words));
-      const answer = Promise.withResolvers<unknown>();
-      readOf(method).mockReturnValue(answer.promise);
-      const read = page.queryClient.getQueryCache().find({ exact: true, queryKey });
-      let ended: Promise<unknown> | undefined;
-      act(() => {
-        ended = read?.fetch().catch(() => undefined);
-      });
-      if (chosen) await user.click(within(screen.getByRole("main")).getByText(words));
-      await waitFor(() =>
-        expect(
-          read?.observers.some(({ options }) => options.meta?.discardOnAccessRefusal !== true)
-        ).toBe(true)
-      );
-
-      await act(async () => {
-        answer.reject(refusal());
-        await ended;
-      });
+      await user.click(within(screen.getByRole("main")).getByText(words));
+      readOf(method).mockRejectedValue(refusal());
+      await page.readAgain(queryKey);
       const alerts = within(screen.getByRole("main")).queryAllByRole("alert");
       expect(alerts.map((alert) => alert.textContent)).toEqual([unread]);
       expect(shown()).not.toContain(words);
@@ -1390,6 +1366,74 @@ test.each([
     }
   }
 );
+
+const contentsEntry = (words: string) =>
+  [...document.querySelectorAll<HTMLElement>("[data-contents-entry]")].find(
+    (entry) => entry.textContent?.includes(words) === true
+  );
+
+test.each([
+  {
+    lands: "Outline",
+    opens: (user: UserEvent) => user.click(screen.getByRole("button", { name: "Outline" })),
+    press: "a question in the contents list",
+    queryKey: QUESTIONS,
+    target: () => contentsEntry("Which reads does the first load send?"),
+  },
+  {
+    lands: "Waiting on you · 4",
+    opens: async () => undefined,
+    press: "Waiting on you",
+    queryKey: [...QUESTIONS, "open"],
+    target: () => screen.getByRole("button", { name: /^Waiting on you/ }),
+  },
+])(
+  "$press, pressed while Dispatch refuses the questions, leaves the focus on a control",
+  async ({ lands, opens, queryKey, target }) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openWithRows("conversation", true);
+    try {
+      await waitFor(() => expect(shown()).toContain("Which reads does the first load send?"));
+      readOf("listIssueAsks").mockRejectedValue(refusal());
+      await page.readAgain(queryKey);
+      await opens(user);
+      const control = target();
+      if (control === undefined) throw new Error("there is nothing to press");
+      await user.click(control);
+      await act(afterFrameAndTasks);
+      expect(landedOn()).toBe(lands);
+    } finally {
+      stopFocusFixup();
+      page.restore();
+    }
+  }
+);
+
+test("a comment sent while Dispatch refuses the comments brings none of them back", async () => {
+  const user = userEvent.setup();
+  const page = openWithRows("conversation");
+  const sent = answerIssueComments().mockResolvedValue({
+    ...(TWO_THREADS[0] as Comment),
+    body: "Hang them higher.",
+    id: "sent-now",
+    issue_key: "CORE-1",
+  });
+  try {
+    await waitFor(() => expect(shown()).toContain("The words of head-a."));
+    readOf("listComments").mockRejectedValue(refusal());
+    await page.readAgain(COMMENTS);
+    await user.click(screen.getByRole("textbox", { name: "Comment" }));
+    await user.paste("Hang them higher.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    await act(afterFrameAndTasks);
+    expect(said()).toEqual([STATE_LINES.comments_unreadable]);
+    expect(shown()).not.toContain("The words of head-a.");
+  } finally {
+    page.restore();
+  }
+});
 
 test("two lost reads of Decisions make one line, whose Retry keeps the focus while it reads and hands it to the error of the read that is refused", async () => {
   const user = userEvent.setup();

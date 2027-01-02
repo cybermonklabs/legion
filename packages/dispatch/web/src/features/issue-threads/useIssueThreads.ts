@@ -1,12 +1,42 @@
-import type { AskRead, CommentRead, Handoff, HandoffSummary, InboxRow, MessageRead, MyReplyRow } from "@legion/contracts";
-import { hashKey, infiniteQueryOptions, type QueryKey, replaceEqualDeep, type UseQueryResult, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  AskRead,
+  CommentRead,
+  Handoff,
+  HandoffSummary,
+  InboxRow,
+  MessageRead,
+  MyReplyRow,
+} from "@legion/contracts";
+import {
+  hashKey,
+  infiniteQueryOptions,
+  type QueryKey,
+  replaceEqualDeep,
+  type UseQueryResult,
+  useInfiniteQuery,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, isMissingOrForbidden } from "../../api/client";
-import { readFailed, usePageReads, useReadState } from "../../api/page-error";
-import { handoffQuery, handoffsQuery, inboxQuery, myRepliesOwnerQuery, userStateQuery } from "../../api/queries";
+import { readFailed, usePageReads, useReadState, useRowAnswers } from "../../api/page-error";
+import {
+  handoffQuery,
+  handoffsQuery,
+  inboxQuery,
+  myRepliesOwnerQuery,
+  userStateQuery,
+} from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
-import { type ButtonRead, nextPageRead, ownRead, type ReadRetry, readOut } from "../../hooks/read-button";
+import {
+  type ButtonRead,
+  nextPageRead,
+  ownRead,
+  type ReadRetry,
+  readOut,
+} from "../../hooks/read-button";
 import { issueProject } from "../../lib/issue-key";
 import type { PageRead } from "../../lib/page-read";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -17,8 +47,27 @@ import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
-import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
-import { askReadRow, comparePositions, type IssueOfThreads, type IssueThreadSource, type IssueThreadStream, inboxAskThread, issueAskRow, issueEventMarks, issueThreadRow, mergeIssueThreads, threadPosition, withIssuePriority } from "./issue-thread-rows";
+import {
+  type HandoffHead,
+  type HandoffRow,
+  handoffPosition,
+  placeHandoffs,
+  type ThreadsRow,
+} from "./handoff-rows";
+import {
+  askReadRow,
+  comparePositions,
+  type IssueOfThreads,
+  type IssueThreadSource,
+  type IssueThreadStream,
+  inboxAskThread,
+  issueAskRow,
+  issueEventMarks,
+  issueThreadRow,
+  mergeIssueThreads,
+  threadPosition,
+  withIssuePriority,
+} from "./issue-thread-rows";
 import { threadEventsQuery } from "./thread-events";
 import type { ThreadsSection } from "./threads-view";
 import { waitingAsks, waitingRows } from "./waiting";
@@ -143,6 +192,7 @@ export interface IssueThreadList {
   readonly left: number | undefined;
   readonly listed: ReadonlyMap<string, AskRead>;
   readonly loadingMore: boolean;
+  readonly lostKinds: string;
   readonly moreFailed: boolean;
   readonly more: (() => void) | undefined;
   readonly moreReads: readonly ButtonRead[];
@@ -216,9 +266,22 @@ export function useIssueThreads(
   );
   const askRead = issueAskThreadsQuery(key, mine);
   const repliesRead = dashboardRepliesQuery(key);
-  const comments = useInfiniteQuery({ ...commentRead, enabled: posts || section === "agents" });
-  const messages = useInfiniteQuery({ ...messageRead, enabled: posts || section === "agents" });
-  const asks = useInfiniteQuery({ ...askRead, enabled: posts });
+  const rowsOf = useRowAnswers([
+    commentRead.queryKey,
+    messageRead.queryKey,
+    askRead.queryKey,
+    repliesRead.queryKey,
+    inboxQuery().queryKey,
+  ]);
+  const comments = rowsOf(
+    commentRead.queryKey,
+    useInfiniteQuery({ ...commentRead, enabled: posts || section === "agents" })
+  );
+  const messages = rowsOf(
+    messageRead.queryKey,
+    useInfiniteQuery({ ...messageRead, enabled: posts || section === "agents" })
+  );
+  const asks = rowsOf(askRead.queryKey, useInfiniteQuery({ ...askRead, enabled: posts }));
   const lostFirstPages = useLostFirstPages();
   const handoffs = useQuery({ ...handoffsQuery(key), enabled: section === "agents" });
   const marks = useQuery({ ...myRepliesOwnerQuery({ issue: key }), ...EVENT_FRESH });
@@ -226,6 +289,9 @@ export function useIssueThreads(
   const inbox = useQuery(inboxQuery());
   const replyRows = replies.data?.rows;
   const inboxRows = inbox.data;
+  const waitingLost =
+    section === "waiting" &&
+    [rowsOf(repliesRead.queryKey, replies), rowsOf(inboxQuery().queryKey, inbox)].some(lostRead);
   const rootThreads = useMemo(() => {
     if (section !== "waiting" || inboxRows === undefined) return [];
     const ours = new Set(waitingAsks(issue.key, inboxRows, viewer).map((ask) => ask.id));
@@ -394,7 +460,9 @@ export function useIssueThreads(
       }
     | undefined => {
     if (section === "waiting") {
-      return waiting === undefined ? undefined : { next: [], rows: waiting, unreached: 0 };
+      return waiting === undefined || waitingLost
+        ? undefined
+        : { next: [], rows: waiting, unreached: 0 };
     }
     if (streams === undefined || handoffsFirstRead) return undefined;
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
@@ -436,6 +504,7 @@ export function useIssueThreads(
     streams,
     viewer,
     waiting,
+    waitingLost,
   ]);
   const closedRootKey = closedRoots.join(" ");
   const next = merged?.next ?? [];
@@ -477,8 +546,7 @@ export function useIssueThreads(
     lostFirstPages
   );
   const asked = reads.length + (section === "agents" ? 1 : 0);
-  const failed =
-    section === "waiting" ? [replies, inbox].some(lostRead) : lost > 0 && lost === asked;
+  const failed = section === "waiting" ? waitingLost : lost > 0 && lost === asked;
   const fetchNext = () => {
     for (const index of next) void streamReads[index]?.fetchNextPage({ cancelRefetch: false });
   };
@@ -498,13 +566,24 @@ export function useIssueThreads(
     section === "waiting" &&
     replies.data !== undefined &&
     (replies.data.rows?.length ?? 0) >= replies.data.total;
+  const lostKinds = refusedKinds(
+    section === "waiting"
+      ? { ask: waitingLost, comment: waitingLost, message: waitingLost }
+      : {
+          ask: lostRead(asks),
+          comment: lostRead(comments),
+          handoff: handoffsLost,
+          message: lostRead(messages),
+        }
+  );
   const steady = useSteadyEntries(
     merged?.rows,
     holding,
     view,
     open,
     handoffsWaiting || handoffsLost ? undefined : handoffRows,
-    listsEveryUnread
+    listsEveryUnread,
+    lostKinds
   );
   const paged = usePagedEntries(view, steady, merged !== undefined, next.length > 0, {
     busy,
@@ -522,6 +601,7 @@ export function useIssueThreads(
     left: olderUnread ? undefined : drawnLeft,
     listed,
     loadingMore,
+    lostKinds,
     moreFailed,
     more: olderUnread || drawnLeft > 0 ? paged.showMore : undefined,
     moreReads: [...pageReads, ownRead(loadingMore)],
@@ -608,6 +688,16 @@ function unanswered(read: { readonly data: unknown; readonly errorUpdateCount: n
 
 function lostRead(read: { readonly data: unknown; readonly errorUpdateCount: number }): boolean {
   return read.data === undefined && read.errorUpdateCount > 0;
+}
+
+function refusedKinds(lost: Readonly<Record<string, boolean>>): string {
+  return Object.keys(lost)
+    .filter((kind) => lost[kind])
+    .join();
+}
+
+export function rowOfLostList(row: ThreadsRow, lostKinds: string): boolean {
+  return lostKinds.split(",").includes(row.kind === "thread" ? row.thread.kind : row.kind);
 }
 
 interface Cut {
@@ -705,7 +795,8 @@ function useSteadyEntries(
   view: string,
   open: string | undefined,
   handoffs: readonly HandoffSummary[] | undefined,
-  listsEveryUnread: boolean
+  listsEveryUnread: boolean,
+  lostKinds: string
 ): readonly IssueThreadsEntry[] {
   const held = useRef(new Map<string, IssueThreadsEntry>());
   const drawn = useRef<{ readonly entries: readonly IssueThreadsEntry[]; readonly view: string }>({
@@ -731,7 +822,7 @@ function useSteadyEntries(
       if (isHandoffEntry(entry)) {
         const { id: handoff } = entry.row.handoff;
         if (handoffs?.some((read) => read.id === handoff) !== true) continue;
-      }
+      } else if (rowOfLostList(entry.row, lostKinds)) continue;
       const shown = listsEveryUnread && entryRecord(entry) === open ? readEntry(entry) : entry;
       kept.set(id, shown);
       const ids = steady.map(steadyId);
@@ -745,7 +836,7 @@ function useSteadyEntries(
     held.current = kept;
     drawn.current = { entries: steady, view };
     return steady;
-  }, [handoffs, holding, listsEveryUnread, open, rows, view]);
+  }, [handoffs, holding, listsEveryUnread, lostKinds, open, rows, view]);
 }
 
 function useSteadyClosed(

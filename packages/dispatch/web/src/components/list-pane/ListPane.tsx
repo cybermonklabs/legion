@@ -1,23 +1,54 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../../features/shell/keymap";
 import { ViewportAnchor } from "../../features/shell/ViewportAnchor";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { isPageMainFocus, landOnPageMain, readsThePage } from "../../lib/page-main";
+import {
+  focusLost,
+  focusNoScroll,
+  scrollToNearest,
+  takeFocusOfReplaced,
+  useFocusOfReplaced,
+} from "../focus-place";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
 import { holdRows, withHeld } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame, type ShownItem } from "./ListPaneFrame";
-import { type OwnSendHold, useInboxOwnSend, type SendHoldInput } from "./own-send-landing";
+import {
+  ALL_GROUP_KEY,
+  type AskAnswered,
+  type InboxDismissRow,
+  ROW_ATTRIBUTE,
+  ROW_SELECTOR,
+  type RowWindow,
+} from "./list-types";
+import { type OwnSendHold, type SendHoldInput, useInboxOwnSend } from "./own-send-landing";
+import type { ReadingItem } from "./PhoneReadingView";
 import { type ListAddress, type PaneSelection, usePaneSelection } from "./pane-selection";
 import { PANE_SCROLLER_SELECTOR, type ReadingViewTarget } from "./ReadingView";
 import type { RowPaneKeys } from "./row-pane-keys";
 import type { ListRow, PlacedRow } from "./selection-place";
 import { useInboxHandOff } from "./useInboxHandOff";
-import { type InboxMode, useInboxLayout, usePhoneItem, type ListFoot, scrollsInItself, useReadingViewPlace } from "./useInboxLayout";
+import {
+  type InboxMode,
+  type ListFoot,
+  scrollsInItself,
+  useInboxLayout,
+  usePhoneItem,
+  useReadingViewPlace,
+} from "./useInboxLayout";
 import { focusedRow, type PhoneBarFocus, rowAround, useListFocus } from "./useListFocus";
 import { type RowFacts, useListKeys } from "./useListKeys";
 import { useListOpening } from "./useListOpening";
-import { focusLost, scrollToNearest } from "../focus-place";
-import { ALL_GROUP_KEY, type AskAnswered, type InboxDismissRow, ROW_ATTRIBUTE, ROW_SELECTOR, type RowWindow } from "./list-types";
-import type { ReadingItem } from "./PhoneReadingView";
 
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = '[role="checkbox"]';
@@ -243,6 +274,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   // biome-ignore lint/plugin/free-element-prop: what the page shows while its reads are loading or failed, in the list's place
   readonly waiting?: ReactNode;
   readonly withdrawn?: (id: string) => boolean;
+  readonly focusEndsWithPress?: boolean;
 }
 
 const NO_ELEMENT: RefObject<HTMLElement | null> = { current: null };
@@ -282,6 +314,27 @@ const NO_HOSTS = { column: null, phone: null };
 const NO_REASONS: ListViewport = { leaving: never };
 
 const noAddress = (): undefined => undefined;
+
+function WithdrawnNote({ takesFocus }: { readonly takesFocus: boolean }): ReactNode {
+  const goes = useFocusOfReplaced();
+  const stop = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const pane = stop.current;
+    if (!takesFocus || pane === null) return;
+    takeFocusOfReplaced(pane, goes.current, () => (focusNoScroll(pane) ? pane : null));
+  }, [goes, takesFocus]);
+  return (
+    <div
+      className="min-h-0 flex-1 overflow-y-auto p-4 text-sm outline-none"
+      data-inbox-pane-scroller=""
+      data-testid="inbox-pane-scroller"
+      ref={stop}
+      tabIndex={-1}
+    >
+      <p>You can no longer see this item.</p>
+    </div>
+  );
+}
 
 const asGiven = <Row,>(row: Row): Row => row;
 
@@ -363,6 +416,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   viewport: pageViewport,
   waiting,
   withdrawn = never,
+  focusEndsWithPress = false,
 }: ListPaneProps<Row, Bands>): ReactNode {
   const ownList = useRef<HTMLElement>(null);
   const ownScroller = useRef<HTMLElement>(null);
@@ -565,6 +619,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   const { noteFocus, dismissThread, pressHandlers } = useInboxHandOff({
     byId: rowsById,
     dismissRows,
+    focusEndsWithPress,
     inboxRef: regionRef,
     answerRecorded,
     listScroller,
@@ -629,6 +684,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     readonly element: HTMLElement | undefined;
     readonly id: string;
   }>(undefined);
+  const landing = useLeavingWatch<string>();
   const openWithoutRow = (id: string, element?: HTMLElement) => {
     opener.current = {
       control:
@@ -638,8 +694,22 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       element,
       id,
     };
+    if (element === undefined && focusInPane()) {
+      landing.start(id, isPageMainFocus);
+    }
     paneSelection.openUnlisted(id);
   };
+  useLayoutEffect(() => {
+    const opened = landing.held();
+    if (opened === undefined) return;
+    const stop = paneSelection.paneId === opened ? paneScroller() : null;
+    if (stop === null) {
+      if (focusLost()) landOnPageMain(regionRef.current?.closest("main") ?? null);
+      return;
+    }
+    landing.take();
+    if (readsThePage() || focusLost()) focusNoScroll(stop);
+  });
   const focusRow = (id: string) => {
     const row = listedRow(id);
     if (row === null) {
@@ -901,14 +971,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   };
   const readingPane = (shown: ShownItem | undefined): ReactNode =>
     shown !== undefined && withdrawn(shown.id) ? (
-      <div
-        className="min-h-0 flex-1 overflow-y-auto p-4 text-sm outline-none"
-        data-inbox-pane-scroller=""
-        data-testid="inbox-pane-scroller"
-        tabIndex={-1}
-      >
-        <p>You can no longer see this item.</p>
-      </div>
+      <WithdrawnNote takesFocus={!focusEndsWithPress} />
     ) : (
       paneContent?.(list)
     );
@@ -922,6 +985,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       barItemControlsHost={itemControlsHosts.column}
       bulkBarShown={marks.shown}
       columns={columns}
+      focusEndsWithPress={focusEndsWithPress}
       forgetPaneReturn={forgetPaneReturn}
       head={columns ? head?.(list) : null}
       label={label}

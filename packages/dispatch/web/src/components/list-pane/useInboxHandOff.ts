@@ -71,6 +71,7 @@ export function useInboxHandOff<Row extends ListRow>({
   answerRecorded,
   byId,
   dismissRows,
+  focusEndsWithPress,
   inboxRef,
   listScroller,
   mode,
@@ -85,6 +86,7 @@ export function useInboxHandOff<Row extends ListRow>({
   answerRecorded: (id: string) => boolean;
   byId: ReadonlyMap<string, Row>;
   dismissRows: (rows: readonly InboxDismissRow[]) => void;
+  focusEndsWithPress: boolean;
   inboxRef: RefObject<HTMLElement | null>;
   listScroller: RefObject<HTMLElement | null>;
   mode: "cards" | "columns" | "list" | "reading";
@@ -285,6 +287,7 @@ export function useInboxHandOff<Row extends ListRow>({
       ) {
         return false;
       }
+      if (!focusEndsWithPress) return false;
       passiveLoss.current = press;
       stopFollowing(press);
       return true;

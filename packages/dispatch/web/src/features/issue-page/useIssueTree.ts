@@ -1,8 +1,16 @@
 import type { IssueDetails } from "@legion/contracts";
-import { hashKey, type QueryKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  type QueryKey,
+  type QueryObserverResult,
+  queryOptions,
+  useQueries,
+  useQuery,
+} from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
+import { type RowAnswer, useRowAnswers } from "../../api/page-error";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -17,7 +25,6 @@ import { issueDecisionsQuery } from "../doc/spec-marks";
 import { addAskedReference } from "../refs/asked-references";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { standsFailed } from "../refs/reference-target";
 import {
   buildIssueTree,
   type DocumentBlocks,
@@ -35,6 +42,7 @@ import {
   type FailedRead,
   failedLines,
   NO_FAILED_READS,
+  type ReadKey,
   SOURCE_LINES,
 } from "./tree-read-state";
 import { useLineRefusals } from "./useLineRefusals";
@@ -98,6 +106,7 @@ function treeReferences(root: TreeNode, asks: readonly TreeAsk[] = []): string[]
 }
 
 const NO_REFS: readonly string[] = [];
+const NO_ROW_READS: readonly ReadKey[] = [];
 
 function useLastAnswer<T>(value: T | undefined): T | undefined {
   const last = useRef(value);
@@ -115,14 +124,12 @@ export const issueCommentsQuery = (key: string) =>
   queryOptions({
     queryKey: issueCommentsKey(key),
     queryFn: () => api.listComments(key),
-    meta: { discardOnAccessRefusal: true },
   });
 
 export const issueMessagesQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-messages", key],
     queryFn: () => api.listIssueMessages(key),
-    meta: { discardOnAccessRefusal: true },
   });
 
 export function treeReadKeys(issue: IssueDetails): readonly QueryKey[] {
@@ -138,8 +145,25 @@ export function treeReadKeys(issue: IssueDetails): readonly QueryKey[] {
   ].map(({ queryKey }) => queryKey);
 }
 
-export function useIssueTree(issue: IssueDetails): IssueTreeView {
+export function treeReads(issue: IssueDetails): readonly ReadKey[] {
+  return [
+    ...Object.values(SOURCE_LINES).map((line) => line.key),
+    ...treeDocumentIds(issue).map(blocksKey),
+  ];
+}
+
+export function useIssueTree(
+  issue: IssueDetails,
+  rowReads: readonly ReadKey[] = NO_ROW_READS
+): IssueTreeView {
   const key = issue.key;
+  const rowAnswer = useRowAnswers(treeReadKeys(issue));
+  const drawn = <T>(
+    line: ReadKey,
+    { queryKey }: { readonly queryKey: QueryKey },
+    read: QueryObserverResult<T>
+  ): RowAnswer<QueryObserverResult<T>> =>
+    rowReads.includes(line) ? rowAnswer(queryKey, read) : read;
   const own = useQueries({
     combine: (
       answers
@@ -149,7 +173,12 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       held: boolean;
       pending: boolean;
     } => {
-      const [coverage, decisions, results, asks, comments, messages] = answers;
+      const coverage = drawn("coverage", issueCoverageQuery(key), answers[0]);
+      const decisions = drawn("issue-decisions", issueDecisionsQuery(key, true), answers[1]);
+      const results = drawn("results", issueResultsQuery(key), answers[2]);
+      const asks = drawn("asks", issueAsksQuery(key), answers[3]);
+      const comments = drawn("comments", issueCommentsQuery(key), answers[4]);
+      const messages = drawn("messages", issueMessagesQuery(key), answers[5]);
       return {
         data: {
           asks: asks.data,
@@ -167,7 +196,9 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
           [comments, SOURCE_LINES.comments, issueCommentsQuery(key)],
           [messages, SOURCE_LINES.messages, issueMessagesQuery(key)],
         ]),
-        held: answers.every((answer) => answer.data !== undefined),
+        held: [coverage, decisions, results, asks, comments, messages].every(
+          (answer) => answer.data !== undefined
+        ),
         pending: answers.some((answer) => answer.isPending),
       };
     },
@@ -185,34 +216,36 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const documentIds = treeDocumentIds(issue);
   const documents = useQueries({
     combine: (
-      answers
+      reads
     ): {
       blocks: DocumentBlocks[];
       failed: readonly FailedRead[];
       held: boolean;
       pending: boolean;
       read: boolean;
-    } => ({
-      blocks: answers.map((answer, index) => ({
-        artifactId: documentIds[index] ?? "",
-        blocks: answer.data ?? [],
-      })),
-      failed: failedLines(
-        answers.flatMap((answer, index) => {
-          if (!standsFailed(answer)) return [];
-          const id = documentIds[index] ?? "";
-          const line = {
-            bringsQuestions: false,
-            key: blocksKey(id),
-            message: blocksUnreadable(issue, id),
-          };
-          return [[answer, line, artifactBlocksQuery(id)] as const];
-        })
-      ),
-      held: answers.every((answer) => answer.data !== undefined),
-      pending: answers.some((answer) => answer.isPending),
-      read: answers.every((answer) => answer.isSuccess),
-    }),
+    } => {
+      const answers = reads.map((read, index) => {
+        const id = documentIds[index] ?? "";
+        return { id, read: drawn(blocksKey(id), artifactBlocksQuery(id), read) };
+      });
+      return {
+        blocks: answers.map(({ id, read }) => ({ artifactId: id, blocks: read.data ?? [] })),
+        failed: failedLines(
+          answers.map(({ id, read }) => [
+            read,
+            {
+              bringsQuestions: false,
+              key: blocksKey(id),
+              message: blocksUnreadable(issue, id),
+            },
+            artifactBlocksQuery(id),
+          ])
+        ),
+        held: answers.every(({ read }) => read.data !== undefined),
+        pending: reads.some((read) => read.isPending),
+        read: reads.every((read) => read.isSuccess),
+      };
+    },
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
   });
   const reads = useMemo<IssueTreeReads>(

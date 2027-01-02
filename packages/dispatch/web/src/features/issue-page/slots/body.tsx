@@ -43,7 +43,7 @@ import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
 import { KeepTextMargin, TextMarginThread } from "../TextMargin";
 import { type AddressedTextThread, useAddressedTextThread } from "../text-comment-landing";
-import { treeReadKeys } from "../useIssueTree";
+import { treeReadKeys, treeReads } from "../useIssueTree";
 import { FailedLineLeaves, FailedReadLine, useRetryFocus } from "./failed-read-line";
 import { useFollowing } from "./following";
 
@@ -58,8 +58,10 @@ export function BodySlot({
   const following = useFollowing();
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
-  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } =
-    useOutlineReads(issue);
+  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } = useOutlineReads(
+    issue,
+    treeReads(issue)
+  );
   useRowReads(treeReadKeys(issue));
   const key = issue.key;
   const point = useCurrentPoint(root);

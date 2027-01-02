@@ -1,4 +1,5 @@
 import type { FocusEvent, ReactNode, RefObject } from "react";
+import type { InboxListRow } from "../../features/inbox/list-row";
 import { InboxOwnSendContext } from "../../features/inbox/send-form-landing";
 import { InboxItemFocusContext } from "../../features/inbox/useAnswerFormFocus";
 import { focusVisibleRing } from "../../theme/shell-classes";
@@ -11,7 +12,6 @@ import { INBOX_REPLY_BOX } from "./ReadingView";
 import type { ListRow } from "./selection-place";
 import type { useInboxHandOff } from "./useInboxHandOff";
 import { columnTemplate, type InboxMode, type usePhoneItem } from "./useInboxLayout";
-import type { InboxListRow } from "../../features/inbox/list-row";
 
 export interface ShownItem {
   readonly id: string;
@@ -27,6 +27,7 @@ export function ListPaneFrame<Row extends ListRow>({
   barItemControlsHost,
   bulkBarShown,
   columns,
+  focusEndsWithPress,
   forgetPaneReturn,
   head,
   holdPane,
@@ -60,6 +61,7 @@ export function ListPaneFrame<Row extends ListRow>({
   barItemControlsHost: HTMLSpanElement | null;
   bulkBarShown: boolean;
   columns: boolean;
+  focusEndsWithPress: boolean;
   forgetPaneReturn: (event: FocusEvent<HTMLDivElement>) => void;
   // biome-ignore lint/plugin/free-element-prop: the head line over the columns, which the Inbox builds from its controls
   head: ReactNode;
@@ -91,7 +93,7 @@ export function ListPaneFrame<Row extends ListRow>({
   const section = (
     <section
       {...pressHandlers}
-      {...FOCUS_ENDS_WITH_PRESS}
+      {...(focusEndsWithPress ? FOCUS_ENDS_WITH_PRESS : {})}
       aria-label={label}
       className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
         mode === "columns"

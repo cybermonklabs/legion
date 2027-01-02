@@ -914,22 +914,16 @@ function CommentThreadBody({
   );
   const root = read?.comment;
   const known = root ?? (shown.kind === "refused" ? undefined : rootOfRow(thread));
-  const checkInQuery = issueCheckInQuery(issueKey ?? "");
-  const checkInAnswer = useQuery({
-    ...checkInQuery,
+  const { data: checkInAnswer } = useQuery({
+    ...issueCheckInQuery(issueKey ?? ""),
     enabled: issueKey !== undefined && thread.check_in !== undefined,
   });
-  const checkInRead = usePageRead(checkInQuery.queryKey, checkInAnswer);
-  const checkIn =
-    shown.kind === "refused" || checkInRead.replaced ? undefined : checkInAnswer.data?.check_in;
+  const checkIn = shown.kind === "refused" ? undefined : checkInAnswer?.check_in;
   const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
-  const remindersQuery = threadRemindersQuery(issueKey ?? "", thread.thread_id);
-  const remindersAnswer = useQuery({
-    ...remindersQuery,
+  const reminders = useQuery({
+    ...threadRemindersQuery(issueKey ?? "", thread.thread_id),
     enabled: issueKey !== undefined && hereCheckIn !== undefined,
-  });
-  const remindersRead = usePageRead(remindersQuery.queryKey, remindersAnswer);
-  const reminders = remindersRead.replaced ? undefined : remindersAnswer.data;
+  }).data;
   const checkInLines = useMemo(
     () =>
       root === undefined || hereCheckIn === undefined || reminders === undefined

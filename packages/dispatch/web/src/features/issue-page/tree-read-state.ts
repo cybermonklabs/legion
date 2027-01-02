@@ -1,6 +1,7 @@
 import type { IssueDetails } from "@legion/contracts";
 import { hashKey, type QueryKey, type QueryObserverResult } from "@tanstack/react-query";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
+import type { RowAnswer } from "../../api/page-error";
 import { standsFailed } from "../refs/reference-target";
 import { STATE_LINES } from "./page-words";
 
@@ -60,7 +61,7 @@ export const blocksKey = (id: string): ReadKey => `blocks:${id}`;
 
 export function failedLines(
   reads: readonly (readonly [
-    QueryObserverResult<unknown>,
+    RowAnswer<QueryObserverResult<unknown>>,
     ReadLine,
     { readonly queryKey: QueryKey },
   ])[]

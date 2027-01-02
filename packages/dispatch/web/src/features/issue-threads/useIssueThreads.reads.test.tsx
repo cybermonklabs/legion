@@ -1,9 +1,31 @@
 import { afterEach, describe, expect, jest, spyOn } from "bun:test";
-import type { Ask, AskRead, CommentRead, CommentThreadPage, DispatchEvent, Handoff, HandoffSummary, IssueDetails, MessageRead, MessageThreadPage, MyReplyRow, MyReplyThreadRow, UserIssueState } from "@legion/contracts";
+import type {
+  Ask,
+  AskRead,
+  CommentRead,
+  CommentThreadPage,
+  DispatchEvent,
+  Handoff,
+  HandoffSummary,
+  IssueDetails,
+  MessageRead,
+  MessageThreadPage,
+  MyReplyRow,
+  MyReplyThreadRow,
+  UserIssueState,
+} from "@legion/contracts";
 import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, within as inside, render, renderHook, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import {
+  act,
+  cleanup,
+  within as inside,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { type ReactNode, use, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -11,8 +33,17 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { focusedName, heldNotDisabled, pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
-import { dwellOn, type IntersectionControl, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import {
+  focusedName,
+  heldNotDisabled,
+  pressHeld,
+  pressWithoutConnection,
+} from "../../__tests__/held-press";
+import {
+  dwellOn,
+  type IntersectionControl,
+  installIntersectionObserver,
+} from "../../__tests__/intersection-observer";
 import { expectNothingActsAtOnce, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -21,7 +52,17 @@ import { answerAskAnswers, answerIssueStates } from "../../__tests__/send-answer
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api, errorWorthRetry, NetworkError } from "../../api/client";
 import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
-import { askThreadQuery, handoffQuery, handoffsQuery, inboxQuery, issueQuery, myRepliesOwnerQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
+import { keepItemRefusals } from "../../api/item-refusals";
+import {
+  askThreadQuery,
+  handoffQuery,
+  handoffsQuery,
+  inboxQuery,
+  issueQuery,
+  myRepliesOwnerQuery,
+  userStateQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { forgetUndrawnReads, refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
@@ -46,8 +87,14 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
-import { entryRecord, issueAskThreadsQuery, issueCommentThreadsQuery, issueMessageThreadsQuery, useIssueThread, useIssueThreads } from "./useIssueThreads";
-import { keepItemRefusals } from "../../api/item-refusals";
+import {
+  entryRecord,
+  issueAskThreadsQuery,
+  issueCommentThreadsQuery,
+  issueMessageThreadsQuery,
+  useIssueThread,
+  useIssueThreads,
+} from "./useIssueThreads";
 
 const ISSUE = {
   key: "CORE-1",
@@ -382,10 +429,10 @@ test("a thread whose own record fails to load keeps every row of Waiting on me a
   }
 });
 
-function drawWaiting(client: QueryClient, search = ""): void {
+function drawWaiting(client: QueryClient, search = "", section = "waiting"): void {
   render(
     <MemoryRouter
-      initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting${search}`]}
+      initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=${section}${search}`]}
     >
       <QueryClientProvider client={client}>
         <main>
@@ -437,6 +484,7 @@ test("Waiting on me that is refused after a save gives the focus of its row to t
       await act(afterFrameAndTasks);
       expect(screen.getByText("Couldn't load this issue's threads.")).toBeVisible();
       expect(title.isConnected, "the row stayed").toBe(false);
+      expect(screen.getByRole("button", { name: /^Waiting on me/u })).toHaveTextContent("1");
       expect(focusedControl()).toBe(saves ? "View" : "the page body");
       cleanup();
     }
@@ -3215,7 +3263,7 @@ test("while a refresh of the cached list fails, All marks nothing read, and mark
     issueState(input.last_read_seq ?? 0)
   );
   const comments = [commentThread("c-5", 5), commentThread("c-4", 4)];
-  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(unavailable());
   try {
     const client = seededClient({ comments });
     readSeeds(client);
@@ -3359,45 +3407,117 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
   }
 });
 
-for (const [refresh, older, retries] of [
-  ["refused", "answered", 0],
-  ["failed", "refused", 1],
-  ["refused", "failed", 0],
-] as const) {
-  test(`after a refresh of the cached list that was ${refresh} and an older page that was ${older}, the line ${retries === 1 ? "offers" : "offers no"} Retry`, async () => {
-    const answers = { failed: unavailable, refused: absent };
-    const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) => {
-      if (input?.before === undefined) throw answers[refresh]();
-      if (older !== "answered") throw answers[older]();
-      return { before: null, remaining: 0, threads: [commentThread("c-2", 2)] };
-    });
-    try {
-      const client = seededClient({
-        comments: [commentThread("c-4", 4), commentThread("c-3", 3)],
-        more: true,
-      });
-      readSeeds(client);
-      drawThreads(client);
-      await rowDrawn("reply:c-4");
-      const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
-      await act(() => client.invalidateQueries({ queryKey: key }));
-      const line = (await screen.findByText(/^Couldn't refresh this issue's threads\./u)).closest(
-        "[role=alert]"
-      ) as HTMLElement;
-      act(() => screen.getByRole("button", { name: /^Show more/u }).click());
-      await waitFor(() =>
-        expect(reads.mock.calls.some(([, input]) => input?.before === CURSOR)).toBe(true)
-      );
-      await waitFor(() => expect(client.isFetching()).toBe(0));
-      if (older === "answered") await rowDrawn("reply:c-2");
-      await waitFor(() =>
-        expect(inside(line).queryAllByRole("button", { name: "Retry" })).toHaveLength(retries)
-      );
-    } finally {
-      reads.mockRestore();
-    }
+test("after a refresh of the cached list that failed, an older page that is refused takes no row, and the line offers Retry", async () => {
+  const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) => {
+    throw input?.before === undefined ? unavailable() : absent();
   });
+  try {
+    const client = seededClient({
+      comments: [commentThread("c-4", 4), commentThread("c-3", 3)],
+      more: true,
+    });
+    readSeeds(client);
+    drawThreads(client);
+    await rowDrawn("reply:c-4");
+    const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    const line = (await screen.findByText(/^Couldn't refresh this issue's threads\./u)).closest(
+      "[role=alert]"
+    ) as HTMLElement;
+    act(() => screen.getByRole("button", { name: /^Show more/u }).click());
+    await waitFor(() =>
+      expect(reads.mock.calls.some(([, input]) => input?.before === CURSOR)).toBe(true)
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await rowDrawn("reply:c-4");
+    await rowDrawn("reply:c-3");
+    expect(inside(line).getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  } finally {
+    reads.mockRestore();
+  }
+});
+
+const POST_LISTS = {
+  comments: {
+    method: "listCommentThreads",
+    queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey,
+  },
+  messages: {
+    method: "listMessageThreads",
+    queryKey: issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+  },
+  questions: { method: "listAskThreads", queryKey: issueAskThreadsQuery(ISSUE.key).queryKey },
+} as const;
+
+function clientOfEveryList(): QueryClient {
+  const client = seededClient({ comments: [commentThread("comments", 4)] });
+  const [first] = MESSAGES_IN;
+  if (first === undefined) throw new Error("the recorded page holds no message thread");
+  client.setQueryData(
+    POST_LISTS.messages.queryKey,
+    page([{ ...first, message: { ...first.message, id: "messages" } }], false)
+  );
+  client.setQueryData(POST_LISTS.questions.queryKey, page([othersAsk("questions", 3)], false));
+  return client;
 }
+
+test.each(Object.keys(POST_LISTS) as (keyof typeof POST_LISTS)[])(
+  "the %s of All go once Dispatch refuses their list, the open one too, and come back with an answer, and every other row stays",
+  async (refused) => {
+    const { method, queryKey } = POST_LISTS[refused];
+    const client = clientOfEveryList();
+    const answer = client.getQueryData(queryKey)?.pages[0];
+    const read = spyOn(api, method as "listCommentThreads");
+    try {
+      const list = renderHook(
+        () => useIssueThreads(ISSUE, "all", "alice", refused),
+        within(client)
+      ).result;
+      const records = () => list.current.rows.map(entryRecord).sort();
+      const everyRow = Object.keys(POST_LISTS).sort();
+      expect(records()).toEqual(everyRow);
+
+      for (const error of [absent(), unavailable()]) {
+        read.mockRejectedValue(error);
+        await act(() => client.invalidateQueries({ queryKey }));
+        await waitFor(() => expect(list.current.partFailed).toBe(true));
+        expect(records()).toEqual(everyRow.filter((record) => record !== refused));
+      }
+
+      read.mockResolvedValue(answer as CommentThreadPage);
+      await act(() => client.invalidateQueries({ queryKey }));
+      await waitFor(() => expect(list.current.partFailed).toBe(false));
+      expect(records()).toEqual(everyRow);
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
+test("a row of All that goes once Dispatch refuses its list after a save gives its focus to the list's controls, and with no save to a row that stays", async () => {
+  const read = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    for (const saves of [false, true]) {
+      const client = clientOfEveryList();
+      readSeeds(client);
+      trackQueryFetches(client);
+      drawWaiting(client, "", "all");
+      if (saves) aSaveLands();
+      const title = focusedTitle("comments");
+      await act(() => client.refetchQueries({ queryKey: POST_LISTS.comments.queryKey }));
+      await act(afterFrameAndTasks);
+      expect(screen.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
+      expect(title).not.toBeInTheDocument();
+      if (saves) expect(focusedControl()).toBe("View");
+      else expect(focusedRowId()).toBe("questions");
+      cleanup();
+    }
+  } finally {
+    stopFocusFixup();
+    read.mockRestore();
+  }
+});
 
 test("a reader who leaves after a failed refresh and a loaded older page, and comes back, gets the first page read again, with no read mark before it answers and Retry if it fails", async () => {
   const viewport = installIntersectionObserver();

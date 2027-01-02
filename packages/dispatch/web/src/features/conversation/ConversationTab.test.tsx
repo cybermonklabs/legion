@@ -2963,7 +2963,7 @@ test("a refresh of the comments that failed is still told once a later page of t
   }
 });
 
-test("a page of older comments that Dispatch refuses takes the comments away, and a later read brings them back", async () => {
+test("a page of older comments that Dispatch refuses leaves the comments above its error, and a later read adds it", async () => {
   const stub = stubLists();
   const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   let refuses = true;
@@ -2977,18 +2977,17 @@ test("a page of older comments that Dispatch refuses takes the comments away, an
   const client = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, client));
   try {
-    await screen.findByText(failedLoad("comments"));
-    expect(screen.queryByText(BODY_WORDS.kept)).toBeNull();
-    expect(screen.queryByText(/^Could not load \d+ older comment/u)).toBeNull();
+    await screen.findByText(/^Could not load 1 older comment/u);
+    expect(screen.getByText(BODY_WORDS.kept)).toBeVisible();
+    expect(screen.queryByText(failedLoad("comments"))).toBeNull();
     expect(screen.queryByText("Loading older comments…")).toBeNull();
 
     refuses = false;
-    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
     const { queryKey } = conversationCommentsQuery("CORE-1");
     await act(() => client.invalidateQueries({ exact: true, queryKey }));
-    await screen.findByText(BODY_WORDS.kept);
     await screen.findByText(BODY_WORDS.late);
-    expect(screen.queryByText(failedLoad("comments"))).toBeNull();
+    expect(screen.getByText(BODY_WORDS.kept)).toBeVisible();
+    expect(screen.queryByText(/^Could not load/u)).toBeNull();
   } finally {
     view.unmount();
     client.clear();

@@ -2886,10 +2886,11 @@ test.each([
   ["check-in's line", "stays with the focus", "check-in", "gets no answer"],
   ["check-in's line", "stays with the focus", "reminders", "is refused"],
   ["check-in's line", "goes and hands the focus to the thread", "thread", "is refused"],
-  ["check-in's line", "goes and hands the focus to the thread", "check-in", "is refused"],
+  ["check-in's line", "stays with the focus", "check-in", "is refused"],
   ["reminder's line", "stays with the focus", "reminders", "gets no answer"],
-  ["reminder's line", "goes and hands the focus to the thread", "reminders", "is refused"],
-  ["reminder's line", "goes and hands the focus to the thread", "check-in", "is refused"],
+  ["reminder's line", "stays with the focus", "reminders", "is refused"],
+  ["reminder's line", "stays with the focus", "check-in", "is refused"],
+  ["reminder's line", "goes and hands the focus to the thread", "thread", "is refused"],
 ] as const)(
   "the %s in an open thread %s where a later read of the %s %s",
   async (line, outcome, reread, ending) => {

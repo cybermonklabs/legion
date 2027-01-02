@@ -3,6 +3,7 @@ import { type FetchStatus, hashKey, type QueryKey, useQuery } from "@tanstack/re
 import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
+import { useRowAnswer } from "../../../api/page-error";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import { useRowReads } from "../../../hooks/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
@@ -12,7 +13,7 @@ import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { presetView } from "../presets";
-import { blocksKey } from "../tree-read-state";
+import { blocksKey, type ReadKey } from "../tree-read-state";
 import { treeReadKeys } from "../useIssueTree";
 import {
   type FailedRead,
@@ -32,9 +33,14 @@ export function ViewVerificationSlot({
 }: ViewSlotProps): ReactNode {
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
-  useRowReads(treeReadKeys(issue));
   const { checks, documentId, reads } = useVerificationReads(issue.key);
+  const own: readonly ReadKey[] = [
+    "coverage",
+    "results",
+    ...(documentId === undefined ? [] : [blocksKey(documentId)]),
+  ];
+  const { failed, names, published, readsSettled, root } = useOutlineReads(issue, own);
+  useRowReads(treeReadKeys(issue));
   const { named } = useAddressTarget(root, address);
   const revealed = [...named].at(0);
   const view = useMemo(
@@ -46,12 +52,7 @@ export function ViewVerificationSlot({
     () => (typed ? presetView(root, "verification", "", named).root : undefined),
     [named, root, typed]
   );
-  const tells = useTellsAddressDrawn(
-    failed,
-    readsSettled,
-    ["coverage", "results", ...(documentId === undefined ? [] : [blocksKey(documentId)])],
-    onAddressDrawn
-  );
+  const tells = useTellsAddressDrawn(failed, readsSettled, own, onAddressDrawn);
   const addressed = useMemo(() => ({ named, tell: onAddressDrawn }), [named, onAddressDrawn]);
   return (
     <NoTooltips>
@@ -81,17 +82,19 @@ export function useVerificationReads(issueKey: string): {
   reads: VerificationReads;
 } {
   const coverageQuery = issueCoverageQuery(issueKey);
-  const coverage = useQuery({ ...coverageQuery, ...EVENT_FRESH });
+  const coverage = useRowAnswer(
+    coverageQuery.queryKey,
+    useQuery({ ...coverageQuery, ...EVENT_FRESH })
+  );
   const resultsQuery = issueResultsQuery(issueKey);
-  const results = useQuery({
-    ...resultsQuery,
-    ...EVENT_FRESH,
-    refetchOnMount: "always",
-  });
+  const results = useRowAnswer(
+    resultsQuery.queryKey,
+    useQuery({ ...resultsQuery, ...EVENT_FRESH, refetchOnMount: "always" })
+  );
   const checks = useMemo(() => results.data?.checks ?? [], [results.data]);
   const documentId = checks.length === 0 ? undefined : results.data?.verification_artifact_id;
   const blocksQuery = artifactBlocksQuery(documentId ?? "");
-  const blocks = useQuery({ ...blocksQuery, enabled: false });
+  const blocks = useRowAnswer(blocksQuery.queryKey, useQuery({ ...blocksQuery, enabled: false }));
   const answered =
     coverage.data !== undefined &&
     results.data !== undefined &&

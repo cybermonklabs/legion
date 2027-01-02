@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { refuseToStore } from "../../__tests__/counting-storage";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
@@ -179,26 +180,32 @@ test("the selected pinned agent's row marks the current page once", async () => 
   expect(within(row).getByRole("link")).toHaveAttribute("aria-current", "page");
 });
 
-test("a refresh of the pinned agents that fails keeps the rows and the count, says so, and puts Retry above them", async () => {
-  const { getMyAgentState, queryClient } = renderRail({ agentState: pins });
+test.each([
+  { ending: "gets no answer", failure: noAnswer() },
+  { ending: "is refused", failure: refusal() },
+])(
+  "a refresh of the pinned agents that $ending keeps the rows and the count, says so, and puts Retry above them",
+  async ({ failure }) => {
+    const { getMyAgentState, queryClient } = renderRail({ agentState: pins });
 
-  await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  getMyAgentState.mockRejectedValue(new Error("the read failed"));
-  await act(() => queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    await waitFor(() => expect(rowTexts()).toHaveLength(3));
+    getMyAgentState.mockRejectedValue(failure);
+    await act(() => queryClient.refetchQueries({ type: "active" }).then(() => undefined));
 
-  const region = screen.getByRole("region", { name: "Pinned agents" });
-  const alert = await within(region).findByRole("alert");
-  expect(alert).toHaveTextContent("Could not refresh pinned agents.");
-  const retry = within(region).getByRole("button", { name: "Retry agents" });
-  expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
-  const first = within(region).getByRole("link", { name: "Running Planner" });
-  expect(retry.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const region = screen.getByRole("region", { name: "Pinned agents" });
+    const alert = await within(region).findByRole("alert");
+    expect(alert).toHaveTextContent("Could not refresh pinned agents.");
+    const retry = within(region).getByRole("button", { name: "Retry agents" });
+    expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
+    const first = within(region).getByRole("link", { name: "Running Planner" });
+    expect(retry.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-  getMyAgentState.mockResolvedValue(pins);
-  await userEvent.setup().click(retry);
-  await waitFor(() => expect(within(region).queryByRole("alert")).toBeNull());
-  expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
-});
+    getMyAgentState.mockResolvedValue(pins);
+    await userEvent.setup().click(retry);
+    await waitFor(() => expect(within(region).queryByRole("alert")).toBeNull());
+    expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
+  }
+);
 
 test("a first read of the pinned agents that fails stands in place of the rows, and its Retry holds the focus while it reads", async () => {
   const { getMyAgentState } = renderRail({ agentState: new Error("the read failed") });

@@ -94,6 +94,7 @@ import {
   isHandoffEntry,
   issueThreadLists,
   openingHashes,
+  rowOfLostList,
   useIssueThread,
   useIssueThreads,
 } from "./useIssueThreads";
@@ -1082,9 +1083,7 @@ function ThreadsOfIssue({
           openItemClosed={openAskClosed}
           opensUnlisted
           pane={() => pane}
-          readableRow={(row) =>
-            row.kind !== "handoff" || entryOf.has(threadsRowId(row)) ? row : undefined
-          }
+          readableRow={(row) => (rowOfLostList(row, list.lostKinds) ? undefined : row)}
           readingHead={(row) =>
             row.kind === "handoff"
               ? { id: threadsRowId(row), kind: "item", owner: { issue: { key: issueKey, title } } }

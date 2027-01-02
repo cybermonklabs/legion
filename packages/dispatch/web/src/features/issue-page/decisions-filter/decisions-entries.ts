@@ -1,7 +1,7 @@
 import type { IssueDetails } from "@legion/contracts";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
-import { usePageRead } from "../../../api/page-error";
+import { usePageRead, useRowAnswer } from "../../../api/page-error";
 import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
 import { readOut } from "../../../hooks/read-button";
 import type { PageRead } from "../../../lib/page-read";
@@ -13,7 +13,6 @@ import { changeDocumentIds, decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
 import { treeContext } from "../target-naming";
 import { nodesInOrder } from "../tree-keys";
-import { blocksKey, SOURCE_LINES } from "../tree-read-state";
 import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
 import {
   askIdOf,
@@ -26,7 +25,6 @@ import {
 type DecisionsRead = "issue-decisions" | "asks";
 
 interface DecisionsEntries {
-  readonly changeReads: ReadonlySet<string>;
   readonly errors: Readonly<Record<DecisionsRead, unknown>>;
   readonly failures: Readonly<Record<DecisionsRead, number>>;
   readonly parts: DecisionsParts;
@@ -50,10 +48,13 @@ export function useDecisionsEntries({
   view: TreeNode;
 }): DecisionsEntries {
   const decisionsQuery = issueDecisionsQuery(issue.key, true);
-  const decisionsRead = useQuery({ ...decisionsQuery, ...EVENT_FRESH });
+  const decisionsRead = useRowAnswer(
+    decisionsQuery.queryKey,
+    useQuery({ ...decisionsQuery, ...EVENT_FRESH })
+  );
   const decisions = decisionsRead.data;
   const asksQuery = issueAsksQuery(issue.key);
-  const asksRead = useQuery({ ...asksQuery, ...EVENT_FRESH });
+  const asksRead = useRowAnswer(asksQuery.queryKey, useQuery({ ...asksQuery, ...EVENT_FRESH }));
   const asks = asksRead.data;
   const reads = {
     asks: usePageRead(asksQuery.queryKey, asksRead),
@@ -106,7 +107,6 @@ export function useDecisionsEntries({
     },
     [refetchAsks, refetchDecisions]
   );
-  const changeReads = new Set<string>([SOURCE_LINES.comments.key, ...documentIds.map(blocksKey)]);
   const changes = useMemo(
     () => decisionChanges(decisions, comments, issue, documents),
     [decisions, comments, issue, documents]
@@ -148,18 +148,7 @@ export function useDecisionsEntries({
     (asks === undefined && !asksRefused) || (decisions === undefined && !decisionsRefused)
       ? undefined
       : restating;
-  return {
-    changeReads,
-    errors,
-    failures,
-    parts,
-    reads,
-    readsHeld,
-    retry,
-    retrying,
-    unreadable,
-    writeUps,
-  };
+  return { errors, failures, parts, reads, readsHeld, retry, retrying, unreadable, writeUps };
 }
 
 function newestFirst(
