@@ -489,6 +489,7 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		nameA, podA := seedCapacitySandbox(t, cluster, fleetIssueA)
 		nameB, podB := seedCapacitySandbox(t, cluster, fleetIssueB)
 		roomName, _ := seedCapacitySandbox(t, cluster, "LEGION-421")
+		cluster.run(t)
 		issueA, issueB := limitIssue(1, fleetIssueA), limitIssue(2, fleetIssueB)
 		issueA.pod, issueB.pod = podA, podB
 		issueA.roles, issueB.roles = []claim.Role{role}, []claim.Role{role}
@@ -595,9 +596,20 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		tick(first.Add(5 * time.Minute))
 		initial := rig.awaitRound(fleetIssueA, role)
 		reportIdle(fleetIssueA)
+		version := cluster.sandbox(nameA)["metadata"].(map[string]any)["resourceVersion"]
 		setCapacityWait(t, cluster, pods, roomName, true)
 		tick(first.Add(10 * time.Minute))
 		wantHeld(fleetIssueA, nameA)
+		room, err := rig.sup.store.ReadPodUpdateRoom(rig.ctx, podUpdateProject, fleetIssueA, podA, rig.clock.Now())
+		if err != nil || room.Withdrawals != 1 || !room.Since.Equal(first) {
+			t.Fatalf("pressure returned with room hold %+v, error %v, want one withdrawal and the original hold at %v", room, err, first)
+		}
+		cluster.mu.Lock()
+		_, provisioned := cluster.objects["secrets"][nameA+"-boot"]
+		cluster.mu.Unlock()
+		if provisioned || cluster.sandbox(nameA)["metadata"].(map[string]any)["resourceVersion"] != version {
+			t.Fatal("the withdrawn round changed the working Sandbox or provisioned its successor")
+		}
 
 		second := first.Add(15 * time.Minute)
 		rig.drifts(fleetIssueB, fleetDrift)
@@ -638,7 +650,6 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		if c := rig.claimOf(fleetIssueA, role); c.UpdateSignalledAt == nil || !c.UpdateSignalledAt.Before(firstBound.Add(podUpdateGrace)) {
 			t.Fatalf("%s did not record the legacy answer before the old grace expired", fleetIssueA)
 		}
-		cluster.run(t)
 		tick(firstBound)
 		wantEnded(fleetIssueA, nameA, podA)
 		wantHeld(fleetIssueB, nameB)
