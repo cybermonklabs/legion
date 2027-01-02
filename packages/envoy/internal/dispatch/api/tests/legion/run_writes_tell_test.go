@@ -200,7 +200,7 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 			return s.TaskWorkflowRig, func(t *testing.T) {
 				t.Helper()
 				retire(t)
-				if run := apitest.StepOf(t, s.Served, s.Issue.Key, s.attempt); run.EndedAt == nil || run.Result != "stopped" {
+				if run := apitest.StepOf(t, s.Handler, s.Issue.Key, s.attempt); run.EndedAt == nil || run.Result != "stopped" {
 					t.Errorf("the run whose start was retired has the end %v and the result %q, want the time of the retirement and stopped", run.EndedAt, run.Result)
 				}
 			}
