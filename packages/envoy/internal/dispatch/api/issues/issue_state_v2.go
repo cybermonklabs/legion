@@ -517,6 +517,9 @@ func readIssueStateLocks(ctx context.Context, tx pgx.Tx, steps []core.StatusChan
 		}
 		locks.chains[step.Key] = chain
 		locks.owners = append(locks.owners, chain...)
+		if !step.Reparent && !step.ChangesStatus() {
+			continue
+		}
 		locks.rankSeeds = append(locks.rankSeeds, step.Key)
 		if step.Reparent {
 			locks.feed.Changed = append(locks.feed.Changed, step.Key)

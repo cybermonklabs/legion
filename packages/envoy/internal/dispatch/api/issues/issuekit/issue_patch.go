@@ -779,7 +779,7 @@ func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
 	if err := docs.ClaimIssueDocuments(ctx, tx, changesAsks...); err != nil {
 		return err
 	}
-	if w.movesDeliveryOrder() {
+	if w.movesDeliveryOrder(w.read.ChangesBlockers) {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.locks.rankPlan.Owners)
 		if reopens {
 			seeds = append(seeds, w.owners.chain...)
@@ -816,9 +816,9 @@ func (w *issueWrite) movesParent() bool {
 	return w.read.ParentProvided && !core.StringPointersEqual(w.found.before.Parent, w.read.Parent)
 }
 
-func (w *issueWrite) movesDeliveryOrder() bool {
+func (w *issueWrite) movesDeliveryOrder(blockersMove bool) bool {
 	return w.call.Fields.Status != nil && w.found.before.Status != w.read.Status || w.call.Fields.Rank != nil || w.locks.restoresRank ||
-		w.read.PriorityProvided || w.read.Waits.Provided || w.read.ChangesBlockers || w.movesParent()
+		w.read.PriorityProvided || w.read.Waits.Provided || blockersMove || w.movesParent()
 }
 
 func (w *issueWrite) endOutage(ctx context.Context) (*IssueWriteResult, error) {
@@ -1110,7 +1110,7 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 			return nil, err
 		}
 	}
-	if w.movesDeliveryOrder() {
+	if w.movesDeliveryOrder(w.columns.linksMoved) {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.prepared.above.keys())
 		for _, position := range w.columns.rankPlaced.Rewritten {
 			seeds = append(seeds, position.Key)

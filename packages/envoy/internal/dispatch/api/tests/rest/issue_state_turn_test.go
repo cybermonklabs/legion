@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 )
@@ -60,4 +61,16 @@ func TestAStateWriteClosesPastADocumentWhoseFailedRoomIsStillClosing(t *testing.
 	closes.Store(call)
 	requireTurnsSucceed(t, process.start(t, call))
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
+}
+
+func TestAStateThatTheIssueHasAlreadyWaitsForNoProject(t *testing.T) {
+	t.Parallel()
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	issue := turnIssue(t, process.handler, "TEST", "Repeated", "").Key
+	progress := map[string]any{"status": "in_progress"}
+	requireTurnsSucceed(t, process.send(t, turnState(issue, "the state", progress)))
+	release := storetest.HoldInTurn(t, process.seen, store.ProjectOwner("TEST"))
+	process.requireAnswered(t, process.send(t, turnState(issue, "the same state again", progress)), "while another write holds the project")
+	release()
 }
