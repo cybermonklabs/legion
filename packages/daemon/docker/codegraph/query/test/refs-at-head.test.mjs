@@ -2,10 +2,17 @@
 // service saw it as the default head within two full build times. Another branch's head, a pull request head and a
 // commit answer only at the head.
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { quickService } from "./quick-service.mjs";
+import { after, before, test } from "node:test";
+import { quickService, sharedGitHub } from "./quick-service.mjs";
+
+let shared; // one upstream and fake GitHub for the file's services
+before(async () => {
+  shared = await sharedGitHub();
+});
+after(() => shared.close());
+
 test("a ready ancestor never seen as the default head does not answer the default branch", async (t) => {
-  const q = await quickService();
+  const q = await quickService({ shared });
   t.after(q.stop);
   const { c1, c2 } = q.up.commits;
   q.setMain(c2);
@@ -15,7 +22,7 @@ test("a ready ancestor never seen as the default head does not answer the defaul
 });
 
 test("the default branch answers only from the newest ready ancestor: an older one within the bound does not stand in", async (t) => {
-  const q = await quickService();
+  const q = await quickService({ shared });
   t.after(q.stop);
   const { c1, c2, c3 } = q.up.commits;
   q.setMain(c1);
@@ -28,7 +35,7 @@ test("the default branch answers only from the newest ready ancestor: an older o
 });
 
 test("another branch, a pull request head and a commit answer only at the head, with an ancestor ready and seen as default head", async (t) => {
-  const q = await quickService();
+  const q = await quickService({ shared });
   t.after(q.stop);
   const { c1, c2, pr, feature } = q.up.commits;
   q.setMain(c1);

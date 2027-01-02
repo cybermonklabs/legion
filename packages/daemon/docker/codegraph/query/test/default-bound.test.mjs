@@ -4,10 +4,16 @@
 // longest build Job of the repository the service has recorded, or CODEGRAPH_QUERY_INITIAL_BUILD_S (900) before any.
 // Another branch's head, a pull request head and a commit answer only at the head (HostedLead, v45 R35).
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import { loadSettings } from "../src/config.mjs";
 import { pushCommit } from "./helpers.mjs";
-import { ID, quickService } from "./quick-service.mjs";
+import { ID, quickService, sharedGitHub } from "./quick-service.mjs";
+
+let shared; // one upstream and fake GitHub for the file's services
+before(async () => {
+  shared = await sharedGitHub();
+});
+after(() => shared.close());
 
 test("CODEGRAPH_QUERY_INITIAL_BUILD_S sets the full build time used before any build is recorded (default 900 s)", () => {
   assert.equal(loadSettings({}).initialBuildSeconds, 900);
@@ -15,7 +21,7 @@ test("CODEGRAPH_QUERY_INITIAL_BUILD_S sets the full build time used before any b
 });
 
 test("the default branch answers from its newest ready ancestor within two full build times of its last sight as head, then from the recorded build time", async (t) => {
-  const q = await quickService();
+  const q = await quickService({ shared });
   t.after(q.stop);
   const { c2, c3 } = q.up.commits;
   q.setMain(c2);
@@ -77,7 +83,7 @@ test("the default branch answers from its newest ready ancestor within two full 
 });
 
 test("the bound runs from the last request that saw the ancestor as head, not the first", async (t) => {
-  const q = await quickService();
+  const q = await quickService({ shared });
   t.after(q.stop);
   const { c2, c3 } = q.up.commits;
   q.setMain(c2);

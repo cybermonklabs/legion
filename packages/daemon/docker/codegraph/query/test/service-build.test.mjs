@@ -1,5 +1,6 @@
 // The service end to end, the build endpoints: only the build's own pod with the build's token reads the checkout and
-// uploads, and an upload whose digest is not the one named is refused. Then a branch answers from that ready ancestor.
+// uploads, and an upload whose digest is not the one named is refused. Then a branch other than the default branch
+// answers only at its head, though its parent is ready (spec v45 R35).
 import assert from "node:assert/strict";
 import zlib from "node:zlib";
 import { after, before, test } from "node:test";
@@ -60,13 +61,15 @@ test("the build endpoints answer only the build's pod with its token; a wrong di
   }
 });
 
-test("a branch ref answers from a ready ancestor with requestedCommit set", async () => {
+test("a branch ref prepares while only its parent is ready, then answers at its head (spec v45 R35)", async () => {
   const { c2, feature } = s.up.commits;
+  assert.ok(s.service.store.readReady(ID, c2), "c2, the branch head's parent, is ready");
   const r = await s.query({ repo: LEGION, ref: "feature", argv: ["files"] });
-  assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.ref, "feature");
-  assert.equal(r.body.requestedCommit, feature);
-  assert.equal(r.body.commit, c2, "c2, the branch head's parent and its one ready ancestor");
+  assert.equal(r.status, 202, JSON.stringify(r.body));
+  assert.deepEqual([r.body.state, r.body.ref, r.body.requestedCommit], ["preparing", "feature", feature]);
+  assert.ok(!("commit" in r.body), "no answer from c2");
+  const exact = await s.until({ repo: LEGION, ref: "feature", argv: ["files"] });
+  assert.deepEqual([exact.body.ref, exact.body.commit, exact.body.requestedCommit], ["feature", feature, feature]);
 });
 
 test("no token, query text, symbol, path or source appears in the service's logs or the Jobs' output", () => {

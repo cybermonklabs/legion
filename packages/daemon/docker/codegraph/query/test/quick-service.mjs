@@ -17,6 +17,18 @@ export const ID = 1146927990;
 export const TOKEN = "ghs_quick_token_4b1d";
 export const BUCKETS = ["bucket-a", "bucket-b"];
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Polls fn every 50 ms until it returns a truthy value, which it returns; throws after timeoutMs.
+export async function waitFor(what, fn, timeoutMs = 10_000) {
+  const started = Date.now();
+  for (;;) {
+    const value = fn();
+    if (value) return value;
+    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+    await sleep(50);
+  }
+}
+
 // One upstream (helpers.upstream) and its fake GitHub, which every service of a test file can share: git starts slowly
 // in pods, and the upstream alone costs seconds. Each test moves main itself (setMain) before it asks.
 export async function sharedGitHub() {
@@ -44,6 +56,7 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
   const gcs = withGcs ? await fakeGcs({ token: "gcs-token" }) : null;
   const metadata = withGcs ? await fakeMetadata("gcs-token") : null;
   const clock = { offset: 0 };
+  const free = { ratio: 1 }; // the store's free share of the volume as the service reads it (eviction below 0.2)
   const logs = [];
   const settings = {
     ...loadSettings({}),
@@ -66,7 +79,7 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
     jobPollMs: 100,
     ...extra,
   };
-  const service = createService(settings, { log: (line) => logs.push(line), freeRatio: () => 1, now: () => Date.now() + clock.offset });
+  const service = createService(settings, { log: (line) => logs.push(line), freeRatio: () => free.ratio, now: () => Date.now() + clock.offset });
   const base = `http://127.0.0.1:${await service.start()}`;
   const engine = readEngine(STOCK_ROOT);
 
@@ -147,5 +160,5 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
     await metadata?.close();
   }
 
-  return { up, gh, kube, gcs, service, settings, clock, logs, lines, gate, ask, until, job, upload, install, setMain, repoStatus, publish: base_, writeIndex, stop };
+  return { up, gh, kube, gcs, service, settings, clock, free, logs, lines, gate, ask, until, job, upload, install, setMain, repoStatus, publish: base_, writeIndex, stop };
 }
