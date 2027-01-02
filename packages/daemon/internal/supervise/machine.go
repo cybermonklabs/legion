@@ -1338,10 +1338,11 @@ func (m *Machine) StartTaskProcessInRole(ctx context.Context, role claim.Role, b
 }
 
 // StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
+// A claim with no session takes the role of its task.
+func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, role claim.Role, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
-	return m.startTaskProcess(ctx, "", binding, nativePod, start, matches, confirm, prepare)
+	return m.startTaskProcess(ctx, role, binding, nativePod, start, matches, confirm, prepare)
 }
 
 func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
@@ -1360,6 +1361,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	if matches != nil && !matches(m.claim) {
 		return nil
+	}
+	if matches != nil && m.claim.Session != "" {
+		role = ""
 	}
 	if IsGone(m.claim.State) || start.refuses(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
@@ -1397,6 +1401,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		next.State, next.Generation, next.Locator = StateLaunching, next.Generation+1, nil
 		next.ProcessEnded, next.WorkingRepository = EndedProcess{}, nil
 		next.SessionLost = m.lostCause
+		if role != "" && next.Role != role {
+			next.Role, next.AnsweredModel = role, ""
+		}
 		spec, err := m.deps.Specs.SpawnSpec(githubrate.WithCaller(starting, LaunchCaller), next)
 		if err != nil {
 			return fmt.Errorf("build the launch of %s: %w", next.Token, err)
