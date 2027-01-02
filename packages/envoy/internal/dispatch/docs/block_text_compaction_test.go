@@ -509,7 +509,7 @@ func TestASlowlyFailingListOfChangedDocumentsLeavesTheWholeTablePassRunning(t *t
 	makeWholeAgain(t, database, document, value)
 	short := loop.until("the short pass", func() bool { return isShortened(t, database, document, "block-0001") })
 	if waited := short - whole; waited > 2*time.Minute {
-		t.Errorf("the short pass ran %s after its list could be read again, want about a minute", waited)
+		t.Errorf("the short pass ran %s after its list could be read again, want about a minute:\n%s", waited, loop.logs.String())
 	}
 }
 

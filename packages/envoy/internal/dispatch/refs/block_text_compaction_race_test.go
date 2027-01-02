@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -279,6 +281,67 @@ func requireSkippedText(t *testing.T, batch BlockTextCompactionBatch, err error,
 	want := SkippedBlockTexts{DocumentVersion: DocumentVersion{artifact, 1}, Block: "block"}
 	if err != nil || batch.Shortened != 0 || batch.Skipped == nil || *batch.Skipped != want {
 		t.Errorf("the batch: %+v, skipped %+v, %v, want only %+v skipped", batch, batch.Skipped, err, want)
+	}
+}
+
+type stallingPool struct {
+	*store.Pool
+	beforeUpdate func(backend int)
+}
+
+func (p stallingPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := p.Pool.BeginTx(ctx, options)
+	return stallingTx{tx, p.beforeUpdate}, err
+}
+
+type stallingTx struct {
+	pgx.Tx
+	beforeUpdate func(backend int)
+}
+
+func (tx stallingTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if sql == shortenBlockTexts {
+		var backend int
+		if err := tx.Tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		tx.beforeUpdate(backend)
+	}
+	return tx.Tx.Exec(ctx, sql, args...)
+}
+
+func TestBlockTextCompactionTriesALoneVersionAgainAfterItsProcessStoodStill(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]struct {
+		stalls, tries int
+		shortened     int64
+	}{"once": {stalls: 1, tries: 2, shortened: 1}, "each time": {stalls: 2, tries: 2}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			value := strings.Repeat("kept ", 1000)
+			database, artifact := compactionFixture(t, value)
+			tries := 0
+			pool := stallingPool{database.Pool, func(backend int) {
+				if tries++; tries > want.stalls {
+					return
+				}
+				testwait.Eventually(t, "the server to end the idle transaction", func() bool {
+					var gone bool
+					err := database.Pool.QueryRow(t.Context(), `select not exists (select from pg_stat_activity where pid = $1)`, backend).Scan(&gone)
+					return err == nil && gone
+				})
+			}}
+			batch, err := CompactBlockTextsBatch(t.Context(), pool, BlockTextCompactionCursor{})
+			if tries != want.tries {
+				t.Errorf("the batch tried its update %d times, want %d", tries, want.tries)
+			}
+			if want.shortened == 0 {
+				requireSkippedText(t, batch, err, artifact)
+			} else if err != nil || batch.Skipped != nil || batch.Shortened != want.shortened {
+				t.Errorf("the batch: %+v, skipped %+v, %v, want its text shortened in the second try", batch, batch.Skipped, err)
+			}
+			requireCompactionText(t, database, artifact, value, want.shortened == 1)
+		})
 	}
 }
 
