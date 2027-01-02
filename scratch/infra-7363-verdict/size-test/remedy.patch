@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/version_size_test.go	2027-01-02 04:25:57.447141139 +0000
++++ b/packages/envoy/cmd/dispatch/version_size_test.go	2027-01-02 04:26:01.026138162 +0000
+@@ -147,7 +147,7 @@
+ 	texts := int64(to-from+1) * int64(len(rig.text(t, spec).Markdown))
+ 	after := rig.measure(t, "after")
+ 	rig.compare(t, before, after)
+-	deltas := after.delta - before.delta
++	deltas := after.delta - before.delta + after.markdown - before.markdown
+ 	t.Logf("version size: the deltas of %d small edits and a save take %d bytes, and as many whole texts are %d bytes", to-from, deltas, texts)
+ 	if deltas*wholeTextsForOneOfDeltas > texts {
+ 		t.Errorf("the deltas of %d small edits and a save take %d bytes, want at most a twentieth of the %d bytes of as many whole texts", to-from, deltas, texts)

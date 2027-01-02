@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/versions/plan.go	2027-01-02 04:25:39.653155942 +0000
++++ b/packages/envoy/internal/dispatch/versions/plan.go	2027-01-02 04:26:01.019138168 +0000
+@@ -121,7 +121,7 @@
+ 		if next.top > next.first || rows[next.top].number == newest {
+ 			enterMost = 2
+ 		}
+-		if worst+enterMost <= maxSteps {
++		if top < 0 && worst+enterMost <= maxSteps {
+ 			targets[r.top] = target{base: top + 1}
+ 			continue
+ 		}

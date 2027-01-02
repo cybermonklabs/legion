@@ -1,0 +1,15 @@
+# The verdict program of INFRA-7363's tester
+
+These programs are kept on a branch for the record. They are not part of the product, and no pull request merges them.
+
+- `verdict.py` reads the times of the run on the copy (`runs.csv`, 13 columns without a header) and says PASSED, OPEN or NOT PASSED.
+  One look at 480 finished searches: `python verdict.py runs.csv --limit-ms <limit> --level .04 --draws 20000 --end-draws 20000`.
+  The reserve, after an OPEN only: the same with `--level .01 --batches 4`, or `--batches 3` where batch 3 alone was asked.
+- `verdict_try.py` holds it against 14 made-up runs whose truth is known. It ends with `FAULTS: 0`.
+- `whole_runs.py <folder>` makes three whole made-up runs, to compare two verdict programs.
+- `two_looks.py <file> <factor>` makes one whole made-up run whose folded form is that many times as slow.
+- `cover2.py` and `cover3.py` count how often a form exactly 10 % slower passes one measure.
+- `plan5.py`, `plan6.py` and `plan8.py` count how often a plan of searches, rounds and looks passes. Each `run-*.sh` holds the seeds as offsets, and `merge.py` joins the parts.
+- `size-test/` holds the faults and the repair tried on the size test of document versions.
+
+They need Python 3 with numpy 2.3.5. `cover3.py` and the plans read measured noise from `noise3.json`, which is a file of the issue on Dispatch.
