@@ -91,7 +91,7 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 	const issuePath = "/api/v2/issues/" + custodyTestIssue
 	var answer any
 	switch r.Method + " " + r.URL.Path {
-	case "GET " + issuePath + "/workflow":
+	case "GET " + internalPath(issuePath) + "/workflow":
 		if f.outage {
 			http.Error(w, "the task custody service is unavailable", http.StatusServiceUnavailable)
 			return

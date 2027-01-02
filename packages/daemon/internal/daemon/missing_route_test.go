@@ -74,7 +74,7 @@ func TestNoReaderTakesAMissingRouteForAMissingRow(t *testing.T) {
 			})); err != nil {
 				t.Errorf("at a Dispatch without the row: %v, want nothing left to do", err)
 			}
-			if err := reader.read(t, at(answerNoRoute)); !dispatch.NoRouteAtV2(err) {
+			if err := reader.read(t, at(answerNoRoute)); !dispatch.NoRoute(err) {
 				t.Errorf("at a Dispatch without the call: %v, want its NO_ROUTE, so the daemon asks again", err)
 			}
 		})
@@ -101,7 +101,7 @@ func TestATakeWaitsForADispatchThatServesIt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := g.reconcile(g.daemon(nil), g.source); !dispatch.NoRouteAtV2(err) {
+			if err := g.reconcile(g.daemon(nil), g.source); !dispatch.NoRoute(err) {
 				t.Errorf("reconcile at a Dispatch without the take = %v, want its NO_ROUTE, so the daemon sends the take again", err)
 			}
 

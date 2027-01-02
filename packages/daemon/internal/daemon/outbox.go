@@ -4837,7 +4837,7 @@ func firstArchitectAdmissionStopped(ctx context.Context, client any, issue recor
 	}
 	current, err := reader.WorkflowSnapshot(ctx, issue.Key)
 	switch {
-	case dispatch.NoRouteAtV2(err):
+	case dispatch.NoRoute(err):
 		return false, false, nil
 	case dispatch.Missing(err):
 		return true, true, nil
