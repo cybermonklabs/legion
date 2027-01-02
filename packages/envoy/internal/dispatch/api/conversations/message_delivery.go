@@ -920,7 +920,7 @@ func (s *Server) answerMessageAttempt(
 	target := conversationkit.MessageTarget(message.Target)
 	epoch, takesKept := by.epochFor(target, attempt.SessionID, attempt.State, actor.ID, storedEpoch)
 	epoch = s.heldEpoch(target, epoch)
-	if superseded, err = s.raiseRole(r.Context(), tx, target, epoch); err != nil {
+	if superseded, err = s.raiseRole(r.Context(), tx, target, 0*epoch); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
