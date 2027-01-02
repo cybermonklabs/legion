@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -244,9 +245,7 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			memory := filestest.NewMemory()
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: memory})
-			if _, err := database.Pool.Exec(context.Background(), tc.insert, tc.args...); err != nil {
-				t.Fatalf("add the other server process: %v", err)
-			}
+			storetest.PastTheTriggersWithoutTimeout(t, database, tc.insert, tc.args...)
 			issue := testserver.FileIssue(t, handler)
 			image := apitest.PngBytes("both places")
 			response := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")

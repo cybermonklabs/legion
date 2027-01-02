@@ -13,7 +13,8 @@ import { useAgentText } from "../../refs/AgentName";
 import { commentQuery } from "../../refs/reference-target";
 import { AgentDialog } from "./AgentDialog";
 import { type CheckInAct, checkInWriteNote, useCheckInWrite } from "./check-in-write";
-import { DEFAULT_PROMPT, MORE_HOURS, NEW_CHECK_IN_HOURS, scheduleWords } from "./words";
+import { markTurnedOn } from "./turned-on";
+import { MORE_HOURS, NEW_CHECK_IN_HOURS, scheduleWords } from "./words";
 
 function MenuRow({
   children,
@@ -55,18 +56,15 @@ function newestSession(
     .sort((one, other) => Date.parse(other.created_at) - Date.parse(one.created_at))[0]?.author;
 }
 
-function createAct(
+/** Turning a check-in on: it names no prompt, so Dispatch stores its own default, which the
+ *  question dialog then shows (`markTurnedOn`). */
+export function createAct(
   threadId: string,
   sessionId: string,
   hours: IssueCheckIn["interval_hours"]
 ): CheckInAct {
   return {
-    change: {
-      interval_hours: hours,
-      prompt: DEFAULT_PROMPT,
-      session_id: sessionId,
-      thread_id: threadId,
-    },
+    change: { interval_hours: hours, session_id: sessionId, thread_id: threadId },
     kind: "create",
   };
 }
@@ -80,7 +78,10 @@ export function NewCheckInDialog({
   onClose: () => void;
   threadId: string;
 }): ReactNode {
-  const write = useCheckInWrite(issueKey, onClose);
+  const write = useCheckInWrite(issueKey, (act) => {
+    if (act.kind === "create") markTurnedOn(threadId);
+    onClose();
+  });
   const note = checkInWriteNote(write);
   return createPortal(
     <AgentDialog
@@ -111,7 +112,10 @@ export function CheckInMoreSection({
   const viewer = useQuery(whoAmIQuery()).data;
   const thread = useQuery({ ...commentQuery(threadId), enabled: false }).data;
   const agents = useAgentText(thread);
-  const write = useCheckInWrite(issueKey, close);
+  const write = useCheckInWrite(issueKey, (act) => {
+    if (act.kind === "create") markTurnedOn(threadId);
+    close();
+  });
   const pending = write.isPending || write.keptPending;
   if (read === undefined || viewer?.kind !== "user") return null;
   const live = read.check_in;

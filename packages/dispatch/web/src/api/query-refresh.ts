@@ -432,12 +432,17 @@ export function ownQuery(
  *  debt is what keeps the query stale when nothing renders it once that fetch lands (`drive`). A
  *  static query and a search held after its timeout (`heldAfterSearchTimeout`) owe nothing. */
 function owe(state: SchedulerState, query: Query, requestedAt: number): void {
-  query.invalidate();
+  const inactive = !query.isActive() && query.state.fetchStatus === "idle";
   if (
-    query.isStatic() ||
-    heldAfterSearchTimeout(query) ||
-    (!query.isActive() && query.state.fetchStatus === "idle")
+    inactive &&
+    query.meta?.retryOnEventAfterError === true &&
+    query.state.status === "error" &&
+    query.state.data === undefined
   ) {
+    query.setState({ error: null, status: "pending" });
+  }
+  query.invalidate();
+  if (query.isStatic() || heldAfterSearchTimeout(query) || inactive) {
     return;
   }
   const hash = query.queryHash;

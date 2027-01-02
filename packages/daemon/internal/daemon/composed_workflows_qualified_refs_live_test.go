@@ -36,7 +36,7 @@ const (
 	qrefsCreateStaged   = "DISPATCH_TEST_CREATE_STAGED"
 	// The first block schema whose relationship writer walks plan needs (freeze 6).
 	qrefsReaderSchema = 25
-	// Words of the reader floor's refusal (store migration 20261228110421_qualified_need_reader_floor).
+	// Words of the reader floor's refusal (the store's qualified_need_reader_floor).
 	qrefsFloorWords = "below the qualified-need floor 25"
 	// Words the plan writer uses before the deployment has certified the serving processes.
 	qrefsFleetWords = "the deployment has not confirmed that every Dispatch process"
@@ -277,6 +277,22 @@ func (q *qrefsRun) oldProcess() *scratchDispatch {
 	return q.newProcess(qrefsOldBuild, q.oldBinary, q.oldRoot, env, "")
 }
 
+func (q *qrefsRun) startOld(extra map[string]any) {
+	q.t.Helper()
+	q.setReaderFloor("disable")
+	q.old = q.oldProcess()
+	q.t.Cleanup(func() { q.old.stop() })
+	q.old.start()
+	q.process(qrefsOldBuild, "start", q.old, extra)
+}
+
+func (q *qrefsRun) setReaderFloor(to string) {
+	q.t.Helper()
+	if _, err := q.pool.Exec(q.t.Context(), `alter table public.server_processes `+to+` trigger server_processes_qualified_need_reader_floor`); err != nil {
+		q.t.Fatalf("%s the reader floor: %v", to, err)
+	}
+}
+
 func (q *qrefsRun) stop(label string, d *scratchDispatch) {
 	q.t.Helper()
 	clean := d.stop()
@@ -309,6 +325,7 @@ func (q *qrefsRun) fenceOldProcess() (token, instance string) {
 	if !slices.Equal(known, []string{instance}) {
 		t.Fatalf("deployment fence names earlier instances %v, want only the launched instance %s", known, instance)
 	}
+	q.setReaderFloor("enable")
 	q.capture("activation-fence", map[string]any{"pid": q.old.command.Process.Pid, "instance": instance, "known": known})
 	return token, instance
 }
@@ -568,7 +585,7 @@ func isFleetRefusal(status int, body []byte) bool {
 	return status/100 == 4 && strings.Contains(string(body), qrefsFleetWords)
 }
 
-// 3(a), and 4(iii)'s first case: the earlier build registered before any qualified need existed
+// 3(a), and 4(iii)'s first case: the earlier build registered before the reader floor refused it
 // and serves beside the custody build, which may create qualified needs. The custody plan writer
 // refuses a need into another issue while that process is live, so the blocked_by the old build
 // accepts closes no cycle. With the fleet check reverted (the planted control), the need commits and
@@ -578,10 +595,7 @@ func (q *qrefsRun) oldLiveNeedRefused() {
 	if rows := q.needs(); len(rows) != 0 {
 		t.Fatalf("UNKNOWN: the fresh database already holds qualified needs %+v", rows)
 	}
-	q.old = q.oldProcess()
-	t.Cleanup(func() { q.old.stop() })
-	q.old.start()
-	q.process(qrefsOldBuild, "start", q.old, map[string]any{"qualified_needs_before": 0})
+	q.startOld(map[string]any{"qualified_needs_before": 0})
 	if !q.oldLive() {
 		rows, _ := q.registry()
 		t.Fatalf("UNKNOWN: the old build serves without a live registry row below schema %d: %+v", qrefsReaderSchema, rows)
@@ -620,10 +634,7 @@ func (q *qrefsRun) expiredHeartbeat() {
 	q.restart("custody-1", q.f.board, append(slices.Clone(q.f.board.env), "DISPATCH_TEST_LEASE_INTERVAL=1s"))
 	a := q.issue("expired-heartbeat issue A", "backlog")
 	b := q.issue("expired-heartbeat issue B", "backlog")
-	q.old = q.oldProcess()
-	t.Cleanup(func() { q.old.stop() })
-	q.old.start()
-	q.process(qrefsOldBuild, "start", q.old, nil)
+	q.startOld(nil)
 	if !q.oldLive() || len(q.needs()) != 0 {
 		t.Fatal("UNKNOWN: expected the earlier build's live registration and no stored qualified edges")
 	}
@@ -1117,8 +1128,7 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	return result
 }
 
-// 4(iii): the earlier build starts against the database that holds qualified needs. The reader
-// floor refuses its registration: it exits before serving, twice, and nothing it reads changes.
+// 4(iii): the earlier build starts again. The reader floor refuses its registration: it exits before serving, twice, and nothing it reads changes.
 func (q *qrefsRun) oldBuildRefused() {
 	t := q.t
 	needs := q.needs()
@@ -1163,10 +1173,7 @@ func (q *qrefsRun) custodyRestart() {
 func (q *qrefsRun) floorAfterWithdrawal() {
 	t := q.t
 	t.Helper()
-	q.old = q.oldProcess()
-	t.Cleanup(func() { q.old.stop() })
-	q.old.start()
-	q.process(qrefsOldBuild, "start", q.old, nil)
+	q.startOld(nil)
 	if !q.oldLive() || len(q.needs()) != 0 {
 		t.Fatal("UNKNOWN: expected the earlier build to start before the first qualified edge")
 	}

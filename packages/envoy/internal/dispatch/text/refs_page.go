@@ -32,6 +32,22 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 		}
 		path = strings.TrimPrefix(path, basePath)
 	}
+	return parsePage(path, value)
+}
+
+// ParsePagePath reads a root-relative dashboard link by the same grammar as a full URL.
+func ParsePagePath(href string) (Ref, bool) {
+	if !strings.HasPrefix(href, "/") || strings.HasPrefix(href, "//") || hasControl(href) {
+		return Ref{}, false
+	}
+	page, err := url.Parse(href)
+	if err != nil {
+		return Ref{}, false
+	}
+	return parsePage(page.EscapedPath(), page)
+}
+
+func parsePage(path string, value *url.URL) (Ref, bool) {
 	query := searchParams(value.RawQuery)
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if len(parts) >= 2 && parts[0] == "issues" {

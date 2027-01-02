@@ -79,6 +79,10 @@ export function issuesShow(milestone: MilestoneFacts): ShownState | undefined {
     : "not_started";
 }
 
+export function milestoneTaskId(task: TimelineTask): string {
+  return task.claim?.task_id ?? task.key;
+}
+
 export function milestoneStanding(
   milestone: MilestoneFacts,
   tasks: readonly TimelineTask[],
@@ -90,9 +94,18 @@ export function milestoneStanding(
 ): MilestoneStanding {
   const named = new Set(milestone.tasks);
   const missing = new Set(milestone.missing_tasks.filter((key) => named.has(key)));
-  const found = tasks.filter(
-    (task) => !isChild(task) && named.has(task.key) && !missing.has(task.key)
+  const claimed = new Set(
+    tasks.filter((task) => task.claim != null && !isChild(task)).map(milestoneTaskId)
   );
+  const found = tasks.filter((task) => {
+    const id = milestoneTaskId(task);
+    return (
+      !isChild(task) &&
+      named.has(id) &&
+      !missing.has(id) &&
+      (task.claim != null || !claimed.has(id))
+    );
+  });
   const unseen = Math.max(0, named.size - missing.size - found.length);
   const due = milestone.due_date === null ? undefined : dayEnd(milestone.due_date, clock);
   const doneAt = instant(milestone.done_at);

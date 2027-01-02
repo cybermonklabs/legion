@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchops/deployment"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/acpview"
@@ -269,7 +270,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		data, err := json.Marshal(struct {
 			RUMConfig
 			Proxy string `json:"proxy"`
-		}{RUMConfig: *opts.RUM, Proxy: api.RUMForward.Pattern})
+		}{RUMConfig: *opts.RUM, Proxy: deployment.ForwardRUM.Facts().Ref.Path})
 		if err != nil {
 			return nil, fmt.Errorf("BuildAppContext: could not encode RUM configuration")
 		}

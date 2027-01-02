@@ -49,11 +49,7 @@ func seedOf(tree *pmdoc.Node, rendered func() (renderedTree, error)) (renderedTr
 	if err != nil {
 		return renderedTree{}, err
 	}
-	checks := checkBlockNodes(seeded.tree)
-	if err := refuseCICheckText(introducedCIChecks(checks, nil)); err != nil {
-		return renderedTree{}, err
-	}
-	if err := refuseCheckBranches(checks, nil); err != nil {
+	if _, err := refuseBlockText(seeded.tree, nil); err != nil {
 		return renderedTree{}, err
 	}
 	return seeded, nil
@@ -78,70 +74,6 @@ func ReplacementRendering(markdown string) (string, error) {
 	parsed, read, err := pmdoc.ParseWrittenAsReplacement(markdown)
 	checked, _, err := checkedInput(markdown, parsed, read, err)
 	return checked.markdown, err
-}
-
-func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error) {
-	tx, joined := txFromContext(ctx)
-	if !joined {
-		return Stored{}, errUnjoined
-	}
-	judged, held := ctx.Value(seedSchemaKey{}).(pmdoc.Schema)
-	if held {
-		ledgerFrom(ctx).tookSchema(artifactID, judged)
-	}
-	working := s.stillWorkingIn(ctx)
-	made, err := repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (seedWrite, error) {
-		if held && overtaken {
-			return seedWrite{}, ErrSeedOvertaken
-		}
-		schema := pmdoc.ServedSchema()
-		seeded, read, err := seedRendering(markdown, working)
-		if err != nil {
-			return seedWrite{}, err
-		}
-		if err := refuseWrittenBlocks(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
-			return seedWrite{}, err
-		}
-		update, err := encodeDocumentTree(seeded.tree)
-		if err != nil {
-			return seedWrite{}, fmt.Errorf("seed live document tree: %w", err)
-		}
-		return seedWrite{
-			rendered: seeded, read: read, update: update, askBlocks: askBlockIDs(seeded.tree),
-			whole: wholeText{markdown: seeded.markdown, layout: seeded.layout, schemaVersion: pmdoc.DocumentSince(seeded.tree), stamp: renderStampOf(s.logger, artifactID, seeded, schema)},
-		}, nil
-	})
-	if err != nil {
-		return Stored{}, err
-	}
-	if _, err := s.persistence.AppendUpdateTx(ctx, tx, artifactID, made.update, true); err != nil {
-		return Stored{}, fmt.Errorf("seed live document: %w", err)
-	}
-	seeded := made.rendered
-	s.logDroppedImageLinks(artifactID, seeded.droppedLinks)
-	ledgerFrom(ctx).seeded(artifactID, seeded, made.askBlocks, actor)
-	ledgerFrom(ctx).wroteReadBack(artifactID, made.read)
-	if err := ledgerFrom(ctx).wroteWholeText(ctx, tx, artifactID, made.whole, seeded.tree); err != nil {
-		return Stored{}, err
-	}
-	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
-}
-
-type seedSchemaKey struct{}
-
-// WithSeedSchema holds the seed of a document written on ctx to schema, the one its caller judged
-// the text under: where an install overtakes it, the seed answers ErrSeedOvertaken in place of
-// another run, so the caller judges the text again before it writes.
-func WithSeedSchema(ctx context.Context, schema pmdoc.Schema) context.Context {
-	return context.WithValue(ctx, seedSchemaKey{}, schema)
-}
-
-type seedWrite struct {
-	rendered  renderedTree
-	read      pmdoc.WrittenReadBack
-	update    []byte
-	askBlocks map[string]struct{}
-	whole     wholeText
 }
 
 type textRefusalError struct{ error }

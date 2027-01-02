@@ -6,13 +6,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/check-in/reminders", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.CheckInOtherSession}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []ownerrule.Rule{store.OwnerFiltersTimelinePulls},
 		Description: "Record that the agent session gave itself the check-in's prompt for the due time that came. " +
 			"check_in_id names the check-in of the issue in the path. Under a bearer credential, by the named session alone: " +
 			"it names itself in actor where its credential proves none, and a person's cookie or another session is 403 CHECK_IN_OTHER_SESSION. The record takes the due time, " +

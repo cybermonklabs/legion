@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// Pushed marks each enabled source on repo at branch as owed a read, due at once, in tx, its
+// Pushed marks each source on repo at branch as owed a read, due at once, in tx, its
 // caller's transaction, and answers start, which wakes this process's reads. It starts nothing
 // itself. The caller runs start only once tx has committed, so a mark that did not commit reads
 // nothing, and a mark that committed leaves the source owed to a claim of any process until a read's
@@ -26,7 +26,7 @@ import (
 // a source at each push, so a push in a backoff waits for nothing, and a read that fails again backs
 // off from where the backoff was.
 //
-// An importer with no GitHub App (HasApp false), and a push that reaches no enabled source, mark
+// An importer with no GitHub App (HasApp false), and a push that reaches no source, mark
 // nothing and answer a nil start.
 func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (start func(), err error) {
 	if !i.HasApp() {
@@ -42,13 +42,13 @@ func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (
 	return i.Wake, nil
 }
 
-// markDue marks each enabled source on repo at branch as owed a read in tx and answers how many it
+// markDue marks each source on repo at branch as owed a read in tx and answers how many it
 // marked. It locks the rows in one order, so marks of one push in two transactions do not deadlock.
 func markDue(ctx context.Context, tx pgx.Tx, repo, branch string) (int64, error) {
 	tag, err := tx.Exec(ctx, `
 		with locked as materialized (
 			select project_key, id from architecture_sources
-			where enabled and lower(repo) = lower($1) and branch = $2
+			where lower(repo) = lower($1) and branch = $2
 			order by project_key, id
 			for update
 		)

@@ -1,4 +1,6 @@
-// Package rank makes keys that sort between two others, byte by byte. Keys and bounds are made of
+// Package rank gives the rows of an ordered list their ranks: Place puts a row of a project's board
+// (boardrank) or of the priority list (prioritystore) beside the ranks its list holds. Between, which
+// Place ends in, makes a key that sorts between two others, byte by byte. Keys and bounds are made of
 // the 62 characters of alphabet, in their byte order; a bound with another character is outside
 // what the package answers for. Between bounds that do not end in '0' it makes a key that does not
 // end in '0' either, so there is always room for another key below it. A bound made elsewhere may
@@ -19,8 +21,15 @@ func Fits(prev, next string) bool {
 	if prev >= next {
 		return false
 	}
+	return zerosAfter(prev, next) != 1
+}
+
+func zerosAfter(prev, next string) int {
 	zeros, prefixed := strings.CutPrefix(next, prev)
-	return !prefixed || strings.Trim(zeros, "0") != "" || len(zeros) > 1
+	if !prefixed || strings.Trim(zeros, "0") != "" {
+		return 0
+	}
+	return len(zeros)
 }
 
 // Between makes a key that sorts after prev and before next, "" for either being unbounded. It

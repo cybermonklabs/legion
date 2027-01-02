@@ -173,7 +173,7 @@ func rankOf(issue string) string {
 			     and pn.state = '` + prioritystore.StateLive + `'
 			where pm.issue_key = ` + issue + ` and (pm.own or case when ` + access.EveryRowSeen(viewer) + ` then true
 				else exists (
-				with recursive ` + refs.IssueChainTermByKey("seen_chain", "issues i where i.key = "+issue, seen) + `
+				with recursive ` + refs.IssueChainTermByKey("seen_chain", "issues i where i.key = "+issue, seen, false) + `
 				select from seen_chain c
 				join priority_members origin on origin.issue_key = c.key and origin.priority_id = pm.priority_id and origin.own
 				where c.depth > 0 and c.seen_open
@@ -610,7 +610,7 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 					       kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version, kept.muted
 					from ` + pageRowsOf(sh, login, "kept") + `kept.thread_id = any(` + pageThreads + `)
-				),` + bindFragment(inboxsql.MyRepliesPageRestFor("$2"), login, visibility) + `
+				),` + bindFragment(inboxsql.MyRepliesPageRestFor("$2", "$3"), login, visibility, viewer) + `
 				order by array_position(` + pageThreads + `, p.thread_id)
 			) listed)`,
 		`array(select row(answer.*) from (` + bindFragment(inboxsql.MyReplyAnswers, answered) + `) answer)`,
@@ -618,7 +618,7 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 			`u.thread_id = any(` + pageThreads + `))`,
 		agents,
 		titles,
-		`array(select row(checked.*) from (` + bindFragment(inboxsql.PageCheckIns, pageThreads) + `) checked)`,
+		`array(select row(checked.*) from (` + bindFragment(inboxsql.PageCheckIns, pageThreads, viewer, visibility) + `) checked)`,
 	}
 }
 

@@ -57,7 +57,7 @@ func (rig seenRig) conversationsListed(t *testing.T) (listed map[string][]string
 	for _, state := range []string{"unread", "inbox"} {
 		answer := readList[apiinbox.MeInboxForTest](t, rig, "/api/v2/me/inbox?state="+state)
 		for _, entry := range answer.Items {
-			row("inbox "+state, *entry.Thread)
+			row("inbox "+state, entry.Thread.V1())
 		}
 		if state == "unread" && answer.Counts.ThreadsUnread != len(answer.Items) {
 			t.Errorf("the Inbox counts %d unread threads and lists %d", answer.Counts.ThreadsUnread, len(answer.Items))
@@ -161,7 +161,7 @@ func TestEachListAgreesOnWhatIsUnread(t *testing.T) {
 	pages := "/api/v2/me/threads?kind=reply,agent&state=dismissed&limit=1"
 	position := map[string]string{}
 	for _, row := range readList[apitest.MyThreadsV2](t, rig, "/api/v2/me/threads?kind=reply,agent&state=dismissed").Items {
-		position[row.ThreadID] = apiinbox.MyRepliesCursorOfForTest(row)
+		position[row.ThreadID] = apiinbox.MyRepliesCursorOfForTest(row.MyReplyRowFields)
 	}
 	for query, thread := range map[string]string{
 		"": after, "&before=" + position[after]: dismissed, "&before=" + position[dismissed]: before, "&before=" + position[before]: "",

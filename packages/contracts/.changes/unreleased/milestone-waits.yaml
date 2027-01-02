@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  The milestone contract carries cross-issue wait details, omitted milestone counts,
+  the latest visible wait estimate, and member issue start times.
+time: 2027-01-02T05:12:45Z
+custom:
+  Issue: INFRA-10248

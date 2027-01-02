@@ -1447,6 +1447,26 @@
       "round_trips": 8
     }
   },
+  "GET /api/v2/issues/{key} [milestone forecast input] trees": {
+    "cold": {
+      "statements": 26,
+      "round_trips": 37
+    },
+    "warm": {
+      "statements": 26,
+      "round_trips": 23
+    }
+  },
+  "GET /api/v2/issues/{key} [milestone forecast waits] trees": {
+    "cold": {
+      "statements": 9,
+      "round_trips": 13
+    },
+    "warm": {
+      "statements": 9,
+      "round_trips": 8
+    }
+  },
   "GET /api/v2/issues/{key} [open asks] trees": {
     "cold": {
       "statements": 18,

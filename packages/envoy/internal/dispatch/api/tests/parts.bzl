@@ -400,6 +400,10 @@ _PARTS = {
         ["dependency_unrelated_trees"],
         check = _SKIPS_CHECK,
     ),
+    "dependency_unrelated_writes_test": _part(
+        ["dependency_unrelated_writes"],
+        check = _SKIPS_CHECK,
+    ),
     "dispatch_cli_test": _part(
         ["dispatch_cli"],
         limit = _limit("small", "moderate", 60),

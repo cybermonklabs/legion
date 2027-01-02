@@ -23,9 +23,13 @@ const ParentDepthCap = refs.IssueDepthCap
 
 var ParentDepthCapSQL = strconv.Itoa(ParentDepthCap)
 
-var LegionManagedStatusSQL = legionWalkSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
+var LegionManagedStatusSQL = LegionManagedIssueSQL("$1")
 
 var LegionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
+
+func LegionManagedIssueSQL(issue string) string {
+	return legionWalkSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = ` + issue)
+}
 
 func IssueChainSQL(start string) string {
 	return `chain as (

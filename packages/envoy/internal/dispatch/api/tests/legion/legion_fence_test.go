@@ -47,10 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -126,24 +123,7 @@ const (
 	fencePrivateProject = "FENCEP"
 )
 
-var fenceOutcomes = []string{requestkit.RaiseOutcomeRaisedForTest, requestkit.RaiseOutcomeUnchangedForTest, requestkit.RaiseOutcomeBusyForTest, requestkit.RaiseOutcomeNotCheckedForTest, core.RaiseOutcomeRefusedForTest, core.RaiseOutcomeInputForTest}
-
-const earlierBuildAdmit = `
-	with registered as (
-		insert into server_processes (instance, commit, dashboard_build, signing_keys,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, 'c0', 'build-c0', '{}', 0, 0, '', false, 1, 1)
-		on conflict (instance) do update set heartbeat_at = now()
-		returning instance
-	), keywords as (
-		insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-		select instance, 1 from registered
-		on conflict (instance) do nothing
-	)
-	insert into server_process_excerpts_owed_by_document (instance)
-	select instance from registered
-	on conflict (instance) do nothing`
+var fenceOutcomes = []string{requestkit.RaiseOutcomeRaisedForTest, requestkit.RaiseOutcomeUnchangedForTest, requestkit.RaiseOutcomeBusyForTest, core.RaiseOutcomeRefusedForTest, core.RaiseOutcomeInputForTest}
 
 type fenceBarrier struct{ armed atomic.Pointer[fenceHold] }
 
@@ -173,7 +153,6 @@ type fenceRig struct {
 	registry           *metrics.Registry
 	check, step, raise *fenceBarrier
 	issues             map[string]string
-	beatPIDs           chan uint32
 }
 
 func newFenceRig(t *testing.T) *fenceRig {
@@ -267,14 +246,6 @@ func sentThrough(handler http.Handler, request *http.Request) <-chan *httptest.R
 	return answered
 }
 
-type fenceBackend interface {
-	pid(t *testing.T, database *store.Store) uint32
-}
-
-type backendPID uint32
-
-func (b backendPID) pid(*testing.T, *store.Store) uint32 { return uint32(b) }
-
 type serverIdentity string
 
 func (s serverIdentity) pid(t *testing.T, database *store.Store) uint32 {
@@ -331,87 +302,6 @@ func (rig *fenceRig) tester(t *testing.T, project string) string {
 func (rig *fenceRig) keyRows(t *testing.T, key string) int64 {
 	t.Helper()
 	return apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key)
-}
-
-func (rig *fenceRig) earlierFenceBuilds(t *testing.T) int {
-	t.Helper()
-	var rows int
-	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select count(*) from server_processes s
-		where not exists (select from server_process_fence_protocols f where f.instance = s.instance and f.fence_protocol = $1)`,
-		processes.FenceProtocol).Scan(&rows); err != nil {
-		t.Fatalf("count the server processes that registered no fence protocol: %v", err)
-	}
-	return rows
-}
-
-func (rig *fenceRig) checkingRegistration(t *testing.T, clk *clocktest.Fake, admission *fenceBarrier) *processes.Registration {
-	t.Helper()
-	instance := processes.Instance{
-		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: []string{"k0"}, Clock: clk,
-		HeartbeatTimeout: apitest.PastTheRun,
-	}
-	if beatPIDs := rig.beatPIDs; beatPIDs != nil {
-		instance.AfterBeatBegin = func(pid uint32) { beatPIDs <- pid }
-	}
-	if admission != nil {
-		instance.AfterFenceRow = admission.pass
-	}
-	if _, err := rig.Database.Pool.Exec(context.Background(), `
-		insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, '', $2)
-		on conflict do nothing`, instance.DashboardBuild, store.OwnerLockProtocol); err != nil {
-		t.Fatalf("publish the dashboard build %s: %v", instance.DashboardBuild, err)
-	}
-	registration, err := processes.Register(context.Background(), rig.Database.Pool, instance, nil)
-	if err != nil {
-		t.Fatalf("register a process of this build: %v, want it admitted", err)
-	}
-	testcleanup.Add(t, func() { _ = registration.Deregister(context.Background()) })
-	return registration
-}
-
-func fenceTick(t *testing.T, clk *clocktest.Fake, what string) time.Time {
-	t.Helper()
-	tick := clk.AwaitArmed(t, what+": the heartbeat's next tick", 1)[0]
-	clk.Set(tick)
-	return tick
-}
-
-func beatEnded(clk *clocktest.Fake, at time.Time) bool {
-	return slices.ContainsFunc(clk.Armed(), func(deadline time.Time) bool { return deadline.After(at) })
-}
-
-func awaitBeatEnded(t *testing.T, clk *clocktest.Fake, at time.Time, registration *processes.Registration, what string) {
-	t.Helper()
-	clk.AwaitArmedWhere(t, what+": the beat to end and arm the heartbeat's next tick", func(armed []time.Time) bool {
-		return slices.ContainsFunc(armed, func(deadline time.Time) bool { return deadline.After(at) })
-	})
-	select {
-	case refusal := <-registration.Lost():
-		t.Fatalf("%s: the heartbeat refused to count the process as live again: %v", what, refusal)
-	default:
-	}
-}
-
-func (rig *fenceRig) requireCheckingProcess(t *testing.T, instance, what string) {
-	t.Helper()
-	ctx := context.Background()
-	var marked bool
-	if err := rig.Database.Pool.QueryRow(ctx,
-		`select exists (select from server_process_fence_protocols where instance = $1 and fence_protocol = $2)`,
-		instance, processes.FenceProtocol).Scan(&marked); err != nil {
-		t.Fatalf("%s: read process %s's fence row: %v", what, instance, err)
-	}
-	if !marked {
-		t.Fatalf("%s: process %s has no row in server_process_fence_protocols at %d", what, instance, processes.FenceProtocol)
-	}
-	live, err := processes.Live(ctx, rig.Database.Pool)
-	if err != nil {
-		t.Fatalf("%s: read the live processes: %v", what, err)
-	}
-	if !slices.ContainsFunc(live, func(p processes.Process) bool { return p.ID == instance }) {
-		t.Fatalf("%s: process %s is not live: its re-admission failed (the heartbeat's log says why)", what, instance)
-	}
 }
 
 func (rig *fenceRig) raiseCounts(t *testing.T) map[string]int64 {
@@ -478,7 +368,7 @@ func requireFenceRefusal(t *testing.T, what string, response *httptest.ResponseR
 	return refusal.Error
 }
 
-func awaitFenceLockWait[T any](t *testing.T, database *store.Store, waiter fenceBackend, namespace int32, what string, answered <-chan T) {
+func awaitFenceLockWait[T any](t *testing.T, database *store.Store, waiter serverIdentity, namespace int32, what string, answered <-chan T) {
 	t.Helper()
 	testwait.Until(t, what+" to wait for the fence's lock (the backends that block it last read)", func() (string, bool) {
 		pid := waiter.pid(t, database)
@@ -509,15 +399,6 @@ func describeAnswer(answer any) string {
 		return fmt.Sprintf("%d %s", response.Code, response.Body.String())
 	}
 	return fmt.Sprint(answer)
-}
-
-func requireSQLState(t *testing.T, what string, err error, state string) string {
-	t.Helper()
-	read := store.ReadSQLState(err)
-	if !read.Is(state) {
-		t.Fatalf("%s: %v, want SQLSTATE %s", what, err, state)
-	}
-	return read.PgError().Message
 }
 
 // TestOnlyTheProjectsDaemonRaisesItsFence: with FENCEA's fence at 2, raised by its
@@ -699,34 +580,26 @@ func TestARaiseInputIsAWholeNumber(t *testing.T) {
 }
 
 // TestARaiseAtOrBelowTheFenceAnswersAtOnce: a raise to the fence's own epoch and
-// one below it each answer 200 with the fence as it stands, change nothing and count unchanged, in
-// two states. First while an epoch-2 transaction of FENCEA's daemon holds the gate, held at
-// AfterFenceGate: each raise answers while that transaction still holds it, so it
-// never waited for the gate, where it would have waited until the transaction ended or answered
-// 503 FENCE_BUSY at its bound. Then with the fence row seeded directly beside a server_processes row
-// of a build that does not check the fence (it registered no fence protocol), which would answer a
-// raise above the fence 503 FENCE_NOT_CHECKED: the process row is seeded first, since the fence's
-// trigger refuses such a row once any fence row exists, and the fence row after it.
+// one below it each answer 200 with the fence as it stands, change nothing and count unchanged,
+// while an epoch-2 transaction of FENCEA's daemon holds the gate, held at AfterFenceGate: each raise
+// answers while that transaction still holds it, so it never waited for the gate, where it would
+// have waited until the transaction ended or answered 503 FENCE_BUSY at its bound.
 func TestARaiseAtOrBelowTheFenceAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 	stood := rig.fence(t, fenceTestProject)
 	before := rig.raiseCounts(t)
-	atOrBelow := func(state string, fence legion.Fence) {
-		t.Helper()
-		for _, epoch := range []int64{fence.Epoch, fence.Epoch - 1} {
-			what := fmt.Sprintf("%s, a raise to %d", state, epoch)
-			answer := requireFenceAnswer(t, what, testwait.Receive(t, what, rig.sent(rig.raiseBy(t, fenceTestProject, epoch))), fenceTestProject, fence.Epoch)
-			requireSameFence(t, what, answer, fence)
-			requireSameFence(t, what+", the stored fence", requestkit.AnswerLegionFenceForTest(rig.fence(t, fenceTestProject)), fence)
-		}
-	}
 
 	reached, release := rig.step.arm(t)
 	write := rig.sent(rig.publishRequest(t, fenceTestProject, 2, "ses-held-at-the-gate", ""))
 	testwait.Receive(t, "the epoch-2 write's transaction to hold the gate", reached)
-	atOrBelow("while an epoch-2 transaction holds the gate", stood)
+	for _, epoch := range []int64{stood.Epoch, stood.Epoch - 1} {
+		what := fmt.Sprintf("while an epoch-2 transaction holds the gate, a raise to %d", epoch)
+		answer := requireFenceAnswer(t, what, testwait.Receive(t, what, rig.sent(rig.raiseBy(t, fenceTestProject, epoch))), fenceTestProject, stood.Epoch)
+		requireSameFence(t, what, answer, stood)
+		requireSameFence(t, what+", the stored fence", requestkit.AnswerLegionFenceForTest(rig.fence(t, fenceTestProject)), stood)
+	}
 	select {
 	case response := <-write:
 		t.Fatalf("the epoch-2 write answered %d %s while its transaction was held at the gate", response.Code, response.Body.String())
@@ -737,15 +610,7 @@ func TestARaiseAtOrBelowTheFenceAnswersAtOnce(t *testing.T) {
 		t.Fatalf("the epoch-2 write answered %d %s, want 200 once released", response.Code, response.Body.String())
 	}
 
-	apitest.SeedExec(t, rig.Database, "no fence, for the process row's insert", `delete from legion_fences`)
-	apitest.SeedExec(t, rig.Database, "a process of a build that does not check the fence", earlierBuildAdmit, uuid.NewString())
-	apitest.SeedExec(t, rig.Database, "FENCEA's fence at 2 beside it",
-		`insert into legion_fences (project_key, epoch, raised_by) values ($1, 2, $2)`, fenceTestProject, fenceTestDaemon)
-	if rows := rig.earlierFenceBuilds(t); rows != 1 {
-		t.Fatalf("server_processes holds %d rows that registered no fence protocol, want the one seeded", rows)
-	}
-	atOrBelow("beside a process that registered no fence protocol", rig.fence(t, fenceTestProject))
-	rig.requireRaisesCounted(t, before, map[string]int64{"unchanged": 4})
+	rig.requireRaisesCounted(t, before, map[string]int64{"unchanged": 2})
 }
 
 // TestARaiseWaitsForATransactionThatHoldsTheGate checks both commit and rollback.
@@ -853,363 +718,10 @@ func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"busy": 1})
 }
 
-// TestARaiseWaitsForEveryProcessToCheckTheFence: while server_processes holds a
-// row of a build that does not check the fence (it registered no fence protocol), live, lapsed past
-// the live window, and silent past the prune age but not yet pruned, a raise to a higher epoch
-// answers 503 FENCE_NOT_CHECKED with Retry-After: 30, naming the process's instance and build,
-// and the fence stays at 0. Once the row is deleted, a raise is taken.
-func TestARaiseWaitsForEveryProcessToCheckTheFence(t *testing.T) {
-	t.Parallel()
-	rig := newFenceRig(t)
-	instance := uuid.NewString()
-	apitest.SeedExec(t, rig.Database, "a process of a build that does not check the fence", earlierBuildAdmit, instance)
-	before := rig.raiseCounts(t)
-	for _, state := range []struct {
-		name string
-		age  time.Duration
-	}{
-		{"a live process", 0},
-		{"a process lapsed past the live window", processes.LiveWindow + time.Minute},
-		{"a process silent past the prune age, not yet pruned", processes.PruneAge + time.Minute},
-	} {
-		processestest.AgeHeartbeat(t, rig.Database, instance, state.age)
-		what := "a raise to 1 beside " + state.name + " that registered no fence protocol"
-		message := requireFenceRefusal(t, what, rig.Serve(rig.raiseBy(t, fenceTestProject, 1)),
-			http.StatusServiceUnavailable, contracts.FenceNotCheckedCode, "30")
-		if !strings.Contains(message, instance) || !strings.Contains(message, "commit c0") {
-			t.Errorf("%s: the refusal %q names neither the process %s nor its build, commit c0", what, message, instance)
-		}
-		if fence := rig.fence(t, fenceTestProject); fence.Epoch != 0 || fence.RaisedAt != nil {
-			t.Fatalf("%s: the refused raise left the fence %s, want 0", what, describeFence(fence))
-		}
-	}
-	apitest.SeedExec(t, rig.Database, "the earlier build's row deleted", `delete from server_processes where instance = $1`, instance)
-	requireFenceAnswer(t, "the raise to 1 once the row is gone", rig.Serve(rig.raiseBy(t, fenceTestProject, 1)), fenceTestProject, 1)
-	rig.requireRaisesCounted(t, before, map[string]int64{"not_checked": 3, "raised": 1})
-}
-
-// TestNoEarlierBuildRegistersOnceAFenceStands holds the fence's trigger on server_processes
-// (server_processes_legion_fence_activation, migration 20261208055908, which runs the function
-// legion_fence_activation), which judges the row of a build that does not check the fence (it
-// registered no fence protocol) as that build registers it (earlierBuildAdmit).
-//
-// With no fence, such a registration at REPEATABLE READ is refused LF001 whatever the fences, and
-// at READ COMMITTED it is admitted. With FENCEA's fence at 1, a new process's registration is
-// refused LF002, its message naming the fence, and so are the re-admission of the pruned instance
-// and that of a lapsed row still in the registry through the same insert … on conflict do update;
-// the lapsed row is left as it was. This build's registration beside the fence, which writes its
-// row of server_process_fence_protocols first in its transaction, is admitted.
-//
-// Next, concurrent registration and raise in both orders, each from a fence of 0.
-// The registration first: its transaction, open after its insert, holds the activation lock
-// exclusively, so the raise to 1, which takes it shared, queues behind it, and once the
-// registration commits it answers 503
-// FENCE_NOT_CHECKED naming the process. The raise first: held at AfterRaiseGate, past the
-// activation lock it holds shared until it commits, it makes the registration's trigger wait for
-// that lock; released, the raise answers 200 at 1 and the registration is refused LF002. Never both
-// commit: after each order no row of a build without the fence stands beside a fence above 0.
-func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
-	t.Parallel()
-	rig := newFenceRig(t)
-	ctx := context.Background()
-	before := rig.raiseCounts(t)
-
-	repeatable, err := rig.Database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		t.Fatalf("begin a repeatable read transaction: %v", err)
-	}
-	defer func() { _ = repeatable.Rollback(context.Background()) }()
-	_, err = repeatable.Exec(ctx, earlierBuildAdmit, uuid.NewString())
-	_ = repeatable.Rollback(ctx)
-	if message := requireSQLState(t, "a registration with no fence protocol at REPEATABLE READ, with no fence", err, sqlstate.FenceActivationIsolation); !strings.Contains(message, "repeatable read") {
-		t.Errorf("the refusal %q does not name the level, repeatable read", message)
-	}
-	pruned := uuid.NewString()
-	if _, err := rig.Database.Pool.Exec(ctx, earlierBuildAdmit, pruned); err != nil {
-		t.Fatalf("a registration with no fence protocol at READ COMMITTED, with no fence: %v, want it admitted", err)
-	}
-	apitest.SeedExec(t, rig.Database, "the earlier build's row pruned", `delete from server_processes where instance = $1`, pruned)
-
-	requireFenceAnswer(t, "the raise to 1", rig.Serve(rig.raiseBy(t, fenceTestProject, 1)), fenceTestProject, 1)
-	_, err = rig.Database.Pool.Exec(ctx, earlierBuildAdmit, uuid.NewString())
-	if message := requireSQLState(t, "a new registration with no fence protocol beside a fence", err, sqlstate.FenceActivationBesideAFence); !strings.Contains(message, fenceTestProject+" at epoch 1") {
-		t.Errorf("the refusal %q does not name the fence of %s at epoch 1", message, fenceTestProject)
-	}
-	_, err = rig.Database.Pool.Exec(ctx, earlierBuildAdmit, pruned)
-	requireSQLState(t, "the re-admission of a pruned instance with no fence protocol beside a fence", err, sqlstate.FenceActivationBesideAFence)
-
-	stood := rig.fence(t, fenceTestProject)
-	lapsed := uuid.NewString()
-	apitest.SeedExec(t, rig.Database, "no fence, for the lapsed row's insert", `delete from legion_fences`)
-	apitest.SeedExec(t, rig.Database, "a row of the earlier build", earlierBuildAdmit, lapsed)
-	processestest.AgeHeartbeat(t, rig.Database, lapsed, processes.LiveWindow+time.Minute)
-	apitest.SeedExec(t, rig.Database, "FENCEA's fence again beside it",
-		`insert into legion_fences (project_key, epoch, raised_at, raised_by) values ($1, $2, $3, $4)`,
-		fenceTestProject, stood.Epoch, *stood.RaisedAt, *stood.RaisedBy)
-	var heartbeat time.Time
-	if err := rig.Database.Pool.QueryRow(ctx, `select heartbeat_at from server_processes where instance = $1`, lapsed).Scan(&heartbeat); err != nil {
-		t.Fatalf("read the lapsed row's heartbeat: %v", err)
-	}
-	_, err = rig.Database.Pool.Exec(ctx, earlierBuildAdmit, lapsed)
-	requireSQLState(t, "the re-admission of a lapsed row with no fence protocol beside a fence", err, sqlstate.FenceActivationBesideAFence)
-	var after time.Time
-	if err := rig.Database.Pool.QueryRow(ctx, `select heartbeat_at from server_processes where instance = $1`, lapsed).Scan(&after); err != nil || !after.Equal(heartbeat) {
-		t.Errorf("the refused re-admission left the lapsed row's heartbeat %v (%v), want it as it was, %v", after, err, heartbeat)
-	}
-	apitest.SeedExec(t, rig.Database, "the lapsed row pruned", `delete from server_processes where instance = $1`, lapsed)
-	checking := uuid.NewString()
-	thisBuild, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin this build's registration: %v", err)
-	}
-	if _, err := thisBuild.Exec(ctx, `insert into server_process_fence_protocols (instance, fence_protocol) values ($1, $2)`,
-		checking, processes.FenceProtocol); err != nil {
-		_ = thisBuild.Rollback(ctx)
-		t.Fatalf("this build's fence registration beside a fence: %v", err)
-	}
-	if _, err := thisBuild.Exec(ctx, `
-		insert into server_processes (instance, commit, owner_lock_protocol)
-		values ($1, 'c1', 1)`, checking); err != nil {
-		_ = thisBuild.Rollback(ctx)
-		t.Fatalf("this build's registration beside a fence: %v, want it admitted", err)
-	}
-	if err := thisBuild.Commit(ctx); err != nil {
-		t.Fatalf("commit this build's registration: %v", err)
-	}
-	apitest.SeedExec(t, rig.Database, "this build's row deregistered", `delete from server_processes where instance = $1`, checking)
-	apitest.SeedExec(t, rig.Database, "this build's fence registration deregistered", `delete from server_process_fence_protocols where instance = $1`, checking)
-
-	apitest.SeedExec(t, rig.Database, "a fence of 0", `delete from legion_fences`)
-	raiseServer, raiseBackend := rig.oneConnectionServer(t)
-	registration, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the registration: %v", err)
-	}
-	defer func() { _ = registration.Rollback(context.Background()) }()
-	first := uuid.NewString()
-	if _, err := registration.Exec(ctx, earlierBuildAdmit, first); err != nil {
-		t.Fatalf("the registration with no fence protocol and no fence: %v, want it admitted", err)
-	}
-	raise := sentThrough(raiseServer, rig.raiseBy(t, fenceTestProject, 1))
-	testwait.Until(t, "the raise to 1 to queue behind the registration's activation lock", func() (string, bool) {
-		pid := raiseBackend.pid(t, rig.Database)
-		select {
-		case answer := <-raise:
-			t.Fatalf("the raise to 1 answered %s before it queued behind the registration's activation lock (backend %d)",
-				describeAnswer(answer), pid)
-		default:
-		}
-		queued, err := storetest.QueuedBehind(ctx, registration, pid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("backend %d", pid), queued
-	})
-	if err := registration.Commit(ctx); err != nil {
-		t.Fatalf("commit the registration: %v", err)
-	}
-	message := requireFenceRefusal(t, "the raise behind the registration", testwait.Receive(t, "the raise", raise),
-		http.StatusServiceUnavailable, contracts.FenceNotCheckedCode, "30")
-	if !strings.Contains(message, first) {
-		t.Errorf("the refusal %q does not name the registered process %s", message, first)
-	}
-	if fence := rig.fence(t, fenceTestProject); fence.Epoch != 0 {
-		t.Fatalf("the raise behind the registration left the fence %s, want 0", describeFence(fence))
-	}
-	apitest.SeedExec(t, rig.Database, "the registered row deregistered", `delete from server_processes where instance = $1`, first)
-
-	reached, release := rig.raise.arm(t)
-	raise = rig.sent(rig.raiseBy(t, fenceTestProject, 1))
-	testwait.Receive(t, "the raise to 1 to hold the gate", reached)
-	conn, err := rig.Database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the registration's connection: %v", err)
-	}
-	registrationPID := conn.Conn().PgConn().PID()
-	registered := make(chan error, 1)
-	go func() {
-		defer conn.Release()
-		_, err := conn.Exec(ctx, earlierBuildAdmit, uuid.NewString())
-		registered <- err
-	}()
-	awaitFenceLockWait(t, rig.Database, backendPID(registrationPID), legion.FenceActivationNamespace,
-		"the registration behind the raise's activation lock", registered)
-	release()
-	requireFenceAnswer(t, "the raise ahead of the registration", testwait.Receive(t, "the raise", raise), fenceTestProject, 1)
-	requireSQLState(t, "the registration behind the raise", testwait.Receive(t, "the registration", registered),
-		sqlstate.FenceActivationBesideAFence)
-	if rows := rig.earlierFenceBuilds(t); rows != 0 {
-		t.Fatalf("%d rows that registered no fence protocol stand beside the fence at 1: both committed", rows)
-	}
-	rig.requireRaisesCounted(t, before, map[string]int64{"raised": 2, "not_checked": 1})
-}
-
-// TestACheckingBuildReadmissionSurvivesConcurrentPrune: a process of this build
-// (processes.Register) whose heartbeat is older than processes.PruneAge is re-admitted by its
-// heartbeat (processes' renew, started by a tick of the registration's fake clock) while the
-// registry's prune (processes.PruneForTest) runs against it, in both orders, each held at a barrier.
-// Admission first: the admission is held once it has written its fence row and before it upserts
-// its server_processes row (processes.Instance.AfterFenceRow), the prune then waits on the row lock
-// the admission took first, and, released, the admission commits and the prune reads the heartbeat
-// it stamped and prunes nothing. Prune first: the prune's transaction, held after it deleted the
-// row and its fence row and before its commit, makes the admission wait on that row; once the prune
-// commits, the admission writes the fence row and the row again. After each order neither failed (a
-// deadlock, 40P01, among the failures), the process is live with its fence row at 1, no
-// server_processes row is without one, and a raise to a higher epoch answers 200.
-//
-// Negative control: processes' admit without its row lock (its `select 1 … for update`): admission
-// first, the prune deletes the row and its fence row while the admission is held, since the fence
-// row's on conflict do nothing locks nothing, and the admission writes the server_processes row
-// again with no fence row: the test fails naming that process.
-func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
-	t.Parallel()
-	rig := newFenceRig(t)
-	rig.beatPIDs = make(chan uint32, 1)
-	ctx := context.Background()
-	clk := clocktest.New(time.Now())
-	admission := &fenceBarrier{}
-	registration := rig.checkingRegistration(t, clk, admission)
-	epoch := int64(0)
-	survived := func(what string) {
-		t.Helper()
-		rig.requireCheckingProcess(t, registration.ID, what)
-		if rows := rig.earlierFenceBuilds(t); rows != 0 {
-			t.Fatalf("%s: %d server_processes rows have no fence row at %d, want none", what, rows, processes.FenceProtocol)
-		}
-		epoch++
-		requireFenceAnswer(t, fmt.Sprintf("%s: the raise to %d", what, epoch),
-			rig.Serve(rig.raiseBy(t, fenceTestProject, epoch)), fenceTestProject, epoch)
-	}
-	type pruneAnswer struct {
-		pruned int64
-		err    error
-	}
-
-	processestest.AgeHeartbeat(t, rig.Database, registration.ID, processes.PruneAge+time.Second)
-	reached, release := admission.arm(t)
-	at := fenceTick(t, clk, "admission first")
-	beatPID := testwait.Receive(t, "admission first: the beat's backend process id", rig.beatPIDs)
-	testwait.Receive(t, "admission first: the re-admission to write its fence row and wait at the barrier", reached)
-	conn, err := rig.Database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("admission first: acquire the prune's connection: %v", err)
-	}
-	prunePID := conn.Conn().PgConn().PID()
-	pruned := make(chan pruneAnswer, 1)
-	go func() {
-		defer conn.Release()
-		count, err := processes.PruneForTest(ctx, conn)
-		pruned <- pruneAnswer{count, err}
-	}()
-	var answer pruneAnswer
-	waited := testwait.Until(t, "admission first: the prune to wait on the beat's backend or to answer", func() (bool, bool) {
-		select {
-		case answer = <-pruned:
-			return false, true
-		default:
-		}
-		var blocked bool
-		if err := rig.Database.Pool.QueryRow(ctx, `select $2::integer = any(pg_blocking_pids($1))`,
-			prunePID, beatPID).Scan(&blocked); err != nil {
-			t.Fatal(err)
-		}
-		return blocked, blocked
-	})
-	if !waited {
-		t.Errorf("admission first: the prune answered %d rows pruned, %v before it waited on process %s's beat (backend %d); want it queued on that beat before release",
-			answer.pruned, answer.err, registration.ID, beatPID)
-	}
-	release()
-	awaitBeatEnded(t, clk, at, registration, "admission first")
-	if waited {
-		answer = testwait.Receive(t, "admission first: the prune", pruned)
-	}
-	if answer.err != nil || answer.pruned != 0 {
-		t.Errorf("admission first: the prune answered %d rows pruned, %v; want 0 and no error: the re-admission stamped the heartbeat before the prune read the row",
-			answer.pruned, answer.err)
-	}
-	survived("admission first")
-
-	processestest.AgeHeartbeat(t, rig.Database, registration.ID, processes.PruneAge+time.Second)
-	pruning, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("prune first: begin the prune: %v", err)
-	}
-	defer func() { _ = pruning.Rollback(context.Background()) }()
-	if count, err := processes.PruneForTest(ctx, pruning); err != nil || count != 1 {
-		t.Fatalf("prune first: the held prune answered %d rows pruned, %v; want 1 and no error", count, err)
-	}
-	at = fenceTick(t, clk, "prune first")
-	beatPID = testwait.Receive(t, "prune first: the beat's backend process id", rig.beatPIDs)
-	answered := make(chan error, 1)
-	go func() {
-		answered <- testwait.InHelper("the prune-first beat", "the heartbeat to arm its next tick", func() bool {
-			return beatEnded(clk, at)
-		})
-	}()
-	if err, early := storetest.WaitForQueuedBehind(t, pruning, beatPID, answered); early {
-		t.Fatalf("prune first: process %s's beat ended before it queued behind the held prune (backend %d, wait error %v)",
-			registration.ID, beatPID, err)
-	}
-	if err := pruning.Commit(ctx); err != nil {
-		t.Fatalf("prune first: commit the held prune: %v", err)
-	}
-	awaitBeatEnded(t, clk, at, registration, "prune first")
-	if err := testwait.Receive(t, "prune first: the beat's end", answered); err != nil {
-		t.Fatal(err)
-	}
-	survived("prune first")
-}
-
-// TestACheckingBuildRegistersAndReadmitsBesideAFence: with FENCEA's fence already above 0, a
-// process of this build registers (processes.Register), and its heartbeat (processes' renew,
-// started by a tick of the registration's fake clock) re-admits its row lapsed past
-// processes.LiveWindow and its row the registry's prune (processes.PruneForTest) deleted with its fence
-// row. After each the process is live with its fence row at 1, and a raise to the next epoch
-// answers 200 while it serves.
-//
-// Negative control: processes' admit writing its fence row after its server_processes row: the
-// fence's trigger refuses the registration beside the fence (SQLSTATE LF002), and the test fails at
-// Register.
-func TestACheckingBuildRegistersAndReadmitsBesideAFence(t *testing.T) {
-	t.Parallel()
-	rig := newFenceRig(t)
-	ctx := context.Background()
-	requireFenceAnswer(t, "the raise to 1", rig.Serve(rig.raiseBy(t, fenceTestProject, 1)), fenceTestProject, 1)
-	clk := clocktest.New(time.Now())
-	registration := rig.checkingRegistration(t, clk, nil)
-	epoch := int64(1)
-	serves := func(what string) {
-		t.Helper()
-		rig.requireCheckingProcess(t, registration.ID, what)
-		epoch++
-		requireFenceAnswer(t, fmt.Sprintf("%s: the raise to %d", what, epoch),
-			rig.Serve(rig.raiseBy(t, fenceTestProject, epoch)), fenceTestProject, epoch)
-	}
-	serves("the registration beside the fence at 1")
-
-	processestest.AgeHeartbeat(t, rig.Database, registration.ID, processes.LiveWindow+time.Second)
-	awaitBeatEnded(t, clk, fenceTick(t, clk, "the lapsed row"), registration, "the lapsed row")
-	serves("the lapsed row re-admitted")
-
-	processestest.AgeHeartbeat(t, rig.Database, registration.ID, processes.PruneAge+time.Second)
-	if count, err := processes.PruneForTest(ctx, rig.Database.Pool); err != nil || count != 1 {
-		t.Fatalf("the prune of the process's row answered %d rows pruned, %v; want 1 and no error", count, err)
-	}
-	var marked bool
-	if err := rig.Database.Pool.QueryRow(ctx, `select exists (select from server_process_fence_protocols where instance = $1)`,
-		registration.ID).Scan(&marked); err != nil || marked {
-		t.Fatalf("after the prune, the process's fence row is there: %t (%v), want it gone with the row", marked, err)
-	}
-	awaitBeatEnded(t, clk, fenceTick(t, clk, "the pruned row"), registration, "the pruned row")
-	serves("the pruned row re-admitted")
-}
-
 // TestARaiseOfOneProjectLeavesAnother tests independent projects and overlapping raises.
 // First, while a raise of FENCEA's fence is held at AfterRaiseGate, holding FENCEA's gate
-// exclusively and the activation lock shared, a raise of FENCEB's fence and a write of FENCEB's
-// daemon at its new epoch both finish, and FENCEA's fence stays as it was until its own raise is
-// released. Second, a raise of FENCEA's fence held at AfterRaiseGate, and a raise to a lower epoch
+// exclusively, a raise of FENCEB's fence and a write of FENCEB's daemon at its new epoch both
+// finish, and FENCEA's fence stays as it was until its own raise is released. Second, a raise of FENCEA's fence held at AfterRaiseGate, and a raise to a lower epoch
 // above the fence queued behind it on the gate: released, the fence is the held raise's, with its
 // raised_at and raised_by, and the queued raise answers that fence, counted unchanged.
 func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
@@ -3194,7 +2706,7 @@ func TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock(t *testing.T) {
 			t.Fatalf("%s: %s's controller publication stands at revision %d, want %d", what, project, stored, want)
 		}
 	}
-	awaitAdvisoryWait := func(what string, waiter fenceBackend, namespace int32, key string, answered <-chan *httptest.ResponseRecorder) {
+	awaitAdvisoryWait := func(what string, waiter serverIdentity, namespace int32, key string, answered <-chan *httptest.ResponseRecorder) {
 		t.Helper()
 		testwait.Until(t, what+" to wait for the lock", func() (bool, bool) {
 			pid := waiter.pid(t, rig.Database)

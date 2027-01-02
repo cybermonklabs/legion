@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func noProcessLacks(context.Context, versions.Querier) ([]string, error) { return nil, nil }
-
 type testWriter struct{ t *testing.T }
 
 func (w testWriter) Write(p []byte) (int, error) {
@@ -37,7 +35,7 @@ func passLogger(t *testing.T) *slog.Logger {
 
 func passOnce(t *testing.T, db *store.Store, limits versions.PassLimits) versions.PassReport {
 	t.Helper()
-	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, store.ExecLockWait, docs.TryLockDocumentRoom, limits, passLogger(t))
+	report, err := versions.Pass(context.Background(), db.Pool, store.ExecLockWait, docs.TryLockDocumentRoom, limits, passLogger(t))
 	if err != nil {
 		t.Fatalf("versions.Pass: %v", err)
 	}
@@ -513,33 +511,6 @@ func markOf(t *testing.T, db *store.Store, artifactID string) (owed, claimed boo
 	return owed, claimed
 }
 
-// TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms: while the gate names a process,
-// a call writes nothing and names it.
-func TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := storetest.Open(t)
-	id := seedDocument(t, db, "GAT", "GAT-1", 1, "gated")
-	writeVersions(t, db, id, distinctTexts("gated", 5))
-	lacking := func(context.Context, versions.Querier) ([]string, error) {
-		return []string{"commit before instance 1"}, nil
-	}
-	report, err := versions.Pass(ctx, db.Pool, lacking, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, passLogger(t))
-	if err != nil {
-		t.Fatalf("versions.Pass: %v", err)
-	}
-	if report.Changed != 0 || !slices.Equal(report.Waiting, []string{"commit before instance 1"}) {
-		t.Errorf("the call reported %+v; want no change and the process waited on", report)
-	}
-	var deltas int
-	if err := db.Pool.QueryRow(ctx, `select count(*) from artifact_version_forms where text_form = 2`).Scan(&deltas); err != nil {
-		t.Fatalf("count the delta rows: %v", err)
-	}
-	if deltas != 0 {
-		t.Errorf("%d delta rows after a gated call", deltas)
-	}
-}
-
 const sixthText = "# a sixth text\n"
 
 type heldSave struct {
@@ -736,7 +707,7 @@ func TestThePassWaitsForTheIssuesSlotWithTheRoomFree(t *testing.T) {
 	passed := make(chan outcome, 1)
 	logger := passLogger(t)
 	go func() {
-		report, err := versions.Pass(ctx, db.Pool, noProcessLacks, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+		report, err := versions.Pass(ctx, db.Pool, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
 		passed <- outcome{report, err}
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)

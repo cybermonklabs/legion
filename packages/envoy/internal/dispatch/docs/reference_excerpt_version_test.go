@@ -181,7 +181,6 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("the captured load renders as %+v (%v), want version %d's stored text %q", rendered.read, err, older, olderText)
 	}
 
-	registerProcessOwingExcerptsByRow(t, database)
 	uploadDocumentVersion(t, database, writer, document, version("in the words version two wrote", largeListSuffix(deferBlockIndexBlocks)))
 	if index := blockIndexAt(t, database, document); index != nil {
 		t.Fatalf("version %d's block index = %d, want nil (deferred past %d blocks)", listed, *index, deferBlockIndexBlocks)
@@ -189,14 +188,8 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	if owed := owedVersionOfDocument(t, database, document); owed != listed {
 		t.Fatalf("the upload of version %d left the document owed at %d, want %d", listed, owed, listed)
 	}
-	owedRows := heldCuts(t, database, document)
-	if len(owedRows) != len(before) {
-		t.Fatalf("the upload of version %d left the mention rows %+v, want each owed, holding version %d's cut: %+v", listed, owedRows, older, before)
-	}
-	for target, cut := range before {
-		if held, want := owedRows[target], (heldCut{block: cut.block, text: cut.text}); held != want {
-			t.Fatalf("the upload of version %d left the mention rows %+v, want each owed, holding version %d's cut: %+v", listed, owedRows, older, before)
-		}
+	if held := heldCuts(t, database, document); !maps.Equal(held, before) {
+		t.Fatalf("the upload of version %d left the mention rows %+v, want each as version %d's write left it: %+v", listed, held, older, before)
 	}
 	if freshness := excerptFreshnessOf(t, database, document); freshness == nil || *freshness != older {
 		t.Fatalf("the upload of version %d left the freshness at %v, want %d", listed, freshness, older)
@@ -244,8 +237,8 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("the first pass recorded its read of version %d as version %d's cut, which mentions held at commit:\n%s",
 			older, listed, strings.Join(held, "\n"))
 	}
-	if held := heldCuts(t, database, document); !maps.Equal(held, owedRows) {
-		t.Fatalf("the first pass wrote mention rows from its read of version %d: %+v, want them as the upload left them: %+v", older, held, owedRows)
+	if held := heldCuts(t, database, document); !maps.Equal(held, before) {
+		t.Fatalf("the first pass wrote mention rows from its read of version %d: %+v, want them as the upload left them: %+v", older, held, before)
 	}
 	if freshness := excerptFreshnessOf(t, database, document); freshness == nil || *freshness != older {
 		t.Fatalf("the first pass moved the freshness to %v on its read of version %d, want it left at %d", freshness, older, older)
@@ -661,7 +654,6 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 		t.Fatalf("the captured load renders as %+v (%v), want version %d's empty text with no blocks", rendered.read, err, older)
 	}
 
-	registerProcessOwingExcerptsByRow(t, database)
 	uploadDocumentVersion(t, database, writer, document, text.String()+largeListSuffix(deferBlockIndexBlocks))
 	if owed := owedVersionOfDocument(t, database, document); owed != listed {
 		t.Fatalf("the upload of version %d left the document owed at %d, want %d", listed, owed, listed)

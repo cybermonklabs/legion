@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -37,7 +36,7 @@ func TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted(t *testing.T
 	}
 }
 
-func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testing.T) {
+func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndLeavesItOwedNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
@@ -57,22 +56,17 @@ func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testi
 				t.Fatalf("the links of the asked question = %#v, want %#v", links, tc.links)
 			}
 			before := askRefRows(t, database, ask.ID)
-			oweAskEveryReferenceQueue(t, database, ask.ID)
 			apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "")
 			if after := askRefRows(t, database, ask.ID); !slices.Equal(after, before) {
 				t.Fatalf("the answered ask's references = %#v, want them as they stood before the answer, %#v", after, before)
 			}
-			if owed := askOwedQueues(t, database, ask.ID); len(owed) != 0 {
-				t.Fatalf("the answered ask is still owed by %v, want by none", owed)
+			var owed bool
+			if err := database.Pool.QueryRow(t.Context(),
+				`select exists (select from refs_forms_owed where kind = 'ask' and id = $1::uuid)`, ask.ID).Scan(&owed); err != nil || owed {
+				t.Fatalf("the answered ask is still owed an index: %t (%v)", owed, err)
 			}
 		})
 	}
-}
-
-var askReferenceQueues = []string{
-	refs.RefsGrammarOwed.Table(), refs.RefsFormsOwed.Table(), refs.RefsStoreFormsOwed.Table(),
-	refs.RefsResultFormsOwed.Table(), refs.RefsOneSourceOwed.Table(), refs.RefsOneSourceSeedOwed.Table(),
-	refs.RefsDecisionsFormsOwed.Table(), refs.RefsDecisionsFormsSeedOwed.Table(),
 }
 
 func askRefRows(t *testing.T, database *store.Store, askID string) []string {
@@ -88,30 +82,4 @@ func askRefRows(t *testing.T, database *store.Store, askID string) []string {
 		t.Fatalf("read the refs rows of ask %s: %v", askID, err)
 	}
 	return written
-}
-
-func oweAskEveryReferenceQueue(t *testing.T, database *store.Store, askID string) {
-	t.Helper()
-	for _, queue := range askReferenceQueues {
-		if _, err := database.Pool.Exec(context.Background(),
-			`insert into `+queue+` (kind, id) values ('ask', $1::uuid) on conflict do nothing`, askID); err != nil {
-			t.Fatalf("owe ask %s in %s: %v", askID, queue, err)
-		}
-	}
-}
-
-func askOwedQueues(t *testing.T, database *store.Store, askID string) []string {
-	t.Helper()
-	var owed []string
-	for _, queue := range askReferenceQueues {
-		var holds bool
-		if err := database.Pool.QueryRow(context.Background(),
-			`select exists (select 1 from `+queue+` where kind = 'ask' and id = $1::uuid)`, askID).Scan(&holds); err != nil {
-			t.Fatalf("read ask %s's row of %s: %v", askID, queue, err)
-		}
-		if holds {
-			owed = append(owed, queue)
-		}
-	}
-	return owed
 }

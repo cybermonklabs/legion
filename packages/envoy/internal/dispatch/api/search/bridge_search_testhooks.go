@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchops/searches"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -133,17 +134,15 @@ const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 
 const SearchDegradedMetricForTest = searchDegradedMetric
 
-var VersionWordsLoopForTest = versionWordsLoop
+func VersionWordsLoopForTest(database *store.Store, wake <-chan struct{}, c clock.Clock, first bool) duty.WokenLoop {
+	return VersionWordsLoopBesideLogForTest(database, wake, c, first, func(context.Context) (int64, error) { return 0, nil })
+}
+
+func VersionWordsLoopBesideLogForTest(database *store.Store, wake <-chan struct{}, c clock.Clock, first bool, written func(context.Context) (int64, error)) duty.WokenLoop {
+	return versionWordsLoop(newDocumentWords(database, c, written), wake, first)
+}
 
 type SearchRecordReadForTest = searches.SearchRecordRead
-
-// What the tests of search alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-const SearchTermModeStepForTest = searchTermModeStep
-
-// What the tests of search alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
 
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
@@ -153,5 +152,10 @@ var RunSearchCountsOnForTest = runSearchCountsOn
 var RunKeyFillOnForTest = runKeyFillOn
 
 var SearchRecordSeenSQLForTest = searchRecordSeenSQL
+
+func DocumentWordsForTest(database *store.Store, c clock.Clock) (look func(), storeOne func(ctx context.Context, fills bool) (more bool, next time.Time)) {
+	documents := newDocumentWords(database, c, func(context.Context) (int64, error) { return 0, nil })
+	return documents.look, documents.storeOne
+}
 
 var SearchRecordOfItsMakerSeenSQLForTest = searchRecordOfItsMakerSeenSQL
