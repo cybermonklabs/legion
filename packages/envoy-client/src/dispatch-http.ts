@@ -1589,6 +1589,18 @@ function whyNotAPage(answer: unknown, counts: readonly PageCount[]): string | un
   );
 }
 
+export function pageFrom<Page>(
+  address: string,
+  answer: unknown,
+  counts: readonly PageCount[] = ["total"]
+): Page {
+  const refusal = whyNotAPage(answer, counts);
+  if (refusal === undefined) return answer as Page;
+  throw new Error(
+    `GET ${address} asked for a page ({items, total, limit, offset}) and got ${refusal}`
+  );
+}
+
 const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispatch's own answer";
 
 function gatewayAdvice(writes: boolean, status: number): string {
@@ -3789,13 +3801,16 @@ export class DispatchClient {
   }
 
   async #everyLink(asked: object): Promise<NodeLinks> {
+    const query = { ...asked, limit: LIST_PAGE };
     const first = await this.#json<LinksPagedByOffset | HoldersPagedByNext>(
       "GET",
       LINKS_PATH,
       undefined,
-      { ...asked, limit: LIST_PAGE }
+      query
     );
-    if ("node" in first) return this.#everyLinkByOffset(asked, first);
+    if ("node" in first) {
+      return this.#everyLinkByOffset(asked, pageFrom(this.#shown(LINKS_PATH, query), first));
+    }
     const [end, direction] =
       first.to === null ? ([first.from, "out"] as const) : ([first.to, "in"] as const);
     const links = (await this.#everyHolderByNext(first)).flatMap(({ node, links: held }) =>
@@ -3812,8 +3827,7 @@ export class DispatchClient {
     const placed = await everyRow(
       async ({ limit, offset }) => {
         const query = { ...asked, limit, offset };
-        const page =
-          unread ?? (await this.#json<LinksPagedByOffset>("GET", LINKS_PATH, undefined, query));
+        const page = unread ?? (await this.#listPage<LinksPagedByOffset>(LINKS_PATH, query));
         unread = undefined;
         ({ node } = page);
         const items = (page.items ?? []).map((link, index) => ({ place: offset + index, link }));
@@ -3993,19 +4007,14 @@ export class DispatchClient {
     path: readonly string[],
     query: object,
     read: AsOfRead = {},
-    counts: readonly PageCount[] = ["total"]
+    counts?: readonly PageCount[]
   ): Promise<Page> {
     const answer: unknown = await this.#read(path, query, read);
-    const refusal = whyNotAPage(answer, counts);
-    if (refusal === undefined) return answer as Page;
-    const url = requestForText(
-      this.#baseUrl,
-      this.#url(path, query, read.asOf),
-      DISPATCH_URL_SETTING
-    );
-    throw new Error(
-      `GET ${url} asked for a page ({items, total, limit, offset}) and got ${refusal}`
-    );
+    return pageFrom(this.#shown(path, query, read.asOf), answer, counts);
+  }
+
+  #shown(path: readonly string[], query: object, asOf?: string): string {
+    return requestForText(this.#baseUrl, this.#url(path, query, asOf), DISPATCH_URL_SETTING);
   }
 
   async specCheckResults(

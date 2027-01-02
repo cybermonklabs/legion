@@ -35,7 +35,10 @@ function summaryRow(row: (typeof ROWS)[number]) {
   };
 }
 
+const NO_TIME = "updated_from must be an RFC3339 time, such as 2026-11-17T09:00:00Z";
+
 const requests: URLSearchParams[] = [];
+let refusal: string | undefined;
 
 const server = Bun.serve({
   port: 0,
@@ -44,12 +47,8 @@ const server = Bun.serve({
     const { pathname, searchParams } = url;
     if (request.method === "GET" && pathname === "/api/v2/issues") {
       requests.push(searchParams);
-      const from = searchParams.get("updated_from");
-      if (from !== null && from !== AT) {
-        return problemAnswer(400, {
-          code: "INVALID_QUERY",
-          error: "updated_from must be an RFC3339 time, such as 2026-11-17T09:00:00Z",
-        });
+      if (refusal !== undefined) {
+        return problemAnswer(400, { code: "INVALID_QUERY", error: refusal });
       }
       const project = searchParams.get("project");
       const rows = ROWS.filter((row) => project === null || row.key.startsWith(`${project}-`)).map(
@@ -91,6 +90,7 @@ beforeEach(() => {
   stateDir = makeDirectory();
   resetAdviceMemory();
   requests.length = 0;
+  refusal = undefined;
 });
 
 async function run(argv: readonly string[]) {
@@ -153,12 +153,29 @@ describe("dispatch issues across projects", () => {
     ]);
   });
 
-  test("an --updated-since that is no time is refused in the words of that flag", async () => {
-    const { code, stdout } = await run(["issues", "--updated-since", "yesterday"]);
+  test.each(["yesterday", "2026-09-01", "2026-02-30T00:00:00Z", "2026-09-01T24:00:00Z"])(
+    "an --updated-since that is no time is refused in the words of that flag: %s",
+    async (since) => {
+      refusal = NO_TIME;
+      const { code, stdout } = await run(["issues", "--updated-since", since]);
 
-    expect(code).toBe(1);
-    expect(stdout).toBe("INVALID_UPDATED_SINCE: updated_since must be an RFC3339 timestamp\n");
-  });
+      expect(code).toBe(1);
+      expect(stdout).toBe("INVALID_UPDATED_SINCE: updated_since must be an RFC3339 timestamp\n");
+    }
+  );
+
+  test.each([AT, ` ${AT} `, "2026-09-01T1:00:00,5+24:00"])(
+    "a refusal of something else beside a good --updated-since keeps Dispatch's words: %s",
+    async (since) => {
+      refusal = "sort takes one of status, rank";
+      for (const all of [[], ["--all"]]) {
+        const { code, stdout } = await run(["issues", "--updated-since", since, ...all]);
+
+        expect(code).toBe(1);
+        expect(stdout).toBe("INVALID_QUERY: sort takes one of status, rank\n");
+      }
+    }
+  );
 
   test("blanks around an --updated-since do not reach Dispatch", async () => {
     const { code } = await run(["issues", "--all", "--updated-since", ` ${AT}\n`]);

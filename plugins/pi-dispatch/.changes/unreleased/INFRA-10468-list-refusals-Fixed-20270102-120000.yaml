@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `dispatch issues --updated-since` says that `updated_since` must be an RFC3339 timestamp only where
+  the value is no time. Where Dispatch refuses something else, the command prints Dispatch's own
+  words.
+
+  Where Dispatch answers `dispatch config` or a list of links with something that is no page of a
+  list, the error names the address that gave it. It said "Dispatch returned an invalid list."
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10468

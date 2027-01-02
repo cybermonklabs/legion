@@ -28,6 +28,7 @@ let assignee: string;
 let sources: Record<string, Record<string, string>>;
 let newIssue: { label: string; session: string };
 let otherProjects: number;
+let noPage: boolean;
 
 beforeEach(() => {
   home = makeDirectory();
@@ -36,6 +37,7 @@ beforeEach(() => {
   assignee = "old@example.com";
   sources = { "architecture-sources": {}, "spec-sources": {} };
   otherProjects = 0;
+  noPage = false;
   newIssue = { label: "", session: "" };
   server = Bun.serve({
     hostname: "127.0.0.1",
@@ -61,6 +63,7 @@ beforeEach(() => {
           { status: 400 }
         );
       const page = (rows: readonly unknown[]) => {
+        if (noPage) return Response.json(rows);
         const limit = Math.min(Number(url.searchParams.get("limit") ?? 50), 200);
         const offset = Number(url.searchParams.get("offset") ?? 0);
         return Response.json({
@@ -250,6 +253,19 @@ describe("config setting shapes through the CLI", () => {
     const rows = JSON.parse(list.stdout) as ListRow[];
     expect(rows.find((row) => row.setting === "default-repository")?.value).toBe("acme/last");
     expect(rows.find((row) => row.setting === "architecture-sources")?.value).toHaveLength(201);
+  });
+
+  test.each([
+    ["default-assignee", "projects?include=default_assignee&"],
+    ["architecture-sources", "projects/CORE/architecture-sources?"],
+  ])("an answer that is no page of %s is refused with its address", async (setting, address) => {
+    noPage = true;
+    const { code, stdout } = await run("get", setting, "--project", "CORE");
+    expect(code).toBe(1);
+    expect(stdout).toContain(
+      `GET /api/v2/${address}limit=200&offset=0 asked for a page ({items, total, limit, offset}) ` +
+        "and got an object without an items array or a numeric total."
+    );
   });
 
   test("sets new-issue defaults and restores the environment on unset", async () => {

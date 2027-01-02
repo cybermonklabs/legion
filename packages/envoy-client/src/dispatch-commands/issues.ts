@@ -26,6 +26,7 @@ import {
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
+import { isDispatchTime } from "../rfc3339";
 import { pageSummaryText, searchAnswer } from "../search-answer";
 import { overCountMessage, ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
@@ -833,8 +834,9 @@ function issueListingLine(
   );
 }
 
-function refusedListing(error: unknown, updatedSince: string | undefined): unknown {
-  return updatedSince !== undefined &&
+function refusedListing(error: unknown, updatedFrom: string | undefined): unknown {
+  return updatedFrom !== undefined &&
+    !isDispatchTime(updatedFrom) &&
     error instanceof DispatchServiceError &&
     error.code === "INVALID_QUERY"
     ? new DispatchServiceError(
@@ -853,6 +855,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   const label = optionalString(args, "label");
   const priority = optionalPriorityFilter(args, "priority");
   const updatedSince = optionalString(args, "updated_since");
+  const updatedFrom = updatedSince === undefined ? undefined : goTrimSpace(updatedSince);
   const routeStatus = optionalString(args, "route_status") as IssueRouteStatus | undefined;
   const filters = {
     ...(project === undefined ? { sort: "rank" as const } : { project }),
@@ -860,7 +863,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
     ...(parent === undefined ? {} : { parent }),
     ...(label === undefined ? {} : { label }),
     ...(priority === undefined ? {} : { priority }),
-    ...(updatedSince === undefined ? {} : { updated_from: goTrimSpace(updatedSince) }),
+    ...(updatedFrom === undefined ? {} : { updated_from: updatedFrom }),
     ...(routeStatus === undefined ? {} : { route_status: routeStatus }),
   };
   const cut = new AnswerCut();
@@ -881,7 +884,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
           cut
         );
   const page = await reading.catch((error: unknown) => {
-    throw refusedListing(error, updatedSince);
+    throw refusedListing(error, updatedFrom);
   });
   const { total, limit, offset } = page;
   const issues = page.items ?? [];

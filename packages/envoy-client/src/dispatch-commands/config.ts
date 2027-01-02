@@ -4,7 +4,7 @@ import {
   dispatchSettingWriteMethods,
 } from "@legion/contracts";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
-import { type DispatchClient, listMoved } from "../dispatch-http";
+import { type DispatchClient, listMoved, pageFrom } from "../dispatch-http";
 import {
   asObject,
   type CommandContext,
@@ -47,11 +47,10 @@ function settingReader(client: DispatchClient): SettingReader {
     const rowKey = setting.list === "projects" ? "key" : "repo";
     const query = path.includes("?") ? "&" : "?";
     return everyRow(
-      async ({ limit, offset }) =>
-        (await readJSON(
-          client,
-          `${path}${query}limit=${limit}&offset=${offset}`
-        )) as ListPage<unknown>,
+      async ({ limit, offset }) => {
+        const address = `${path}${query}limit=${limit}&offset=${offset}`;
+        return pageFrom<ListPage<unknown>>(address, await readJSON(client, address));
+      },
       (row) => String(asObject(row)?.[rowKey]),
       listMoved([path.slice(1)])
     );
