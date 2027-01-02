@@ -26,6 +26,8 @@ func TestProviderCapacityCountsTheCommittedThirdReceiptAfterItsReplyIsLost(t *te
 		r.board.show(key, "todo")
 	}
 	connect := providerCapacityLaunchers(t, r, keys)()
+	// The daemon stamps its stop in the store before the test context closes the proxy.
+	defer r.d.stop()
 	awaitCapacityLiveAdmissions(t, r, 2, 1)
 	testwait.Eventually(t, "one started claim", func() bool { return len(r.rt.launches()) == 1 })
 	r.clock.advanceTo(r.origin.Add(interval))
