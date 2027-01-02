@@ -13,9 +13,6 @@
 		]
 	},
 	"internal/dispatch/docs/approval_carry.go": {
-		"approvedVersion": [
-			"pmdoc.OtherRenderer"
-		],
 		"carryNewestApproval": [
 			"pmdoc.ParseRendering"
 		]
@@ -156,13 +153,6 @@
 		]
 	},
 	"internal/dispatch/docs/storedorder.go": {
-		"foldStoredOrder": [
-			"pmdoc.OtherRenderer",
-			"pmdoc.RenderingSum"
-		],
-		"judgeRespelledVersions": [
-			"pmdoc.RenderingSum"
-		],
 		"renderStoredFold": [
 			"docs.renderFragmentMarkdown"
 		]
@@ -204,20 +194,6 @@
 		],
 		"VersionRenderingBlocks": [
 			"pmdoc.ParseRenderingWithBlockIDs"
-		],
-		"holdsRendering": [
-			"pmdoc.MayHold",
-			"pmdoc.OtherRenderer"
-		],
-		"holdsRenderingUnder": [
-			"pmdoc.OtherRenderer"
-		],
-		"readsAs": [
-			"pmdoc.AdmitDeclared",
-			"pmdoc.SameRendering"
-		],
-		"renderAgain": [
-			"pmdoc.RenderingOf"
 		]
 	},
 	"internal/dispatch/docs/version_task_identities.go": {
@@ -242,16 +218,8 @@
 		]
 	},
 	"internal/dispatch/refs/blocks.go": {
-		"storedBlocks": [
-			"pmdoc.OtherRenderer"
-		],
 		"versionBlockOffsets": [
 			"pmdoc.RenderWithBlockOffsets"
-		]
-	},
-	"internal/dispatch/refs/blocks_respelled.go": {
-		"respelledBlocks": [
-			"pmdoc.FragmentReadsAs"
 		]
 	},
 	"internal/dispatch/specform/extract.go": {

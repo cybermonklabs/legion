@@ -42,6 +42,11 @@
 			"pmdoc.ValidDocument.TableRowMarks"
 		]
 	},
+	"internal/dispatch/docs/version_reads.go": {
+		"versionHolds": [
+			"pmdoc.MayHold"
+		]
+	},
 	"internal/dispatch/pmdoc/gen/renderblocks/main.go": {
 		"run": [
 			"pmdoc.Render"

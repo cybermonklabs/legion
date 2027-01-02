@@ -8,6 +8,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -93,7 +94,7 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil {
 		return versions.Stored{}, "", false, nil
 	}
-	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
+	if doctext.OtherWriter(s.codec, renderer) || *head != stamp.Version || *row != stamp.Row {
 		return versions.Stored{}, "", false, nil
 	}
 	rendering := s.renderingOf(live)

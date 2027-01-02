@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,7 +26,7 @@ const (
 // carryVerdict judges a carry over every case, as decideCarry does for a person's approval.
 // decideCarry names its cases itself, because a parent's approval carries over fewer of them.
 func carryVerdict(input carryInput) (string, bool, error) {
-	return carryVerdictOver(input, carryCases[:])
+	return carryVerdictOver(context.Background(), doctext.Go(), input, carryCases[:])
 }
 
 func checksDocument(first, words, second string) string {
@@ -105,6 +106,49 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version 2", reviews, approvals)
 			}
 			requireCarriesVersion(t, database, artifactID, 2, 1)
+		})
+	}
+}
+
+func TestAnApprovalCarriesOverTheOtherWritersSpelling(t *testing.T) {
+	t.Parallel()
+	const bare, editors = "See [one] first.\n\n", "See \\[one] first.\n\n"
+	const inline, defined = "See [one](https://example.com/one) first.\n\n", "See [one][first] first.\n\n[first]: https://example.com/one\n\n"
+	approved := checksDocument(firstCheck, firstWords, secondCheck)
+	gained := checksDocument(firstCheck+gainedMarks, firstWords, secondCheck)
+	for _, row := range []struct {
+		name         string
+		live, stored string
+		writer       int
+		version      string
+		carries      bool
+	}{
+		{"an older build wrote it", bare, editors, pmdoc.RendererVersion - 1, gained, true},
+		{"the editor wrote it", bare, editors, doctext.EditorWriter, gained, true},
+		{"it has this build's number", bare, editors, pmdoc.RendererVersion, gained, true},
+		{"the editor wrote it, and the words change", bare, editors, doctext.EditorWriter, checksDocument(firstCheck+gainedMarks, "The first check passes twice.", secondCheck), false},
+		{"it defines a link, which its blocks do not hold", inline, defined, doctext.EditorWriter, gained, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, service, artifactID := seededChecksDocument(t, row.live+approved)
+			respellLatestVersion(t, database, artifactID, row.stored+approved, row.writer)
+			approveStoredVersion(t, database, artifactID, 1, "alice")
+			edited, err := pmdoc.ParseRendering(row.live + row.version)
+			if err != nil {
+				t.Fatalf("parse the version's text: %v", err)
+			}
+			editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return edited })
+			if named := namedVersionByTheAgent(t, service, artifactID, "Named by the agent"); named != 2 {
+				t.Fatalf("the latest version is %d after the named version, want 2", named)
+			}
+			reviews, approvals := carriedReviews(t, database, artifactID)
+			if carried := reviews == 2 && approvals == 1; carried != row.carries {
+				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried: %t", reviews, approvals, row.carries)
+			}
+			if row.carries {
+				requireCarriesVersion(t, database, artifactID, 2, 1)
+			}
 		})
 	}
 }

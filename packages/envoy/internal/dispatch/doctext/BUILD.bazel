@@ -7,6 +7,7 @@ go_library(
         "gocopy.go",
         "parts.go",
         "same_document.go",
+        "stored.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext",
     visibility = ["//packages/envoy:__subpackages__"],

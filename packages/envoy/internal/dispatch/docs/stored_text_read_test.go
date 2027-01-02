@@ -13,6 +13,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -184,15 +186,20 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 //
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it. Its subtests run one after the other, each with a service of its own and a recorder that its cleanup takes away when the subtest ends.
 func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testing.T) {
+	editors := doctexttest.Renumbered(doctext.EditorWriter)
 	for _, version := range []struct {
 		name     string
+		codec    doctext.Codec
 		renderer int
 	}{
-		{"an older renderer version stored the version", pmdoc.RendererVersion - 1},
-		{"a newer renderer version stored the version", pmdoc.RendererVersion + 1},
+		{"an older renderer version stored the version", doctext.Go(), pmdoc.RendererVersion - 1},
+		{"a newer renderer version stored the version", doctext.Go(), pmdoc.RendererVersion + 1},
+		{"the editor stored the version, and the Go code reads it", doctext.Go(), doctext.EditorWriter},
+		{"the Go code stored the version, and the editor reads it", editors, pmdoc.RendererVersion},
 	} {
 		t.Run(version.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
+			service.codec = version.codec
 			service.settle = time.Hour
 			seedSettledDocument(t, service, artifactID, looseList)
 			if markdown, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != looseList {
@@ -201,7 +208,7 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 			for _, stored := range []struct {
 				renderer int
 				served   bool
-			}{{pmdoc.RendererVersion, true}, {version.renderer, false}} {
+			}{{version.codec.Writer(), true}, {version.renderer, false}} {
 				respellLatestVersion(t, service.store, artifactID, looseList, stored.renderer)
 				if _, _, served, err := service.storedText(context.Background(), artifactID); err != nil || served != stored.served {
 					t.Fatalf("the text that renderer version %d stored is served %t (%v), want %t", stored.renderer, served, err, stored.served)

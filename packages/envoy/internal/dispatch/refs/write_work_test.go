@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -254,7 +253,7 @@ func (w listedWrite) documentIndex(t *testing.T, ctx context.Context) []explaint
 		won: true, part: true, namesSurvivingRows: true,
 		dropped: listedPairs(1, half), pairs: listedPairs(half+1, half+w.links),
 	}
-	var candidates []respellCandidate
+	var moved []respelling
 	for index, pair := range indexing.pairs {
 		link := indexedLink{blockPair: pair, createdAt: w.at, sourceSeq: &position, named: true}
 		indexing.planned = append(indexing.planned, link)
@@ -267,7 +266,7 @@ func (w listedWrite) documentIndex(t *testing.T, ctx context.Context) []explaint
 		}
 		indexing.respelledIDs = append(indexing.respelledIDs, pair.blockID)
 		indexing.respelledSums, indexing.respelledExcerpts = append(indexing.respelledSums, "sum"), append(indexing.respelledExcerpts, "An excerpt.")
-		candidates = append(candidates, respellCandidate{block: pmdoc.BlockOffset{ID: pair.blockID}, body: "The text.", storedAt: 1})
+		moved = append(moved, respelling{was: []outlined{{id: pair.blockID, changed: 1}}})
 	}
 	tx, err := w.database.Pool.Begin(ctx)
 	if err != nil {
@@ -275,7 +274,7 @@ func (w listedWrite) documentIndex(t *testing.T, ctx context.Context) []explaint
 	}
 	defer tx.Rollback(ctx)
 	read := &explaintest.RecordedTx{Tx: tx}
-	if _, err := respelledBlocks(ctx, read, versions.HeadForm, w.document, candidates); err != nil {
+	if _, err := recordedTexts(ctx, read, w.document, moved); err != nil {
 		t.Fatalf("read the blocks that are only respelled: %v", err)
 	}
 	return append(sentBy(t, ctx, indexing.Queue), read.Holding(t, "document_block_history"))

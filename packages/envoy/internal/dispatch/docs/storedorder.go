@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -90,7 +90,7 @@ type storedVersion struct {
 	rendererVersion  *int
 }
 
-func CheckStoredOrder(ctx context.Context, db store.Snapshots, artifactID string, since time.Time) (StoredOrderReport, error) {
+func CheckStoredOrder(ctx context.Context, db store.Snapshots, codec doctext.Codec, artifactID string, since time.Time) (StoredOrderReport, error) {
 	report := StoredOrderReport{ArtifactID: artifactID}
 	tx, err := db.Snapshot(ctx)
 	if err != nil {
@@ -100,7 +100,7 @@ func CheckStoredOrder(ctx context.Context, db store.Snapshots, artifactID string
 	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
 		return report, err
 	}
-	if err := checkStoredOrderTx(ctx, tx, artifactID, since, &report); err != nil {
+	if err := checkStoredOrderTx(ctx, tx, codec, artifactID, since, &report); err != nil {
 		return report, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -109,7 +109,7 @@ func CheckStoredOrder(ctx context.Context, db store.Snapshots, artifactID string
 	return report, nil
 }
 
-func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, report *StoredOrderReport) error {
+func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifactID string, since time.Time, report *StoredOrderReport) error {
 	var ceiling int64
 	switch err := tx.QueryRow(ctx, readPruneCheckpointStatement, artifactID).Scan(&ceiling); {
 	case err == nil:
@@ -151,7 +151,7 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 	if err != nil {
 		return err
 	}
-	return foldStoredOrder(ctx, tx, artifactID, since, at, cuts, report)
+	return foldStoredOrder(ctx, tx, codec, artifactID, since, at, cuts, report)
 }
 
 const storedOrderVersionPage = 128
@@ -220,12 +220,17 @@ type storedRender struct {
 	renders  bool
 }
 
+func (r storedRender) text() doctext.Text {
+	writer := doctext.Go().Writer()
+	return doctext.Text{Markdown: r.markdown, Writer: &writer}
+}
+
 func renderStoredFold(doc *crdt.Doc) storedRender {
 	markdown, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName))
 	return storedRender{markdown: markdown, renders: err == nil}
 }
 
-func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, at map[int64][]storedVersion, cuts *guardedCuts, report *StoredOrderReport) error {
+func foldStoredOrder(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifactID string, since time.Time, at map[int64][]storedVersion, cuts *guardedCuts, report *StoredOrderReport) error {
 	rows, err := tx.Query(ctx, `
 		select version, update, content_changed, created_at from doc_updates where artifact_id = $1 order by version
 	`, artifactID)
@@ -351,11 +356,17 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 			if !differs {
 				continue
 			}
-			if current.renders && pmdoc.OtherRenderer(written.rendererVersion) {
-				if respelled == nil {
-					respelled = make(map[int][sha256.Size]byte)
+			if current.renders {
+				sum, read, err := doctext.DocumentSum(ctx, codec, current.text(), written.rendererVersion)
+				if err != nil {
+					return fmt.Errorf("read the document at version %d: %w", written.number, err)
 				}
-				respelled[written.number] = pmdoc.RenderingSum(current.markdown)
+				if read {
+					if respelled == nil {
+						respelled = make(map[int][sha256.Size]byte)
+					}
+					respelled[written.number] = sum
+				}
 			}
 			report.Mismatches = append(report.Mismatches, mismatch)
 		}
@@ -364,7 +375,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 		return fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	rows.Close()
-	if err := judgeRespelledVersions(ctx, tx, artifactID, respelled, report); err != nil {
+	if err := judgeRespelledVersions(ctx, tx, codec, artifactID, respelled, report); err != nil {
 		return err
 	}
 	report.UpdatesAwaitingPredecessor += len(waiting)
@@ -572,7 +583,7 @@ func compareStoredVersion(version storedVersion, fold storedRender) (StoredOrder
 	return mismatch, mismatch.FoldMD5 != version.md5 || mismatch.FoldLength != version.length
 }
 
-func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, respelled map[int][sha256.Size]byte, report *StoredOrderReport) error {
+func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifactID string, respelled map[int][sha256.Size]byte, report *StoredOrderReport) error {
 	if len(respelled) == 0 {
 		return nil
 	}
@@ -581,32 +592,35 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 		numbers = append(numbers, number)
 	}
 	slices.Sort(numbers)
-	readsAsFold := make(map[int]bool, len(respelled))
+	readsAsFold, folded := make(map[int]bool, len(respelled)), storedRender{}.text()
 	query := `
-		select v.number, coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0)
+		select v.number, coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.renderer_version
 		from artifact_versions v where v.artifact_id = $1 and v.number = any($2::int[])
 	`
 	for chunk := range slices.Chunk(numbers, storedOrderVersionPage) {
 		rows, err := tx.Query(ctx, query, artifactID, chunk)
 		if err != nil {
-			return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
+			return fmt.Errorf("read the markdown of the document's versions that are spelled in another way: %w", err)
 		}
 		for rows.Next() {
 			var version versions.Stored
-			if err := rows.Scan(&version.Number, &version.Text, &version.SchemaVersion); err != nil {
+			if err := rows.Scan(&version.Number, &version.Text, &version.SchemaVersion, &version.RendererVersion); err != nil {
 				rows.Close()
 				return fmt.Errorf("scan a document version's markdown: %w", err)
 			}
 			if version.Admit() != nil {
 				continue
 			}
-			if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[version.Number] {
-				readsAsFold[version.Number] = true
+			sum, read, err := doctext.DocumentSum(ctx, codec, doctext.Text{Markdown: version.Text, Writer: version.RendererVersion}, folded.Writer)
+			if err != nil {
+				rows.Close()
+				return fmt.Errorf("read version %d of the document again: %w", version.Number, err)
 			}
+			readsAsFold[version.Number] = read && sum == respelled[version.Number]
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
+			return fmt.Errorf("read the markdown of the document's versions that are spelled in another way: %w", err)
 		}
 		rows.Close()
 	}

@@ -24,6 +24,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -839,7 +840,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		joined, ledger := doc.documentService.Join(ctx, tx)
 		defer ledger.Discard()
 		edits := apitest.AskEventCount(t, doc.database, doc.askID, "ask.edited")
-		if err := docs.MoveApprovalAsk(joined, tx, events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true); err != nil {
+		if err := docs.MoveApprovalAsk(joined, tx, doctext.Go(), events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true); err != nil {
 			t.Fatalf("move with no known writer: %v", err)
 		}
 		if err := ledger.Commit(ctx); err != nil {

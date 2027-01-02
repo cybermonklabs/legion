@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -87,13 +88,12 @@ var executionCarryCases = []carryCase{checkRunCase, movedProseCase}
 var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkRunCase, movedProseCase}
 
 type carryInput struct {
-	approved              *pmdoc.Node
-	approvedText          string
-	approvedOtherRenderer bool
-	version               *pmdoc.Node
-	approverAnswered      map[string]bool
-	answered              map[string]bool
-	carriedTo             int
+	approved         *pmdoc.Node
+	approvedText     doctext.Text
+	version          *pmdoc.Node
+	approverAnswered map[string]bool
+	answered         map[string]bool
+	carriedTo        int
 }
 
 func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
@@ -338,9 +338,13 @@ func withoutBlocksFilled(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.
 	return &copied, true
 }
 
-func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
-	approvedText, err := pmdoc.Render(input.approved)
-	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
+func carryVerdictOver(ctx context.Context, codec doctext.Codec, input carryInput, cases []carryCase) (string, bool, error) {
+	written, err := pmdoc.Render(input.approved)
+	if err != nil {
+		return "", false, err
+	}
+	writer := doctext.Go().Writer()
+	if whole, err := doctext.SameDocument(ctx, codec, input.approvedText, doctext.Text{Markdown: written, Writer: &writer}); err != nil || !whole {
 		return "", false, err
 	}
 	skipped := make([]bool, len(cases))
@@ -392,7 +396,7 @@ func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, ve
 
 var turnCases = []carryCase{attributeRemovalCase}
 
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node, overtaken bool) (bool, error) {
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node, overtaken bool) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
 		parsed, err := stored.Tree()
@@ -407,11 +411,11 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil || !agrees || len(shown.nodes) == 0 {
 		return false, err
 	}
-	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, earlier)
+	approved, approvedText, readable, err := approvedVersion(ctx, logger, tx, codec, artifactID, earlier)
 	if err != nil || !readable {
 		return false, err
 	}
-	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
+	_, alone, err := carryVerdictOver(ctx, codec, carryInput{approved: approved, approvedText: approvedText, version: tree}, turnCases)
 	if err != nil {
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}

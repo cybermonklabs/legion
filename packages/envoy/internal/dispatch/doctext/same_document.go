@@ -2,6 +2,8 @@ package doctext
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -45,6 +47,24 @@ func SameDocument(ctx context.Context, codec Codec, one, other Text) (bool, erro
 	}
 	compared.footnotes = append(leftLabels, rightLabels...)
 	return compared.parts(ctx, left, right)
+}
+
+// DocumentSum is a sum of the document that text holds, whatever the spelling, for a comparison of many
+// texts that are not kept. Two texts have one sum where SameDocument says true of them, if each call
+// gets the other text's writer as beside. It answers false for a text that codec refuses.
+func DocumentSum(ctx context.Context, codec Codec, text Text, beside *int) (sum [sha256.Size]byte, read bool, err error) {
+	readings, err := codec.Read(ctx, []Piece{{Markdown: text.Markdown, Source: Stored, Place: Whole}})
+	if err != nil || readings[0].Refused != nil {
+		return sum, false, err
+	}
+	whole := sha256.New()
+	for _, block := range readings[0].Blocks {
+		fmt.Fprintln(whole, pmdoc.BlockSum(block))
+	}
+	if writesEmptyParagraphs(text.Writer) && writesEmptyParagraphs(beside) {
+		fmt.Fprint(whole, emptyLines(text.Markdown))
+	}
+	return [sha256.Size]byte(whole.Sum(nil)), true, nil
 }
 
 func writesEmptyParagraphs(writer *int) bool {

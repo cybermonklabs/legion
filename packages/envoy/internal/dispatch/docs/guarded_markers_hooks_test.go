@@ -15,6 +15,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -292,7 +293,7 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	if guardedMarkerCount(t, database, room) != 0 {
 		t.Fatal("the landing left its marker")
 	}
-	report, err := CheckStoredOrder(context.Background(), database.Pool, room, time.Time{})
+	report, err := CheckStoredOrder(context.Background(), database.Pool, doctext.Go(), room, time.Time{})
 	if err != nil || !report.Clean() || report.UpdatesAwaitingPredecessor != 0 {
 		t.Fatalf("stored order = %+v, %v; want clean with nothing awaiting", report, err)
 	}

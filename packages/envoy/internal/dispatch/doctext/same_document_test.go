@@ -34,6 +34,15 @@ func sameDocument(t *testing.T, codec doctext.Codec, one, other doctext.Text) bo
 	return same
 }
 
+func documentSum(t *testing.T, text, beside doctext.Text) [32]byte {
+	t.Helper()
+	sum, read, err := doctext.DocumentSum(t.Context(), doctext.Go(), text, beside.Writer)
+	if err != nil || !read {
+		t.Fatalf("the sum of %q: read %t, %v", text.Markdown, read, err)
+	}
+	return sum
+}
+
 func TestOneDocumentInTwoSpellings(t *testing.T) {
 	t.Parallel()
 	today, editor, before := writer(pmdoc.RendererVersion), writer(doctext.EditorWriter), writer(12)
@@ -161,9 +170,12 @@ func TestTwoTextsReadInPartsAreWhatTheyAreReadWhole(t *testing.T) {
 		}
 		whole := readWhole(t, one, other, today)
 		verdicts[whole]++
-		for name, same := range map[string]bool{"": sameDocument(t, doctext.Go(), one, other), ", the other way": sameDocument(t, doctext.Go(), other, one)} {
+		for name, same := range map[string]bool{
+			"read in parts": sameDocument(t, doctext.Go(), one, other), "read in parts, the other way": sameDocument(t, doctext.Go(), other, one),
+			"by their sums": documentSum(t, one, other) == documentSum(t, other, one),
+		} {
 			if same != whole {
-				t.Errorf("read in parts%s, the texts are the same document: %t; read whole: %t\n%q\n%q", name, same, whole, one.Markdown, other.Markdown)
+				t.Errorf("%s, the texts are the same document: %t; read whole: %t\n%q\n%q", name, same, whole, one.Markdown, other.Markdown)
 			}
 		}
 	}
@@ -212,6 +224,12 @@ func TestACodecWithoutAnAnswerSaysNothingOfTwoTexts(t *testing.T) {
 	_, err := doctext.SameDocument(t.Context(), doctexttest.Failing(doctext.ErrLimit), doctext.Text{Markdown: "a\n"}, doctext.Text{Markdown: "b\n"})
 	if !errors.Is(err, doctext.ErrLimit) {
 		t.Errorf("the comparison ends in %v, want %v", err, doctext.ErrLimit)
+	}
+	if _, _, err := doctext.DocumentSum(t.Context(), doctexttest.Failing(doctext.ErrLimit), doctext.Text{Markdown: "a\n"}, nil); !errors.Is(err, doctext.ErrLimit) {
+		t.Errorf("the sum ends in %v, want %v", err, doctext.ErrLimit)
+	}
+	if _, read, err := doctext.DocumentSum(t.Context(), doctext.Go(), doctext.Text{Markdown: ":::future{#a}\nBody.\n:::\n"}, nil); read || err != nil {
+		t.Errorf("the sum of a text with an unknown block: read %t, %v", read, err)
 	}
 }
 

@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -160,11 +163,15 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 	const (
 		today            = ":::callout{#way kind=\"note\" title=\"The way&#xA;C:\\temp\"}\nTake it.\n:::\n\nAnother paragraph.\n"
 		older            = ":::callout{#way kind=\"note\" title=\"The way\\nC:\\\\temp\"}\nTake it.\n:::\n\nAnother paragraph.\n"
+		bare             = "First [one] paragraph.\n\nSecond [two] paragraph.\n\nThird paragraph.\n"
+		bothSpellings    = "First \\[one] paragraph.\n\nSecond [two] paragraph.\n\nThird paragraph.\n"
 		laterUpdateAlone = `insert into doc_updates (artifact_id, version, update, content_changed)
 			select artifact_id, version + 1, update, false from doc_updates where artifact_id = $1 order by version desc limit 1`
 	)
 	for _, c := range []struct {
 		name     string
+		codec    doctext.Codec
+		today    string
 		stored   string
 		renderer int
 		change   string
@@ -180,7 +187,13 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 		{name: "a document that an open room answers", stored: older, renderer: 10, opened: true,
 			change: `with unchanged as (update doc_updates set content_changed = false where artifact_id = $1)
 				update artifact_versions set doc_update_version = 0 where artifact_id = $1`},
-		{name: "a text of a newer build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion + 1},
+		{name: "a text of the editor that reads back in another way", stored: older, renderer: doctext.EditorWriter, indexed: true},
+		{name: "a text of the Go code that the editor reads back in another way", codec: doctexttest.Respelled(), stored: older, renderer: pmdoc.RendererVersion, indexed: true},
+		{name: "a text of the editor that the editor reads back in another way", codec: doctexttest.Respelled(), stored: older, renderer: doctext.EditorWriter},
+		{name: "a document in both spellings that the editor wrote last", today: bare, stored: bothSpellings, renderer: doctext.EditorWriter, indexed: true},
+		{name: "a document in both spellings that the Go code wrote last", today: bare, stored: bothSpellings, renderer: pmdoc.RendererVersion, indexed: true},
+		{name: "a document in both spellings that the editor wrote last, read by it", codec: doctexttest.Respelled(), today: bare, stored: bothSpellings, renderer: doctext.EditorWriter, indexed: true},
+		{name: "a document in both spellings that the Go code wrote last, read by the editor", codec: doctexttest.Respelled(), today: bare, stored: bothSpellings, renderer: pmdoc.RendererVersion, indexed: true},
 		{name: "a text that this build cannot read, with no schema declared", stored: older + "\n:::future_block{#later}\nBody.\n:::\n", renderer: 10},
 		{name: "a version of a newer build whose schema this build does not read", stored: older, renderer: 10,
 			change: fmt.Sprintf(`insert into artifact_version_forms (version_id, schema_version)
@@ -193,8 +206,11 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 			database := storetest.Open(t)
 			service := newTestServiceOn(t, database)
 			service.settle = time.Hour
+			if c.codec != nil {
+				service.codec = c.codec
+			}
 			document := createIssueDocument(t, database, 1, "# First")
-			seedSettledDocument(t, service, document, today)
+			seedSettledDocument(t, service, document, cmp.Or(c.today, today))
 			if !c.opened {
 				if err := service.Evict(ctx, document); err != nil {
 					t.Fatalf("close the document's room: %v", err)
