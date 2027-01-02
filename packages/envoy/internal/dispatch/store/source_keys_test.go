@@ -209,6 +209,14 @@ func TestASourceIsFilledWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *tes
 		t.Run(source.name, func(t *testing.T) {
 			t.Parallel()
 			database := openOldSources(t)
+			if source.table == "agent_sessions" {
+				var name string
+				if err := database.Pool.QueryRow(t.Context(), "select current_database()").Scan(&name); err != nil {
+					t.Fatal(err)
+				}
+				changeRow(t, database, "alter database "+pgx.Identifier{name}.Sanitize()+" set log_min_duration_statement = 0")
+				t.Logf("source-fill SQL timing enabled on %s before resetting its connections", name)
+			}
 			slowFirstRun(t, database, source.table, "true")
 			got, _, err := fillSourcesThroughPauses(t, database, oldSource(source.table, source.id))
 			if err != nil || got[0].Unfilled {
