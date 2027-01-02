@@ -298,7 +298,7 @@ const suiteAttempts = `select ` + attemptSelect + ` from ci_workflow_runs where 
 // status context's gap touches that context. A stub row is no object of the head: a stub suite reads
 // as a suite the record does not hold, and a gone stub of a run touches the names of the suite its
 // workflow job names, and every name where none does.
-func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
+func Read(ctx context.Context, q store.BatchQueryer, repo, sha string) (Head, error) {
 	heads, err := ReadHeads(ctx, q, []HeadRef{{Repo: repo, SHA: sha}})
 	if err != nil {
 		return Head{}, err
@@ -336,7 +336,7 @@ type beginner interface {
 //
 // ReadHeads' own snapshot is read-only and leaves out the steps that a request takes before a commit (store.WithoutBeforeCommit).
 // The one that marks a request's key is an UPDATE, which PostgreSQL refuses in a read-only transaction even where it matches no row.
-func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+func ReadHeads(ctx context.Context, q store.BatchQueryer, refs []HeadRef) ([]Head, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
@@ -352,7 +352,7 @@ func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 	return heads, err
 }
 
-func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+func readHeads(ctx context.Context, q store.BatchQueryer, refs []HeadRef) ([]Head, error) {
 	asked := askHeads(refs)
 	lanes, err := lanesOf(ctx, q, asked)
 	if err != nil {
@@ -478,10 +478,16 @@ type gaveUpRow struct {
 
 func (r *gaveUpRow) scanTargets() []any { return []any{&r.kind, &r.id, &r.name, &r.suite} }
 
-func readGaveUp(ctx context.Context, q store.Queryer, asked askedHeads, records []headRecord) error {
-	rows, err := q.Query(ctx, headGaveUp, asked.repos, asked.shas)
-	owed, err := byHead(rows, err, asked, (*gaveUpRow).scanTargets)
-	if err != nil {
+func readGaveUp(ctx context.Context, q store.BatchQueryer, asked askedHeads, records []headRecord) error {
+	var owed [][]gaveUpRow
+	batch := &pgx.Batch{}
+	restoreMode := store.QueuePlanCacheMode(batch, "force_generic_plan")
+	batch.Queue(headGaveUp, asked.repos, asked.shas).Query(func(rows pgx.Rows) (err error) {
+		owed, err = byHead(rows, nil, asked, (*gaveUpRow).scanTargets)
+		return err
+	})
+	restoreMode()
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	for i := range records {
