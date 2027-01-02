@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
@@ -70,6 +73,58 @@ type installedJoinedMerge struct {
 	Parents []struct {
 		SHA string `json:"sha"`
 	} `json:"parents"`
+}
+
+func startInstalledJoinedPostgres(t *testing.T) {
+	t.Helper()
+	image := os.Getenv("LEGION_TEST_JOINED_POSTGRES_IMAGE")
+	if image == "" || os.Getenv("DOCKER_HOST") == "" {
+		t.Fatal("the installed proof needs its declared Docker PostgreSQL image and DOCKER_HOST")
+	}
+	name := "legion-joined-checker-" + uuid.NewString()
+	password := uuid.NewString()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	start := exec.CommandContext(ctx, "docker", "run", "--detach", "--init", "--pull=never", "--name", name,
+		"--tmpfs", "/var/lib/postgresql", "--shm-size", "1g", "--publish", "127.0.0.1::5432", "--env", "POSTGRES_PASSWORD",
+		image, "-c", "shared_preload_libraries=pg_textsearch", "-c", "pg_textsearch.compress_segments=off")
+	start.Env = append(os.Environ(), "POSTGRES_PASSWORD="+password)
+	if output, err := start.CombinedOutput(); err != nil {
+		t.Fatalf("start the installed proof's PostgreSQL: %v: %s", err, output)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if output, err := exec.CommandContext(ctx, "docker", "rm", "--force", name).CombinedOutput(); err != nil {
+			t.Errorf("remove the installed proof's PostgreSQL: %v: %s", err, output)
+		}
+	})
+	output, err := exec.CommandContext(ctx, "docker", "port", name, "5432/tcp").CombinedOutput()
+	if err != nil {
+		t.Fatalf("read the installed proof's PostgreSQL port: %v: %s", err, output)
+	}
+	address := strings.TrimSpace(string(output))
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || host != "127.0.0.1" {
+		t.Fatalf("the installed proof's PostgreSQL needs a published loopback port, got %q", address)
+	}
+	dsn := (&url.URL{Scheme: "postgres", User: url.UserPassword("postgres", password),
+		Host: address, Path: "/postgres", RawQuery: "sslmode=disable"}).String()
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		probe, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		conn, err := pgx.Connect(probe, dsn)
+		if err != nil {
+			return false
+		}
+		return conn.Close(probe) == nil
+	}) {
+		t.Fatalf("the installed proof's PostgreSQL did not accept connections on %s", address)
+	}
+	t.Setenv("LEGION_TEST_PG_DSN", dsn)
+	t.Setenv("DISPATCH_TEST_DATABASE_URL", dsn)
+	t.Setenv("BROKER_TEST_DATABASE_URL", dsn)
+	t.Logf("installed proof's pinned PostgreSQL is reachable on %s", address)
 }
 
 func newInstalledJoinedDispatch(t *testing.T, dispatchBin, listenerBin string) *installedJoinedDispatch {
@@ -154,10 +209,11 @@ func installedJoinedHost(t *testing.T) string {
 	for _, address := range addresses {
 		ip, _, err := net.ParseCIDR(address.String())
 		if err == nil && ip.To4() != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+			t.Logf("installed sandbox fixture uses non-loopback IPv4 %s", ip)
 			return ip.String()
 		}
 	}
-	t.Fatal("the installed sandbox proof needs a non-loopback IPv4 address on its node")
+	t.Fatal("the installed sandbox proof requires a non-loopback IPv4 address in the test's network namespace")
 	return ""
 }
 

@@ -39,6 +39,7 @@ func TestInstalledJoinedCheckerUpgrade(t *testing.T) {
 	if len(b.entries) <= len(a.entries) || !slices.Equal(b.entries[:len(a.entries)], a.entries) {
 		t.Fatal("candidate daemon API order does not extend A's exact entry prefix")
 	}
+	startInstalledJoinedPostgres(t)
 	listener := os.Getenv(statesListenerBinEnv)
 	if listener == "" {
 		listener = testbuild.EnvoyBinary(t, "./cmd/listener")

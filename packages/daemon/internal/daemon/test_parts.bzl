@@ -3,6 +3,7 @@
 load("//bazel/bun:defs.bzl", "bun_output")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
 load("//bazel/go:test_pipeline.bzl", "part_of")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:joined-checker-upgrade.bzl", "joined_checker_upgrade_writers")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
@@ -189,6 +190,7 @@ PART_TESTS = (
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     installed = joined_checker_upgrade_writers("joined_checker_upgrade")
+    postgres = "//bazel/images:ci_pgvector_textsearch"
     go_test_part(
         name = "joined_checker_upgrade_live_test",
         size = "large",
@@ -203,16 +205,15 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         env = dict(
             daemon_test_env,
             LEGION_TEST_JOINED_AGENT_SECRETS = "$(rlocationpath //packages/envoy/cmd/cipher:cipher)",
+            LEGION_TEST_JOINED_POSTGRES_IMAGE = IMAGE_TAGS[postgres],
             **installed.env
         ),
-        images = [],
-        services = [
-            "nats_jetstream",
-            "postgres",
-        ],
+        images = [postgres],
+        services = [],
         shared = True,
         tags = [
             "manual",
+            "requires-docker",
             "requires-userns",
             "x86_64",
         ],
