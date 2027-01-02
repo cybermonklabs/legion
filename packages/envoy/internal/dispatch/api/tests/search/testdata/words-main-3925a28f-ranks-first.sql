@@ -1,4 +1,4 @@
-text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
+text_versions as not materialized (select case v.kind when 'message' then 'comment' else v.kind end as kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'
                   and (select s.spec_vector from public.search_text_versions_spec s
@@ -8,17 +8,16 @@ text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_k
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version), 'C'), v.search)
              else v.search
         end as search,
-        case v.kind
-          when 'comment' then (select c.deleted_at from public.comments c
-                                where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
-          when 'message' then (select m.deleted_at from public.messages m
-                                where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
+        case when v.kind in ('comment', 'message')
+             then (select c.deleted_at from public.comments c
+                    where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
         end as deleted_at,
-        v.search as match_search
+        v.search as match_search,
+        v.kind as stored_kind
    from public.search_text_versions v
   where v.started_at <= {cut}
     and not exists (select from public.search_text_versions l
-                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
+                     where l.kind = any(case when v.kind in ('comment', 'message') then '{comment,message}'::text[] else array[v.kind] end) and l.id = v.id and l.event_seq > v.event_seq
                        and l.started_at <= {cut})),
 status_comment_versions as materialized (
   select 'comment'::text as kind, c.id::text as id, c.issue_key, v.project_key,
@@ -133,7 +132,7 @@ text_standing as materialized (
          left join public.issues owned_issue on owned_issue.key = owned_post.issue_key
          left join public.artifacts owned_file on owned_file.id = owned_post.artifact_id
           where owned_post.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
-            and ($2 = '' or coalesce(owned_issue.project_key, owned_file.project_key) = $2) and /* access test */ (nullif(/* project access: OwnedRowClause */ coalesce((case when (coalesce(owned_issue.project_key, owned_file.project_key)) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (coalesce(owned_issue.project_key, owned_file.project_key))), false)
+            and (owned_post.issue_key is not null or owned_post.artifact_id is not null) and ($2 = '' or coalesce(owned_issue.project_key, owned_file.project_key) = $2) and /* access test */ (nullif(/* project access: OwnedRowClause */ coalesce((case when (coalesce(owned_issue.project_key, owned_file.project_key)) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (coalesce(owned_issue.project_key, owned_file.project_key))), false)
 		else /* project access: PartyClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false)
 		or ((('person:' || ((select q.viewer from q)::jsonb->>'person')) = any((case when (owned_file.session_id) is not null then array['session:' || (owned_file.session_id)] end)::text[])
 				or ('session:' || ((select q.viewer from q)::jsonb->>'session')) = any((case when (owned_file.session_id) is not null then array['session:' || (owned_file.session_id)] end)::text[])
@@ -197,12 +196,6 @@ text_standing as materialized (
   union all
   select v.kind, v.id, v.r
     from text_matched v
-   where v.kind = 'message' and ($2 = '' or v.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null)
-     and (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) is not null
-     and not exists (select from public.messages d where d.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) and d.deleted_at is not null)
-  union all
-  select v.kind, v.id, v.r
-    from text_matched v
    where v.kind = 'issue' and not (v.id = any((select q.own_keys from q)::text[]))
      and (case when exists (select from public.issues standing_issue
                              where standing_issue.key = v.id and ($2 = '' or standing_issue.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (standing_issue.project_key)), false), false) is not null))
@@ -245,23 +238,6 @@ text_bounds as materialized (
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
 	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)
 		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = s.id), true) and true)
-              order by s.r desc limit $7) top) as r
-  union all
-  select 'message' as kind, (
-           select min(top.r) from (
-             select s.r from (select w.id, w.r from text_standing w where w.kind = 'message' order by w.r desc offset 0) s
-              where /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
   union all
   select 'issue' as kind, (
@@ -311,13 +287,13 @@ text_bounds as materialized (
 text_candidates as materialized (
   select w.kind, w.id::uuid as id, w.r
     from text_standing w join text_bounds b on b.kind = w.kind and w.r >= b.r
-   where w.kind in ('comment', 'ask', 'message')
+   where w.kind in ('comment', 'ask')
 ),
 text_posts as materialized (
   select w.kind, c.id, c.issue_key, c.artifact_id, c.created_at, w.r
     from text_candidates w
     join public.comments c on c.id = w.id
-   where w.kind = 'comment'
+   where w.kind = 'comment' and (c.issue_key is not null or c.artifact_id is not null)
   union all
   select w.kind, k.id, k.issue_key, k.artifact_id, k.created_at, w.r
     from text_candidates w
@@ -328,11 +304,6 @@ text_posts as materialized (
 			(a.created_at) as created_at
 		from public.asks a) k on k.id = w.id
    where w.kind = 'ask'
-  union all
-  select w.kind, m.id, m.issue_key, null::uuid, m.created_at, w.r
-    from text_candidates w
-    join public.messages m on m.id = w.id
-   where w.kind = 'message'
 ),
 text_issues as materialized (
   select i.key, i.project_key, i.title, i.status, i.updated_at
