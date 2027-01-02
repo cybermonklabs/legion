@@ -1,15 +1,13 @@
 package graphkit
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-type ReasoningAuthor struct {
-	Kind string `json:"kind" enum:"person,session"`
-	ID   string `json:"id"`
-}
+type ReasoningAuthor = displaymodel.ReasoningAuthor
 
 type StoredEnd struct {
 	Kind, Id string `json:"-" dispatch:"private"`

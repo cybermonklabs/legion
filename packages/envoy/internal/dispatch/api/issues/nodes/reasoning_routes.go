@@ -382,7 +382,7 @@ func (s *Server) writeRiskFrom(w http.ResponseWriter, r *http.Request, input ris
 		PreventedBy: preventedBy, Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
-	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) { answer.Texts(reader.Text) })
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.Texts)...)
 	routing.WriteJSON(w, http.StatusCreated, answer)
 }
