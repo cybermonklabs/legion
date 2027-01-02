@@ -148,3 +148,34 @@ func EveryEscape(text string, byEditor []pmdoc.Bytes, grew func(paragraph textpa
 		return min(size, size+grew(paragraph)) >= Large && inOne(byEditor, pmdoc.Bytes{From: paragraph.Start, To: paragraph.End})
 	}
 }
+
+// Standing are the sums of the LongTexts that the editor's code writes as they stand in markdown.
+// reading is its reading of markdown, with WriteBack.
+func Standing(markdown string, reading doctext.Reading) [][]byte {
+	written := reading.Written
+	if reading.Refused != nil || written == nil || !written.Same || len(written.Starts) != len(reading.Starts) {
+		return nil
+	}
+	var sums [][]byte
+	for index := range reading.Starts {
+		text, again := blockAt(markdown, reading.Starts, index), blockAt(written.Markdown, written.Starts, index)
+		stands := map[string]bool{}
+		for _, part := range LongTexts(again) {
+			stands[again[part.From:part.To]] = true
+		}
+		for _, part := range LongTexts(text) {
+			if stands[text[part.From:part.To]] {
+				sums = append(sums, Sum(text[part.From:part.To]))
+			}
+		}
+	}
+	return sums
+}
+
+func blockAt(markdown string, starts []int, index int) string {
+	end := len(markdown)
+	if index+1 < len(starts) {
+		end = starts[index+1]
+	}
+	return strings.TrimRight(markdown[starts[index]:end], "\n")
+}

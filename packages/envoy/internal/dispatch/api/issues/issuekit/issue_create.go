@@ -224,6 +224,12 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	markdown := input.SeededSpec()
+	readCtx, err := s.Deps.Docs.ReadNewTextAhead(r.Context(), markdown)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	r = r.WithContext(readCtx)
 	var tx pgx.Tx
 	var trees *treelocks.Trees
 	var ledger *docs.Ledger

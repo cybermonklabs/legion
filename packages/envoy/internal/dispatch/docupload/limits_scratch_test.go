@@ -112,6 +112,17 @@ func (w words) documents() []sized {
 	for _, size := range []int{4, 16, 32} {
 		out = append(out, sized{name: fmt.Sprintf("68 KB, %d KB in the agent's spelling", size), markdown: w.around(w.withSigns(size<<10), 68<<10), least: 100, asSent: true})
 	}
+	var sections []string
+	for length := 0; length < 68<<10; {
+		items := make([]string, 6)
+		for index := range items {
+			items[index] = "* " + w.paragraph(60+w.IntN(120))
+		}
+		section := "## " + w.some(4) + "\n\n" + w.paragraph(500) + "\n\n" + strings.Join(items, "\n") + "\n\n" + w.paragraph(300)
+		sections = append(sections, section)
+		length += len(section)
+	}
+	out = append(out, sized{name: "68 KB, each list with other signs", markdown: strings.Join(sections, "\n\n") + "\n", least: 200, asSent: true})
 	out = append(out, sized{name: "1 MB, one paragraph of 640 KB", least: 600_000, markdown: w.around(w.paragraph(640_000), mib)})
 	var long []string
 	for size := 50_000; size <= 100_000; size += 10_000 {
@@ -228,7 +239,7 @@ func TestLimits(t *testing.T) {
 				text = document.markdown
 				at := 0
 				for block := range strings.SplitSeq(text, "\n\n") {
-					if len(block) >= document.least && !strings.HasPrefix(block, "Signs") {
+					if len(block) >= document.least && !strings.HasPrefix(block, "Signs") && !strings.HasPrefix(block, "* ") {
 						large = append(large, pmdoc.Bytes{From: at, To: at + len(block)})
 					}
 					at += len(block) + 2
@@ -243,6 +254,22 @@ func TestLimits(t *testing.T) {
 			for range count {
 				block := large[changes.IntN(len(large))]
 				sentOf[arm] = append(sentOf[arm], text[:block.From]+changes.changed(text[block.From:block.To])+text[block.To:])
+			}
+		}
+		sumsOf := map[string][][]byte{}
+		if document.asSent {
+			for arm, codec := range map[string]doctext.Codec{"go    ": doctext.Go(), "editor": editor} {
+				var walls []time.Duration
+				for _, text := range sentOf[arm][:10] {
+					started := time.Now()
+					reading, err := docupload.Read(t.Context(), codec, storedOf[arm], text, func() ([][]byte, error) { return nil, nil })
+					if err != nil {
+						t.Fatal(err)
+					}
+					walls = append(walls, time.Since(started))
+					sumsOf[arm] = reading.Alike
+				}
+				fmt.Printf("%-34s %-30s %s  %s  %d parts read alike\n", document.name, "the first upload, reading alone", arm, measured(walls), len(sumsOf[arm]))
 			}
 		}
 		results := map[string][]string{}
@@ -264,7 +291,7 @@ func TestLimits(t *testing.T) {
 				var running sync.WaitGroup
 				begun := time.Now()
 				upload := func(at int, started time.Time) {
-					text, why := uploadOnce(t, arm.codec, storedOf[arm.name], sentOf[arm.name][at%count])
+					text, why := uploadOnce(t, arm.codec, storedOf[arm.name], sentOf[arm.name][at%count], sumsOf[arm.name])
 					walls[at] = time.Since(started)
 					mu.Lock()
 					defer mu.Unlock()
@@ -308,8 +335,8 @@ func TestLimits(t *testing.T) {
 	}
 }
 
-func uploadOnce(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string) (string, string) {
-	reading, err := docupload.Read(t.Context(), codec, stored, text)
+func uploadOnce(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string, sums [][]byte) (string, string) {
+	reading, err := docupload.Read(t.Context(), codec, stored, text, func() ([][]byte, error) { return sums, nil })
 	if err != nil {
 		t.Error(err)
 		return "", "error"

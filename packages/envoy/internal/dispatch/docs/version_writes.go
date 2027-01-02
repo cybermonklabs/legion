@@ -321,7 +321,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 		if err := insert(b); err != nil {
 			return err
 		}
-		queueEditorBlocks(b, artifactID, markdown, layout)
+		editortexts.KeepWritten(b, artifactID, markdown, layout)
 		if !known {
 			return nil
 		}

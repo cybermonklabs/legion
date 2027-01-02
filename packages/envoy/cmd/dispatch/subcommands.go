@@ -90,6 +90,9 @@ var subcommands = []subcommand{
 	{name: "key-fill", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return keyFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{name: "keep-editor-texts", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return keepEditorTexts(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{name: "recount-search-words", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return recountSearchWords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},

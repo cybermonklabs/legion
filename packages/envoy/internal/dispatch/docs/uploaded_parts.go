@@ -9,14 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func (s *Service) readUploadOver(ctx context.Context, was *pmdoc.RenderedDocument, live *pmdoc.Node, markdown string) (uploadReading, error) {
+func (s *Service) readUploadOver(ctx context.Context, artifactID string, was *pmdoc.RenderedDocument, live *pmdoc.Node, markdown string) (uploadReading, error) {
 	if _, edits := s.codec.Editor(); !edits {
 		return readUpload(pmdoc.ParseWritten, live, markdown)
 	}
 	if was == nil {
-		was = &pmdoc.RenderedDocument{Tree: &pmdoc.Node{Type: "doc"}, Schema: pmdoc.ServedSchema()}
+		was = noDocument()
 	}
-	reading, err := docupload.Read(ctx, s.codec, was, markdown)
+	reading, err := s.readChanges(ctx, artifactID, was, markdown)
 	if err != nil {
 		return uploadReading{}, err
 	}
@@ -44,7 +44,7 @@ func (s *Service) uploadOf(ctx context.Context, was *pmdoc.RenderedDocument, liv
 	if err != nil {
 		return uploadReading{}, &textRefusalError{uploadRefusal(err)}
 	}
-	upload := uploadReading{live: live, stands: made.Stands, stored: renderedTree{
+	upload := uploadReading{live: live, alike: reading.Alike, stands: made.Stands, stored: renderedTree{
 		tree: stored.Tree, markdown: stored.Markdown, offsets: stored.Offsets, layout: stored.Layout,
 	}}
 	upload.read = upload.stored.readAs(stored.ReadBackOf())

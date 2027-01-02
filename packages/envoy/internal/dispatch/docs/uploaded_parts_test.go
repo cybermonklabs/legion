@@ -62,7 +62,7 @@ func readingOf(t *testing.T, was *pmdoc.RenderedDocument) pmdoc.TextReading {
 func sameUpload(t *testing.T, was *pmdoc.RenderedDocument, live *pmdoc.Node, markdown string) {
 	t.Helper()
 	read := func(codec doctext.Codec) (uploadReading, string) {
-		read, err := (&Service{codec: codec}).readUploadOver(t.Context(), was, live, markdown)
+		read, err := (&Service{codec: codec}).readUploadOver(t.Context(), "", was, live, markdown)
 		if err == nil && live != nil {
 			err = refuseChangedAsks(live, read.stored.tree, readWrittenAskBlockStrictly, newAskMarkdown())
 		} else if err == nil {

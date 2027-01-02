@@ -319,9 +319,18 @@ func (s *Server) storeArtifact(
 	if kind == "doc" {
 		documentkit.Of(s.Server).PauseUploadWrite(r.Context(), target, input.Name)
 	}
+	begin := s.BeginInTurn
+	if _, edits := s.Deps.Docs.Codec().Editor(); kind == "doc" && edits {
+		ctx, beginAfterReading, err := s.readBeforeLock(r.Context(), target, input)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		r, begin = r.WithContext(ctx), beginAfterReading
+	}
 	newDocument := uuid.NewString()
 	var destination documentkit.UploadDestination
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := begin(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if destination, err = documentkit.Of(s.Server).LockUploadDestination(ctx, tx, target, input, kind, newDocument); err != nil {
 			return err
 		}
@@ -546,6 +555,26 @@ func (s *Server) storeArtifact(
 	} else {
 		routing.WriteJSON(w, http.StatusCreated, responsePayload)
 	}
+}
+
+type beginTurn func(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error)
+
+func (s *Server) readBeforeLock(ctx context.Context, target core.ArtifactTarget, input documentkit.ArtifactUploadInput) (context.Context, beginTurn, error) {
+	destination, err := documentkit.Of(s.Server).UploadDestinationOf(ctx, s.Deps.Store.Pool, target, input.Name, "doc")
+	switch _, refused := errors.AsType[*apicode.Refused](err); {
+	case refused:
+		return ctx, s.BeginInTurn, nil
+	case err != nil:
+		return ctx, s.BeginInTurn, err
+	case destination.Created || destination.Converted:
+		ctx, err = s.Deps.Docs.ReadNewTextAhead(ctx, string(input.Content))
+		return ctx, s.BeginInTurn, err
+	}
+	artifact := destination.Artifact
+	ctx, load := s.Deps.Docs.LoadUploadBeforeLock(ctx, artifact.ID, string(input.Content), *store.OwnerOf(artifact.IssueKey, &artifact.ID))
+	return ctx, func(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+		return s.BeginInTurnLoading(ctx, load, opening)
+	}, nil
 }
 
 func artifactKind(mediaType, declared string, content []byte) (kind, storedType string) {

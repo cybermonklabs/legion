@@ -242,6 +242,7 @@ type uploadReading struct {
 	stored renderedTree
 	stands *pmdoc.StandIns
 	read   pmdoc.WrittenReadBack
+	alike  [][]byte
 
 	unlinked func(live *pmdoc.Node) (uploadReading, error)
 }

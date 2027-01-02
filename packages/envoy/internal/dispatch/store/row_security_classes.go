@@ -350,7 +350,7 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_settings":                    {Class: RowSecurityServer, Holds: "the repositories that deliveries leave out", Requests: true},
 	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true},
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true},
-	"document_editor_blocks":               {Class: RowSecurityServer, Holds: "a document, and the hashes of its large blocks", Requests: true},
+	"document_editor_texts":                {Class: RowSecurityServer, Holds: "a document, and hashes of its texts and of uploads", Requests: true},
 	"document_scope_questions":             {Class: RowSecurityServer, Holds: "a document, and the asks that its questions lead to", Surface: "content"},
 	"document_version_totals":              {Class: RowSecurityServer, Holds: "a document, and the hash of its text", Requests: true},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},

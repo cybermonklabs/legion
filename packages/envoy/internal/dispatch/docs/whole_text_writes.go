@@ -11,8 +11,10 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/editortexts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func SeedRendering(markdown string) (string, error) {
@@ -39,6 +41,30 @@ func seedRendering(markdown string, working stillWorking) (seeded renderedTree, 
 	}
 	read = seeded.readAs(read)
 	return seeded, read, nil
+}
+
+func (s *Service) seedOfUpload(ctx context.Context, artifactID, markdown string, working stillWorking) (seeded renderedTree, read pmdoc.WrittenReadBack, err error) {
+	if _, edits := s.codec.Editor(); !edits {
+		return seedRendering(markdown, working)
+	}
+	upload, err := s.readUploadOver(ctx, artifactID, nil, nil, markdown)
+	if err == nil {
+		upload, err = upload.withoutImageLinksWhereTooLarge(markdown, "", working)
+	}
+	if err != nil {
+		var refused *textRefusalError
+		if errors.As(err, &refused) {
+			err = refused.error
+		}
+		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+	}
+	seeded, err = seedOf(upload.stored.tree, func() (renderedTree, error) {
+		if err := weigh(renderingOf(""), renderingOf(upload.stored.markdown)); err != nil {
+			return renderedTree{}, &renderingRefusal{err}
+		}
+		return upload.stored, nil
+	})
+	return seeded, upload.read, err
 }
 
 func seedOf(tree *pmdoc.Node, rendered func() (renderedTree, error)) (renderedTree, error) {
@@ -89,13 +115,14 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if held {
 		ledgerFrom(ctx).tookSchema(artifactID, judged)
 	}
+	defer dropAhead(ctx)
 	working := s.stillWorkingIn(ctx)
 	made, err := repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (seedWrite, error) {
 		if held && overtaken {
 			return seedWrite{}, ErrSeedOvertaken
 		}
 		schema := pmdoc.ServedSchema()
-		seeded, read, err := seedRendering(markdown, working)
+		seeded, read, err := s.seedOfUpload(ctx, artifactID, markdown, working)
 		if err != nil {
 			return seedWrite{}, err
 		}
@@ -162,6 +189,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var canonical string
 	var read pmdoc.WrittenReadBack
 	var unchanged bool
+	var alike [][]byte
 	var written renderedTree
 	var orphans int
 	var whole wholeText
@@ -175,7 +203,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		var currentMarkdown string
 		if err == nil {
 			if was, err = before(); err == nil {
-				was, err = s.withEditorBlocks(ctx, artifactID, was)
+				was, err = s.withWrittenTexts(ctx, artifactID, was)
 			}
 			if err == nil {
 				currentMarkdown = was.Markdown
@@ -201,7 +229,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if err := working(); err != nil {
 			return err
 		}
-		upload, err := s.readUploadOver(ctx, was, current, markdown)
+		upload, err := s.readUploadOver(ctx, artifactID, was, current, markdown)
 		if err != nil {
 			return err
 		}
@@ -211,7 +239,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if upload, err = upload.withoutImageLinksWhereTooLarge(markdown, currentMarkdown, working); err != nil {
 			return err
 		}
-		current, written, read = upload.live, upload.stored, upload.read
+		current, written, read, alike = upload.live, upload.stored, upload.read, upload.alike
 		target := written.tree
 		canonical = written.markdown
 		if repairing {
@@ -318,6 +346,14 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return Stored{}, refused.error
 		}
 		return Stored{}, wrapUnlessTooLarge(err, "replace live document")
+	}
+	if len(alike) > 0 {
+		if err := write(ctx, tx, func(b *store.WriteBatch) error {
+			editortexts.KeepAlike(b, artifactID, alike)
+			return nil
+		}); err != nil {
+			return Stored{}, err
+		}
 	}
 	ledger := ledgerFrom(ctx)
 	ledger.uploaded(artifactID, orphans)

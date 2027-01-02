@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `envoy-dispatch keep-editor-texts` reads each document that has a paragraph of 4 KB or more with the document editor's own code, and keeps a hash of each such paragraph that this code writes as it stands.
+  A server that writes documents with the editor's code then reads a change inside such a paragraph without the rest of it.
+  Run it once before `DISPATCH_EDITOR_CODE` goes on, and again after a release with another version of that code.
+  It changes no document, makes no version, can run beside a server and more than once, and prints counts and the last document it finished, which `--after` takes to go on after a stop.
+  A build that does not hold the document editor's code refuses the command.
+time: 2027-01-02T10:15:00Z
+custom:
+  Issue: INFRA-8402

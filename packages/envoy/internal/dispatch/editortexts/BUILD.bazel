@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "editortexts",
+    srcs = [
+        "editortexts.go",
+        "fill.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/editortexts",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/blockcut",
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/pagedread",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/versions",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "editortexts_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "fill_test.go",
+        "main_test.go",
+    ],
+    services = ["postgres_dispatch"],
+    shards = 1,  # keep
+    deps = [
+        ":editortexts",
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/blockcut",
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
+        "//packages/envoy/internal/dispatch/pagedread",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

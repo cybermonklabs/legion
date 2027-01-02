@@ -65,7 +65,7 @@ func TestAnUploadKeepsWhichLargeBlocksTheEditorsCodeWrote(t *testing.T) {
 			t.Errorf("%s: the editor's code cuts %d times, want %d", step.name, askedToCut, step.cuts)
 		}
 		var sums [][]byte
-		if err := rig.database.Pool.QueryRow(t.Context(), `select sums from document_editor_blocks where artifact_id = $1`, artifactID).Scan(&sums); err != nil {
+		if err := rig.database.Pool.QueryRow(t.Context(), `select written from document_editor_texts where artifact_id = $1`, artifactID).Scan(&sums); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		var want []string
@@ -81,7 +81,7 @@ func TestAnUploadKeepsWhichLargeBlocksTheEditorsCodeWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	document, err := rig.service.withEditorBlocks(t.Context(), artifactID, &pmdoc.RenderedDocument{Tree: tree, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: pmdoc.ServedSchema()})
+	document, err := rig.service.withWrittenTexts(t.Context(), artifactID, &pmdoc.RenderedDocument{Tree: tree, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: pmdoc.ServedSchema()})
 	if err != nil {
 		t.Fatal(err)
 	}

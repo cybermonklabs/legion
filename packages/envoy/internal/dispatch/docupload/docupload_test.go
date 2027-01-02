@@ -120,7 +120,7 @@ func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 		t.Run(upload.Name, func(t *testing.T) {
 			t.Parallel()
 			stored := storedText(t, upload.Stored)
-			reading, err := docupload.Read(t.Context(), doctext.Go(), stored, upload.Uploaded)
+			reading, err := docupload.Read(t.Context(), doctext.Go(), stored, upload.Uploaded, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,7 +181,7 @@ func TestAnUploadReadsItsWholeTextWhereTheStoredOneIsUnsure(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			stored := test.unsure(storedText(t, before))
-			reading, err := docupload.Read(t.Context(), doctext.Go(), stored, after)
+			reading, err := docupload.Read(t.Context(), doctext.Go(), stored, after, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -209,7 +209,7 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	stored := storedText(t, callout(inside[7], inside[300]))
 	text := callout("Another seventh.", inside[300]+"\n\n- and a list")
 	codec := &counted{Codec: doctext.Go()}
-	reading, err := docupload.Read(t.Context(), codec, stored, text)
+	reading, err := docupload.Read(t.Context(), codec, stored, text, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestAPartThatNamesAFootnoteHasTheFootnotesOfTheDocument(t *testing.T) {
 	stored := storedText(t, "Before.\n\na_b see[^note] end\n\n[^note]: The note.\n\n[^other]: The other one.\n")
 	for upload, want := range map[string][]string{"a_b see[^note] the end": {"note", "other"}, "a_b see the end": nil} {
 		codec := &counted{Codec: doctext.Go()}
-		reading, err := docupload.Read(t.Context(), codec, stored, strings.Replace(stored.Markdown, "a_b see[^note] end", upload, 1))
+		reading, err := docupload.Read(t.Context(), codec, stored, strings.Replace(stored.Markdown, "a_b see[^note] end", upload, 1), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +298,7 @@ func TestAnUploadWithOtherBackslashesKeepsTheStoredText(t *testing.T) {
 					{"without backslashes", escaped, text, strings.Replace(escaped.Markdown, test.old, test.new, strings.Count(text, test.new))},
 					{"with backslashes", bare, strings.Replace(escaped.Markdown, test.old, test.new, strings.Count(text, test.new)), text},
 				} {
-					reading, err := docupload.Read(t.Context(), doctext.Go(), way.stored, way.upload)
+					reading, err := docupload.Read(t.Context(), doctext.Go(), way.stored, way.upload, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -410,7 +410,7 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 				stored.Layout = stored.Layout.WithEditorBytes(wholeBlocksOf(stored))
 			}
 			codec := &counted{Codec: wordsEditor{Codec: doctext.Go(), t: t, declines: test.declines}}
-			reading, err := docupload.Read(t.Context(), codec, stored, text)
+			reading, err := docupload.Read(t.Context(), codec, stored, text, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -431,10 +431,55 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 				return
 			}
 			codec.pieces = nil
-			again, err := docupload.Read(t.Context(), codec, got, strings.Replace(text, "Sentence 40 has", "Sentence 40 had", 1))
+			again, err := docupload.Read(t.Context(), codec, got, strings.Replace(text, "Sentence 40 has", "Sentence 40 had", 1), nil)
 			if err != nil || len(codec.pieces) > 0 || len(again.Changes) != 1 || again.Changes[0].Inside == nil {
 				t.Errorf("the next change read %d pieces and made %+v (%v), want the words around it alone", len(codec.pieces), again.Changes, err)
 			}
 		})
+	}
+}
+
+func TestAPartThatAnEarlierUploadHadIsNotReadAgain(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("The word foo_bar and a box [x] stand in it. ", 400) + "End."
+	text := "Before.\n\n" + long + "\n\nMiddle.\n\nAfter[^note].\n\n[^note]: The note.\n"
+	stored := withBackslashes(t, storedText(t, text), "_")
+	var kept [][]byte
+	recalled := 0
+	upload := func(old, next, wants string) (read int) {
+		t.Helper()
+		codec := &counted{Codec: doctext.Go()}
+		reading, err := docupload.Read(t.Context(), codec, stored, strings.Replace(text, old, next, 1), func() ([][]byte, error) {
+			recalled++
+			return kept, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, piece := range codec.pieces {
+			read += len(piece.Markdown)
+		}
+		kept = append(kept, reading.Alike...)
+		got, err := made(t, doctext.Go(), stored, reading)
+		if want := strings.Replace(wants, old, next, 1); err != nil || got.Markdown != want {
+			t.Errorf("the upload stores (%v, whole text: %q)\n%.300s\nwant\n%.300s", err, reading.Why, got.Markdown, want)
+		}
+		return read
+	}
+	if read := upload("After", "Later", stored.Markdown); read < 2*len(long) || len(kept) != 1 {
+		t.Errorf("the first upload reads %d bytes and keeps %d sums, want the long paragraph and one sum", read, len(kept))
+	}
+	if read := upload("After", "Last", stored.Markdown); read >= len(long) || len(kept) != 1 {
+		t.Errorf("the next upload reads %d bytes and keeps %d sums, want the change alone and the same sum", read, len(kept))
+	}
+	if read := upload("foo_bar", "foobar", text); read < len(long) {
+		t.Errorf("an upload that changes the long paragraph reads %d bytes, want all of it", read)
+	}
+	if recalled != 3 {
+		t.Errorf("the sums are read %d times for three uploads with a long part", recalled)
+	}
+	text, stored = "Before.\n\nAfter.\n", storedText(t, "Before.\n\nAfter.\n")
+	if upload("After", "Later", text); recalled != 3 {
+		t.Error("the sums are read for an upload of a few words")
 	}
 }

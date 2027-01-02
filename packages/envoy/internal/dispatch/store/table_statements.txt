@@ -164,7 +164,7 @@ document_block_texts text | the full text of each block of a document at each ve
 document_block_versions duty | which version of a document its blocks were last made from, and what is owed on them | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_blocks text | the blocks into which a document's newest text divides, each with a name that a link can use | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_edit_notices delivery | the notice, still to be sent, that a person changed a document
-document_editor_blocks view | which large blocks of a document the editor's code wrote, each by the hash of its text, so that a change inside one is read alone | from artifact_versions | nearest document_version_totals: a write replaces its row only together with the counts of a whole text that was read back
+document_editor_texts view | what the editor's code has said of the texts of a document, each by a hash: the long ones that it wrote, and the parts of uploads that read as the stored text | from artifact_versions | nearest document_version_totals: a write replaces its row only together with the counts of a whole text that was read back
 document_indexed_versions duty | every version of a document whose blocks the block index has recorded
 document_scope_questions duty | the questions of a document that its comments and asks were last linked against | nearest document_block_versions: a save locks that row first, so it would wait for the worker
 document_search view | the words of a document's newest version, in the form of the first word search | from artifact_versions

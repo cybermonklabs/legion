@@ -249,7 +249,7 @@ func respelled(t *testing.T, codec doctext.Codec, markdown string) (*pmdoc.Rende
 }
 
 func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string) (kind, problem string) {
-	got, err := docupload.Read(t.Context(), codec, stored, text)
+	got, err := docupload.Read(t.Context(), codec, stored, text, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
