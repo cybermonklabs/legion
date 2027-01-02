@@ -1524,6 +1524,10 @@ func (k *takeRun) verdict() {
 		}
 	}
 	k.note("VERDICT %s%s; failed %q; not proven %q; known faults %q; ran to its end %t; error of the rig or a stop %t: %s", result, original, k.failed, k.unproven, k.known, k.finished, k.rig, k.row.name)
+	if out := os.Getenv("UPGRADE_OUT"); out != "" && k.r != nil {
+		name := filepath.Join(filepath.Dir(out), "mainwatch", "u"+k.id+".daemon.log")
+		k.note("DAEMON LOG in %s: %v", name, os.WriteFile(name, []byte(k.r.logs.String()), 0o644))
+	}
 }
 
 func copyDatabase(t *testing.T, from string) string {
