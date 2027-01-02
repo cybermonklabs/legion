@@ -488,9 +488,9 @@ func (s *formStream) PublishStoredAs(_ context.Context, subject string, item con
 	return nil
 }
 
-// TestACopyOnItsFormIsTheAgentSubjectsCopy proves that a copy on the merge-state form keeps the topic,
-// the payload and the message id of the copy on the agent subject. The stream therefore stores one of
-// the two copies.
+// TestACopyOnItsFormIsTheAgentSubjectsCopy proves that a copy on the merge-state form keeps the
+// payload and the message id of the copy on the agent subject. The stream therefore stores one of the
+// two copies. Its topic names the session with no project.
 func TestACopyOnItsFormIsTheAgentSubjectsCopy(t *testing.T) {
 	t.Parallel()
 	dotted := PullRequest{Owner: "acme", Repo: "widgets.js", Number: "7"}
@@ -513,8 +513,8 @@ func TestACopyOnItsFormIsTheAgentSubjectsCopy(t *testing.T) {
 	if want := bus.KeyedMsgID(today, contracts.LegacyAgentSubject("ses_dotted")); got.msgID != want {
 		t.Errorf("the copy's message id is %q, want the agent subject's copy's %q", got.msgID, want)
 	}
-	if got.item.Topic != contracts.LegacyAgentSubject("ses_dotted") || got.item.DedupeKey != today.DedupeKey || got.item.Payload != today.Payload {
-		t.Errorf("the copy is %+v, want the topic, dedupe key and payload of %+v", got.item, today)
+	if got.item.Topic != "notifications.agent._.ses_dotted" || got.item.DedupeKey != today.DedupeKey || got.item.Payload != today.Payload {
+		t.Errorf("the copy is %+v, want the topic notifications.agent._.ses_dotted with the dedupe key and payload of %+v", got.item, today)
 	}
 	var payload Payload
 	if err := json.Unmarshal([]byte(got.item.Payload), &payload); err != nil || payload.Repo != "acme/widgets.js" {

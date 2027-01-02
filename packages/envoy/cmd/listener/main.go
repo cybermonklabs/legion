@@ -1084,9 +1084,9 @@ func main() {
 			logger.Info(webhook.RepositoryCacheEnvVar + " unset: nothing is published on " + listenerwire.GitHubRepositoryCacheSubject)
 		}
 		if webhookCfg.GitHub.MergeStateForm {
-			logger.Info(webhook.MergeStateFormEnvVar + "=on: each merge-state copy is stored on its session's merge-state form, notifications.github._._.merge_state.<session>.<owner>.<repo>.<number>")
+			logger.Info(webhook.MergeStateFormEnvVar + " on: each merge-state copy is stored on its session's merge-state form, notifications.github._._.merge_state.<session>.<owner>.<repo>.<number>")
 		} else {
-			logger.Info(webhook.MergeStateFormEnvVar + " unset: each merge-state copy is stored on its session's agent subject")
+			logger.Info(webhook.MergeStateFormEnvVar + "=off: each merge-state copy is stored on its session's agent subject")
 		}
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")

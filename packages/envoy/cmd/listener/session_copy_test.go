@@ -219,11 +219,11 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 	})
 
 	for _, row := range []struct {
-		name, subject string
-		env           []string
+		name, subject, topic string
+		env                  []string
 	}{
-		{"the webhook listener's merge-state copy", "notifications.github._._.merge_state.ses_form_conflict.acme.widgets_js.7", []string{"ENVOY_GITHUB_MERGE_STATE_FORM=on"}},
-		{"the webhook listener's merge-state copy with the switch off", contracts.LegacyAgentSubject("ses_form_conflict"), nil},
+		{"the webhook listener's merge-state copy", "notifications.github._._.merge_state.ses_form_conflict.acme.widgets_js.7", "notifications.agent._.ses_form_conflict", nil},
+		{"the webhook listener's merge-state copy with the switch off", "notifications.agent.ses_form_conflict", "notifications.agent.ses_form_conflict", []string{"ENVOY_GITHUB_MERGE_STATE_FORM=off"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -245,8 +245,8 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 				return nil, false
 			})
 			item, today := decodeStored(t, msg), mergestate.Copy(pull, conflict, follower)
-			if msg.Subject != row.subject || item.Topic != today.Topic {
-				t.Errorf("the copy lies on %s with the topic %s, want %s with %s", msg.Subject, item.Topic, row.subject, today.Topic)
+			if msg.Subject != row.subject || item.Topic != row.topic {
+				t.Errorf("the copy lies on %s with the topic %s, want %s with %s", msg.Subject, item.Topic, row.subject, row.topic)
 			}
 			if got, want := msg.Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(today, contracts.LegacyAgentSubject(follower)); got != want || item.DedupeKey != today.DedupeKey {
 				t.Errorf("the copy's message id is %q for the key %s, want %q for %s", got, item.DedupeKey, want, today.DedupeKey)

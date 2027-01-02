@@ -344,10 +344,11 @@ func TestLoadWebhookConfigReadsTheMergeStateFormSwitch(t *testing.T) {
 		value, err string
 		unset, on  bool
 	}{
-		{unset: true},
-		{value: ""},
+		{unset: true, on: true},
+		{value: "", on: true},
 		{value: "on", on: true},
-		{value: "true", err: `ENVOY_GITHUB_MERGE_STATE_FORM "true" is neither on nor unset`},
+		{value: "off"},
+		{value: "true", err: `ENVOY_GITHUB_MERGE_STATE_FORM "true" is not on, off or unset`},
 	} {
 		name := fmt.Sprintf("%q", tc.value)
 		if tc.unset {

@@ -354,7 +354,7 @@ has_event() { [ "$(event_count "$1")" -ge 1 ]; }
 check_event() {
   events | jq -se --arg h "$1" --arg s "$session_id" --arg r "$owner/$repo" --arg n "$number" --arg b "$base_branch" \
     '[.[] | select(.head == $h)] | length == 1 and (.[0] | .subject == ("notifications.agent." + $s)
-      and .topic == .subject and .repo == $r and .number == $n and .base == $b and .mergeable == "CONFLICTING")' \
+      and .topic == ("notifications.agent._." + $s) and .repo == $r and .number == $n and .base == $b and .mergeable == "CONFLICTING")' \
     >/dev/null || fail "the event of head ${1:0:7} is not the one event the listener owes: $(events | jq -sc --arg h "$1" '[.[] | select(.head == $h)]')"
 }
 
@@ -586,9 +586,9 @@ stream_acked() {
 until_true 30 "the session's consumer to ack both events" stream_acked
 frame_ids=$(events | jq -sc 'map(.event_id)')
 jq -e --arg s "$session_id" --argjson ids "$frame_ids" \
-  '.consumer.name == ("s-" + $s) and .consumer.durable_name == .consumer.name
+  '("notifications.github._._.merge_state." + $s + ".") as $form | .consumer.name == ("s-" + $s) and .consumer.durable_name == .consumer.name
     and (.messages | map(.envelope.event_id)) == $ids
-    and all(.messages[]; .subject == ("notifications.agent." + $s))' "$evidence/stream.json" >/dev/null ||
+    and all(.messages[]; .subject | startswith($form))' "$evidence/stream.json" >/dev/null ||
   fail "the stream does not hold both events on the session's durable consumer: $(cat "$evidence/stream.json")"
 note "consumer $(jq -c .consumer "$evidence/stream.json")"
 note "stored: $(jq -c '[.messages[] | {seq, subject, msg_id}]' "$evidence/stream.json")"
