@@ -3,16 +3,16 @@
 # must fail: TestAWayThatChangesBetweenItsReadingsIsReadAnew
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
-@@ -24,7 +24,7 @@
+@@ -22,7 +22,7 @@
  	}
  	var at lists.State
  	unread := false
 -	behind, err := readAnew(func() (got inheritance, err error) {
 +	behind, err := func() (got inheritance, err error) {
  		unread = false
- 		if at, err = c.takeOff(ctx, conns, store, session); err != nil {
+ 		if at, _, err = c.takeOff(ctx, conns, store, session); err != nil {
  			return got, err
-@@ -32,7 +32,7 @@
+@@ -30,7 +30,7 @@
  		got, err = c.inherited(ctx, store, at)
  		unread = err != nil
  		return got, err

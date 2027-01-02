@@ -465,6 +465,10 @@ func TestACopyOfAClosedTopicIsWithheld(t *testing.T) {
 		{"its family", following("notifications.slack.>", contracts.DispatchIssueTopicPrefix+"INFRA.>"), "copy"},
 		{"another family", following("notifications.slack.>"), "hidden"},
 		{"no topic", following(), "hidden"},
+		{"its issue", following(contracts.DispatchIssueTopicPrefix + "INFRA.INFRA-1.>"), "copy"},
+		{"its issue in the short form", following(contracts.DispatchIssueTopicPrefix + "INFRA-1.>"), "copy"},
+		{"another issue in the short form", following(contracts.DispatchIssueTopicPrefix + "INFRA-2.>"), "hidden"},
+		{"what is below it", following(event.Body.OriginSubject + ".>"), "hidden"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

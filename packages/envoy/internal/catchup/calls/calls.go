@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	mathrand "math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -59,8 +60,8 @@ type Settings struct {
 	Places  *stores.Places
 	Keeper  *lists.Keeper
 	Private *topics.Private
-	// MayFollow holds the patterns of what a program may follow.
-	MayFollow []string
+	// MayFollow gives the patterns of what a session may follow, and with an error those that it could follow last.
+	MayFollow func(session string) (patterns []string, unread error)
 	// Renames are the former names of GitHub's repositories, under which references to CI events can still lie.
 	Renames ghrename.Renames
 	// SourceCheck leaves a stored message out whose stated source may not stand on the subject under which it was first
@@ -95,6 +96,15 @@ const (
 
 // ErrBusy means that the session has a call of the same kind under way.
 var ErrBusy = errors.New("calls: the session has a call of the same kind under way")
+
+func (c *Calls) mayFollow(session string) []string {
+	patterns, _ := c.settings.MayFollow(session)
+	return patterns
+}
+
+func (c *Calls) mayRead(at lists.State) []string {
+	return slices.Concat(c.mayFollow(at.Session), at.NewestList.Topics)
+}
 
 type Calls struct {
 	settings Settings

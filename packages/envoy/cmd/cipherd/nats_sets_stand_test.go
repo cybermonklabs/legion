@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,7 +91,7 @@ func storesOf(account string) []string {
 
 func newNativeHub(t *testing.T, keys testnats.CalloutKeys) *nativeHub {
 	t.Helper()
-	h := &nativeHub{dir: t.TempDir(), address: reservedAddress(t), monitor: reservedAddress(t), file: nativeFile(t, keys)}
+	h := &nativeHub{dir: t.TempDir(), address: reservedAddress(t), monitor: reservedAddress(t), file: testnats.WithCalloutKeys(t, renderedNativeFile, keys)}
 	if h.binary = os.Getenv(releasedNATSServer); h.binary == "" {
 		h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Target: "github.com/nats-io/nats-server/v2"})
 	} else if !filepath.IsAbs(h.binary) {
@@ -127,27 +126,6 @@ func reservedAddress(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = syscall.Close(reservation) })
 	return net.JoinHostPort(ip.String(), strconv.Itoa(port))
-}
-
-func nativeFile(t *testing.T, keys testnats.CalloutKeys) string {
-	t.Helper()
-	rendered, err := os.ReadFile(renderedNativeFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(rendered)
-	for pattern, key := range map[string]string{
-		`"nkey": "(U[A-Z2-7]{55})"`: keys.ServicePublic,
-		`issuer: "(A[A-Z2-7]{55})"`: keys.IssuerPublic,
-		`xkey: "(X[A-Z2-7]{55})"`:   keys.XKeyPublic,
-	} {
-		found := regexp.MustCompile(pattern).FindAllStringSubmatch(text, -1)
-		if len(found) != 1 {
-			t.Fatalf("%s holds %d keys of the form %s, want 1", renderedNativeFile, len(found), pattern)
-		}
-		text = strings.ReplaceAll(text, found[0][1], key)
-	}
-	return text
 }
 
 func (h *nativeHub) url() string { return "nats://" + h.address }
@@ -327,8 +305,14 @@ func newSetsStand(t *testing.T) *setsStand {
 	maker := testnats.StaticUser{NKey: makerKey, Publish: []string{">"}, Subscribe: []string{">"}}
 	s := &setsStand{pathStand: newPathStandOn(t, storetest.URL(t), deployedTimesBuild(), maker), makerSeed: makerSeed}
 	s.native = newNativeHub(t, s.keys)
-	// everyProgram lists a wake-advisories entry, which the broker refuses without the wake readers its grant enrolls.
-	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable)
+	const googleIssuer = "http://127.0.0.1:8080"
+	records := jsonFile(t, map[string]any{
+		"everyone": map[string]any{"follow": []string{"notifications.>"}},
+		"programs": []any{map[string]any{"issuer": googleIssuer, "account": "reports@example-project.iam.gserviceaccount.com"}},
+		"dispatch": dispatchDocument(t),
+	})
+	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable,
+		config.NATSProgramRecordsFileVariable+"="+records, "BROKER_GOOGLE_OIDC_ISSUER="+googleIssuer)
 	return s
 }
 

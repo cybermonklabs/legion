@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -20,8 +21,10 @@ type Viewer struct {
 	Private visible.PrivateList
 	// Move is the number of the newest move of the session whose mailbox is read.
 	Move uint64
-	// MayFollow holds the patterns of what a program may follow, as in calls.Settings. It holds back no mail to the
-	// session or to a role, and no notice of the daemon to a controller, since these come without a follow.
+	// MayFollow holds the patterns of what a program may follow, as in calls.Settings. For a mailbox it also holds the
+	// topics of the session's list, since another replica can have taken one by newer settings than this one has read.
+	// It holds back no mail to the session or to a role, and no notice of the daemon to a controller, since these come
+	// without a follow.
 	MayFollow []string
 }
 
@@ -115,7 +118,7 @@ func (v Viewer) closes(subject string) bool {
 	if _, controller := bus.ControllerNoticeRole(subject); controller || v.Reader.IsAddressedBy(subject) {
 		return false
 	}
-	return !slices.ContainsFunc(v.MayFollow, func(pattern string) bool { return contracts.FilterCovers(pattern, subject) })
+	return !topics.Cover(v.MayFollow, subject)
 }
 
 func projectsOf(e Entry) []string {

@@ -114,6 +114,7 @@ go_test(
         "program_test.go",
         "protected_server_test.go",
         "protected_test.go",
+        "records_of_programs_test.go",
         "role_leases_test.go",
         "role_storage_test.go",
         "role_stores_test.go",

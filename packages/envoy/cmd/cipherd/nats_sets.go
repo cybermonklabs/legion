@@ -74,7 +74,7 @@ func calloutSettings(nats config.NATSCallout) natscallout.Settings {
 	return natscallout.Settings{
 		URLs: nats.URLs, URLsSetting: "BROKER_NATS_URLS", SeedFile: nats.SeedFile, IssuerSeedFile: nats.IssuerSeedFile,
 		XKeySeedFile: nats.XKeySeedFile, Services: nats.Services, Account: nats.Account, Protected: nats.Protected,
-		WakeReaders: nats.WakeReaders,
+		WakeReaders: nats.WakeReaders, ProgramRecordsFile: nats.ProgramRecordsFile, GoogleIssuer: nats.GoogleIssuer,
 	}
 }
 

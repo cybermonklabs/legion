@@ -736,8 +736,11 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 			e["BROKER_NATS_SERVICES"] = kind + "/dev-stack/*=system:serviceaccount:example-ns:example-listener"
 			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "example-broker"
 			e["BROKER_NATS_K8S_AUDIENCE"] = "example-nats"
-			if kind == "edge-listener" {
+			switch kind {
+			case "edge-listener":
 				e["BROKER_NATS_SERVICES"] = strings.Replace(e["BROKER_NATS_SERVICES"], "/*=", "/INFRA=", 1)
+			case "dispatch":
+				e[NATSProgramRecordsFileVariable] = "/etc/envoy/program-records.json"
 			}
 			_, err := Load(env(e))
 			for _, word := range []string{"BROKER_NATS_LISTENER_MACHINE_IDS", "BROKER_NATS_SERVICES", "dev-stack"} {

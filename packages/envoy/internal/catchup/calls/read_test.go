@@ -39,7 +39,7 @@ var readStored = time.UnixMilli(1798387190000)
 
 func readCallOf(mayFollow ...string) *readCall {
 	return &readCall{
-		Calls:   New(Settings{MayFollow: mayFollow}),
+		Calls:   New(Settings{MayFollow: func(string) ([]string, error) { return mayFollow, nil }}),
 		caller:  Caller{Session: pageReader, Scope: fullScope},
 		request: native.SessionReadRequest{RequestID: readNonce, Topic: readTopic, Limit: 50},
 	}

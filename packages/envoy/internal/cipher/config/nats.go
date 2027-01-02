@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -118,6 +119,18 @@ func ParseNATSWakeReaders(raw string, projects []string, services []NATSService)
 		}
 	}
 	return readers, nil
+}
+
+// NATSProgramRecordsFileVariable names the file of the stack's program records
+// (natsgrant.ParseProgramRecords), by which the auth service gives Dispatch its rights.
+const NATSProgramRecordsFileVariable = "BROKER_NATS_PROGRAM_RECORDS_FILE"
+
+func parseProgramRecordsFile(raw string, services []NATSService) (string, error) {
+	file := strings.TrimSpace(raw)
+	if index := slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == NATSDispatch }); file == "" && index >= 0 {
+		return "", fmt.Errorf("%s lists the %s entry %q and %s is not set: name the file of program records, whose dispatch record gives Dispatch its rights", NATSServicesVariable, NATSDispatch, services[index].Text, NATSProgramRecordsFileVariable)
+	}
+	return file, nil
 }
 
 // NativeNATSURLsVariable names the new servers, a set of their own beside those of BROKER_NATS_URLS.
@@ -234,7 +247,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		return NATSCallout{}, err
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
-		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
+		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" && strings.TrimSpace(getenv(NATSProgramRecordsFileVariable)) == "" {
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS, the three seed files, BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS", entry.Text, NATSEdgeListener)
@@ -285,6 +298,11 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if settings.WakeReaders, err = ParseNATSWakeReaders(getenv(NATSWakeReadersVariable), listedProjects, services); err != nil {
 		return NATSCallout{}, err
 	}
+	if settings.ProgramRecordsFile, err = parseProgramRecordsFile(getenv(NATSProgramRecordsFileVariable), services); err != nil {
+		return NATSCallout{}, err
+	}
+	googleSettings, _ := boot.ConfigOf[google.Config](identities, google.Kind)
+	settings.GoogleIssuer = googleSettings.Issuer
 	for _, file := range []struct {
 		setting, path string
 		kind          nkeys.PrefixByte

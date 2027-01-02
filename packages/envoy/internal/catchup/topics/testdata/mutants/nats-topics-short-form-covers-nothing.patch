@@ -1,0 +1,15 @@
+# nats-topics-short-form-covers-nothing: a right in the short form of an issue's topic covers none of its events, which come on the full one.
+# package: ./internal/catchup/topics/
+# must fail: TestASubjectIsCoveredByARightInEitherFormOfItsTopic
+# must fail: TestEachReasonOfATopic/either_form_of_an_issues_topic
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -32,7 +32,7 @@
+ // Cover says whether one of patterns covers topic, which can be a pattern too. An issue's topic has a short form, and
+ // its events come on the full one, so a pattern in either form covers both.
+ func Cover(patterns []string, topic string) bool {
+-	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
++	return slices.ContainsFunc([]string{topic}, func(form string) bool {
+ 		return slices.ContainsFunc(patterns, func(pattern string) bool { return bus.SubjectContains(pattern, form) })
+ 	})
+ }

@@ -412,6 +412,12 @@ of `BROKER_NATS_LEGION_PROJECTS` (`legion-go-<KEY>-wake`, `legion-go-<KEY>-priva
 the variable is unset or empty. The grant hears the acknowledgements and the `MSG_TERMINATED` and
 `MAX_DELIVERIES` advisories of those readers alone, and makes only the consumers of its own pool.
 
+A `dispatch` entry of `BROKER_NATS_SERVICES` needs `BROKER_NATS_PROGRAM_RECORDS_FILE`, the path of a file
+that says what Dispatch may do on the message server ([Program records](#program-records)). The broker
+refuses to start with the entry and without the file, and with a file that it cannot read or that holds a
+wrong record. Write the file and set the variable before you deploy the broker release that requires them;
+an older release ignores the variable.
+
 **The cut of a connection whose right has ended** needs `BROKER_NATS_SERVER_NAMES` and a
 `connection-cut` entry in `BROKER_NATS_SERVICES`. The broker refuses to start with one of them alone.
 `BROKER_NATS_SERVER_NAMES` names every server of the hub and no other, parted by commas, each as the
@@ -2838,6 +2844,99 @@ you can count the clients that still send the field. Once none does, set
 `400 GITHUB_APP_FIELD_REMOVED`, whoever sends it, as before this answer. The setting takes `off`
 or nothing; any other value refuses the start.
 
+## Program records
+
+One JSON file says what Dispatch and your other programs may do with Envoy's topics.
+The broker's NATS auth service and the read service (`envoy-catchup`) read the same file.
+So you give a program a right, or take it back, by a change of this file, with no new release.
+
+Write the first file with the broker's own program:
+
+```sh
+envoy-broker program-records first > program-records.json
+```
+
+It gives Dispatch the rights that this release has for it, and lets each program follow every topic that is open to programs.
+Give the broker the file's path in `BROKER_NATS_PROGRAM_RECORDS_FILE`, and the read service in `ENVOY_CATCHUP_PROGRAM_RECORDS_FILE`.
+
+A program that publishes needs a record.
+Add it to the list `programs`, beside `everyone` and `dispatch`:
+
+```json
+"programs": [
+  {
+    "issuer": "https://kubernetes.example.com",
+    "account": "system:serviceaccount:billing:reports",
+    "publish": ["notifications.team.program.billing.reports"]
+  }
+]
+```
+
+| Field | What it says |
+| --- | --- |
+| `issuer` | The `iss` of the program's token: your cluster's issuer, or for a Google service account `https://accounts.google.com` or the value of `BROKER_GOOGLE_OIDC_ISSUER` |
+| `account` | The program's own account, `system:serviceaccount:<namespace>:<name>` or the email of a Google service account |
+| `follow` | The topics that the program may follow, also with `*` and `>`. Without this field they are those of `everyone`, and `[]` lets it follow none |
+| `publish` | The topics on which it may publish. Each lies below `notifications.team.program.`, and nobody else publishes there |
+
+No record gives a program a NATS consumer of its own: a program reads a topic by following it, with the command `envoy-follow`.
+No record opens an agent's mail, a role, a private project or a topic of another sender.
+
+An account that `BROKER_NATS_SERVICES` gives to one of Envoy's own services or to a daemon of Legion may have no record.
+
+Check the file before you deploy it.
+The command names each wrong record with its reason, and exits 1:
+
+```sh
+envoy-broker program-records check program-records.json --nats-services "$BROKER_NATS_SERVICES"
+```
+
+If the broker has `BROKER_GOOGLE_OIDC_ISSUER`, give the command the same value with `--google-oidc-issuer`.
+The command does not measure the answer that a sign-in gets, and the broker refuses a file whose rights make one longer than 838,860 bytes, which takes many thousands of topics.
+
+**A change counts without a restart.**
+Both services read the file again every 5 seconds.
+In Kubernetes, mount its ConfigMap as a directory: a file that is mounted by `subPath` keeps its old text until the pod ends.
+A right to publish begins and ends with the program's next sign-in, at most 10 minutes after the auth service has read the change, and a right of Dispatch's after at most 15.
+A right to follow ends at the program's next heartbeat, which comes every 90 seconds, and without one at the next renewal of the lists, every 5 minutes.
+To end a right sooner, end the program's pod.
+
+**Start a program with a new topic only once each copy of the read service has the change.**
+Kubernetes brings a changed ConfigMap to each node at a time of its own, and each copy then writes `program records: the changed file counts from now on`.
+A copy that still has the older file refuses the new topic, or takes it off the program's list again at a heartbeat or at the renewal of the lists, each with the reason `no_right`.
+`envoy-follow` names the topic and asks for it again only when it starts again.
+So once the file gives a right again, start the program again: it gets the topic's messages from then on, and none from the time between.
+If such a copy then answers the program, the program loses the mail of that topic that still waits.
+
+**A file that cannot be used stops a start and no running service.**
+A running service goes on with the records that it had, gives nobody a new right, and writes one line at `ERROR` that begins `program records: the file cannot be used` and names the reason.
+A program that asks for a further topic meanwhile, or that follows topics for the first time, waits until the file is right again.
+The read service judges only the records of programs, and leaves Dispatch's record to the broker.
+
+**A new release can have a new right for Dispatch,** and Dispatch gets it once its record names it.
+Run the new release's command with the `dispatch-grant.json` of the release that you run now, and it names each right that is new and that the record lacks:
+
+```sh
+envoy-broker program-records check program-records.json --nats-services "$BROKER_NATS_SERVICES" \
+  --old-grant old/dispatch-grant.json
+```
+
+Each right is one JSON object on a line of its own on standard output, and the same right with its reason stands on standard error:
+
+| Field | What it says |
+| --- | --- |
+| `direction`, `subject` | The new right: add `subject` to the `allow` of `publish` or `subscribe` |
+| `denied_by` | The record's own deny that takes the right away: take this deny out instead |
+| `taken_out` | What that change would also give back, though the record withholds it: add each of these to `deny` in the same change |
+| `manual_review` | Why no change of the file gives the new right alone: read the record and decide on it by hand |
+
+Deploy a file with such a right together with the broker release that has it.
+An earlier broker refuses the file, goes on with the records that it had, and does not start anew with it.
+The read service can be of either release.
+
+The auth service of `envoy-broker` itself gives Dispatch its rights by this file, and lets no other program in.
+[Publish from a program](/legion/dispatch/publish-from-a-program/) says what a program with a record does.
+
 ## Approval sign-in
 
 A person approves or denies a secret request on the broker's own page,
@@ -2971,8 +3070,9 @@ knew before it kept what each session's tokens were issued for, by kind of princ
 account, and names none, `after-restore` ([After a restore of the broker's
 database](#after-a-restore-of-the-brokers-database)), `issuer-keys` ([Rotating the token-signing
 key](#rotating-the-token-signing-key)), `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting, `program-records check`, which judges a
-file of program records and needs no setting, `approvals count`, which reads a file of
+file `BROKER_PROFILES_FILE` names and needs no setting, `program-records first` and
+`program-records check`, which write the first file of [program records](#program-records) and judge
+one, and need no setting, `approvals count`, which reads a file of
 log entries, `policy-config`, which reads a settings file and no setting
 ([Ordering a profiles change](#ordering-a-profiles-change)), `policy-head`, which prints the
 committed policy head's identity ([The committed policy head](#the-committed-policy-head)), and
@@ -5342,7 +5442,7 @@ own listing, and a profile's name only from the profiles file.
 | `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |
 | `broker_policy_age_seconds` | gauge | | The age, read from the database at each scrape with a two-second limit, of the shared full validation of the head, when that validation's revision is this pod's adopted revision; `NaN` when it is not, when no full load validated the head, or when the read fails. At 600 seconds or older, approvals and releases answer `503 POLICY_STALE` at once, with no load; at `NaN` because this pod is behind a head it can reach or no full load validated the head, each takes one catch-up load and refuses only if the head is still unvalidated or moved again after it ([The revision fence](#the-revision-fence)). |
 | `broker_group_members_age_seconds` | gauge | | The seconds from the `as_of` of the set of group members this process holds ([`PUT /v1/groups`](#what-to-run)) to the pod's clock, at each scrape; `NaN` while the process holds no set a sync told. No decision reads the set yet. After 15 minutes no group in the set counts as fresh, so set an alert below that age. |
-| `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service`, `clickhouse` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, `service_ended` for a service whose pod or account the operator has ended, `hold_unknown` for a client other than the operator and the `connection-cut` login refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only), or `connection_cut_held` for the `connection-cut` login while that row reads `held`. With `BROKER_NATIVE_NATS_URLS` set, this counter, the next one and the two gauges below that name a login level have a second series for the new servers, with the label `hub="native"`, and the series of today's servers have no such label. On the new servers `no_account` is a program that has no account there, and on either set `path_not_here` is a session on a mail path that those servers do not let in (`BROKER_NATS_PATHS_LET_IN`): its host needs the address of the other set. |
+| `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service`, `clickhouse`, `program` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, `service_ended` for a service whose pod or account the operator has ended, `hold_unknown` for a client other than the operator and the `connection-cut` login refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only), or `connection_cut_held` for the `connection-cut` login while that row reads `held`. With `BROKER_NATIVE_NATS_URLS` set, this counter, the next one and the two gauges below that name a login level have a second series for the new servers, with the label `hub="native"`, and the series of today's servers have no such label. On the new servers `no_account` is a program that has no account there, and on either set `path_not_here` is a session on a mail path that those servers do not let in (`BROKER_NATS_PATHS_LET_IN`): its host needs the address of the other set. |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits; one dropped while the auth service leaves a queue is not counted), or `too_large` (over 32 KiB as it arrived). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
 | `broker_nats_callout_hold_unknown` | gauge | | 1 while the auth service's last reading of the NATS writer hold's row was unknown: no row, a row no key of `BROKER_NATS_HOLD_SIGNING_KEYS` signed, a gen below the one this replica already read, a phase outside `released`, `prepare` and `held`, or a failed read. Every client but the operator and the `connection-cut` login is then refused `hold_unknown`, so it alerts. 0 otherwise, and 0 on a broker whose `BROKER_NATS_HOLD_READ` is false, which reads no row. |

@@ -1,6 +1,7 @@
 package topics
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -114,6 +115,48 @@ func TestEachReasonOfATopic(t *testing.T) {
 		require.Equal(t, "no_right", outcome(judged(t, issues, whole(), "notifications.dispatch.document.ACME.>")))
 		require.Equal(t, "no_right", outcome(judged(t, issues, whole(), EveryTopic)))
 	})
+	t.Run("either_form_of_an_issues_topic", func(t *testing.T) {
+		t.Parallel()
+		const short, full = "notifications.dispatch.issue.ACME-7.>", "notifications.dispatch.issue.ACME.ACME-7.>"
+		for _, allowed := range []string{short, full, "notifications.dispatch.issue.ACME.>"} {
+			for _, topic := range []string{short, full} {
+				require.Equal(t, "followed", outcome(judged(t, []string{allowed}, whole(), topic)), "%s under %s", topic, allowed)
+			}
+			require.Equal(t, "no_right", outcome(judged(t, []string{allowed}, whole(), "notifications.dispatch.issue.PUB-7.>")), allowed)
+		}
+		require.Equal(t, "no_right", outcome(judged(t, []string{short}, whole(), "notifications.dispatch.issue.ACME-70.>")))
+	})
+}
+
+func TestASubjectIsCoveredByARightInEitherFormOfItsTopic(t *testing.T) {
+	t.Parallel()
+	subjects := []string{
+		contracts.DispatchIssueSubject("ACME", "ACME-7", "issue.updated"), contracts.DispatchIssueSubject("ACME", "ACME-70", "issue.updated"),
+		contracts.DispatchIssueSubject("PUB", "PUB-7", "issue.updated"), "notifications.team.standup", "notifications.team",
+	}
+	for _, topic := range []string{
+		"notifications.>", "notifications.dispatch.issue.>", "notifications.dispatch.issue.ACME.>", "notifications.dispatch.issue.*.ACME-7.>",
+		"notifications.dispatch.issue.ACME.ACME-7.>", "notifications.dispatch.issue.ACME-7.>", "notifications.team.>", "notifications.team.standup", "notifications.team.standup.>",
+	} {
+		for _, subject := range subjects {
+			matched := slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return bus.SubjectContains(form, subject) })
+			require.Equal(t, matched, Cover([]string{"notifications.slack.>", topic}, subject), "%s on %s", subject, topic)
+		}
+	}
+}
+
+func TestARightCoversATopicInBothFormsAndNoWiderOne(t *testing.T) {
+	t.Parallel()
+	const issues = "notifications.dispatch.issue."
+	for right, topics := range map[string]map[string]bool{
+		"ACME.>":        {"ACME.>": true, "ACME-7.>": true, "ACME.ACME-7.>": true, "PUB-7.>": false, "PUB.>": false, "*.ACME-7.>": false, ">": false},
+		"ACME-7.>":      {"ACME-7.>": true, "ACME.ACME-7.>": true, "ACME-70.>": false, "ACME.ACME-70.>": false, "ACME.>": false, "*.ACME-7.>": false, ">": false},
+		"ACME.ACME-7.>": {"ACME-7.>": true, "ACME.ACME-7.>": true, "ACME-70.>": false, "ACME.>": false, ">": false},
+	} {
+		for topic, covered := range topics {
+			require.Equal(t, covered, Cover([]string{issues + right}, issues+topic), "%s for %s", right, topic)
+		}
+	}
 }
 
 func TestALimitedSessionFollowsOnlyWhatIsItsOwn(t *testing.T) {

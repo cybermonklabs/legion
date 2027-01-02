@@ -18,6 +18,7 @@ const (
 	healthPortSetting      = "ENVOY_CATCHUP_HEALTH_PORT"
 	needsHeartbeatsSetting = "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS"
 	oldMailMemorySetting   = "ENVOY_CATCHUP_OLD_MAIL_GIB"
+	programRecordsSetting  = "ENVOY_CATCHUP_PROGRAM_RECORDS_FILE"
 
 	renamesSetting     = "ENVOY_GITHUB_REPOSITORY_RENAMES"
 	sourceCheckSetting = "ENVOY_CATCHUP_SOURCE_CHECK"
@@ -32,6 +33,7 @@ func Settings() []serviceboot.Setting {
 		{Name: natsURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs without a credential", Required: "always", Description: "the NATS servers that hold the log, the presences, the private projects and the moves, and every other store too where " + nativeNATSURLsSetting + " is empty"},
 		{Name: nativeNATSURLsSetting, Type: "URL list", Default: "empty", RuleText: "comma-separated NATS server URLs without a credential, or empty", Description: "the NATS servers that hold the mailboxes, the session records and fan-out's rows, and to which the sessions send their heartbeats and calls"},
 		{Name: tokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a nonblank token", Required: "always", Description: "the service token that each login presents, read again at each sign-in"},
+		{Name: programRecordsSetting, Type: "file", Default: "none", RuleText: "readable file of program records", Required: "always", Description: "the topics that each program may follow, read again every 5 seconds, and the same file as the login's BROKER_NATS_PROGRAM_RECORDS_FILE"},
 		{Name: renamesSetting, Type: "list", Default: "none", RuleText: "comma-separated `<former owner>/<name>=<current owner>/<name>`", Description: "the former names of GitHub's repositories, as the listeners have them"},
 		{Name: sourceCheckSetting, Type: "boolean", Default: "false", RuleText: "true or false", Description: "leaves stored messages out whose stated source may not stand on their subject"},
 		{Name: healthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port from 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
@@ -53,7 +55,8 @@ type Values struct {
 	RepositoryRenames ghrename.Renames
 	// SourceCheck leaves a stored message out whose stated source may not stand on the subject under which it was first
 	// stored.
-	SourceCheck bool
+	SourceCheck        bool
+	ProgramRecordsFile string
 }
 
 // ReadSettings takes the settings from environ, the process environment as os.Environ writes it. An
@@ -64,7 +67,7 @@ func ReadSettings(environ []string) (Values, error) {
 		name, value, _ := strings.Cut(entry, "=")
 		set[name] = value
 	}
-	values := Values{TokenFile: set[tokenFileSetting], HealthPort: defaultHealthPort}
+	values := Values{TokenFile: set[tokenFileSetting], HealthPort: defaultHealthPort, ProgramRecordsFile: set[programRecordsSetting]}
 	var err error
 	if values.NATSURLs, err = natsServers(natsURLsSetting, set[natsURLsSetting]); err != nil {
 		return Values{}, err
@@ -108,6 +111,9 @@ func ReadSettings(environ []string) (Values, error) {
 			return Values{}, fmt.Errorf("invalid %s %q: want a whole number of at least %d", oldMailMemorySetting, memory, leastOldMailGiB)
 		}
 		values.OldMailBytes = int(gib) << 30
+	}
+	if values.ProgramRecordsFile == "" {
+		return Values{}, fmt.Errorf("%s is required: name the file of program records that the login has too", programRecordsSetting)
 	}
 	return values, nil
 }

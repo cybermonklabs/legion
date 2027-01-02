@@ -2,7 +2,8 @@
 // ENVOY_NOTIFICATIONS, over the daemon's own NATS connection and under the daemon's own grant: its
 // state lane (contracts.LegionStateSubject) and its agent-input family (native.AgentInputSubject).
 // It is public, so the daemon's module, which Go's internal rule keeps out of this module's internal
-// packages, can call it.
+// packages, can call it. It also stores the messages of a program (ProgramMessage) over that program's
+// connection, which package programclient makes.
 //
 // # One publication, one id
 //
@@ -21,9 +22,10 @@
 // stream names for the copy it already holds. Every failure is a *Refused, which asking again
 // cannot clear, or an *Outage, which it can, each with a Reason:
 //
-//   - a subject neither builder made or one past native.SubjectMaxBytes, a malformed id, an id for
-//     another subject, and an envelope that its readers refuse (listenerwire.DecodeEnvelope) or that
-//     names another topic are refused before anything is published;
+//   - a subject neither builder made, or for a program a topic that it may not name, one past
+//     native.SubjectMaxBytes or too long beside this connection's reply subject, a malformed id, an id
+//     for another subject, and an envelope that its readers refuse (listenerwire.DecodeEnvelope) or
+//     that names another topic are refused before anything is published;
 //   - a message past the server's max payload (nats.go's own check, nats.ErrMaxPayload) or past the
 //     stream's message or header size (JetStream 10054, 10097, and 10077 for "message too large") is
 //     refused, ReasonTooLarge;
@@ -84,8 +86,8 @@ type Options struct {
 	Clock               clock.Timeouts
 }
 
-// Publisher stores the daemon's messages over one NATS connection (Stored). It is safe for
-// concurrent use.
+// Publisher stores the daemon's messages (Stored) or a program's (StoredProgram) over one NATS connection. It
+// is safe for concurrent use.
 type Publisher struct {
 	js    jetstream.JetStream
 	wait  time.Duration
@@ -175,12 +177,15 @@ type Reason string
 // The reasons of a *Refused: the same publish is refused again however often it is sent.
 const (
 	// ReasonSubject is a subject neither contracts.LegionStateSubject nor native.AgentInputSubject
-	// built, or one past native.SubjectMaxBytes.
+	// built, for a program a topic outside native.ProgramTopicPrefix or with a wildcard, or one past
+	// native.SubjectMaxBytes or past what bus.RequestLineFits takes on this connection.
 	ReasonSubject Reason = "subject"
 	// ReasonPublicationID is an id NewPublicationID did not make for the subject: one with another
-	// destination, a malformed nonce or no dedupe key.
+	// destination, a malformed nonce or no dedupe key. It is also a ProgramMessage that NewProgramMessage
+	// did not make.
 	ReasonPublicationID Reason = "publication_id"
-	// ReasonEnvelope is an envelope that its readers refuse, or whose topic is not the subject.
+	// ReasonEnvelope is an envelope that its readers refuse, or whose topic is not the subject, and for a
+	// program one with a role or with another source than "program".
 	ReasonEnvelope Reason = "envelope"
 	// ReasonTooLarge is a message past the server's max payload or the stream's message or header
 	// size.
@@ -298,15 +303,19 @@ func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []b
 func (p *Publisher) send(ctx context.Context, wait *refusalWait, subject, msgID string, body []byte) (Stored, error) {
 	wait.ctx, wait.cancel = context.WithCancel(ctx)
 	defer wait.cancel()
+	msg := &nats.Msg{
+		Subject: subject,
+		Header:  nats.Header{jetstream.MsgIDHeader: {msgID}, jetstream.ExpectedStreamHeader: {bus.Stream}},
+		Data:    body,
+	}
+	if err := bus.RequestLineFits(p.calls.conn, msg); err != nil {
+		return Stored{}, &Refused{Reason: ReasonSubject, Subject: subject, Err: err}
+	}
 	if err := p.calls.begin(subject, wait); err != nil {
 		return Stored{}, failure(subject, err)
 	}
 	open := !p.calls.conn.IsClosed()
-	ack, err := p.js.PublishMsg(wait.ctx, &nats.Msg{
-		Subject: subject,
-		Header:  nats.Header{jetstream.MsgIDHeader: {msgID}, jetstream.ExpectedStreamHeader: {bus.Stream}},
-		Data:    body,
-	}, jetstream.WithRetryAttempts(0))
+	ack, err := p.js.PublishMsg(wait.ctx, msg, jetstream.WithRetryAttempts(0))
 	if err == nil && (ack.Stream != bus.Stream || ack.Sequence == 0) {
 		err = fmt.Errorf("%w: stream %q at sequence %d answered for %s", jetstream.ErrInvalidJSAck, ack.Stream, ack.Sequence, bus.Stream)
 	}

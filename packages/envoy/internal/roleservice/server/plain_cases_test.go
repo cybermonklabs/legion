@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/rolecaller"
 )
 
@@ -177,6 +178,10 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 	require.NoError(t, p.hubKeys.WriteSeeds(p.dir))
 	secrets := filepath.Join(p.dir, "secrets.json")
 	require.NoError(t, os.WriteFile(secrets, []byte(`{"secrets":[]}`), 0o600))
+	records, err := natsgrant.FirstProgramRecords(natslayout.StoreAccountWords())
+	require.NoError(t, err)
+	recordsFile := filepath.Join(p.dir, "program-records.json")
+	require.NoError(t, os.WriteFile(recordsFile, records, 0o600))
 	command := exec.Command(program(t, "broker", "cipherd"))
 	command.Env = append([]string{
 		"BROKER_DATABASE_URL=" + database,
@@ -216,6 +221,7 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 			"daemon/-/-=" + daemonAccount,
 			"operator/-/*=" + operatorAccount,
 		}, " "),
+		"BROKER_NATS_PROGRAM_RECORDS_FILE=" + recordsFile,
 		"BROKER_NATS_LEGION_PROJECTS=" + openProject + " " + privateProject,
 		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + dispatchIdentity,
 	}, settings...)

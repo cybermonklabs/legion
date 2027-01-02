@@ -167,7 +167,9 @@ dispatch/<hostname>/*=system:serviceaccount:<namespace>:<hostname>
 dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-listener
 ```
 
-The app gets Dispatch's grant (`natsgrant.Dispatch`).
+The `dispatch` entry needs the file of program records, whose record for Dispatch is the app's grant.
+Write the first one with `envoy-broker program-records first`, and name its path in the broker's `BROKER_NATS_PROGRAM_RECORDS_FILE` ([Program records](https://cybermonklabs.github.io/legion/broker/operate/#program-records)).
+The first file gives the app what the release has for Dispatch (`natsgrant.Dispatch`).
 The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
 Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
 Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>`, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.

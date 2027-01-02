@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/program"
 )
 
 const (
@@ -56,7 +57,7 @@ func (s *Service) keepDuties(ctx context.Context) {
 	serving := func(ctx context.Context) error { return s.standing().serving(ctx) }
 	var kept sync.WaitGroup
 	kept.Go(func() {
-		s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen, s.calls.NamesStand))
+		s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen, s.calls.NamesStand, s.takeOffInTurn))
 	})
 	kept.Go(func() { s.keepDuty(ctx, settings, dutyLists, duties.Comparison(s.clock, s.keeper, serving)) })
 	kept.Go(func() { s.keepDuty(ctx, settings, dutyLooks, duties.Looks(s.clock, s.calls.GoThrough, serving)) })
@@ -67,6 +68,15 @@ func (s *Service) keepDuties(ctx context.Context) {
 	}
 	kept.Go(func() { s.wanted.Renew(ctx, settings, s.keeper, s.seen) })
 	kept.Wait()
+}
+
+func (s *Service) takeOffInTurn(ctx context.Context, session string) (took bool, err error) {
+	p, release := s.hold()
+	defer release()
+	if !program.Named(session) || p.serving(ctx) != nil {
+		return false, nil
+	}
+	return s.calls.TakeOff(ctx, p.conns(), session)
 }
 
 func (s *Service) readOldMail(ctx context.Context, _ func() (*stores.Store, error), _ *duties.Held) error {

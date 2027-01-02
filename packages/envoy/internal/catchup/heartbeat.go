@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/program"
 )
 
 const (
@@ -78,6 +79,9 @@ func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string, answers func(
 	if err := s.write(p, sid, request); err != nil {
 		s.failed(err)
 		return s.sendAway(p, msg, reply, request.RequestID), nil
+	}
+	if request.Mail == nil && program.Named(sid) {
+		p.underWay.Go(func() { s.takeOff(p, sid) })
 	}
 	hasMail := request.Mail != nil || request.MailFault != ""
 	if !hasMail && !asksForNewer(request) {

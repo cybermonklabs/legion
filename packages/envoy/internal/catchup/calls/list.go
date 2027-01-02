@@ -155,8 +155,12 @@ func (c *listCall) decide(ctx context.Context, at lists.State, came stay, stated
 	change.Base, change.BaseWrite = at.Base, at.BaseWrite
 	var verdicts []mailrules.TopicVerdict
 	if named := slices.Concat(change.Add, came.old); len(named) != 0 {
+		allowed, unread := c.settings.MayFollow(at.Session)
+		if unread != nil {
+			return mailrules.ListDecision{}, &lists.TryAgain{Why: "what the program may follow is unread", Err: unread}
+		}
 		private := c.settings.Private.List(ctx, c.conns)
-		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, at.Log.Info.Config.Subjects, private, named)
+		verdicts = topics.Judge(at.Session, c.caller.Scope, allowed, at.Log.Info.Config.Subjects, private, named)
 	}
 	return mailrules.ChangeList(mailrules.ListFacts{
 		Current: lastEntry(at, stated), LastWrite: mailrules.LastListWrite(at.Newest), LogID: at.Log.Name, NewListID: c.listID,

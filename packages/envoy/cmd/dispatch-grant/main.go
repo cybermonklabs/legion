@@ -28,7 +28,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -39,16 +38,6 @@ const (
 	listenerMachineID = "example-listener"
 	edgeProject       = "EXAMPLE"
 )
-
-type grantDocument struct {
-	Publish   direction `json:"publish"`
-	Subscribe direction `json:"subscribe"`
-}
-
-type direction struct {
-	Allow []string `json:"allow"`
-	Deny  []string `json:"deny"`
-}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -92,11 +81,11 @@ func renderDispatch() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return encode(documentOf(grant))
+	return encode(natsgrant.DocumentOf(grant))
 }
 
 func renderListeners() ([]byte, error) {
-	documents := map[string]grantDocument{}
+	documents := map[string]natsgrant.GrantDocument{}
 	for _, kind := range []string{natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener} {
 		var projects []string
 		if kind == natsgrant.KindEdgeListener {
@@ -106,16 +95,9 @@ func renderListeners() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		documents[kind] = documentOf(grant)
+		documents[kind] = natsgrant.DocumentOf(grant)
 	}
 	return encode(documents)
-}
-
-func documentOf(grant natsgrant.Permissions) grantDocument {
-	return grantDocument{
-		Publish:   direction{Allow: sorted(grant.Publish), Deny: sorted(grant.PublishDeny)},
-		Subscribe: direction{Allow: sorted(grant.Subscribe), Deny: sorted(grant.SubscribeDeny)},
-	}
 }
 
 func encode(document any) ([]byte, error) {
@@ -127,10 +109,4 @@ func encode(document any) ([]byte, error) {
 		return nil, err
 	}
 	return written.Bytes(), nil
-}
-
-func sorted(list []string) []string {
-	copied := append(make([]string, 0, len(list)), list...)
-	slices.Sort(copied)
-	return copied
 }

@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "programrecords",
+    srcs = ["programrecords.go"],
+    importpath = "github.com/sjawhar/envoy/internal/programrecords",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/natsgrant",
+    ],
+)
+
+go_test(
+    name = "programrecords_test",
+    size = "small",  # keep
+    srcs = ["programrecords_test.go"],
+    embed = [":programrecords"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/program",
+        "@com_github_stretchr_testify//require",
+    ],
+)

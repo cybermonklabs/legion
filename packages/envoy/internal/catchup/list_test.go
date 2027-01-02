@@ -61,6 +61,7 @@ type fakeCalls struct {
 	one     func(asked native.SessionReadOneRequest) (calls.StoredOne, error)
 	stands  func(session string) (native.HeartbeatMail, error)
 	follows func()
+	takeOff func(session string) error
 	owed    func(session string, programs []map[string]uint64) (*calls.Owed, error)
 	report  func(session string, stopped lists.Case) (calls.Report, error)
 	again   func(request calls.GiveAgainRequest) (calls.Given, error)
@@ -118,6 +119,13 @@ func (f *fakeCalls) MailStands(_ context.Context, _ stores.Conns, session string
 func (f *fakeCalls) FollowUp(context.Context, stores.Conns, *calls.Followed) error {
 	f.follows()
 	return nil
+}
+
+func (f *fakeCalls) TakeOff(_ context.Context, _ stores.Conns, session string) (bool, error) {
+	if f.takeOff == nil {
+		return false, nil
+	}
+	return false, f.takeOff(session)
 }
 
 func (f *fakeCalls) NamesStand(context.Context, *stores.Store, string) error { return nil }

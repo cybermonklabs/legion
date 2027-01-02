@@ -138,6 +138,25 @@ func TestAClosedTopicIsTakenOffBeforeTheAnswer(t *testing.T) {
 	require.Empty(t, r.stands(session).TakenOff)
 }
 
+func TestTakeOffSaysWhetherTheLogTookAnEntry(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	r.listsPrivate()
+	r.signIn(session, ownTopic, publicTopic)
+	takes := func() bool {
+		t.Helper()
+		took, err := r.calls.TakeOff(r.context(), r.conn, session)
+		require.NoError(t, err)
+		return took
+	}
+	require.False(t, takes(), "no topic is closed")
+	r.listsPrivate("BETA")
+	require.True(t, takes(), "the log takes the list without the closed topic")
+	_, entry := r.entry(session)
+	require.Equal(t, []string{ownTopic}, entry.List.Topics)
+	require.False(t, takes(), "the closed topic is off already")
+}
+
 func TestARestoreWantsTheNamesAgain(t *testing.T) {
 	r := startRig(t)
 	const session, replaced = "ses_a", "ses_b"

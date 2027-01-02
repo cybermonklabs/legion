@@ -23,13 +23,13 @@
  	SeedFile, IssuerSeedFile, XKeySeedFile string
  	Services                               []config.NATSService
  	Protected                              *natsgrant.ProtectedConsumers
-@@ -198,6 +199,9 @@
+@@ -218,6 +219,9 @@
  		return "", false
  	}
  	offered := OfferedLevels(settings)
 +	if settings.OnlyLevel != nil {
 +		offered = []int{*settings.OnlyLevel}
 +	}
- 	if err := checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account); err != nil {
- 		return nil, err
+ 	fits := func(deps Deps) error {
+ 		return checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account)
  	}

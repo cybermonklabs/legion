@@ -118,6 +118,10 @@ const ServiceRenewBefore = 10 * time.Minute
 // allows; natsgrant.CalloutUserLife is this. nats-server closes a connection when its user ends.
 const LoginLife = 900 * time.Second
 
+// MailLoginLife is LoginLife for a program and for a service that hands out mail; natsgrant.MailLoginLife
+// is this.
+const MailLoginLife = 600 * time.Second
+
 // ShortestDrawnToken is the least that a service's token must have left for the hub's auth callout to
 // draw the length of its login.
 const ShortestDrawnToken = 2 * time.Minute
@@ -181,6 +185,13 @@ func RoleService(reader TokenReader) (nats.Option, Keeper) {
 
 func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, RoleStorageUser)
+}
+
+// Program is the connection credential of a program (ProgramUser).
+func Program(reader TokenReader) (nats.Option, Keeper) {
+	option, keeper := serviceCredentialOf(reader, ProgramUser)
+	keeper.(*serviceCredential).life = MailLoginLife
+	return option, keeper
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {

@@ -771,6 +771,10 @@ class CredentialProof:
             local = keys / name
             os.chmod(local, 0o600)
             self.secrets.append(local.read_text().strip())
+        records = subprocess.run(
+            [self.binary_directory / "broker", "program-records", "first"],
+            env=self.environment, stdout=subprocess.PIPE, text=True, timeout=self.remaining(), check=True,
+        ).stdout
         self.broker = self.start_program("broker", "broker", environment={
             "BROKER_DATABASE_URL": self.broker_dsn,
             "BROKER_LISTEN_ADDR": self.listen_host + ":0",
@@ -789,6 +793,7 @@ class CredentialProof:
             "BROKER_NATS_ISSUER_SEED_FILE": str(keys / "issuer.seed"),
             "BROKER_NATS_XKEY_SEED_FILE": str(keys / "xkey.seed"),
             "BROKER_NATS_SERVICES": "dispatch/credential-proof/*=system:serviceaccount:example-ns:example-dispatch",
+            "BROKER_NATS_PROGRAM_RECORDS_FILE": str(self.write_private("program-records.json", records)),
             "BROKER_NATS_LEGION_PROJECTS": "EXAMPLE",
             "BROKER_NATS_LISTENER_MACHINE_IDS": "credential-proof",
         })

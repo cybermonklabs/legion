@@ -220,11 +220,16 @@ func RecordServices(raw string) ([]natsgrant.Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	return RecordServicesOf(listed), nil
+}
+
+// RecordServicesOf are listed as RecordServices gives them.
+func RecordServicesOf(listed []NATSService) []natsgrant.Service {
 	services := make([]natsgrant.Service, len(listed))
 	for i, entry := range listed {
 		services[i] = natsgrant.Service{Kind: string(entry.Kind), MachineID: entry.MachineID, Account: entry.Account.Address}
 	}
-	return services, nil
+	return services
 }
 
 func oneFanoutAccount(services []NATSService) error {

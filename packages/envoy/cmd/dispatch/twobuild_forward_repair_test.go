@@ -141,6 +141,10 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 		}
 		return path
 	}
+	records, err := natsgrant.FirstProgramRecords(natslayout.StoreAccountWords())
+	if err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(binary)
 	cmd.Dir = home
 	cmd.Env = []string{
@@ -161,6 +165,7 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 		"BROKER_K8S_OIDC_AUDIENCE=example-broker-pod",
 		"BROKER_NATS_URLS=" + hub,
 		"BROKER_NATS_SERVICES=" + services,
+		"BROKER_NATS_PROGRAM_RECORDS_FILE=" + file("program-records.json", string(records)),
 		"BROKER_NATS_LEGION_PROJECTS=FR",
 		"BROKER_NATS_LISTENER_MACHINE_IDS=dispatch example-hub",
 		"BROKER_NATS_K8S_AUDIENCE=envoy-nats",

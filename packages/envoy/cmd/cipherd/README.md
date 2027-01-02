@@ -130,6 +130,8 @@ With the auth service off, it reads neither list.
 A `wake-advisories` entry also requires `BROKER_NATS_WAKE_READERS`, the wake readers its grant enrolls,
 parted by spaces: each a wake reader of a project of `BROKER_NATS_LEGION_PROJECTS` or the session
 watch's `theorem-session-watch-wake`, none listed twice (`config.ParseNATSWakeReaders`).
+A `dispatch` entry also requires `BROKER_NATS_PROGRAM_RECORDS_FILE`, the file of program records that gives Dispatch its rights.
+`program-records first` writes the first one, and the auth service reads the file again every 5 seconds.
 The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.
 Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
 Render both variables before deploying a release that requires them; an older release ignores them.

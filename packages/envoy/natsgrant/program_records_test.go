@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/program"
 )
@@ -46,9 +47,13 @@ func dispatchEntryOf(t *testing.T, machineID string) natsgrant.Permissions {
 	return grant
 }
 
-func dispatchRecords(t *testing.T, grant natsgrant.Permissions) (*natsgrant.ProgramRecords, error) {
+func dispatchRecords(t *testing.T, grant natsgrant.Permissions, machineIDs ...string) (*natsgrant.ProgramRecords, error) {
 	t.Helper()
-	return natsgrant.ParseProgramRecords(fmt.Appendf(nil, `{"everyone":{"follow":["notifications.>"]},"dispatch":%s}`, grantDocument(t, grant)), nil, storeWords)
+	var services []natsgrant.Service
+	for _, machineID := range machineIDs {
+		services = append(services, natsgrant.Service{Kind: natsgrant.KindDispatch, MachineID: machineID, Account: "system:serviceaccount:example:" + machineID})
+	}
+	return natsgrant.ParseProgramRecords(fmt.Appendf(nil, `{"everyone":{"follow":["notifications.>"]},"dispatch":%s}`, grantDocument(t, grant)), services, storeWords)
 }
 
 func billingFile(parts string) string {
@@ -68,7 +73,7 @@ func TestAProgramsRecordReplacesEachPartThatItNames(t *testing.T) {
 		"everyone": {"follow": ["notifications.github.>", "notifications.team.>"]},
 		"programs": [
 			{"issuer": "https://cluster.example", "account": "system:serviceaccount:billing:watch",
-				"publish": ["notifications.team.program.billing.>"], "consumers": ["notifications.team.>", "notifications.ghostwispr.room"]},
+				"publish": ["notifications.team.program.billing.>"]},
 			{"issuer": "https://cluster.example", "account": "system:serviceaccount:billing:quiet", "follow": []},
 			{"issuer": "https://accounts.google.com", "account": "reports@example-project.iam.gserviceaccount.com", "follow": ["notifications.team.reports"], "publish": []}
 		]
@@ -76,14 +81,12 @@ func TestAProgramsRecordReplacesEachPartThatItNames(t *testing.T) {
 	require.NoError(t, err)
 	everyone := []string{"notifications.github.>", "notifications.team.>"}
 
-	require.Equal(t, natsgrant.ProgramRights{
-		Follow: everyone, Publish: []string{"notifications.team.program.billing.>"},
-		Consumers: []string{"notifications.team.>", "notifications.ghostwispr.room"},
-	}, records.Program(programNamed(t, clusterIssuer, billingAccount)), "follow is everyone's")
+	require.Equal(t, natsgrant.ProgramRights{Follow: everyone, Publish: []string{"notifications.team.program.billing.>"}},
+		records.Program(programNamed(t, clusterIssuer, billingAccount)), "follow is everyone's")
 
 	quiet := records.Program(programNamed(t, clusterIssuer, "system:serviceaccount:billing:quiet"))
 	require.Empty(t, quiet.Follow, "an empty list takes the place of everyone's")
-	require.Empty(t, quiet.PublishEntries("x"))
+	require.Empty(t, quiet.Publish)
 
 	narrower := records.Program(programNamed(t, "accounts.google.com", "reports@example-project.iam.gserviceaccount.com"))
 	require.Equal(t, []string{"notifications.team.reports"}, narrower.Follow)
@@ -91,7 +94,7 @@ func TestAProgramsRecordReplacesEachPartThatItNames(t *testing.T) {
 
 	elsewhere := records.Program(programNamed(t, "https://other-cluster.example", billingAccount))
 	require.Equal(t, everyone, elsewhere.Follow, "the same account of another cluster is another program")
-	require.Empty(t, elsewhere.PublishEntries("x"), "everyone publishes nothing and has no consumer")
+	require.Empty(t, elsewhere.Publish, "everyone publishes nothing")
 }
 
 func TestAnEntryThatNoRecordMayHoldIsRefusedWithItsRecordAndReason(t *testing.T) {
@@ -100,8 +103,6 @@ func TestAnEntryThatNoRecordMayHoldIsRefusedWithItsRecordAndReason(t *testing.T)
 		noTopic   = "it is no topic"
 		private   = "it belongs to a private project, and no record opens one"
 		elsewhere = "a program publishes only under notifications.team.program."
-		star      = "a consumer's topic has no *"
-		closed    = "it is not whole in a part of the notification stream that is open"
 		noFollow  = "the read service lets no program follow it"
 	)
 	own := "notifications.agent." + programNamed(t, clusterIssuer, billingAccount)
@@ -122,18 +123,6 @@ func TestAnEntryThatNoRecordMayHoldIsRefusedWithItsRecordAndReason(t *testing.T)
 			{">", noTopic},
 			{"$JS.API.STREAM.DELETE.ENVOY_NOTIFICATIONS", noTopic},
 			{"private.PRIV.notifications.team.program.x", private},
-		},
-		"consumers": {
-			{"notifications.team.*", star},
-			{"notifications.team.*.x", star},
-			{"notifications.>", closed},
-			{"notifications.team", closed},
-			{"notifications.agent.ses_a", closed},
-			{"notifications.github.example.example.>", closed},
-			{"notifications.unmarked.x", closed},
-			{"notifications.envoy.exceptions.notifications.team.x", closed},
-			{">", noTopic},
-			{"private.PRIV.notifications.team.x", private},
 		},
 		"follow": {
 			{"notifications.agent.ses_a", noFollow},
@@ -166,6 +155,7 @@ func TestAFileOfAnotherFormIsRefused(t *testing.T) {
 	}
 	billing := record(clusterIssuer, billingAccount)
 	google := "reports@example-project.iam.gserviceaccount.com"
+	const noConsumer = `"consumers" is no part of it; a program gets no consumer of its own; it follows the topic, and the command envoy-follow brings it what came while it was away`
 	for _, row := range []struct{ raw, reason string }{
 		{`{"everyone":{"follow":[]},"everyone":{"follow":["notifications.>"]}}`, `duplicate JSON field "everyone"`},
 		{billingFile(`,"publish":[],"publish":["notifications.team.program.x"]`), `duplicate JSON field "publish"`},
@@ -177,7 +167,9 @@ func TestAFileOfAnotherFormIsRefused(t *testing.T) {
 		{`{"Everyone":{"follow":[]}}`, `the file: "Everyone" is no part of it`},
 		{`{"everyone":{"Follow":[]}}`, `everyone: "Follow" is no part of it`},
 		{`{"everyone":{"follow":[],"publish":[]}}`, "everyone: publish: only the record of one program gives this right"},
-		{`{"everyone":{"follow":[],"consumers":["notifications.team.x"]}}`, "everyone: consumers: only the record of one program gives this right"},
+		{`{"everyone":{"follow":[],"consumers":["notifications.team.x"]}}`, "everyone: " + noConsumer},
+		{billingFile(`,"consumers":["notifications.team.x"]`), "programs[0]: " + noConsumer},
+		{billingFile(`,"consumers":[]`), "programs[0]: " + noConsumer},
 		{`{"everyone":{"follow":[]},"programs":null}`, "programs: it is no list of records"},
 		{billingFile(`,"Publish":["notifications.team.program.x"]`), `programs[0]: "Publish" is no part of it`},
 		{billingFile(`,"projects":["PRIV"]`), `programs[0]: "projects" is no part of it`},
@@ -204,11 +196,39 @@ func TestAFileOfAnotherFormIsRefused(t *testing.T) {
 	}
 }
 
+func TestAGoogleAccountsRecordNamesTheIssuerOfItsStack(t *testing.T) {
+	t.Parallel()
+	const standIn, google, topic = "http://127.0.0.1:8080", "reports@example-project.iam.gserviceaccount.com", "notifications.team.program.reports"
+	named := natsgrant.WithGoogleIssuer(standIn)
+	for _, row := range []struct {
+		name, issuer, account string
+		options               []natsgrant.RecordsOption
+		refused               bool
+	}{
+		{"the stack's own issuer", standIn, google, []natsgrant.RecordsOption{named}, false},
+		{"Google's issuer beside it", "https://accounts.google.com", google, []natsgrant.RecordsOption{named}, false},
+		{"a cluster whose issuer is the same", standIn, billingAccount, []natsgrant.RecordsOption{named}, false},
+		{"an issuer of neither", clusterIssuer, google, []natsgrant.RecordsOption{named}, true},
+		{"no issuer is named", standIn, google, nil, true},
+		{"an empty one is named", standIn, google, []natsgrant.RecordsOption{natsgrant.WithGoogleIssuer("")}, true},
+		{"Google's issuer where an empty one is named", "https://accounts.google.com", google, []natsgrant.RecordsOption{natsgrant.WithGoogleIssuer("")}, false},
+	} {
+		raw := fmt.Appendf(nil, `{"everyone":{"follow":[]},"programs":[{"issuer":%q,"account":%q,"publish":[%q]}]}`, row.issuer, row.account, topic)
+		records, err := natsgrant.ParseProgramRecords(raw, nil, storeWords, row.options...)
+		if row.refused {
+			require.ErrorContains(t, err, "signs no token of this account", row.name)
+			continue
+		}
+		require.NoError(t, err, row.name)
+		require.Equal(t, []string{topic}, records.Program(programNamed(t, row.issuer, row.account)).Publish, row.name)
+	}
+}
+
 func TestARefusedFileNamesEachEntryThatMayNotStand(t *testing.T) {
 	t.Parallel()
-	_, err := natsgrant.ParseProgramRecords([]byte(billingFile(`,"publish":["notifications.agent.ses_a","notifications.team.program.x"],"consumers":["notifications.>"]`)), nil, storeWords)
+	_, err := natsgrant.ParseProgramRecords([]byte(billingFile(`,"publish":["notifications.agent.ses_a","notifications.team.program.x"],"follow":["notifications.role.reviewer"]`)), nil, storeWords)
 	require.ErrorContains(t, err, `publish "notifications.agent.ses_a"`)
-	require.ErrorContains(t, err, `consumers "notifications.>"`)
+	require.ErrorContains(t, err, `follow "notifications.role.reviewer"`)
 	require.NotContains(t, err.Error(), `"notifications.team.program.x"`, "the entry that may stand")
 }
 
@@ -324,17 +344,28 @@ func TestAListedDispatchGetsItsGrantOrTheFileIsRefused(t *testing.T) {
 	require.NoError(t, judge("example.dispatch", code))
 	require.NoError(t, judge("dispatch-stg", onlyRoleCalls))
 	require.ErrorContains(t, judge("example.dispatch", onlyRoleCalls), `dispatch: it leaves the machine id "example.dispatch" an empty allow`)
+	records, err := dispatchRecords(t, code)
+	require.NoError(t, err)
+	for _, machineID := range []string{"", "a b", "host%2e1", `host"1`, "host\u200b1", "host\xff1"} {
+		refusal := natsgrant.DispatchMachineIDRefusal(machineID)
+		require.NotEmpty(t, refusal, "%q", machineID)
+		require.ErrorContains(t, judge(machineID, code), refusal, "%q", machineID)
+		_, err := records.Dispatch(machineID)
+		require.ErrorContains(t, err, refusal, "%q", machineID)
+	}
 }
 
 func TestDispatchsRecordNarrowsAndWidensOnlyAsItMay(t *testing.T) {
 	t.Parallel()
 	const log = "$JS.API.CONSUMER."
 	first := dispatchEntryOf(t, natsgrant.DispatchRecordMachineID)
+	longest := "dispatch-" + strings.Repeat("a", 255-len("dispatch-"))
 	added := []string{
 		"notifications.team.program.dispatch.>",
 		log + "CREATE." + bus.Stream + ".dispatch-new", log + "CREATE." + bus.Stream + ".dispatch-new.notifications.github.>",
 		log + "INFO." + bus.Stream + ".dispatch-new", log + "DELETE." + bus.Stream + ".dispatch-new",
 		log + "MSG.NEXT." + bus.Stream + ".dispatch-new", "$JS.ACK." + bus.Stream + ".dispatch-new.>",
+		log + "CREATE." + bus.Stream + "." + longest,
 	}
 	changed := first
 	taken := natsgrant.PrivateProjectsWrite()
@@ -364,6 +395,9 @@ func TestDispatchsRecordNarrowsAndWidensOnlyAsItMay(t *testing.T) {
 		{"publish", log + "INFO." + bus.Stream + ".dispatch-new.x"},
 		{"publish", "$JS.ACK." + bus.Stream + ".dispatch-new"},
 		{"publish", log + "CREATE." + bus.Stream + ".dispatch-bad/name"},
+		{"publish", log + "CREATE." + bus.Stream + "." + longest + "a"},
+		{"publish", log + "CREATE." + bus.Stream + ".dispatch-new\x01"},
+		{"publish", log + "CREATE." + bus.Stream + ".dispatch-new.notifications.github.\u007f"},
 		{"publish", log + "DELETE." + bus.Stream + "." + bus.DispatchCIDurable},
 		{"publish", log + "DELETE." + bus.Stream + "." + bus.DispatchCINotificationsDurable},
 		{"publish", "envoy.roles.v1.send.dispatch.dispatch-stg"},
@@ -383,13 +417,15 @@ func TestDispatchsRecordNarrowsAndWidensOnlyAsItMay(t *testing.T) {
 		"publish":   {Subscribe: first.Subscribe},
 		"subscribe": {Publish: first.Publish},
 	} {
-		_, err := dispatchRecords(t, open)
-		require.ErrorContains(t, err, "dispatch "+name+": allow is empty, which NATS takes for every subject")
+		_, err := dispatchRecords(t, open, "dispatch", "example.dispatch")
+		require.EqualError(t, err, "dispatch "+name+": allow is empty, which NATS takes for every subject")
 	}
-	blank := first
-	blank.PublishDeny = []string{"notifications..x"}
-	_, err = dispatchRecords(t, blank)
-	require.ErrorContains(t, err, `dispatch publish: deny "notifications..x": it is no subject`)
+	for _, subject := range []string{"notifications..x", "notifications.a\x00b", "notifications.a\x1b.x", "notifications.a\u007f", "notifications.a\u00a0b", "notifications.a\u2028"} {
+		noSubject := first
+		noSubject.PublishDeny = []string{subject}
+		_, err = dispatchRecords(t, noSubject)
+		require.ErrorContains(t, err, fmt.Sprintf("dispatch publish: deny %q: it is no subject", subject))
+	}
 }
 
 func TestOnlyARightThatIsNewInTheReleaseIsNamedAsMissing(t *testing.T) {
@@ -400,11 +436,23 @@ func TestOnlyARightThatIsNewInTheReleaseIsNamedAsMissing(t *testing.T) {
 		grant.PublishDeny = slices.Concat(grant.PublishDeny, deny)
 		return grant
 	}
+	hears := func(allow, deny []string) natsgrant.Permissions {
+		grant := first
+		grant.Subscribe = slices.Concat(grant.Subscribe, allow)
+		grant.SubscribeDeny = slices.Concat(grant.SubscribeDeny, deny)
+		return grant
+	}
 	const (
 		create  = "$JS.API.CONSUMER.CREATE." + bus.Stream + ".dispatch-new.notifications.github."
 		right   = create + "a.b"
 		wider   = create + "a.>"
 		sibling = create + "a.c"
+		each    = create + "a.*"
+		widest  = create + ">"
+
+		example, part, queue = "envoy.example.v1.>", "envoy.example.v1.read", " envoy-example"
+
+		byHand = "a reason"
 	)
 	missing := []natsgrant.DispatchRight{{Direction: "publish", Subject: right}}
 	for _, row := range []struct {
@@ -436,10 +484,115 @@ func TestOnlyARightThatIsNewInTheReleaseIsNamedAsMissing(t *testing.T) {
 			[]natsgrant.DispatchRight{{Direction: "publish", Subject: wider}},
 		},
 		{"the record denies another right", first, with(first, []string{right}, nil), with(first, []string{right}, []string{sibling}), nil},
+		{
+			"the record keeps one of two rights that a wider one takes in", with(first, []string{right, sibling}, nil), with(first, []string{wider}, nil), with(first, []string{right}, nil),
+			[]natsgrant.DispatchRight{{Direction: "publish", Subject: wider, TakenOut: []string{sibling}}},
+		},
+		{
+			"the record keeps a part of what was taken out", with(first, []string{wider}, nil), with(first, []string{widest}, nil), with(first, []string{right}, nil),
+			[]natsgrant.DispatchRight{{Direction: "publish", Subject: widest, ManualReview: byHand}},
+		},
+		{
+			"a deny of the record takes a new right and one that was taken out", with(first, []string{right}, nil), with(first, []string{wider}, nil), with(first, []string{wider}, []string{each}),
+			[]natsgrant.DispatchRight{{Direction: "publish", Subject: each, DeniedBy: each, TakenOut: []string{right}}},
+		},
+		{
+			"a deny of the record takes more than the right that the release opens", with(first, []string{each}, []string{right}), with(first, []string{wider}, nil), with(first, []string{wider}, []string{each}),
+			[]natsgrant.DispatchRight{{Direction: "publish", Subject: right, DeniedBy: each, ManualReview: byHand}},
+		},
+		{
+			"the release lifts a deny inside an entry that the record leaves out", with(first, []string{example}, []string{part}), with(first, []string{example}, nil), first,
+			[]natsgrant.DispatchRight{{Direction: "publish", Subject: part, ManualReview: byHand}},
+		},
+		{
+			"a wider right of one queue group takes in one that was taken out", hears([]string{part + queue}, nil), hears([]string{example + queue}, nil), first,
+			[]natsgrant.DispatchRight{{Direction: "subscribe", Subject: example + queue, TakenOut: []string{part}}},
+		},
+		{
+			"the record denies that part for each queue group", hears([]string{part + queue}, nil), hears([]string{example + queue}, nil), hears(nil, []string{part}),
+			[]natsgrant.DispatchRight{{Direction: "subscribe", Subject: example + queue}},
+		},
+		{
+			"a deny of the record takes a part of a new right for each queue group", first, hears([]string{example + queue}, nil), hears(nil, []string{part}),
+			[]natsgrant.DispatchRight{{Direction: "subscribe", Subject: example + queue}, {Direction: "subscribe", Subject: part, DeniedBy: part}},
+		},
+		{"the older release gave it to each queue group", hears([]string{example}, nil), hears([]string{part + queue}, nil), first, nil},
+		{
+			"the same subject in another queue group", hears([]string{part + " envoy-other"}, nil), hears([]string{part + queue}, nil), first,
+			[]natsgrant.DispatchRight{{Direction: "subscribe", Subject: part + queue, ManualReview: byHand}},
+		},
 	} {
 		records, err := dispatchRecords(t, row.record)
 		require.NoError(t, err, row.name)
-		require.Equal(t, row.want, records.NewDispatchRightsBetween(row.older, row.newer), row.name)
+		rights := records.NewDispatchRightsBetween(row.older, row.newer)
+		for i := range rights {
+			if rights[i].ManualReview != "" {
+				rights[i].ManualReview = byHand
+			}
+		}
+		require.Equal(t, row.want, rights, row.name)
+	}
+}
+
+func TestWhoeverFollowsTheComparisonGivesTheNewRightsAlone(t *testing.T) {
+	t.Parallel()
+	const create = "$JS.API.CONSUMER.CREATE." + bus.Stream + ".dispatch-new.notifications.github."
+	first := dispatchEntryOf(t, natsgrant.DispatchRecordMachineID)
+	with := func(allow, deny []string) natsgrant.Permissions {
+		grant := first
+		grant.Publish = slices.Concat(grant.Publish, allow)
+		grant.PublishDeny = slices.Concat(grant.PublishDeny, deny)
+		return grant
+	}
+	older, newer := with([]string{create + "a.b"}, nil), with([]string{create + "a.>"}, nil)
+	for name, record := range map[string]natsgrant.Permissions{
+		"the allow lacks the right":                 first,
+		"a deny takes it":                           with([]string{create + "a.>"}, []string{create + "a.*"}),
+		"the allow lacks it and a deny takes it":    with(nil, []string{create + "a.*"}),
+		"a deny that stays takes the other one too": with([]string{create + "a.>"}, []string{create + "a.*", create + "*.b"}),
+	} {
+		records, err := dispatchRecords(t, record)
+		require.NoError(t, err, name)
+		rights := records.NewDispatchRightsBetween(older, newer)
+		require.NotEmpty(t, rights, name)
+		for _, right := range rights {
+			require.Empty(t, right.ManualReview, name)
+			if right.DeniedBy == "" {
+				record.Publish = append(slices.Clone(record.Publish), right.Subject)
+			}
+			record.PublishDeny = slices.Concat(slices.DeleteFunc(slices.Clone(record.PublishDeny), func(deny string) bool { return deny == right.DeniedBy }), right.TakenOut)
+		}
+		records, err = dispatchRecords(t, record)
+		require.NoError(t, err, name)
+		require.Empty(t, records.NewDispatchRightsBetween(older, newer), name)
+		grant, err := records.Dispatch(natsgrant.DispatchRecordMachineID)
+		require.NoError(t, err, name)
+		require.False(t, natsgrant.PassesFamily(grant, create+"a.c"), "%s: the new right", name)
+		require.True(t, natsgrant.PassesFamily(grant, create+"a.b"), "%s: a right that the record takes out comes back", name)
+	}
+}
+
+func TestAPartThatHoldsTheMachineIDIsNamedWhereTheRecordMayDenyIt(t *testing.T) {
+	t.Parallel()
+	const ownCall, everyOwnCall = "envoy.roles.v1.send.dispatch.dispatch", "envoy.roles.v1.send.dispatch.>"
+	older := dispatchEntryOf(t, natsgrant.DispatchRecordMachineID)
+	newer, record := older, older
+	newer.Publish = append(slices.Clone(older.Publish), everyOwnCall)
+	record.Publish = slices.DeleteFunc(slices.Clone(older.Publish), func(entry string) bool { return entry == ownCall })
+	require.Len(t, record.Publish, len(older.Publish)-1)
+	for machineID, exact := range map[string]bool{"dispatch": true, "dispatch-stg": false} {
+		records, err := dispatchRecords(t, record, machineID)
+		require.NoError(t, err, machineID)
+		rights := records.NewDispatchRightsBetween(older, newer)
+		require.Len(t, rights, 1, machineID)
+		require.Equal(t, everyOwnCall, rights[0].Subject, machineID)
+		if exact {
+			require.Equal(t, []string{ownCall}, rights[0].TakenOut, machineID)
+			require.Empty(t, rights[0].ManualReview, machineID)
+			continue
+		}
+		require.Empty(t, rights[0].TakenOut, machineID)
+		require.NotEmpty(t, rights[0].ManualReview, machineID)
 	}
 }
 
@@ -490,26 +643,30 @@ func TestADenyOfDispatchsRecordTakesTheSameOnEveryStack(t *testing.T) {
 		{"publish", code.Publish, elsewhere.Publish, func(grant *natsgrant.Permissions) *[]string { return &grant.PublishDeny }},
 		{"subscribe", code.Subscribe, elsewhere.Subscribe, func(grant *natsgrant.Permissions) *[]string { return &grant.SubscribeDeny }},
 	} {
-		with := func(entry string) (*natsgrant.ProgramRecords, error) {
+		with := func(entry string, machineIDs ...string) (*natsgrant.ProgramRecords, error) {
 			changed := code
 			*direction.deny(&changed) = append(slices.Clone(*direction.deny(&code)), entry)
-			return dispatchRecords(t, changed)
+			return dispatchRecords(t, changed, machineIDs...)
 		}
 		for i, entry := range direction.code {
 			if subject(entry) == subject(direction.elsewhere[i]) {
 				continue
 			}
 			checked[direction.name]++
-			_, err := with(subject(entry))
-			require.ErrorContains(t, err, fmt.Sprintf("dispatch %s: deny %q: ", direction.name, subject(entry)))
-			require.ErrorContains(t, err, fmt.Sprintf("%q", entry))
-			if whole, open := strings.CutSuffix(entry, ".>"); open {
-				_, err = with(whole + ".a-part")
-				require.ErrorContains(t, err, fmt.Sprintf("%q", entry), "a part of it")
+			for _, named := range []string{entry, direction.elsewhere[i]} {
+				_, err := with(subject(named), "dispatch-stg")
+				require.ErrorContains(t, err, fmt.Sprintf("dispatch %s: deny %q: ", direction.name, subject(named)))
+				require.ErrorContains(t, err, fmt.Sprintf("%q", entry))
+				if whole, open := strings.CutSuffix(named, ".>"); open {
+					_, err = with(whole+".a-part", "dispatch-stg")
+					require.ErrorContains(t, err, fmt.Sprintf("%q", entry), "a part of it")
+				}
 			}
+			_, err := with(subject(entry), "dispatch")
+			require.NoError(t, err, "%s: the one Dispatch of the stack has the record's own machine id, and loses the whole entry", entry)
 		}
 		for _, sameForEachID := range []string{"envoy.>", "notifications.role.>", "notifications.role.reviewer"} {
-			records, err := with(sameForEachID)
+			records, err := with(sameForEachID, "dispatch", "dispatch-stg", "example.dispatch")
 			require.NoError(t, err, sameForEachID)
 			grant, err := records.Dispatch("dispatch-stg")
 			require.NoError(t, err)
@@ -520,49 +677,12 @@ func TestADenyOfDispatchsRecordTakesTheSameOnEveryStack(t *testing.T) {
 	require.Positive(t, checked["subscribe"])
 }
 
-func TestEachPairOfProgramAndTopicHasAConsumerOfItsOwn(t *testing.T) {
-	t.Parallel()
-	long := "notifications.team." + strings.Repeat("a", 200)
-	names := []string{
-		programNamed(t, clusterIssuer, "system:serviceaccount:billing:watch"), programNamed(t, clusterIssuer, "system:serviceaccount:billing:watch.a"),
-		programNamed(t, clusterIssuer, "system:serviceaccount:billing:watch-a"), programNamed(t, "https://other.example", "system:serviceaccount:billing:watch"),
-		programNamed(t, clusterIssuer, "system:serviceaccount:"+strings.Repeat("n", 63)+":"+strings.Repeat("s", 253)),
-	}
-	seen := map[string]bool{}
-	for _, name := range names {
-		for _, topic := range []string{"notifications.team.a.b", "notifications.team.a-b", "notifications.team.a_b", "notifications.team.>", long, long + "b"} {
-			consumer := natsgrant.ProgramConsumerName(name, topic)
-			require.False(t, seen[consumer], "%s on %s has the consumer of another pair", name, topic)
-			seen[consumer] = true
-			require.Regexp(t, `^program_[A-Za-z0-9_-]+$`, consumer, "NATS takes no dot or wildcard in a consumer's name, and another prefix is another owner's")
-			require.LessOrEqual(t, len(consumer), 255, "the longest name that NATS takes")
-		}
-	}
-}
-
-func TestThePublishEntriesOfAConsumerNameItsTopicInTheCreate(t *testing.T) {
-	t.Parallel()
-	const name, topic = "program_billing_watch_0123456789abcdef0123456789abcdef", "notifications.team.deploys"
-	consumer := bus.Stream + "." + natsgrant.ProgramConsumerName(name, topic)
-	require.Equal(t, []string{
-		"notifications.team.program.billing",
-		"$JS.API.CONSUMER.CREATE." + consumer + "." + topic,
-		"$JS.API.CONSUMER.INFO." + consumer,
-		"$JS.API.CONSUMER.MSG.NEXT." + consumer,
-		"$JS.ACK." + consumer + ".>",
-	}, natsgrant.ProgramRights{Publish: []string{"notifications.team.program.billing"}, Consumers: []string{topic}}.PublishEntries(name))
-}
-
-func TestNoProtectedFamilyLiesWhereAProgramPublishesOrReads(t *testing.T) {
+func TestNoProtectedFamilyLiesWhereAProgramPublishes(t *testing.T) {
 	t.Parallel()
 	families := natsgrant.ProtectedFamilies()
-	for _, open := range []string{"notifications.team.>", "notifications.ghostwispr.>", "notifications.whatsapp.>"} {
-		require.True(t, bus.OpenToPrograms(open), open)
-		for _, family := range families {
-			require.False(t, natsgrant.SubjectsOverlap(open, family.Capture), "%s holds the family %s", open, family.Capture)
-		}
+	overlap := func(topics string) bool {
+		return slices.ContainsFunc(families, func(family natsgrant.ProtectedFamily) bool { return natsgrant.SubjectsOverlap(topics, family.Capture) })
 	}
-	require.True(t, slices.ContainsFunc(families, func(family natsgrant.ProtectedFamily) bool {
-		return natsgrant.SubjectsOverlap("notifications.envoy.>", family.Capture)
-	}), "control: a lane of Envoy's holds families")
+	require.False(t, overlap(native.ProgramTopicPrefix+">"))
+	require.True(t, overlap("notifications.envoy.>"), "control: a lane of Envoy's holds families")
 }
