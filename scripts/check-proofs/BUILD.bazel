@@ -1,6 +1,7 @@
 # gazelle:ignore
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 all_files()
 
@@ -18,4 +19,42 @@ harness_test(
         "check_proofs_test.py",
     ],
     tags = ["block-network"],
+)
+
+harness_test(
+    name = "record_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/check-proofs",
+        "record_test",
+    ],
+    cacheable = True,
+    data = [
+        "check_proofs.py",
+        "record.py",
+        "record_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+tool_harness_test(
+    name = "main_report_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/check-proofs",
+        "main_report_test",
+    ],
+    data = [
+        "main_report.py",
+        "main_report_test.py",
+        "//:.github/scripts/ci_concurrency_test.py",
+        "//:.github/workflows/check-proofs.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
 )

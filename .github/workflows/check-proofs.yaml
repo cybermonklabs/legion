@@ -128,7 +128,7 @@ jobs:
     name: >-
       ${{ matrix.check != '' &&
           format('{0}infra-3570/{1}', needs.plan.outputs.name-prefix != '' && format('{0}: ', needs.plan.outputs.name-prefix) || '', matrix.check) ||
-          format('unfinished checks ({0})', matrix.part) }}
+          (matrix.pack != '' && format('packed proofs ({0})', matrix.part) || format('unfinished checks ({0})', matrix.part)) }}
     needs: plan
     if: needs.plan.outputs.matrix != '' && needs.plan.outputs.matrix != '{"include":[]}'
     runs-on: ubuntu-24.04
@@ -142,7 +142,7 @@ jobs:
       CHECK_PROOFS_JOB_NAME: >-
         ${{ matrix.check != '' &&
             format('{0}infra-3570/{1}', needs.plan.outputs.name-prefix != '' && format('{0}: ', needs.plan.outputs.name-prefix) || '', matrix.check) ||
-            format('unfinished checks ({0})', matrix.part) }}
+            (matrix.pack != '' && format('packed proofs ({0})', matrix.part) || format('unfinished checks ({0})', matrix.part)) }}
       CHECK_PROOFS_DRIVER_CHANGED: ${{ needs.plan.outputs.driver-changed }}
     environment:
       name: build-service
@@ -208,6 +208,13 @@ jobs:
           restore-repository-cache: 'false'
           tested-build-service: ${{ secrets.BUILD_SERVICE != '' }}
 
+      - uses: ./.github/actions/setup-bun
+        if: matrix.bun == true
+
+      - name: Install Bun test dependencies
+        if: matrix.bun == true
+        run: bun install --frozen-lockfile
+
       - name: Start isolated test Docker
         id: test-docker
         run: |
@@ -268,6 +275,7 @@ jobs:
           CHECK_PROOFS_PULL_REQUEST: ${{ github.event.pull_request.number }}
           CHECK: ${{ matrix.check }}
           PROBE: ${{ matrix.probe }}
+          PACK: ${{ matrix.pack }}
           PART: ${{ matrix.part }}
           PARTS: ${{ matrix.parts }}
         run: |
@@ -294,13 +302,16 @@ jobs:
           if [[ -n $CHECK ]]; then
             exec python3 -I -u "$runner" run "$CHECK" "${args[@]}" --patch-root "$map"
           fi
+          if [[ -n $PACK ]]; then
+            exec python3 -I -u "$runner" pack "${args[@]}" --checks "$PACK" --part "$PART" --parts "$PARTS" --patch-root "$map"
+          fi
           exec python3 -I -u "$runner" probe "${args[@]}" --checks "$PROBE" --part "$PART" --parts "$PARTS"
 
       - name: Upload proof evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: check-proofs-${{ github.run_attempt }}-${{ matrix.check || format('unfinished-{0}', matrix.part) }}
+          name: check-proofs-${{ github.run_attempt }}-${{ matrix.check || format('{0}-{1}', matrix.pack != '' && 'pack' || 'unfinished', matrix.part) }}
           path: ${{ runner.temp }}/check-proofs/
           if-no-files-found: warn
 
@@ -313,3 +324,50 @@ jobs:
             exit 0
           fi
           bash bazel/tools/test-docker.sh stop
+
+  main-summary:
+    name: Summarize main check proofs
+    if: >-
+      always() && github.event_name == 'push' && needs.plan.result == 'success' &&
+      needs.plan.outputs.matrix != '' && needs.plan.outputs.matrix != '{"include":[]}'
+    needs: [plan, proof]
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CHECK_PROOFS_TESTED_HEAD }}
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: scripts/check-proofs
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        continue-on-error: true
+        with:
+          pattern: check-proofs-${{ github.run_attempt }}-pack-*
+          path: ${{ runner.temp }}/pack-receipts
+          merge-multiple: true
+
+      - name: Publish the main proof table
+        id: summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAP_HEAD: ${{ needs.plan.outputs.map-head }}
+          CHECKS: ${{ fromJSON(needs.plan.outputs.matrix).include[0].pack }}
+          PARTS: ${{ fromJSON(needs.plan.outputs.matrix).include[0].parts }}
+        run: |
+          python3 -I scripts/check-proofs/main_report.py --in "$RUNNER_TEMP/pack-receipts" \
+            --out "$RUNNER_TEMP/main-proof" --head "$CHECK_PROOFS_TESTED_HEAD" --map-head "$MAP_HEAD" \
+            --checks "$CHECKS" --parts "$PARTS" --repo "$GITHUB_REPOSITORY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ${{ steps.summary.outputs.complete == 'true' && 'check-proofs-main' || 'check-proofs-main-incomplete' }}
+          path: ${{ runner.temp }}/main-proof/
+          if-no-files-found: warn
+          overwrite: true

@@ -45,6 +45,30 @@ bep.write_text("\\n".join(json.dumps(event) for event in events))
 sys.exit(code)
 '''
 
+FAKE_BUN = r'''#!/usr/bin/env python3
+from pathlib import Path
+import sys
+from xml.etree import ElementTree as xml
+
+assert sys.argv[1:4] == ["test", "./proof.test.ts", "-t"], sys.argv
+assert sys.argv[4] == r"^review completes \[pair\]$", sys.argv
+report = next(Path(arg.split("=", 1)[1]) for arg in sys.argv if arg.startswith("--reporter-outfile="))
+fault = Path("graph").read_text() == "mutated\n"
+extra = (Path(__file__).parent / "extra-native-case").exists()
+root = xml.Element("testsuites", name="bun test")
+file_suite = xml.SubElement(root, "testsuite", name="proof.test.ts", file="proof.test.ts")
+suite = xml.SubElement(file_suite, "testsuite", name="review", file="proof.test.ts", line="1")
+case = xml.SubElement(suite, "testcase", name="completes [pair]", file="proof.test.ts")
+if fault:
+    xml.SubElement(case, "failure", type="AssertionError").text = "AssertionError: expected both reviewers"
+nearby = xml.SubElement(suite, "testcase", name="completes p", file="proof.test.ts")
+if not extra:
+    xml.SubElement(nearby, "skipped")
+xml.ElementTree(root).write(report, encoding="unicode")
+print("Ran 2 tests across 1 file." if extra else "Ran 1 test across 1 file.")
+sys.exit(int(fault))
+'''
+
 
 class RunnerTest(unittest.TestCase):
     def setUp(self):
@@ -80,9 +104,10 @@ class RunnerTest(unittest.TestCase):
     def output(self, kind, status, log, code=0, xml="<testsuite/>"):
         (self.root / kind).write_text(json.dumps([status, log, xml, code]))
 
-    def row(self, role="treatment", *, runner="bazel", test="TestProof", subtests="", patch="change.patch"):
-        return [DIGEST, runner, "//graph:graph_test", test, subtests, role,
-                "fault-1" if role != "treatment" else "", patch if role == "control" else ""]
+    def row(self, role="treatment", *, runner="bazel", test="TestProof", subtests="", patch="change.patch",
+            target="//graph:graph_test"):
+        return [DIGEST, runner, target, test, subtests, role,
+                "fault-1" if role != "treatment" else "", patch if role in {"control", "control_patch"} else ""]
 
     def map(self, *rows, check="example", complete=False):
         with (self.maps / f"{check}.tsv").open("w") as stream:
@@ -195,6 +220,19 @@ class RunnerTest(unittest.TestCase):
                     "    --- PASS: TestProof/fault/childOther (0.00s)\n")
         self.verify("ABSENT", "absent")
 
+    def test_go_subtest_comma_before_underscore_stays_in_the_name(self):
+        self.map(self.row(), self.row("control_case", subtests="limit,_busy,retry"), complete=True)
+        self.output("base", "PASSED", "=== RUN   TestProof\n"
+                    "=== RUN   TestProof/limit,_busy\n=== RUN   TestProof/retry\n"
+                    "--- PASS: TestProof (0.00s)\n"
+                    "    --- PASS: TestProof/limit,_busy (0.00s)\n"
+                    "    --- PASS: TestProof/retry (0.00s)\nPASS\n")
+        receipt = self.verify()
+        self.assertEqual([case["case"] for case in receipt["cases"] if case["role"] == "control_case"],
+                         ["TestProof", "TestProof/limit,_busy", "TestProof/retry"])
+        self.assertIn("--test_arg=-test.run=^TestProof$/^limit,_busy$|^TestProof$/^retry$",
+                      receipt["commands"][1]["argv"])
+
     def test_control_cannot_borrow_another_subtests_assertion(self):
         self.proof(subtests="fault")
         base = "=== RUN   TestProof\n=== RUN   TestProof/fault\n--- PASS: TestProof (0.00s)\n    --- PASS: TestProof/fault (0.00s)\n"
@@ -211,6 +249,33 @@ class RunnerTest(unittest.TestCase):
         self.output("fault", "FAILED", "", 3, xml=fault)
         self.verify()
 
+    def direct_bun_proof(self):
+        executable = self.root / "bun"
+        executable.write_text(FAKE_BUN)
+        executable.chmod(0o755)
+        (self.repo / "proof.test.ts").touch()
+        self.git("add", "proof.test.ts")
+        self.git("commit", "-qm", "Add the native Bun target")
+        self.head = self.git("rev-parse", "HEAD")
+        self.proof(runner="bun", target="proof.test.ts", test="review > completes [pair]")
+
+    def test_direct_bun_requires_the_exact_title_and_runs_one_native_case(self):
+        self.direct_bun_proof()
+        result = self.verify()
+        self.assertEqual([command["exit"] for command in result["commands"]], [0, 1])
+        self.assertEqual([case["end"] for case in result["cases"]], ["pass", "fail"])
+        self.assertEqual(result["faults"][0]["first_failing_line"], "AssertionError: expected both reviewers")
+
+    def test_direct_bun_rejects_a_green_run_with_an_extra_case(self):
+        self.direct_bun_proof()
+        (self.root / "extra-native-case").touch()
+        self.verify("TREATMENT_RED")
+
+    def test_control_patch_alias_resolves_relative_to_the_map(self):
+        (self.maps / "map-local.patch").write_text(PATCH)
+        self.map(self.row(), self.row("control_patch", patch="map-local.patch"), complete=True)
+        self.verify()
+
     def test_plan_admits_only_complete_maps_and_packs_runnable_treatments(self):
         self.proof()
         self.map(self.row(), self.row("control"), check="unfinished")
@@ -222,7 +287,7 @@ class RunnerTest(unittest.TestCase):
         main = self.invoke("plan", "--event", "push")
         self.assertEqual(main.returncode, 0, main.stderr)
         self.assertEqual(json.loads(main.stdout)["include"],
-                         [{"check": "example", "probe": ""}, {"check": "", "probe": "unfinished", "part": 1, "parts": 1}])
+                         [{"check": "", "pack": "example,no-runner,unfinished", "part": 1, "parts": 1}])
         self.assertIn("no-runner", main.stderr)
         excluded = self.invoke("plan", "--event", "pull_request", "--branch", "infra-3570/unlisted")
         self.assertEqual(json.loads(excluded.stdout)["include"], [])
@@ -238,6 +303,31 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(receipt["counts"], {"pass": 2, "fail": 0, "skip": 0, "absent": 0})
         self.assertEqual(len(receipt["commands"]), 1)
         self.assertIn("--test_arg=-test.run=^TestProof$|^TestSecond$", receipt["commands"][0]["argv"])
+
+    def test_main_pack_runs_treatments_once_and_requires_all_controls(self):
+        self.proof()
+        self.map(self.row(), check="unfinished")
+        self.map(self.row(runner="none"), check="unavailable")
+        out = self.root / "out"
+        run = self.invoke("pack", "--checks", "example,unfinished,unavailable", "--part", "1", "--parts", "1",
+                          "--out", str(out))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        receipt = json.loads((out / "pack-1.json").read_text())
+        self.assertEqual(len(receipt["commands"]), 2)
+        self.assertEqual(receipt["checks"]["example"]["outcome"], "passed")
+        self.assertEqual(receipt["checks"]["unfinished"]["outcome"], "absent")
+        self.assertEqual(receipt["checks"]["unavailable"]["reason"], "NOT_RUNNABLE_HERE")
+        self.assertEqual([row["end"] for row in receipt["checks"]["example"]["cases"]], ["pass", "fail"])
+
+    def test_main_pack_keeps_target_failure_even_when_its_named_case_passes(self):
+        self.proof()
+        self.output("base", "FAILED", PASS + "TestMain: SQL change was rejected\n", 3)
+        out = self.root / "out"
+        run = self.invoke("pack", "--checks", "example", "--part", "1", "--parts", "1", "--out", str(out))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        receipt = json.loads((out / "pack-1.json").read_text())
+        self.assertEqual(receipt["checks"]["example"]["outcome"], "failed")
+        self.assertEqual(receipt["checks"]["example"]["first_failing_line"], "TestMain: SQL change was rejected")
 
 
 if __name__ == "__main__":

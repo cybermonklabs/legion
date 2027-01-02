@@ -1,7 +1,8 @@
 import argparse
 from collections import defaultdict
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,12 +20,16 @@ from xml.etree import ElementTree
 HEADER = "check_sha256 runner target test subtests role fault_id patch".split()
 CHECK_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*\Z")
 LABEL = re.compile(r"//[a-zA-Z0-9_./+~-]*:[a-zA-Z0-9_./+~-]+\Z")
+RUNNERS = {"bazel", "bun"}
 GO_TEST = re.compile(r"(?:Test|Example|Benchmark|Fuzz)(?:[A-Z0-9_]|$)")
 GO_PROGRESS = re.compile(r"^=== (RUN|NAME|CONT|PAUSE)\s+(.*)$")
 GO_END = re.compile(r"^\s*--- (PASS|FAIL|SKIP): (.*) \([\d.]+s\)$")
 GO_DIAGNOSTIC = re.compile(r"^\s+\S+\.go:[0-9]+:\s+\S")
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
+BUN_RAN = re.compile(r"(?m)^Ran (\d+) tests? across (\d+) files?\.")
+BUN_ERRORS = re.compile(r"(?mi)^\s*[1-9]\d* errors?\s*$|^(?:error: )?unhandled (?:promise |test )?(?:rejection|exception|error)")
+BUN_META = re.compile(r"([\\^$.*+?()[\]{}|])")
 ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
 
 
@@ -47,7 +52,7 @@ class Row:
 
     @property
     def names(self):
-        children = split_list(self.subtests)
+        children = split_subtests(self.subtests)
         if self.go:
             return [self.test, *(f"{self.test}/{item}" for item in children)]
         return [f"{self.test} > {item}" for item in children] or [self.test]
@@ -58,10 +63,12 @@ class Row:
 
     @property
     def go(self):
-        return bool(GO_TEST.match(self.test)) and "bun_test" not in self.target
+        return self.runner == "bazel" and bool(GO_TEST.match(self.test)) and "bun_test" not in self.target
 
     @property
     def flags(self):
+        if self.runner == "bun":
+            return tuple(self.names)
         if not self.go:
             return ()
         names = self.names[1:] or [self.test]
@@ -69,8 +76,12 @@ class Row:
         return f"--test_arg=-test.run={pattern}", "--test_arg=-test.v"
 
 
-def split_list(value):
-    return [piece.strip() for piece in value.split(",") if piece.strip() not in {"", "-"}]
+def split_list(value, separator=","):
+    return [piece.strip() for piece in re.split(separator, value) if piece.strip() not in {"", "-"}]
+
+
+def split_subtests(value):
+    return split_list(value, r",(?!_)")
 
 
 def check_name(value):
@@ -88,16 +99,19 @@ def read_map(directory, check):
         if next(entries, None) != HEADER:
             raise Refusal("UNMAPPED", f"Invalid header in {path.name}")
         rows = [Row(*(value if value != "-" else "" for value in entry)) for entry in entries if entry]
+    rows = [replace(row, role="control") if row.role == "control_patch" else row for row in rows]
     if not rows:
         raise Refusal("UNMAPPED", f"No rows in {path.name}")
     if len({row.check_sha256 for row in rows}) != 1 or not re.fullmatch(r"[0-9a-f]{64}", rows[0].check_sha256):
         raise Refusal("UNMAPPED", f"Expected one SHA-256 for {check}")
     for row in rows:
-        if row.role not in {"treatment", "control_case", "control"} or row.runner not in {"bazel", "none", "script"}:
+        if row.role not in {"treatment", "control_case", "control"} or row.runner not in RUNNERS | {"none", "script", "go"}:
             raise Refusal("UNMAPPED", f"Unknown role or runner in {path.name}")
         if row.runner == "bazel" and (not LABEL.fullmatch(row.target) or not row.test):
             raise Refusal("UNMAPPED", f"Invalid Bazel target or case in {path.name}")
-        if row.role == "control_case" and row.runner == "bazel" and not split_list(row.subtests):
+        if row.runner == "bun" and (not row.target or not row.test or Path(row.target).is_absolute() or ".." in Path(row.target).parts):
+            raise Refusal("UNMAPPED", f"Invalid Bun file or case in {path.name}")
+        if row.role == "control_case" and row.runner in RUNNERS and not split_subtests(row.subtests):
             raise Refusal("UNMAPPED", f"In-test control has no subtest in {path.name}")
         if row.role == "control" and (not row.fault_id or not row.patch):
             raise Refusal("CONTROL_NOT_APPLIED", f"Control has no fault id or patch in {path.name}")
@@ -145,7 +159,7 @@ def go_cases(log):
     return cases, package_end
 
 
-def xml_cases(xml):
+def xml_cases(xml, native_file=None):
     if not xml:
         return {}
     root = ElementTree.fromstring(xml)
@@ -153,10 +167,14 @@ def xml_cases(xml):
 
     def collect(node, suites):
         if node.tag == "testsuite" and node.get("name"):
-            suites = [*suites, node.get("name")]
+            file_suite = native_file is not None and node.get("line") is None and node.get("name") == node.get("file")
+            if not file_suite:
+                suites = [*suites, node.get("name")]
         if node.tag != "testcase":
             for child in node:
                 collect(child, suites)
+            return
+        if native_file is not None and Path(node.get("file", "")).resolve() != native_file:
             return
         name = node.get("name", "")
         failure = node.find("failure")
@@ -165,12 +183,15 @@ def xml_cases(xml):
         elif failure is not None:
             words = "\n".join([failure.get("message", ""), "".join(failure.itertext())])
             assertion = BUN_ASSERTION.search(words)
-            result = ("fail", words[assertion.start():].splitlines()[0] if assertion and not CRASH.search(words) else None)
+            result = ("fail", words[assertion.start():] if assertion and not CRASH.search(words) else None)
         elif node.find("skipped") is not None or node.get("status") in {"notrun", "skipped", "disabled"}:
             result = ("skip", None)
         else:
             result = ("pass", None)
-        for title in {name, " > ".join([*suites, name]), " ".join([*suites, name])}:
+        titles = {" > ".join([*suites, name]), " ".join([*suites, name])}
+        if native_file is None:
+            titles.add(name)
+        for title in titles:
             results[title].append(result)
 
     collect(root, [])
@@ -264,6 +285,41 @@ def run_bazel(row, directory, commands, test_flags=None):
     return TestRun(run.returncode, statuses, cases, crash, complete, diagnostic)
 
 
+def run_bun(row, directory, commands):
+    file = Path(row.target).resolve()
+    if not file.is_relative_to(Path.cwd()) or not file.is_file():
+        return TestRun(0, [], {}, False, True, f"Bun test file {row.target!r} is missing")
+    observed = TestRun(0, [], {}, False, True, None)
+    for name in row.names:
+        output = directory / "bun.xml"
+        output.unlink(missing_ok=True)
+        pattern = "^" + BUN_META.sub(r"\\\1", name.replace(" > ", " ")) + "$"
+        command = ["bun", "test", f"./{row.target}", "-t", pattern, "--reporter=junit", f"--reporter-outfile={output}"]
+        started = time.monotonic()
+        run = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        receipt = {"argv": command, "exit": run.returncode, "seconds": round(time.monotonic() - started, 3)}
+        commands.append(receipt)
+        cases = xml_cases(output.read_text(encoding="utf-8"), native_file=file) if output.is_file() else {}
+        end, line = cases.get(name, ("absent", None))
+        ran = BUN_RAN.findall(run.stdout)
+        expected_count = "1" if end in {"pass", "fail"} else "0"
+        complete = ran == [(expected_count, "1")] and run.returncode in {0, 1}
+        crashed = bool(CRASH.search(run.stdout) or BUN_ERRORS.search(run.stdout))
+        if end != "absent":
+            observed.cases[name] = end, line
+        status = {"pass": "PASSED", "fail": "FAILED", "skip": "SKIPPED"}.get(end)
+        if status:
+            observed.statuses.append(status)
+        receipt["statuses"] = [status] if status else []
+        if run.returncode or not complete:
+            receipt["diagnostic"] = line or "\n".join(run.stdout.splitlines()[-20:])
+            observed.diagnostic = observed.diagnostic or receipt["diagnostic"]
+        observed.code = max(observed.code, 3 if run.returncode == 1 and end == "fail" else abs(run.returncode))
+        observed.complete &= complete
+        observed.crash |= crashed
+    return observed
+
+
 def expected_cases(observed, names, control, expect=None):
     if control and not observed.statuses and observed.code == 1:
         return "CONTROL_NO_COMPILE"
@@ -290,17 +346,37 @@ def expected_cases(observed, names, control, expect=None):
     return None
 
 
-def apply_fault(row, patch_root, head, fault, execute):
-    path = (patch_root / row.patch).resolve()
-    if not path.is_relative_to(patch_root) or not path.is_file():
-        raise Refusal("CONTROL_NOT_APPLIED", f"Patch {row.patch!r} is outside the map checkout or missing")
+def fault_path(row, patch_root, directory):
+    relative = Path(row.patch)
+    if not relative.is_absolute() and ".." not in relative.parts:
+        for root in (patch_root, directory):
+            path = (root / relative).resolve()
+            if path.is_relative_to(root) and path.is_file():
+                return path
+    raise Refusal("CONTROL_NOT_APPLIED", f"Patch {row.patch!r} is outside the map checkout or missing")
+
+
+def input_digest(directory, check, rows, patch_root):
+    digest = hashlib.sha256((directory / f"{check}.tsv").read_bytes())
+    patches = {row.patch: row for row in rows if row.role == "control"}
+    for name in sorted(patches):
+        try:
+            content = fault_path(patches[name], patch_root, directory).read_bytes()
+        except (OSError, Refusal):
+            return None
+        digest.update(hashlib.sha256(content).digest())
+    return digest.hexdigest()
+
+
+def apply_fault(row, patch_root, directory, head, fault, execute):
+    path = fault_path(row, patch_root, directory)
     patch = path.read_text(encoding="utf-8")
     preamble = patch.partition("diff --git ")[0]
-    expectations = re.findall(r"^Expect:[ \t]+(.+)$", preamble, re.MULTILINE)
-    if len(expectations) != 1:
-        raise Refusal("CONTROL_WRONG_FAILURE", f"Patch {row.patch!r} needs one Expect line before its diff")
+    expectations = re.match(r"\AFault:[ \t]+\S[^\n]*\nExpect:[ \t]+(.+)\n", preamble)
+    if not expectations:
+        raise Refusal("CONTROL_WRONG_FAILURE", f"Patch {row.patch!r} needs Fault and Expect lines before its diff")
     try:
-        expect = re.compile(expectations[0])
+        expect = re.compile(expectations[1])
     except re.error as error:
         raise Refusal("CONTROL_WRONG_FAILURE", f"Patch {row.patch!r} has an invalid Expect regex: {error}") from error
     fault["expect"] = expect.pattern
@@ -331,11 +407,11 @@ def case_plan(rows):
             yield row, "fault", row.control_names
 
 
-def run_rows(rows, report, patch_root, temporary, probe, issues):
+def run_rows(rows, report, patch_root, directory, temporary, probe, issues, *, packed_baseline=None):
     treatments = [row for row in rows if row.role == "treatment"]
     controls = [row for row in rows if row.role != "treatment"]
     if probe:
-        rows = [row for row in treatments if row.runner == "bazel"]
+        rows = [row for row in treatments if row.runner in RUNNERS]
     case_slots = defaultdict(list)
     for row, phase, names in case_plan(rows):
         for name in names:
@@ -350,17 +426,19 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
     fault_reports = {key: {"kind": key[0], "id": key[1], "patch": key[2] or None,
                            "applied": False, "first_failing_line": None} for key in faults}
     report["faults"] = list(fault_reports.values())
-    if not treatments:
-        raise Refusal("UNMAPPED", "The map has no treatment")
-    if not probe and any(row.runner != "bazel" for row in rows):
-        raise Refusal("NOT_RUNNABLE_HERE", "This proof needs a runner other than Bazel")
-    if not probe and not controls:
-        raise Refusal("CONTROLS_MISSING", "The map has no control")
+    if packed_baseline is None:
+        if not treatments:
+            raise Refusal("UNMAPPED", "The map has no treatment")
+        if not probe and any(row.runner not in RUNNERS for row in rows):
+            raise Refusal("NOT_RUNNABLE_HERE", "The map needs an unavailable runner")
+        if not probe and not controls:
+            raise Refusal("CONTROLS_MISSING", "The map has no control")
 
     def execute(row, results):
         key = (row.target, row.flags)
         if key not in results:
-            results[key] = run_bazel(row, temporary, report["commands"])
+            runner = run_bun if row.runner == "bun" else run_bazel
+            results[key] = runner(row, temporary, report["commands"])
         return results[key]
 
     def record(row, phase, names, observation, expect=None):
@@ -370,15 +448,20 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
         if reason:
             detail = f"{row.target} {' '.join(names)} ({phase})"
             if reason == "TARGET_RED":
-                detail += f": {observation.diagnostic or 'Bazel exited ' + str(observation.code)}"
+                detail += f": {observation.diagnostic or 'Test command exited ' + str(observation.code)}"
+            line = next((observation.cases[name][1] for name in names
+                         if name in observation.cases and observation.cases[name][0] == "fail"
+                         and observation.cases[name][1]), observation.diagnostic)
+            report["first_failing_line"] = report.get("first_failing_line") or (line.splitlines()[0] if line else detail)
             issues.append((reason, detail))
         return reason
 
-    baseline = {}
+    baseline = packed_baseline if packed_baseline is not None else {}
     for row, phase, names in case_plan(rows):
         if phase == "baseline":
             observed = execute(row, baseline)
-            assert_clean(report["head"])
+            if packed_baseline is None:
+                assert_clean(report["head"])
             reason = record(row, phase, names, observed)
             if row.role == "control_case" and reason is None:
                 fault_reports[(row.role, row.fault_id, row.patch)]["applied"] = True
@@ -400,7 +483,7 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
                         fault["first_failing_line"] = line.splitlines()[0]
 
         try:
-            apply_fault(group[0], patch_root, report["head"], fault, replay)
+            apply_fault(group[0], patch_root, directory, report["head"], fault, replay)
         except Refusal as error:
             issues.append((error.reason, str(error)))
             assert_clean(report["head"])
@@ -471,10 +554,11 @@ def run(args):
             raise Refusal("CONTROL_NOT_APPLIED", "The evidence directory must be outside the tested checkout")
         rows = read_map(directory, args.check)
         report["sha256"] = rows[0].check_sha256
+        report["input_digest"] = input_digest(directory, args.check, rows, patch_root)
         report["bazel_version"] = tool_version("bazel")
         report["go_version"] = tool_version("go")
         with tempfile.TemporaryDirectory(prefix="check-proofs-") as work:
-            run_rows(rows, report, patch_root, Path(work), args.treatment_only, issues)
+            run_rows(rows, report, patch_root, directory, Path(work), args.treatment_only, issues)
         assert_clean(report["head"])
     except Refusal as error:
         issues.append((error.reason, str(error)))
@@ -515,9 +599,7 @@ def probe(args):
         for key in sorted(groups)[args.part - 1::args.parts]:
             items = groups[key]
             rows = [row for _, row in items]
-            selectors = sorted({row.flags[0].removeprefix("--test_arg=-test.run=") for row in rows if row.flags})
-            flags = (f"--test_arg=-test.run={'|'.join(selectors)}", "--test_arg=-test.v") if selectors else ()
-            result = run_bazel(rows[0], Path(work), report["commands"], flags)
+            result = run_bazel(rows[0], Path(work), report["commands"], packed_flags(rows))
             assert_clean(head)
             if result.code and result.cases and all(end == "pass" for end, _ in result.cases.values()):
                 report["red_targets"].append({"target": key[0], "reason": "TARGET_RED", "first_failing_line": result.diagnostic})
@@ -539,6 +621,94 @@ def probe(args):
     return int(outcome != "passed")
 
 
+def pack_key(row):
+    return row.runner, row.target, row.go
+
+
+def packed_flags(rows):
+    selectors = sorted({row.flags[0].removeprefix("--test_arg=-test.run=") for row in rows if row.flags})
+    return (f"--test_arg=-test.run={'|'.join(selectors)}", "--test_arg=-test.v") if selectors else ()
+
+
+def map_status(rows, complete):
+    if not any(row.role == "treatment" for row in rows):
+        return "UNMAPPED", "The map has no treatment"
+    if any(row.runner not in RUNNERS for row in rows):
+        unavailable = sorted({row.target or row.runner for row in rows if row.runner not in RUNNERS})
+        return "NOT_RUNNABLE_HERE", f"Unavailable runner: {', '.join(unavailable)}"
+    if not any(row.role != "treatment" for row in rows):
+        return "CONTROLS_MISSING", "The map has no control"
+    if not complete:
+        return "UNMAPPED", "The map is missing its completion marker"
+    return None, None
+
+
+def packed_rows(rows, reason):
+    return [row for row in rows if row.runner in RUNNERS and (reason is None or row.role == "treatment")]
+
+
+def pack(args):
+    directory = args.map.resolve()
+    output = args.out.resolve()
+    root = Path(git("rev-parse", "--show-toplevel").stdout.strip())
+    patch_root = args.patch_root.resolve() if args.patch_root else root
+    if not 1 <= args.part <= args.parts or output.is_relative_to(root):
+        raise Refusal("UNMAPPED", "Invalid packed proof partition or evidence directory")
+    os.chdir(root)
+    head = git("rev-parse", "HEAD").stdout.strip()
+    assert_clean(head)
+    report = {"head": head, "part": args.part, "parts": args.parts, "checks": {}, "commands": [],
+              "driver_head": os.environ.get("CHECK_PROOFS_DRIVER_HEAD") or head,
+              "map_head": os.environ.get("CHECK_PROOFS_MAP_HEAD") or head}
+    groups = defaultdict(list)
+    metadata = {}
+    for check in split_list(args.checks):
+        try:
+            rows = read_map(directory, check)
+        except (Refusal, OSError, ValueError, TypeError, csv.Error) as error:
+            metadata[check] = (None, None, "UNMAPPED", str(error))
+            continue
+        reason, detail = map_status(rows, (directory / f"{check}.complete").is_file())
+        digest = input_digest(directory, check, rows, patch_root) if reason is None else None
+        metadata[check] = (rows[0].check_sha256, digest, reason, detail)
+        for row in packed_rows(rows, reason):
+            groups[pack_key(row)].append((check, row))
+    local_rows, baseline = defaultdict(list), {}
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="check-proofs-") as work:
+        temporary = Path(work)
+        for key in sorted(groups)[args.part - 1::args.parts]:
+            rows = []
+            for check, row in groups[key]:
+                local_rows[check].append(row)
+                rows.append(row)
+            if key[0] == "bun":
+                for row in rows:
+                    if (row.target, row.flags) not in baseline:
+                        baseline[row.target, row.flags] = run_bun(row, temporary, report["commands"])
+                        assert_clean(head)
+            else:
+                result = run_bazel(rows[0], temporary, report["commands"], packed_flags(rows))
+                assert_clean(head)
+                for row in rows:
+                    baseline[row.target, row.flags] = result
+        for check, (digest, inputs, reason, detail) in metadata.items():
+            if check not in local_rows and (args.part != 1 or reason is None):
+                continue
+            leg = {"sha256": digest, "input_digest": inputs, "head": head, "complete": reason is None,
+                   "cases": [], "faults": [], "commands": report["commands"], "first_failing_line": None}
+            leg["bun"] = any(row.runner == "bun" for row in local_rows[check])
+            issues = []
+            run_rows(local_rows[check], leg, patch_root, directory, temporary, False, issues, packed_baseline=baseline)
+            reason, detail = issues[0] if issues else (reason, detail)
+            leg.update(reason=reason, detail=detail, outcome="absent" if reason in ABSENCE else "failed" if reason else "passed")
+            leg.pop("commands")
+            report["checks"][check] = leg
+        assert_clean(head)
+    (output / f"pack-{args.part}.json").write_text(redact_output(json.dumps(report, indent=2)) + "\n", encoding="utf-8")
+    return 0
+
+
 def branch_checks(path, branch):
     if not path.is_file():
         return []
@@ -558,35 +728,41 @@ def plan(args):
     else:
         wanted = ["*"]
     selected = inventory if wanted == ["*"] else sorted(set(wanted))
-    matrix, unfinished, notes = [], [], []
+    matrix, unfinished, notes, targets = [], [], [], set()
     for check in selected:
         try:
             rows = read_map(args.map, check)
-            if not any(row.role == "treatment" for row in rows):
-                notes.append((check, "no treatment"))
-            elif any(row.runner != "bazel" for row in rows):
-                reasons = sorted({row.target for row in rows if row.runner == "none" and row.target})
-                notes.append((check, "unavailable runner" + (f" ({reasons[0]})" if reasons else "")))
-            elif not any(row.role != "treatment" for row in rows):
-                notes.append((check, "no controls"))
-            elif not (args.map / f"{check}.complete").is_file():
-                notes.append((check, "missing completion marker"))
+            reason, detail = map_status(rows, (args.map / f"{check}.complete").is_file())
+            targets.update(pack_key(row) for row in packed_rows(rows, reason))
+            if reason is None:
+                leg = {"check": check, "probe": ""}
+                if any(row.runner == "bun" for row in rows):
+                    leg["bun"] = True
+                matrix.append(leg)
             else:
-                matrix.append({"check": check, "probe": ""})
-                continue
-            if args.event != "pull_request" and any(row.role == "treatment" and row.runner == "bazel" for row in rows):
+                notes.append((check, detail))
+            if reason and args.event == "workflow_dispatch" and any(row.role == "treatment" and row.runner == "bazel" for row in rows):
                 unfinished.append(check)
         except (Refusal, csv.Error, UnicodeError, TypeError) as error:
             notes.append((check, str(error)))
     parts = min(4, len(unfinished), 256 - len(matrix))
-    if len(matrix) > 256 or (unfinished and not parts):
-        raise Refusal("UNMAPPED", "The check plan exceeds GitHub Actions' 256-leg matrix limit")
-    for index in range(parts):
-        matrix.append({"check": "", "probe": ",".join(unfinished), "part": index + 1, "parts": parts})
+    if args.event == "push":
+        parts = min(4, max(1, len(targets))) if selected else 0
+        matrix = [{"check": "", "pack": ",".join(selected), "part": part, "parts": parts}
+                  for part in range(1, parts + 1)]
+        for leg in matrix:
+            keys = sorted(targets)[leg["part"] - 1::parts]
+            if any(key[0] == "bun" for key in keys):
+                leg["bun"] = True
+    else:
+        if len(matrix) > 256 or (unfinished and not parts):
+            raise Refusal("UNMAPPED", "The check plan exceeds GitHub Actions' 256-leg matrix limit")
+        for index in range(parts):
+            matrix.append({"check": "", "probe": ",".join(unfinished), "part": index + 1, "parts": parts})
     for check, note in notes:
         print(f"{check}: {note}", file=sys.stderr)
-    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        Path(summary).write_text("### Check proofs\n\n" + f"{len(matrix) - max(parts, 0)} complete checks.\n\n"
+    if args.event != "push" and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+        Path(summary).write_text("### Check proofs\n\n" + f"{sum(bool(leg['check']) for leg in matrix)} named jobs.\n\n"
                                  + "".join(f"- `{check}` — {note}\n" for check, note in notes), encoding="utf-8")
     print(json.dumps({"include": matrix}, separators=(",", ":")))
     return 0
@@ -609,6 +785,14 @@ def main():
     packed.add_argument("--part", type=int, required=True)
     packed.add_argument("--parts", type=int, required=True)
     packed.set_defaults(function=probe)
+    packed_main = commands.add_parser("pack")
+    packed_main.add_argument("--map", type=Path, required=True)
+    packed_main.add_argument("--out", type=Path, required=True)
+    packed_main.add_argument("--patch-root", type=Path)
+    packed_main.add_argument("--checks", required=True)
+    packed_main.add_argument("--part", type=int, required=True)
+    packed_main.add_argument("--parts", type=int, required=True)
+    packed_main.set_defaults(function=pack)
     planner = commands.add_parser("plan")
     planner.add_argument("--map", type=Path, required=True)
     planner.add_argument("--event", choices=["push", "pull_request", "workflow_dispatch"], required=True)
