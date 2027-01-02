@@ -36,8 +36,16 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	_, database := testserver.NewTestHandlerWithStore(t)
 	t.Run("check opened event before owner lock", func(t *testing.T) {
 		plan := apitest.PlanWithoutSeqScans(t, database, asks.FactsStatement, "10000000-0000-0000-0000-000000000001")
-		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan,
-			apitest.AskPayloadIndex, "load the ask owner before locking it", explaintest.CondRequired)
+		byKeys := false
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation == "events" {
+				t.Errorf("load the ask owner before locking it searches events itself, not through dispatch_ask_event_keys:\n%s", plan)
+			}
+			byKeys = byKeys || node.FunctionName == "dispatch_ask_event_keys"
+		}
+		if !byKeys {
+			t.Errorf("load the ask owner before locking it does not call dispatch_ask_event_keys:\n%s", plan)
+		}
 	})
 }
 
