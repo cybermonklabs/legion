@@ -15,6 +15,7 @@ go_library(
         "link.go",
         "move.go",
         "outcome.go",
+        "principal.go",
         "role.go",
         "see.go",
         "send.go",
