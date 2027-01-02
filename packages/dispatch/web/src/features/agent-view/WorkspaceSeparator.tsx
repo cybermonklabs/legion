@@ -18,7 +18,7 @@ export function WorkspaceSeparator({
 }: {
   className: string;
   controls: string;
-  id: string;
+  id: "agent-pane-divider" | "open-agents-resizer";
   label: string;
   onResize: (width: number) => void;
   onReset: () => void;
@@ -33,10 +33,8 @@ export function WorkspaceSeparator({
   const direction = reversed ? -1 : 1;
   useKeymap("agent-live", [
     {
+      action: `agent-live.${id}`,
       effect: "moves nothing",
-      id,
-      keys: ["ArrowLeft", "ArrowRight"],
-      label,
       run: (event) =>
         onResize(
           value +
