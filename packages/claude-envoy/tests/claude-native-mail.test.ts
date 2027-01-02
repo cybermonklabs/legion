@@ -930,6 +930,28 @@ test("a removal by Dispatch from before a follow that was made before the list c
   expect(process.session.topics()).toContain(ISSUE_MESSAGE_TOPIC)
 })
 
+test("a removal by Dispatch from before the follow leaves the topic after a restart on the relay with a clock that is behind", async () => {
+  onTestFinished(() => setSystemTime())
+  const followedAt = Date.now()
+  const first = await startSession({ envoy: new StandInEnvoy("legacy") })
+  await relayOpens(first.envoy)
+  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+  await first.process.kill()
+  setSystemTime(new Date(followedAt - 30 * 60_000))
+  const envoy = new StandInEnvoy("legacy")
+  const { process } = await startSession({ envoy, machine: first.machine })
+  await relayOpens(envoy)
+  envoy.relay.emitRelay(SESSION, {
+    subject: legacyAgentSubject(SESSION),
+    seq: 1,
+    reply: "_INBOX.removal",
+    raw: removalNotice([ISSUE_TOPIC], followedAt - 10 * 60_000),
+  })
+  expect(await envoy.relay.settled("_INBOX.removal")).toBe("done")
+  expect(process.session.topics()).toContain(ISSUE_TOPIC)
+})
+
 test.each([
   { when: "in one program", isRestarted: false },
   { when: "after a restart", isRestarted: true },
@@ -1664,6 +1686,28 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
       topics,
     )
   })
+
+  test.each([
+    ["had given a list", startNative],
+    ["had given no list", startUnlisted],
+  ])(
+    "ends what the agent followed while the clock ran ahead, where the person asks after the start and Envoy %s",
+    async (_list, begin) => {
+      const now = Date.now()
+      setSystemTime(new Date(now + 60 * MINUTE))
+      const first = await begin()
+      await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      if (begin === startNative) await listed(first.envoy, issueTopicsOf(first))
+      setSystemTime(new Date(now))
+      await first.process.kill()
+      const run = await startNative({ machine: first.machine })
+      expect(issueTopicsOf(run)).toHaveLength(2)
+      setSystemTime(new Date(now + 5 * MINUTE))
+      const notice = removalNotice([ISSUE_TOPIC], Date.now())
+      expect(await run.envoy.library.give("m-1", notice)).toBe("handled")
+      expect(issueTopicsOf(run)).toEqual([])
+    },
+  )
 
   test("ends a topic that came with Envoy's list after it", async () => {
     const first = await startNative()
