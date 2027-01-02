@@ -979,9 +979,9 @@ func (e *Engine) walkReaches(ctx context.Context, tx pgx.Tx, named string, issue
 	if err != nil {
 		return nil, err
 	}
-	closed, walked := stopWalkClosedKeys(ctx, named), stopWalkMembers(ctx, named)
+	walked := stopWalkMembers(ctx, named)
 	for _, issue := range issues {
-		if issue.Readmitted() != nil || closed[issue.Key] || walked != nil && !walked[issue.Key] {
+		if issue.Readmitted() != nil || walked != nil && !walked[issue.Key] {
 			reaches[issue.Key] = stopDoesNotReach
 		}
 	}
