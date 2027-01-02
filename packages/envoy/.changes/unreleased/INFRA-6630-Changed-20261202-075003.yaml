@@ -21,17 +21,16 @@ body: |-
     that session took it already, it stores a notice on `notifications.envoy.kept.forwarded.<role>`,
     and Dispatch's outbox settles each attempt the copy carried as sent to that session (store
     migration `20261224234617_kept_delivery_forwards`), also after the copy's expiry failed it
-    (store migrations `20261224234619_kept_expiry_envelope_comments` and
-    `20261224234620_kept_expiry_envelope_messages`). The listener's expiry notice of a kept copy
-    names its cause in the optional `cause` field (`expired`, `delivery_mode` with the mode in
-    `mode`, `key_conflict`, or `too_large`), and Dispatch records it (store migration
+    (store migration `20261224234619_kept_expiry_envelope_comments`). The listener's expiry notice
+    of a kept copy names its cause in the optional `cause` field (`expired`, `delivery_mode` with
+    the mode in `mode`, `key_conflict`, or `too_large`), and Dispatch records it (store migration
     `20261224234618_kept_delivery_expiry_causes`) and words by it the attempt's failure and the
     comment about the post that ended undelivered; a notice with no cause, or with a cause
     Dispatch does not know, which it records as `unknown`, reads as the end of the copy's keep
-    time. Each of the store migrations `20261224234618`, `20261224234619` and `20261224234620`
-    adds nullable columns to one table: it waits at most 3 s for that table's ACCESS EXCLUSIVE
-    lock, which it holds until its transaction commits, and the migration runner runs it again
-    after a lock timeout. An attempt whose copy's forward to the holder may
+    time. Each of the store migrations `20261224234618` and `20261224234619` adds nullable columns
+    to one table: it waits at most 3 s for that table's ACCESS EXCLUSIVE lock, which it holds
+    until its transaction commits, and the migration runner runs it again after a lock timeout.
+    An attempt whose copy's forward to the holder may
     have reached it fails with `The listener deferred the message, and its forward to the holder
     of role:<token> was not confirmed. The holder may already have the message.` An attempt that
     an earlier release queued through the role service records no keeper, and the role service's

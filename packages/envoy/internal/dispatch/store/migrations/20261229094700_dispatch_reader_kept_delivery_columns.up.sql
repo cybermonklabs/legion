@@ -24,10 +24,5 @@ begin
   if 'kept_expiry_envelope_id' = any (present) then
     grant select (kept_expiry_envelope_id) on public.comment_deliveries to dispatch_reader;
   end if;
-  present := array(select attname::text from pg_catalog.pg_attribute
-    where attrelid = to_regclass('public.message_deliveries') and attnum > 0 and not attisdropped);
-  if 'kept_expiry_envelope_id' = any (present) then
-    grant select (kept_expiry_envelope_id) on public.message_deliveries to dispatch_reader;
-  end if;
 end
 $$;

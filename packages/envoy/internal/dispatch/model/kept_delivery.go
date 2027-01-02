@@ -10,9 +10,9 @@ import (
 )
 
 // The components that defer an attempt for a role that no live session holds, as the attempt's
-// deferred_by records them (comment_deliveries and message_deliveries): the listener, or Envoy's
-// role service, which keeps the posts for a role where DISPATCH_ROLE_DELIVERY=service. An attempt
-// that was not deferred, or that was deferred before Dispatch recorded the component, records none.
+// deferred_by records them (comment_deliveries): the listener, or Envoy's role service, which
+// keeps the posts for a role where DISPATCH_ROLE_DELIVERY=service. An attempt that was not
+// deferred, or that was deferred before Dispatch recorded the component, records none.
 const (
 	DeferredByListener    = "listener"
 	DeferredByRoleService = "role_service"
@@ -115,8 +115,7 @@ const KeptExpiryMoveSQL = `kept_expiry_envelope_id = d.envelope_id, envelope_id 
 // envelope, or one that copy's expiry failed (KeptExpiryMoveSQL), which holds no envelope and
 // keeps that one in kept_expiry_envelope_id. The session has the message, so the forward settles
 // the attempt sent whichever of the two notices the outbox read first. The caller adds the guards
-// on the attempt's session and reply: comment_deliveries and message_deliveries spell an attempt
-// that names no session differently.
+// on the attempt's session and reply.
 func KeptForwardSettlesSQL(param string) string {
 	return `((state = 'queued' and envelope_id = ` + param + `)` +
 		` or (state = 'failed' and envelope_id is null and kept_expiry_envelope_id = ` + param + `))`
