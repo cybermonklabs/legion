@@ -589,10 +589,9 @@ func (r *dependencyWakeRig) foreignWakeReleasesNoWork(accepted acceptedDependenc
 		r.publisher.name, accepted.foreign, r.foreign, r.waiting, r.launches(r.waiting), state.Admission.Active, body)
 }
 
-func (r *dependencyWakeRig) wrongProjectNoticeTakesTheInvalidPath(accepted acceptedDependencyReload) {
+func (r *dependencyWakeRig) wrongProjectCopy(genuine dependencyNotice, subject string) []byte {
 	t := r.t
 	t.Helper()
-	genuine := accepted.notices[0]
 	forged := make(map[string]any, len(genuine.raw))
 	for key, value := range genuine.raw {
 		forged[key] = value
@@ -610,44 +609,76 @@ func (r *dependencyWakeRig) wrongProjectNoticeTakesTheInvalidPath(accepted accep
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := dependencySubject(r.other, r.waiting)
 	forged["topic"], forged["payload"] = subject, string(encoded)
 	raw, err := json.Marshal(forged)
 	if err != nil {
 		t.Fatal(err)
 	}
-	launches := r.launches(r.waiting)
-	before := time.Now()
-	ack, err := r.js.Publish(t.Context(), subject, raw)
-	if err != nil {
-		t.Fatalf("publish the wrong-project copy of %s's dependency notice: %v", r.waiting, err)
+	return raw
+}
+
+func (r *dependencyWakeRig) publishWrongProjectCopy(subject string, raw []byte) uint64 {
+	t := r.t
+	t.Helper()
+	ack, err := r.js.Publish(t.Context(), subject, raw, jetstream.WithMsgID("wrong-project-"+strconv.FormatUint(r.lastSeq(), 10)+"-"+subject))
+	if err != nil || ack.Duplicate {
+		t.Fatalf("%s: publish the wrong-project copy of %s's dependency notice on %s: %+v (%v)", r.publisher.name, r.waiting, subject, ack, err)
 	}
 	dispatchHandled(t, r.js, r.cfg.Project, ack.Sequence)
+	return ack.Sequence
+}
+
+func dependencyHints(traced []tracedHint) []tracedHint {
+	return slices.DeleteFunc(traced, func(hint tracedHint) bool { return hint.hint.Kind != report.TaskDependencyChangedEvent })
+}
+
+func (r *dependencyWakeRig) wrongProjectNoticeTakesTheInvalidPath(accepted acceptedDependencyReload) {
+	t := r.t
+	t.Helper()
+	genuine := accepted.notices[0]
+	launches := r.launches(r.waiting)
+	before := time.Now()
+	elsewhere := dependencySubject(r.other, r.waiting)
+	passed := r.publishWrongProjectCopy(elsewhere, r.wrongProjectCopy(genuine, elsewhere))
+	logs := r.d.logs.String()
+	t.Logf("%s: a copy of %s's notice for %s on %s's subject, at stream message %d: recoveries %v; hints %+v; Dispatch requests:\n%s",
+		r.publisher.name, r.waiting, r.other, r.other, passed, r.trace.gapsSince(before), r.trace.hintsOf(r.waiting, before), describeRequests(r.recorder.since(before)))
+	if refusedAt(t, logs, passed) || len(r.trace.gapsSince(before)) != 0 {
+		t.Fatalf("%s: the daemon of %s took the notice at stream message %d on %s's subject as its own invalid notice; recoveries %v",
+			r.publisher.name, r.cfg.Project, passed, r.other, r.trace.gapsSince(before))
+	}
+	if hints := dependencyHints(r.trace.hintsOf(r.waiting, before)); len(hints) != 0 {
+		t.Fatalf("%s: the notice at stream message %d on %s's subject reloaded %+v; a dependency notice for the wrong project cannot release work",
+			r.publisher.name, passed, r.other, hints)
+	}
+	own := dependencySubject(r.cfg.Project, r.waiting)
+	refused := r.publishWrongProjectCopy(own, r.wrongProjectCopy(genuine, own))
 	testwait.Eventually(t, "the invalid-notice recovery to read the roster of "+r.cfg.Project, func() bool {
 		return slices.ContainsFunc(r.recorder.since(before), func(request recordedDispatchRequest) bool {
 			return request.method == http.MethodGet && request.path == "/api/v2/issues" && request.query.Get("project") == r.cfg.Project
 		})
 	})
-	logs := r.d.logs.String()
-	t.Logf("%s: the invalid-notice path of a wrong-project copy of %s's notice at stream message %d: recoveries %v; hints %+v; Dispatch requests:\n%s",
-		r.publisher.name, r.waiting, ack.Sequence, r.trace.gapsSince(before), r.trace.hintsOf(r.waiting, before), describeRequests(r.recorder.since(before)))
-	if !refusedAt(t, logs, ack.Sequence) {
-		t.Fatalf("%s: intake did not refuse the wrong-project copy of %s's dependency notice at stream message %d with %q",
-			r.publisher.name, r.waiting, ack.Sequence, refusedIssueNotificationLine)
+	logs = r.d.logs.String()
+	t.Logf("%s: the invalid-notice path of a copy of %s's notice naming %s on %s's subject, at stream message %d: recoveries %v; hints %+v; Dispatch requests:\n%s",
+		r.publisher.name, r.waiting, r.other, r.cfg.Project, refused, r.trace.gapsSince(before), r.trace.hintsOf(r.waiting, before), describeRequests(r.recorder.since(before)))
+	if !refusedAt(t, logs, refused) {
+		t.Fatalf("%s: intake did not refuse the copy of %s's dependency notice naming %s at stream message %d with %q",
+			r.publisher.name, r.waiting, r.other, refused, refusedIssueNotificationLine)
 	}
 	if len(r.trace.gapsSince(before)) == 0 {
-		t.Fatalf("%s: the refused wrong-project notice at stream message %d ran no invalid-notice recovery", r.publisher.name, ack.Sequence)
+		t.Fatalf("%s: the refused wrong-project notice at stream message %d ran no invalid-notice recovery", r.publisher.name, refused)
 	}
-	if hints := r.trace.hintsOf(r.waiting, before); len(hints) != 0 {
+	if hints := dependencyHints(r.trace.hintsOf(r.waiting, before)); len(hints) != 0 {
 		t.Fatalf("%s: the wrong-project notice at stream message %d was handed on as a reload %+v; only a valid dependency notice reloads the affected issue",
-			r.publisher.name, ack.Sequence, hints)
+			r.publisher.name, refused, hints)
 	}
 	if got := r.launches(r.waiting); !slices.Equal(got, launches) {
-		t.Fatalf("%s: the wrong-project notice launched %v on %s, after %v; a dependency notice for the wrong project cannot release work", r.publisher.name, got, r.waiting, launches)
+		t.Fatalf("%s: the wrong-project notices launched %v on %s, after %v; a dependency notice for the wrong project cannot release work", r.publisher.name, got, r.waiting, launches)
 	}
 	if got := r.launches(r.foreign); len(got) != 0 {
-		t.Fatalf("%s: the wrong-project notice launched %v on %s; a dependency notice for the wrong project cannot release work", r.publisher.name, got, r.foreign)
+		t.Fatalf("%s: the wrong-project notices launched %v on %s; a dependency notice for the wrong project cannot release work", r.publisher.name, got, r.foreign)
 	}
+	awaitDispatchStatus(t, r.board.base, r.foreign, "todo")
 }
 
 func TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask(t *testing.T) {
