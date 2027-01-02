@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,6 +76,27 @@ func TestTheRootArchitectWithAHeldRefreshRetriesAfterItsLaunchFailureWindow(t *t
 	h.wantStarts(h.token, failureLimit+1)
 	h.wantState(StateLaunching)
 	h.wantNoFailure()
+}
+
+// A root architect whose held refresh cannot be read ends at its launch failure limit, as a claim that owes none
+// does: a read that fails holds no launch past the limit.
+func TestTheRootArchitectWhoseHeldRefreshCannotBeReadFailsAtItsLaunchLimit(t *testing.T) {
+	t.Parallel()
+	h := windowHarnessOf(t, rootClaim(), true)
+	h.m.deps.HeldRefreshPending = func(context.Context, string) (bool, error) {
+		return false, errors.New("the outbox cannot be read")
+	}
+	h.launch()
+	for launch := 1; launch < failureLimit; launch++ {
+		failBeforeReady(h)
+		h.wantStarts(h.token, launch+1)
+	}
+	h.observe(runtime.Gone)
+	h.wantState(StateFailed)
+	h.wantStarts(h.token, failureLimit)
+	if got := h.claim().Failure; !strings.HasPrefix(got, "launch failures ran out") {
+		t.Fatalf("the root architect failed with %q, want its launch failures ran out", got)
+	}
 }
 
 func failedWithinTheHour(failures int) Claim {
@@ -475,7 +497,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantCalls("Spawn", 2)
 	})
 
-	t.Run("a launch that reaches ready clears the count", func(t *testing.T) {
+	t.Run("a launch that reaches ready clears the hour's failed launches", func(t *testing.T) {
 		h := windowHarnessOf(t, queuedClaim(), true)
 		h.launch()
 		for launch := 1; launch < failureLimit; launch++ {
@@ -488,6 +510,9 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 			t.Fatalf("the ready claim counts the failed launches %v, want none", times)
 		}
 
+		// The run stays up for an hour, so the launch failures before its ready start over at its death, which is
+		// relaunched.
+		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 		failBeforeReady(h)
 
 		h.wantStarts(h.token, failureLimit+1)

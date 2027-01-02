@@ -174,6 +174,9 @@ type PodUpdateOpen struct {
 	Restate    bool
 }
 
+const saveWorkBeforePodEnds = "Push deliverable work to your assigned branch if safe and permitted. If you cannot push work you want to keep there, save it on a new recovery branch from a separate checkout. " +
+	"Record the repository, full branch ref and exact commit on the Dispatch task. If `$LEGION_WORKSPACE` has the same origin, fetch the exact recovery branch there as an origin tracking ref."
+
 func UpdateTask(round, reasons string, endsAt time.Time) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
 	return "The daemon must replace the pod that runs this issue's roles. " +
@@ -320,6 +323,9 @@ type RequestRetry struct {
 	Readmission    Readmission
 	OneAttemptLeft bool
 	Start          StartWork
+	// AfterFailure is the workflow's start of an owner whose claim failed, which counts toward the claim's launch
+	// failure limit (RestartCounts).
+	AfterFailure bool
 	// Row is the outbox start row the retry runs, which StartedBy recorded first. A retry with a row is a
 	// queued start: a person's or the controller's stop refuses it while the stop mark holds (Claim.StopHolds).
 	// A retry with no row is asked now, after any stop, and lifts the stop (spec R36: only an older queued
@@ -2069,7 +2075,9 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)
 	}
-	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
+	// The claim keeps its launch failures through ready: a failure after ready counts unless the run stayed up
+	// (forgiveLaunchFailures).
+	m.claim.PendingCause = ""
 	m.clearLaunchFailures()
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	if !m.launchMet() {
@@ -2141,6 +2149,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	session.newCodexHome = fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
 	retried, isRetry := ev.(RequestRetry)
 	rowless := isRetry && retried.Row == 0
+	launchFailures, counted := m.claim.Budgets.LaunchFailures, isRetry && m.restartCounts(retried)
 	session.liftsStop = direct || rowless
 	if rowless && m.claim.StoppedStartRow != 0 {
 		m.log.Info("supervise: a retry asked after the stop lifts the stop of this claim",
@@ -2156,6 +2165,13 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 			budgets = m.claim.Budgets.OneAttemptLeft(m.deps.Limits)
 			m.log.Info("supervise: retrying with one attempt left of each budget the failure spent",
 				"failed", m.claim.Budgets, "budgets", budgets, "cause", m.claim.FailureCause)
+		} else if counted {
+			budgets.LaunchFailures = launchFailures + 1
+			// The failure is the start's failure until the start reaches ready, so the run this start begins did not
+			// stay up (stayedUp) until then.
+			m.claim.LastStartFailure, m.claim.LastStartFailureAt = m.claim.Failure, m.deps.Clock.Now()
+			m.log.Info("supervise: the start of an architect whose claim failed for a cause no failure budget counts counts toward its launch budget",
+				"launchFailures", budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures, "failure", m.claim.Failure)
 		}
 		m.claim.Budgets, m.claim.PendingCause = budgets, ""
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}

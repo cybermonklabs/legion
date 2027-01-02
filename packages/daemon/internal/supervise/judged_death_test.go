@@ -170,7 +170,8 @@ func TestALaterReadOfADeathDecidedFirstWritesNoRecordOfAnEndFromOutsideThePod(t 
 			}
 			h.relaunched()
 			h.wantPrompts(sent)
-			h.wantBudgets(Budgets{})
+			// Ready keeps the death's launch failure within the hour.
+			h.wantBudgets(Budgets{LaunchFailures: 1})
 		})
 	}
 }
