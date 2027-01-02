@@ -162,7 +162,7 @@ func (tour *RouteTour) ExpectedTie(token string) string {
 
 func NewRouteTour(t *testing.T) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, nil, nil, nil)
+	return newRouteTourOn(t, nil, nil)
 }
 
 // NewRouteTourOnStore serves the normal routes on a populated test store.
@@ -173,26 +173,22 @@ func NewRouteTourOnStore(t *testing.T, database *store.Store) *RouteTour {
 
 func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, register, nil, nil)
+	return newRouteTourOn(t, register, nil)
 }
 
 func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
-	return NewRouteTourOn(t, queryTracer, nil)
+	t.Helper()
+	return newRouteTourOn(t, nil, queryTracer)
 }
 
 // NewRouteTourTimed is NewRouteTourServing with gates, which sees each request's access reads and
 // the timer that is open on them.
 func NewRouteTourTimed(t *testing.T, register RegisterServer, gates *GateReads) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, register, gates, nil)
+	return newRouteTourOn(t, register, gates)
 }
 
-func NewRouteTourOn(t *testing.T, queryTracer pgx.QueryTracer, database *store.Store) *RouteTour {
-	t.Helper()
-	return newRouteTourOn(t, nil, queryTracer, database)
-}
-
-func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, database *store.Store) *RouteTour {
+func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
 	return newRouteTourOnStore(t, register, queryTracer, nil)
 }

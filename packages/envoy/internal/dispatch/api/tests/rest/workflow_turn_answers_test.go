@@ -197,10 +197,12 @@ func TestAPlanThatWaitedIsRefusedAPullRequestThatChanged(t *testing.T) {
 						}
 						_, err := tx.Exec(r.Context(), `
 							insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, pull_repository_id, pull_request_id,
-								event_at, checked_at, verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
-							select $1, $2, $3, 'deps/x', 'main', 'open', $4, $5, at, at, $1, $3, at from (values ('2026-12-01T02:00:00Z'::timestamptz)) moved(at)
+								event_at, checked_at, verified_head_repository, verified_repository_head_sha, verified_repository_event_at,
+								verified_repository_pull_repository_id, verified_repository_pull_request_id)
+							select $1, $2, $3, 'deps/x', 'main', 'open', $4, $5, at, at, $1, $3, at, $4, $5 from (values ('2026-12-01T02:00:00Z'::timestamptz)) moved(at)
 							on conflict (lower(repo), number) do update set head_sha = excluded.head_sha, event_at = excluded.event_at, checked_at = excluded.checked_at,
-								verified_repository_head_sha = excluded.verified_repository_head_sha, verified_repository_event_at = excluded.verified_repository_event_at`,
+								verified_repository_head_sha = excluded.verified_repository_head_sha, verified_repository_event_at = excluded.verified_repository_event_at,
+								verified_repository_pull_repository_id = excluded.verified_repository_pull_repository_id, verified_repository_pull_request_id = excluded.verified_repository_pull_request_id`,
 							waitedRepo, waitedPull, apitest.OriginalPullBaseCommit, repositoryID, pullID)
 						return err
 					}); err != nil {

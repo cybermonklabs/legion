@@ -274,7 +274,7 @@ func TestWritesOfATaskWorkflowThatWaitForABusyIssueHoldNoConnection(t *testing.T
 
 func turnWorkflowRig(t *testing.T, process *turnProcess) testserver.TaskWorkflowRig {
 	t.Helper()
-	tour := testserver.NewRouteTourOn(t, process.observer, process.store)
+	tour := testserver.NewRouteTourOnStore(t, process.store)
 	process.handler, process.store = tour.Handler, tour.Database
 	issue := tour.Issue(t)
 	return testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
