@@ -532,7 +532,6 @@ func FilterLegionAdmission(admission *legion.Admission, seen, p0 map[string]bool
 		if !told(*held) {
 			held.Reason, held.HeldBy = "", nil
 		}
-		held.HeldBy = without(held.HeldBy, hidden)
 	}
 	if admission.Rank != nil {
 		admission.Rank.Order = slices.DeleteFunc(admission.Rank.Order, hidden)
