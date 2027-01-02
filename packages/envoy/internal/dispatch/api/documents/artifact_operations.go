@@ -24,7 +24,12 @@ import (
 // server answers.
 func ArtifactOperations(server func() *core.Server) []routing.Binding {
 	handle := artifactHandlers{server}
-	return []routing.Binding{routing.Bind(artifacts.List, handle.list, routing.Hooks{})}
+	return []routing.Binding{
+		routing.Bind(artifacts.List, handle.list, routing.Hooks{}),
+		routing.Bind(artifacts.Create, handle.create, routing.Hooks{
+			Recovery: routing.Recover(handle.createdBefore, routing.ReplaysLost),
+		}),
+	}
 }
 
 type artifactHandlers struct{ server func() *core.Server }
