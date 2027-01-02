@@ -711,6 +711,10 @@ func (b *Box) Expire(ctx context.Context, of Name, e Ender) (unreadable int, err
 	return unreadable, err
 }
 
+func (b *Box) FinishEnds(ctx context.Context, of Name, e Ender) (unreadable int, err error) {
+	return 0, nil
+}
+
 func (b *Box) expire(ctx context.Context, e Ender, subject string, now time.Time) error {
 	if m, known := b.memoOf(subject); known && !b.due(time.Unix(0, m.first), now) {
 		if m.checked && !b.due(time.Unix(0, m.first), now.Add(b.Lead)) {

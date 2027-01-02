@@ -255,6 +255,9 @@ envoy-role-service change-group --group rest --side listener
   The log names that number as `remembered`.
   It needs `--group`.
 
+- The list in `--roles` takes at most 30 KiB in the record, which is about 1,400 roles with names of 18 letters.
+  The command refuses a longer one.
+
 - `--side` writes a record again where none counts: it is missing or spoiled in both buckets, or they hold two different ones under one `number`.
   Name the side that served the group last, since with the wrong one the roles get two holders.
   The small group needs its `--roles` too, and `--roles ""` if it has none.
