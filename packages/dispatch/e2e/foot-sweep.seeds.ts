@@ -7,8 +7,8 @@ import {
 } from "./agents";
 import {
   createAsk,
+  createComment,
   createIssue,
-  createMessage,
   queueIssue,
   seedAgentStreamConversations,
 } from "./api";
@@ -102,7 +102,7 @@ export const CONVERSATION_MESSAGES = 40;
 async function seedLongConversation(): Promise<string> {
   const issue = await createIssue({ project: "CORE", title: "A long conversation" });
   for (let index = 1; index <= CONVERSATION_MESSAGES; index += 1) {
-    await createMessage(issue.key, { body: `Conversation message ${index}` }, agent);
+    await createComment(issue.key, { body: `Conversation message ${index}` }, agent);
   }
   return issue.key;
 }

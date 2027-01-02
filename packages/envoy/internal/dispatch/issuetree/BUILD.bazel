@@ -19,7 +19,10 @@ go_library(
         "supersession.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issuetree",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -45,6 +48,7 @@ go_test(
         "conversation_test.go",
         "encode_test.go",
         "fixtures_test.go",
+        "moved_post_test.go",
         "page_prepare_test.go",
         "page_test.go",
         "source_plan_test.go",

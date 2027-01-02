@@ -176,6 +176,13 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.readShells(); err != nil {
 		return fmt.Errorf("read which shell commands ran: %w", err)
 	}
+	if taking := kept.Taking(); len(taking) > 0 {
+		r.items = r.unsaidAfter(taking)
+		if err := r.takeBack(taking); err != nil {
+			return fmt.Errorf("save which messages were being taken back: %w", err)
+		}
+		r.items = nil
+	}
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
@@ -235,6 +242,8 @@ type runner struct {
 	work         *turn
 	unread       []*turn
 	deaf         bool
+	steering     int
+	rewinding    bool
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
@@ -410,13 +419,15 @@ func (r *runner) failure(err error) error {
 }
 
 func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan error, error) {
-	kind, directory := r.program.Skills()
-	if err := r.host.Run(ctx, Command{
-		Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
-		Environment: r.settings.Environment,
-		Directory:   r.settings.Directory,
-	}); err != nil {
-		return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+	if r.settings.SkillInstaller != "" {
+		kind, directory := r.program.Skills()
+		if err := r.host.Run(ctx, Command{
+			Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
+			Environment: r.settings.Environment,
+			Directory:   r.settings.Directory,
+		}); err != nil {
+			return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+		}
 	}
 	process, err := r.host.Start(ctx, r.program.Command())
 	if err != nil {
@@ -430,6 +441,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
 		Client:       acp.Implementation{Name: "legion", Version: "1"},
 		Capabilities: capabilities,
+		Cursors:      true,
 		Handler:      handler{r},
 		Log:          r.log,
 	})

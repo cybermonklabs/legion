@@ -783,4 +783,6 @@ func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 
 	e.SourceSession = contracts.LegionDaemonSessionPrefix + "default"
 	require.NotContains(t, cardText(e, e.Topic), "reply_with", "nobody can answer a daemon")
+	e.SourceSession = "session-2 and more"
+	require.NotContains(t, cardText(e, e.Topic), "reply_with", "the ID is no single word of a shell")
 }
