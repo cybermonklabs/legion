@@ -142,7 +142,7 @@ _CHECK_WAIT_PASS = [
     "TestAPassAtTheDeadlineGivesTheArchitectOneWake",
     "TestAPassWakeThatFailsIsSentAgainUnderItsOneKey",
     "TestARestartedDaemonWakesTheArchitectOnceForThePassItRead",
-    "TestAnExactAfterMergePassWakesTheWaitingArchitectOnceBeforeItsDeadline",
+    "TestAnExactPostMergePassWakesTheWaitingArchitectOnceBeforeItsDeadline",
     "TestOnlyTheExactAfterMergePassWakesTheWaitingArchitect",
 ]
 

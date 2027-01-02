@@ -136,7 +136,7 @@ func matchedTaskWaitPass(snapshot dispatch.WorkflowSnapshot, taskWait report.Tas
 	var pass taskWaitPass
 	matched := false
 	for _, check := range read.Checks {
-		if check.Issue != snapshot.Issue || check.When != dispatch.CheckAfterMerge {
+		if check.Issue != snapshot.Issue || check.When != dispatch.CheckAfterMerge && check.When != dispatch.CheckDefaultBranch {
 			continue
 		}
 		if check.PassStands.Answer != dispatch.PassStandsYes {
@@ -160,12 +160,12 @@ func matchedTaskWaitPass(snapshot dispatch.WorkflowSnapshot, taskWait report.Tas
 }
 
 func matchedTaskWaitText(issue string, taskWait report.TaskWait, pass taskWaitPass) string {
-	text := fmt.Sprintf("What your wait %s waited for came: the after-merge check %s of %s passed on the protected merge %s (result %s).\n"+
+	text := fmt.Sprintf("What your wait %s waited for came: the post-merge check %s of %s passed on the protected merge %s (result %s).\n"+
 		"You waited on this: %s\n", taskWait.ID, pass.check, issue, pass.result.CommitStands.Basis.MergeCommit, pass.result.ID, taskWait.WaitingOn)
 	if len(pass.open) == 0 {
-		text += fmt.Sprintf("Every after-merge check of %s has a standing pass now.", issue)
+		text += fmt.Sprintf("Every post-merge check of %s has a standing pass now.", issue)
 	} else {
-		text += fmt.Sprintf("These after-merge checks of %s have no standing pass yet: %s.", issue, strings.Join(pass.open, ", "))
+		text += fmt.Sprintf("These post-merge checks of %s have no standing pass yet: %s.", issue, strings.Join(pass.open, ", "))
 	}
 	return text + "\nContinue the work as it stands. If you must wait more, declare a new wait."
 }

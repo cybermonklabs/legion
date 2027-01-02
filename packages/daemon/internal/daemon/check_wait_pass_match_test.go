@@ -116,42 +116,50 @@ func (r *architectWaitRig) wokenByItsPass(waiter *architectWaiter, result string
 	r.onlyArchitectsTold(waiter)
 }
 
-// v-check-wait: the architect of a merged issue waits for the issue's after-merge check with a deadline it picked. Ten
-// minutes in, the check's exact pass stands: a pass of that check of that issue, at the issue's protected merge, recorded
-// after the wait. The daemon's next read of the issue brings the wait's one deadline row forward, and its sweep wakes the
-// architect once, under one key, and ends the wait as matched, long before the deadline. Later reads and sweeps, at the
-// deadline and after it, send nothing more and schedule no reminder.
-func TestAnExactAfterMergePassWakesTheWaitingArchitectOnceBeforeItsDeadline(t *testing.T) {
+// v-check-wait: the architect of a merged issue waits for the issue's post-merge check, one that Dispatch judges at the
+// issue's delivery (after_merge or default_branch), with a deadline it picked. Ten minutes in, the check's exact pass
+// stands: a pass of that check of that issue, at the issue's protected merge, recorded after the wait. The daemon's next
+// read of the issue brings the wait's one deadline row forward, and its sweep wakes the architect once, under one key,
+// and ends the wait as matched, long before the deadline. Later reads and sweeps, at the deadline and after it, send
+// nothing more and schedule no reminder.
+func TestAnExactPostMergePassWakesTheWaitingArchitectOnceBeforeItsDeadline(t *testing.T) {
 	t.Parallel()
-	r := newArchitectWaitRig(t)
-	declared := time.Now().UTC().Truncate(time.Microsecond)
-	deadline := declared.Add(time.Hour)
-	n := r.passWaiter(declared, deadline, nil)
+	for _, kind := range []string{dispatch.CheckAfterMerge, dispatch.CheckDefaultBranch} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			r := newArchitectWaitRig(t)
+			declared := time.Now().UTC().Truncate(time.Microsecond)
+			deadline := declared.Add(time.Hour)
+			n := r.passWaiter(declared, deadline, nil)
 
-	r.at(declared)
-	r.reconcile(n)
-	if rows, due := r.deadlineRows(n); rows != 1 || due == nil || !due.Equal(deadline) {
-		t.Fatalf("before the pass the wait of %s has %d rows due %v, want one at its deadline %s", n.issue, rows, due, deadline)
-	}
-	passed := declared.Add(10 * time.Minute)
-	r.at(passed)
-	r.recordPass(n, afterMergePass(n.issue, passWaitMerge, passWaitResult, passed.Add(-time.Second)))
-	r.reconcile(n)
-	if rows, due := r.deadlineRows(n); rows != 1 || due == nil || !due.Equal(passed) {
-		t.Fatalf("after the pass the wait of %s has %d rows due %v, want its one row brought forward to %s", n.issue, rows, due, passed)
-	}
-	r.sweep()
-	r.wokenByItsPass(n, passWaitResult, 1, "after the pass")
-	for _, later := range []time.Duration{20 * time.Minute, time.Hour, 3 * time.Hour} {
-		r.at(declared.Add(later))
-		r.reconcile(n)
-		r.sweep()
-		when := "at " + later.String() + " after the declaration"
-		r.wokenByItsPass(n, passWaitResult, 1, when)
-		if rows, _ := r.deadlineRows(n); rows != 0 {
-			t.Fatalf("%s the wait of %s has %d deadline rows, want none: the pass ended it", when, n.issue, rows)
-		}
-		r.noStrayCalls(when)
+			r.at(declared)
+			r.reconcile(n)
+			if rows, due := r.deadlineRows(n); rows != 1 || due == nil || !due.Equal(deadline) {
+				t.Fatalf("before the pass the wait of %s has %d rows due %v, want one at its deadline %s", n.issue, rows, due, deadline)
+			}
+			passed := declared.Add(10 * time.Minute)
+			r.at(passed)
+			checks := afterMergePass(n.issue, passWaitMerge, passWaitResult, passed.Add(-time.Second))
+			checks.Checks[0].When = kind
+			r.recordPass(n, checks)
+			r.reconcile(n)
+			if rows, due := r.deadlineRows(n); rows != 1 || due == nil || !due.Equal(passed) {
+				t.Fatalf("after the pass the wait of %s has %d rows due %v, want its one row brought forward to %s", n.issue, rows, due, passed)
+			}
+			r.sweep()
+			r.wokenByItsPass(n, passWaitResult, 1, "after the pass")
+			for _, later := range []time.Duration{20 * time.Minute, time.Hour, 3 * time.Hour} {
+				r.at(declared.Add(later))
+				r.reconcile(n)
+				r.sweep()
+				when := "at " + later.String() + " after the declaration"
+				r.wokenByItsPass(n, passWaitResult, 1, when)
+				if rows, _ := r.deadlineRows(n); rows != 0 {
+					t.Fatalf("%s the wait of %s has %d deadline rows, want none: the pass ended it", when, n.issue, rows)
+				}
+				r.noStrayCalls(when)
+			}
+		})
 	}
 }
 
