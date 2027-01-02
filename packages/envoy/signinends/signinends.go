@@ -12,11 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
-// MaxRecordID is the most bytes that the ID of a record has. A reply with a longer one is refused whole, since
-// an end that a program cannot store is an end that it cannot hold to.
+// MaxRecordID is the most bytes that the ID of a record has. An entry with a longer one puts the list in doubt,
+// since an end that a program cannot store is an end that it cannot hold to.
 const MaxRecordID = 2048
 
 // ErrBroken is the error of a Read whose last Reply was a Broken or a Doubted: the whole list gave no place to
@@ -56,8 +57,8 @@ type Step string
 // From a zero Position there is nothing that a Broken or a Doubted could stop, since nobody gets in without a
 // position, and somebody has to be told all the same.
 //
-// Whole brings each end of the list from its start. Only these are stored, and no position: nothing in the
-// Reply proves one.
+// Whole brings each end of the list from its start, or those that stand in one reply with an entry that nobody can
+// store. Only these are stored, and no position: nothing in the Reply proves one.
 //
 // CaughtUp follows on a Whole. It is stored as a Current is, with a stop that lasts until the next Current. It
 // is void where a Doubted is stored that Start.Doubted did not name.
@@ -142,10 +143,16 @@ type flaw struct {
 	doubt bool
 }
 
-func gap(format string, args ...any) *flaw { return &flaw{why: fmt.Sprintf(format, args...)} }
+func gap(format string, args ...any) *flaw { return &flaw{why: clean(fmt.Sprintf(format, args...))} }
 
 func doubt(format string, args ...any) *flaw {
-	return &flaw{why: fmt.Sprintf(format, args...), doubt: true}
+	return &flaw{why: clean(fmt.Sprintf(format, args...)), doubt: true}
+}
+
+// clean is for the words of a client's error, which the caller stores: a database refuses a zero byte and damaged
+// text.
+func clean(text string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(text, "?"), "\x00", "?")
 }
 
 func (t *turn) hand(ctx context.Context, reply Reply) error {
@@ -186,7 +193,7 @@ func (t *turn) changes(ctx context.Context, after Position) (Changes, *flaw, err
 	case errors.Is(err, ErrMalformed):
 		return Changes{}, doubt("%v", err), nil
 	case errors.As(err, &unsupported):
-		return Changes{Wait: unsupported.Wait}, nil, t.unknown(ctx, after.History, nil, unsupported)
+		return Changes{Wait: unsupported.Wait}, nil, t.unknown(ctx, after.History, nil, nil, unsupported)
 	case err != nil:
 		return Changes{}, nil, fmt.Errorf("signinends: ask for the changes of the list: %w", err)
 	}
@@ -194,7 +201,14 @@ func (t *turn) changes(ctx context.Context, after Position) (Changes, *flaw, err
 	if fault := advance(&last, ids, changes.Entries); fault != nil {
 		return changes, fault, nil
 	}
-	return changes, short(last, changes.Position), nil
+	if fault := short(last, changes.Position); fault != nil {
+		return changes, fault, nil
+	}
+	ends, fault := storable(changes.Entries)
+	if fault == nil || len(ends) == 0 {
+		return changes, fault, nil
+	}
+	return changes, fault, t.hand(ctx, Reply{Step: Whole, History: after.History, Ends: ends})
 }
 
 func refusal(after Position, restart *RestartError) *flaw {
@@ -220,26 +234,44 @@ func short(last, at Position) *flaw {
 	return doubt("the entries end at %d, and the reply says %d with another ID or in another history", last.Number, at.Number)
 }
 
-func (t *turn) unknown(ctx context.Context, history string, before []Entry, unsupported *UnsupportedKindError) error {
-	for _, entry := range unsupported.Known {
-		if fault := tooLong(entry); fault != nil {
-			return t.fail(ctx, fault)
-		}
-	}
+func (t *turn) unknown(ctx context.Context, history string, before []Entry, earlier *flaw, unsupported *UnsupportedKindError) error {
+	known, fault := storable(unsupported.Known)
 	if err := t.hand(ctx, Reply{
-		Step: Unknown, History: history, Ends: slices.Concat(before, unsupported.Known), Unknown: unsupported.Count, Why: unsupported.Error(),
+		Step: Unknown, History: history, Ends: slices.Concat(before, known), Unknown: unsupported.Count, Why: unsupported.Error(),
 	}); err != nil {
 		return err
+	}
+	if fault := cmp.Or(earlier, fault); fault != nil {
+		return t.fail(ctx, fault)
 	}
 	return fmt.Errorf("signinends: %w", unsupported)
 }
 
-func tooLong(entry Entry) *flaw {
-	if len(entry.RecordID) <= MaxRecordID {
-		return nil
+// storable leaves out each entry that no caller can store, and fault is that of the first one.
+func storable(entries []Entry) (ends []Entry, fault *flaw) {
+	for _, entry := range entries {
+		if unstorable := refused(entry); unstorable != nil {
+			fault = cmp.Or(fault, unstorable)
+			continue
+		}
+		ends = append(ends, entry)
 	}
-	return doubt("the record of entry %d has an ID of %d bytes, and the most is %d", entry.Number, len(entry.RecordID), MaxRecordID)
+	return ends, fault
 }
+
+func refused(entry Entry) *flaw {
+	switch {
+	case !named(entry.ID):
+		return doubt("entry %d has an ID that is empty or no text", entry.Number)
+	case !named(entry.RecordID):
+		return doubt("the record of entry %d has an ID that is empty or no text", entry.Number)
+	case len(entry.RecordID) > MaxRecordID:
+		return doubt("the record of entry %d has an ID of %d bytes, and the most is %d", entry.Number, len(entry.RecordID), MaxRecordID)
+	}
+	return nil
+}
+
+func named(id string) bool { return id != "" && id == clean(id) }
 
 type entryIDs map[string]bool
 
@@ -256,11 +288,8 @@ func advance(last *Position, ids entryIDs, entries []Entry) *flaw {
 			return gap("entry %d follows on entry %d", entry.Number, last.Number)
 		case entry.Number <= last.Number:
 			return doubt("entry %d follows on entry %d", entry.Number, last.Number)
-		case ids.repeats(entry):
+		case entry.ID != "" && ids.repeats(entry):
 			return doubt("entry %d has the ID of another entry", entry.Number)
-		}
-		if fault := tooLong(entry); fault != nil {
-			return fault
 		}
 		last.Number, last.EntryID = entry.Number, entry.ID
 	}
@@ -269,32 +298,40 @@ func advance(last *Position, ids entryIDs, entries []Entry) *flaw {
 
 func (t *turn) whole(ctx context.Context) (Position, error) {
 	var ends []Entry
+	var unstored *flaw
 	var at, last Position
-	ids := entryIDs{"": true}
+	ids := entryIDs{}
 	for from, more := (Cursor{}), true; more; {
 		page, err := t.client.Snapshot(ctx, from)
 		var unsupported *UnsupportedKindError
 		switch {
 		case errors.As(err, &unsupported):
-			return Position{}, t.unknown(ctx, at.History, ends, unsupported)
+			return Position{}, t.unknown(ctx, at.History, ends, unstored, unsupported)
 		case errors.Is(err, ErrMalformed):
 			return Position{}, t.fail(ctx, doubt("%v", err))
 		case err != nil:
 			return Position{}, fmt.Errorf("signinends: ask for the whole list: %w", err)
 		}
 		if from == (Cursor{}) {
+			if !named(page.Position.History) {
+				return Position{}, t.fail(ctx, doubt("the whole list has a history that is empty or no text"))
+			}
 			at, last.History, t.history = page.Position, page.Position.History, page.Position.History
 		}
 		if fault := follow(&last, ids, at, page); fault != nil {
 			return Position{}, t.fail(ctx, fault)
 		}
-		ends, from, more = append(ends, page.Entries...), page.Next, !page.Last
+		kept, fault := storable(page.Entries)
+		ends, unstored = append(ends, kept...), cmp.Or(unstored, fault)
+		from, more = page.Next, !page.Last
 	}
 	if err := t.hand(ctx, Reply{Step: Whole, History: at.History, Ends: ends}); err != nil {
 		return Position{}, err
 	}
 	applied := t.start.Position
 	switch {
+	case unstored != nil:
+		return Position{}, t.fail(ctx, unstored)
 	case t.doubted != "" && (at.History == t.doubted || at.History == applied.History):
 		return Position{}, fmt.Errorf("signinends: %w: it was in doubt, and its history is not a new one", ErrBroken)
 	case applied.History == at.History && !holds(at, ends, applied):

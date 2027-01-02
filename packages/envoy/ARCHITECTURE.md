@@ -6043,7 +6043,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`, and `BROKER_NATIVE_NATS_SERVER_NAMES` for a second set): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, a token, a credential or a person's sign-in that is revoked, a machine login that a new one replaces included, and the tokens of the instances that a session's move left.
   A connection on servers where no look asks ([Two sets of servers](infra/docs/nats-hub.md#two-sets-of-servers)) stays until its login ends, 15 minutes at most.
   A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
-  So does each record that the list of a sign-in service ends, where the login reads one (below).
+  The list of a sign-in service ends connections in the same time, where the login reads one (below).
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
   A token and a credential get their row from the next look, since they stand in the broker's own database and the rows in the login's.
   The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
@@ -6130,6 +6130,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It imports nothing of the login, keeps no state and reads no clock, and it hands each checked reply over once and whole.
   The service's client is not in this module yet, so `signinends/client.go` has its shapes, and the client takes their place in that file alone.
   Until then no release can read a list, and the broker refuses to start with the address.
+  `signinlist.Open` opens the list for any program that has the login's database, from its settings alone, and `List.Run` reads it where the program also cuts.
   One transaction stores the ends of a reply, their rows for the cut, the new position and the time of the request by the database's clock (`internal/cipher/signinlist`).
   It stores them only while the stored position is still the one that the request named, so of several processes one stores a reply and the others drop it.
   The next request tells the service that the ends so far are applied, so it goes out only once a look has begun to close their connections.
@@ -6138,13 +6139,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list with a gap after the stored position lets no session in until the process has read the whole list from its first entry and what follows on it, and a further reply has confirmed that.
   That stop is stored, so it outlives a restart.
   A reply that also has ends of an unknown kind has the known ones applied and is such a stop, and neither the position nor the time of the last confirmation moves.
+  Registrations and bindings count as unknown kinds (`signinlist.Kinds`): a token names its registration by other parts than the service and no binding, so an end of one would be stored, confirmed and find no connection.
+  The end of a person is stored under the address in lower case, as a connection's label has it, since the service writes the name with its capitals.
   A list that has gone back or contradicts itself is in doubt, and no number of good replies ends that stop.
   Only a new history of the service does, or an operator who has looked at it and runs `envoy-broker clear-signin-doubt`.
   The stop names the history that is in doubt, and a gap or an unknown kind does not take its place.
   The command deletes the stored position, and a list without one lets nobody in until it is read whole and confirmed.
   So a fault before the first position has nothing to stop, and only the log and a counter tell of it.
   The same transaction finds out whether another process has gone on meanwhile, so a fault that is out of date stops nothing and raises no alarm.
-  A reply that names a record by more than 2,048 bytes puts the list in doubt too, since an end that cannot be stored must not be skipped.
+  An entry that the database refuses puts the list in doubt too, since an end that cannot be stored must not be skipped: one with an ID that is empty or has a zero byte, or with a record's ID of more than 2,048 bytes.
+  The other ends of its reply are applied all the same.
   An end is for good: its row stays when the service begins a new history.
   The row that had its connections cut goes a day after it is finished (`signinlist.Store.Sweep`), found by its cause, while the broker's own rows of a credential or a binding stay.
 

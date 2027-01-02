@@ -84,8 +84,8 @@ type Ended struct {
 
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
-// Write writes the row of a record that ends in tx, and answers its number. The cause goes to the log
-// alone.
+// Write writes the row of a record that ends in tx, and answers its number. The cause goes to the log, and
+// signinlist.Store.Sweep deletes the finished rows with the cause of its own.
 func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string) (number int64, err error) {
 	return s.write(ctx, tx, kind, record, cause, nil)
 }

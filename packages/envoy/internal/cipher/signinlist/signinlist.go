@@ -21,10 +21,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/signinends"
 )
 
-// Cause is the cause of each row that Apply writes, which goes to the log alone.
+// Cause is the cause of each row that Apply writes. No other row may have it, since Sweep deletes by it.
 const Cause = "signin_list"
 
 // Contact is how long a sign-in may rest on the last confirmation of the list, counted from the time of its
@@ -44,9 +45,13 @@ var ErrNoDoubt = errors.New("signinlist: no stop of this list waits for somebody
 // of it is stored.
 var ErrSuperseded = errors.New("signinlist: another copy has applied a newer reply")
 
-// Kinds are the kinds of records that the login knows an end of.
+const person signinends.Kind = "person"
+
+// Kinds are the kinds of records by whose end the login finds a connection. The service also ends registrations and
+// bindings. A token names its registration by other parts than the service does, and no binding, so an end of either
+// is one of an unknown kind and stops the list: stored, it would find nothing, and the connection would stay.
 func Kinds() []signinends.Kind {
-	return []signinends.Kind{"token", "credential", "signin", "registration", "binding", "person", "service"}
+	return []signinends.Kind{"token", "credential", "signin", person, "service"}
 }
 
 // Store holds the list of the service that signs as Source, in the tables of Schema, which logindb makes.
@@ -181,6 +186,9 @@ func (s Store) end(ctx context.Context, tx pgx.Tx, reply signinends.Reply) ([]en
 	numbers, times := make([]int64, count), make([]time.Time, count)
 	for i, end := range reply.Ends {
 		kinds[i], records[i], entries[i], numbers[i], times[i] = string(end.Kind), end.RecordID, end.ID, end.Number, end.Time
+		if end.Kind == person {
+			records[i] = cmp.Or(record.CanonicalLogin(end.RecordID), end.RecordID)
+		}
 	}
 	rows, err := tx.Query(ctx, `insert into `+s.table("signin_list_ends")+` (kind, record, source, history, number, entry, ended_at)
 		select kind, record, $1::text, $2::text, number, entry, ended_at

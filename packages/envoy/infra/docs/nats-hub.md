@@ -909,7 +909,9 @@ A sign-in can take twice that time, and the cut waits 5 seconds after it finds a
 ### The ends at a sign-in service
 
 Three settings have the broker also read the signed list of what has ended at a sign-in service.
-It then cuts the connections of each record on that list within 10 seconds, as above, and refuses the record's next sign-in.
+It then cuts the connections of each token, credential, sign-in, person and service on that list within 10 seconds, as above, and refuses the next sign-in by one of them.
+The list also has registrations and bindings that have ended, and the broker cannot tell which connections are theirs.
+So such an end stops the list, as one of a kind that the release does not know.
 No release has a client for such a service yet, so the broker refuses to start with these settings.
 Without them it reads no list, and no sign-in rests on one.
 They are set together or not at all, and only with `BROKER_NATS_SERVER_NAMES`:
@@ -925,7 +927,7 @@ They are set together or not at all, and only with `BROKER_NATS_SERVER_NAMES`:
 
 With them, `broker_nats_callout_decisions_total` has two more reasons for a refusal:
 
-- `signin_ended`: the list has ended the token of the session, its credential, its sign-in, its registration, or the person or the service that the session acts for, or it has ended the account of a service that signs in.
+- `signin_ended`: the list has ended the token of the session, its credential, its sign-in, or the person or the service that the session acts for, or it has ended the account of a service that signs in.
 
 - `signin_list_not_current`: no session gets in, since the list does not count.
   Services sign in all the same.
@@ -939,9 +941,9 @@ The list does not count for one of these reasons, and the log says which:
 | No broker has read the list yet, so `signin_list_positions` has no row of the source | once a broker has read the whole list and the service has confirmed it |
 | No confirmation for ten minutes | with the next confirmation |
 | Entries are missing after the place that was applied last, or the service cannot go on from it | by itself: a broker reads the whole list, and the confirmation after that lets sessions in |
-| An end of a kind that this release does not know | in the same way, once a release that knows the kind runs |
+| An end of a registration, of a binding or of a kind that this release does not know | in the same way, once a release that can tell its connections runs |
 | The list went back to a lower number, or has another entry at the place that was applied last | only by somebody who looks at the service |
-| A signed reply contradicts itself, has one entry ID two times, or names a record by more than 2,048 bytes | only by somebody who looks at the service |
+| A signed reply contradicts itself, has one entry ID two times, or has an entry that no database can store: an ID that is empty or has a zero byte, or a record's ID of more than 2,048 bytes. The other ends of that reply are applied | only by somebody who looks at the service |
 
 For the last two, no good reply, no restart and no other broker ends the stop.
 Find out whether the service was restored from a backup.
