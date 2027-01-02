@@ -63,8 +63,8 @@ function lastLeafOf(block: Block | undefined): Block | undefined {
   }
 }
 
-function endsInWords(list: List): boolean {
-  const leaf = lastLeafOf(list);
+function endsInWords(block: Block): boolean {
+  const leaf = lastLeafOf(block);
   if (leaf?.type !== "paragraph" || !leaf.children?.length) return false;
   const [first, ...rest] = leaf.children;
   return rest.length > 0 || first.type !== "html" || !OPENS_AN_HTML_BLOCK.test(first.value);
@@ -88,10 +88,10 @@ function isUnderlined(block: Block): boolean {
   return block.type === "heading" && block.depth < 3 && holdsALineBreak(block);
 }
 
-function runsIntoTheListAbove(block: Block, list: List): boolean {
+function runsIntoTheBlockAbove(block: Block, above: Block): boolean {
   if (OPENS_BELOW_WORDS.has(block.type)) return false;
   if (block.type === "heading" && !isUnderlined(block)) return false;
-  return endsInWords(list) || (block.type === "table" && lastLeafOf(list)?.type === "table");
+  return endsInWords(above) || (block.type === "table" && lastLeafOf(above)?.type === "table");
 }
 
 function showsItsSpread(marked: List | Item, inQuoteAlone: boolean): boolean {
@@ -128,8 +128,8 @@ function markingBelow(block: Block, below: Below, place: Place): Marking | undef
 
 function markingBelowItem(item: Item, place: Place): Marking | undefined {
   const last = item.children?.at(-1);
-  if (place.quoted && innermostListEnding(last) !== undefined) {
-    return last && markingBelow(last, "block", place);
+  if (last !== undefined && innermostListEnding(last) && (place.quoted || place.inTypedBlock)) {
+    return markingBelow(last, "block", place);
   }
   if (place.quoted && last?.type === "footnoteDefinition") {
     return { marked: item, blanks: 2, inQuoteAlone: false };
@@ -142,15 +142,15 @@ const needsMarking = ({ marked, inQuoteAlone }: Marking): boolean =>
 
 export const quotedListJoin: Join = (left, right, _parent, state) => {
   const place = placeOf(state);
-  if (left.type === "footnoteDefinition" && !place.quoted) return;
+  if (left.type === "footnoteDefinition" && !place.quoted && !place.inFootnote) return;
   const marking =
     left.type === "listItem"
       ? markingBelowItem(left, place)
       : markingBelow(left, CONTAINERS.has(right.type) ? "container" : "block", place);
-  if (marking === undefined) return;
-  if (needsMarking(marking)) return marking.blanks;
-  if (left.type === "list" && runsIntoTheListAbove(right, left)) return 1;
-  return !marking.marked.spread && marking.blanks === 1 ? 0 : undefined;
+  if (marking === undefined && left.type !== "footnoteDefinition") return;
+  if (marking !== undefined && needsMarking(marking)) return marking.blanks;
+  if (left.type !== "listItem" && runsIntoTheBlockAbove(right, left)) return 1;
+  return marking?.blanks === 1 && !marking.marked.spread ? 0 : undefined;
 };
 
 function keepingItsSpacing(write: Handle): Handle {

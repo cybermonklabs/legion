@@ -46,6 +46,12 @@ const LISTS = {
     "> [^f]: - a\n>     > q",
     "> [^f]: - a\n>\n>     p",
     "[^f]: > - a\n    >\n    > p",
+    "> [^f]: - a\n> > q",
+    "> * w\n>   [^f]: - a\n>\n>   p",
+    "> * w\n>   [^f]: a\n>\n>   p",
+    "[^f]: w\n\n    [^g]: - a\n\n    > q",
+    "[^f]: w\n\n    [^g]: - a\n    > q",
+    "> [^f]: - a\n>\n>\n> p",
   ],
   "before the next item": [
     "> - - a\n>\n>\n> - b",
@@ -56,6 +62,8 @@ const LISTS = {
     "> [^f]: - a\n>\n>     - b",
     "> [^f]: - a\n>       - b\n>\n>\n>     - c",
     "[^f]: - a\n\n    - b",
+    "[^f]: - - a\n\n    - b",
+    "[^f]: :::callout{}\n    - a\n      - b\n\n    - c\n    :::",
     "[^f]: > - a\n    >\n    > - b",
     "[^f]: > - a\n    >   - b\n    >\n    >\n    > - c",
   ],
@@ -76,9 +84,11 @@ const LISTS = {
   ],
 };
 
-test("a spaced item that ends in a list asks for no blank line of its own", () => {
-  const held = engine.parseMarkdown("> - a\n>\n> - b\n>   - c\n>\n> - d").toJSON() as DocumentJSON;
-  expect(write(held)).toBe("> * a\n>\n> * b\n>   * c\n>\n> * d\n");
+test.each([
+  ["> - a\n>\n> - b\n>   - c\n>\n> - d", "> * a\n>\n> * b\n>   * c\n>\n> * d\n"],
+  ["> [^f]: - a\n>\n> > q", "> [^f]: * a\n>\n> > q\n"],
+])("%j asks for no further blank line", (text, written) => {
+  expect(write(engine.parseMarkdown(text).toJSON() as DocumentJSON)).toBe(written);
 });
 
 describe.each(Object.entries(LISTS))("a list %s", (_place, texts) => {
