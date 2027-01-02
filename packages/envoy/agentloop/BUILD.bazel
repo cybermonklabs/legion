@@ -87,9 +87,15 @@ go_test(
     ],
 )
 
+# A subtest name with a dot needs its -test.run pattern written out, escaped.
 # keep
 _CONTROLS = [
-    ("allowlist-from-none-only", "TestRouteToolChangeCapability/kimi-k3.1-pro", "the route is classified as allowlist-capable"),
+    (
+        "allowlist-from-none-only",
+        "TestRouteToolChangeCapability/kimi-k3.1-pro",
+        "^TestRouteToolChangeCapability$/^kimi-k3\\.1-pro$",
+        "the route is classified as allowlist-capable",
+    ),
 ]
 
 # keep
@@ -105,8 +111,9 @@ _CONTROLS = [
         patch = "faults/" + fault + ".patch",
         services = [],
         test = ":agentloop_test",
+        test_args = ["-test.run=" + run, "-test.v", "-test.count=1"],
     )
-    for fault, case, message in _CONTROLS
+    for fault, case, run, message in _CONTROLS
 ]
 
 # keep
