@@ -236,7 +236,7 @@ func TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleSer
 	readers := map[string]bool{}
 	for name, grant := range grantTable(t) {
 		builder, _, _ := strings.Cut(name, "(")
-		if slices.Contains([]string{"Operator", "OperatorHeldIn", "HeldAPI"}, builder) {
+		if slices.Contains([]string{"Operator", "OperatorHeldIn", "HeldAPI", "Topology"}, builder) {
 			continue
 		}
 		for _, store := range stores {

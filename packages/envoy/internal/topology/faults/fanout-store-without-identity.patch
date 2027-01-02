@@ -9,4 +9,4 @@ diff --git a/packages/envoy/topology/topology.go b/packages/envoy/topology/topol
 +		native.FanoutBucket:
  		return true
  	}
- 	return false
+ 	return holdsRoleMail(s.Name())
