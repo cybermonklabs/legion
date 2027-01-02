@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -376,5 +377,55 @@ func TestAnImportedStartWhoseWorkerTheBootExhaustedTellsTheArchitect(t *testing.
 	secondErr := w.launchSelectedTask(ctx, snapshot, slot)
 	if again := textRows(t, st.Pool(), `select payload::text from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'`, custodyTestIssue); len(again) != 1 {
 		t.Fatalf("a second pass (error %v) left %d notices for the architect, want the one", secondErr, len(again))
+	}
+}
+
+func TestImportedRoleDocumentReadsWaitOneBoundAndKeepWhatTheyRead(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	calls := map[int]int{}
+	read := func(ctx context.Context, artifact string, version int) (dispatch.DocumentVersion, error) {
+		mu.Lock()
+		calls[version]++
+		mu.Unlock()
+		switch version {
+		case 2, 3:
+			<-ctx.Done()
+			return dispatch.DocumentVersion{}, ctx.Err()
+		case 5:
+			return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound}
+		}
+		if err := ctx.Err(); err != nil {
+			return dispatch.DocumentVersion{}, err
+		}
+		return dispatch.DocumentVersion{ArtifactID: artifact, IssueKey: custodyTestIssue, Version: version}, nil
+	}
+	count := func(version int) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls[version]
+	}
+	now := time.Now()
+	documents := newPlanDocuments(read)
+	documents.bound, documents.now = 300*time.Millisecond, func() time.Time { return now }
+	began := time.Now()
+	held := documents.versions(t.Context(), importedRoleArtifact, []int{2, 3, 4, 5})
+	if waited := time.Since(began); waited >= 2*documents.bound {
+		t.Fatalf("two stalled plan document versions held the snapshot for %s, want less than %s", waited, 2*documents.bound)
+	}
+	if !errors.Is(held[2].err, context.DeadlineExceeded) || !errors.Is(held[3].err, context.DeadlineExceeded) ||
+		held[4].err != nil || held[4].doc.Version != 4 || !dispatch.Missing(held[5].err) {
+		t.Fatalf("the first snapshot read versions 2 and 3 as %v and %v, version 4 as %+v and %v, version 5 as %v; want 2 and 3 timed out, 4 read and 5 missing",
+			held[2].err, held[3].err, held[4].doc, held[4].err, held[5].err)
+	}
+	again := documents.versions(t.Context(), importedRoleArtifact, []int{2, 3, 4, 5})
+	if count(2) != 1 || count(3) != 1 || count(4) != 1 || count(5) != 2 || again[2].err == nil || again[4].doc.Version != 4 {
+		t.Fatalf("the next snapshot read versions 2, 3, 4 and 5 %d, %d, %d and %d times in all, version 2 failing with %v; want the stalled and the read versions kept and only the missing one read again",
+			count(2), count(3), count(4), count(5), again[2].err)
+	}
+	now = now.Add(planDocumentRetry)
+	documents.versions(t.Context(), importedRoleArtifact, []int{2, 4})
+	if count(2) != 2 || count(4) != 1 {
+		t.Fatalf("after the retry period versions 2 and 4 were read %d and %d times, want the failed version read again and the read version kept", count(2), count(4))
 	}
 }

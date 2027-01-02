@@ -320,7 +320,7 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 							role.prompt, role.def.Model, found, err, tc.wantPrompt, tc.wantModel)
 					}
 				}
-			} else if err := restoreImportedWorkflowRoles(ctx, pool, &snapshot, read); err != nil {
+			} else if err := restoreImportedWorkflowRoles(ctx, pool, &snapshot, newPlanDocuments(read)); err != nil {
 				t.Fatal(err)
 			}
 			selected := snapshot.Plan.Tasks[0]

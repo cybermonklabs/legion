@@ -966,15 +966,19 @@ func (s *taskStart) started(ctx context.Context, spec taskLaunchSpec, err error)
 	}
 	c := s.m.View().Claim
 	ranOut := errors.Is(err, supervise.ErrLaunchesRanOut)
-	if s.outside && ranOut || (ranOut || supervise.IsGone(c.State)) && s.roleRefused(ctx, c, spec) {
+	tell := s.outside && ranOut || ranOut && refusedRole(err)
+	if !ranOut && supervise.IsGone(c.State) {
+		_, _, roleErr := resolvedTaskRole(ctx, s.w.outbox.supervisor.deps.Specs, c, s.role, spec)
+		tell = refusedRole(roleErr)
+	}
+	if tell {
 		err = errors.Join(err, s.w.noticeTaskLaunchFailure(ctx, c, s.launch))
 	}
 	s.failed, s.facts.Failure, s.facts.Launch.Session = err, s.failureOf(spec, err), s.launch.Session
 	return false, nil
 }
 
-func (s *taskStart) roleRefused(ctx context.Context, c supervise.Claim, spec taskLaunchSpec) bool {
-	_, _, err := resolvedTaskRole(ctx, s.w.outbox.supervisor.deps.Specs, c, s.role, spec)
+func refusedRole(err error) bool {
 	var undefined undefinedTaskRoleError
 	var unavailable unavailableTaskModelError
 	return errors.As(err, &undefined) || errors.As(err, &unavailable)
