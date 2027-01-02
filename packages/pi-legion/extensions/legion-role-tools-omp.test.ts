@@ -103,7 +103,7 @@ async function expectEverySucceeded(pane: LegionPane, count: number): Promise<To
 test.skipIf(skip)(
   "a controller runs jj log, reads /proc/self/cgroup, and writes, reads and edits a file; jj undo --help runs",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(60_000);
     const pane = await toolsPane(setup(), [
       [call("bash", { command: "jj log" })],
       [call("bash", { command: "cat /proc/self/cgroup" })],
@@ -113,7 +113,7 @@ test.skipIf(skip)(
     expect(jjLog?.text).toContain("role tools scratch");
     expect(cgroup?.text).toMatch(/^\d+:.*:/m);
   },
-  COLD_PANE_GUARD_MS
+  60_000
 );
 
 const PANE_ROW_GUARD_MS = 60_000;

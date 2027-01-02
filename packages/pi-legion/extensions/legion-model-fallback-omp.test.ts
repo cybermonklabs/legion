@@ -581,7 +581,7 @@ async function released(release: Promise<Outcome<Barrier>> | undefined): Promise
 test.skipIf(skip)(
   "a fallback run hands the task back to the session's own model at the first turn after that model's cooldown ends, with no new prompt",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(60_000);
     let overloads = 0;
     let release: Promise<Outcome<Barrier>> | undefined;
     const pane = await fallbackPane({
@@ -613,7 +613,7 @@ test.skipIf(skip)(
     expect(await pane.records()).toEqual([]);
     expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: models.length }]);
   },
-  300_000
+  60_000
 );
 
 const SWITCH_TARGETS = [

@@ -723,7 +723,7 @@ const STUCK_TURN_GUARD_MS = 25_000;
 test.skipIf(skip)(
   "the controller continues its turn after a stuck tool reaches its deadline",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(60_000);
     const session = await startRpcController({}, { stuckToolDeadlineMs: 100 });
     await session.state();
     restartRowGuard(STUCK_TURN_GUARD_MS);
@@ -738,5 +738,5 @@ test.skipIf(skip)(
       (await session.state()).isSettled ? true : undefined
     );
   },
-  COLD_PANE_GUARD_MS + STUCK_TURN_GUARD_MS
+  60_000
 );
