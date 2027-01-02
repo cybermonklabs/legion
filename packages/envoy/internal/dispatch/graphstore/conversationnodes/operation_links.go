@@ -45,15 +45,12 @@ func (b *batch) servesChanges(ctx context.Context, key nodeKey, addresses []stri
 	if err != nil {
 		return nil, err
 	}
-	if err := b.mayServe(ctx, key, wanted); err != nil {
-		return nil, err
-	}
 	served, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TupleServes})
 	if err != nil {
 		return nil, err
 	}
 	var changes []graphstore.Tuple
-	var kept []string
+	var kept, added []string
 	for _, was := range served {
 		if slices.Contains(wanted, was.ToID) {
 			kept = append(kept, was.ToID)
@@ -63,8 +60,12 @@ func (b *batch) servesChanges(ctx context.Context, key nodeKey, addresses []stri
 	}
 	for _, requirement := range wanted {
 		if !slices.Contains(kept, requirement) {
+			added = append(added, requirement)
 			changes = append(changes, b.link(key, graphstore.LinkServes, graphstore.KindRequirement, requirement, true))
 		}
+	}
+	if err := b.mayServe(ctx, key, added); err != nil {
+		return nil, err
 	}
 	return changes, nil
 }

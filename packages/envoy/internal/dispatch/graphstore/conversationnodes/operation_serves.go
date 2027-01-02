@@ -8,12 +8,21 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var servesSeenSQL = `
-	select key.id
+	select key.id, not exists (
+		select 1 from graph_nodes n
+		where n.kind = '` + graphstore.KindRequirement + `' and n.id = key.id and n.state <> '` + graphstore.StateGone + `'
+		  and n.visibility = '` + graphstore.VisibilityProject + `' and coalesce(cardinality(n.parties), 0) = 0
+		  and ` + refs.VisibleRow("n", "$4") + `
+		  and exists (
+			select 1 from graph_tuples o
+			where o.from_kind = '` + graphstore.KindRequirement + `' and o.from_id = n.id and o.kind = '` + graphstore.TupleOfIssue + `'
+			  and o.to_kind = '` + graphstore.KindIssue + `' and o.asserted and o.to_id = any($3::text[]))) as refused
 	from unnest($1::text[]) with ordinality as key(id, position)
 	where not exists (
 		select 1 from graph_nodes n
@@ -21,11 +30,8 @@ var servesSeenSQL = `
 		  and exists (
 			select 1 from graph_tuples o
 			where o.from_kind = '` + graphstore.KindRequirement + `' and o.from_id = n.id and o.kind = '` + graphstore.TupleOfIssue + `'
-			  and o.to_kind = '` + graphstore.KindIssue + `' and o.asserted
-			  and (o.to_id = $2 or o.to_id = any($3::text[])
-				and n.visibility = '` + graphstore.VisibilityProject + `' and coalesce(cardinality(n.parties), 0) = 0
-				and ` + refs.VisibleRow("n", "$4") + `)))
-	order by key.position
+			  and o.to_kind = '` + graphstore.KindIssue + `' and o.asserted and o.to_id = $2))
+	order by refused desc, key.position
 	limit 1`
 
 func (b *batch) mayServe(ctx context.Context, key nodeKey, requirements []string) error {
@@ -36,19 +42,26 @@ func (b *batch) mayServe(ctx context.Context, key nodeKey, requirements []string
 	if err != nil {
 		return err
 	}
-	var refused string
+	var named string
+	var refused bool
 	stop := access.Span(ctx)
-	err = b.tx.QueryRow(ctx, servesSeenSQL, requirements, b.issue, above, refs.VisibilityArg(b.writer)).Scan(&refused)
+	err = b.tx.QueryRow(ctx, servesSeenSQL, requirements, b.issue, above, refs.VisibilityArg(b.writer)).Scan(&named, &refused)
 	stop()
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
 		return fmt.Errorf("read the requirements the check serves: %w", err)
+	case !refused && ServesAboveOpen(ctx):
+		return nil
+	case !refused:
+		return refuse(apicode.NodeOperationInput,
+			"issue %s takes no check that serves a requirement of an issue above it yet, and requirement %s is of one: "+
+				"serve a requirement of this issue", b.issue, named)
 	}
 	return &graphstore.ConversationLinkError{
 		Kind: key.kind, ID: key.id, Link: graphstore.TupleServes,
-		ToKind: graphstore.KindRequirement, ToID: refused,
+		ToKind: graphstore.KindRequirement, ToID: named,
 	}
 }
 

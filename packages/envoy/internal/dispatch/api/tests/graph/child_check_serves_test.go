@@ -13,9 +13,17 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
+
+func newChildServesRig(t *testing.T) nodeOperationsRig {
+	t.Helper()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{ServesAboveWrites: true})
+	issue := apitest.CreateInteractionIssue(t, handler, "TREE", "A conversation tree", "The quick brown fox jumps.\n")
+	return nodeOperationsRig{t: t, handler: handler, database: database, issue: issue.Key}
+}
 
 func (r nodeOperationsRig) sourceIn(issue string) string {
 	r.t.Helper()
@@ -90,7 +98,7 @@ func conversationBody(t *testing.T, handler http.Handler, issue, login string) s
 // If this test fails because it is brittle, delete it.
 func TestACheckBelowServesAStatementAboveAndTheTreeDrawsItUnderEachOne(t *testing.T) {
 	t.Parallel()
-	rig := newNodeOperationsRig(t)
+	rig := newChildServesRig(t)
 	source := rig.source()
 	first := rig.requirement("alice", source)
 	second := rig.create("the second requirement", "alice", map[string]any{
@@ -154,7 +162,7 @@ var anyID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 // If this test fails because it is brittle, delete it.
 func TestACheckServesNoRequirementOutsideItsOwnIssueAndTheIssuesAboveIt(t *testing.T) {
 	t.Parallel()
-	rig := newNodeOperationsRig(t)
+	rig := newChildServesRig(t)
 	above := rig.requirement("alice", rig.source())
 	child := rig.newIssue("an issue under it", map[string]string{
 		"project": "TREE", "title": "A tree under it", "spec": "Its spec.\n", "parent": rig.issue})
@@ -212,7 +220,7 @@ func TestACheckServesNoRequirementOutsideItsOwnIssueAndTheIssuesAboveIt(t *testi
 // If this test fails because it is brittle, delete it.
 func TestTheTreeDrawsNoCheckBelowTheReaderMayNotSee(t *testing.T) {
 	t.Parallel()
-	rig := newNodeOperationsRig(t)
+	rig := newChildServesRig(t)
 	statement := rig.requirement("alice", rig.source())
 	child := rig.newIssue("an issue under it", map[string]string{
 		"project": "TREE", "title": "A tree under it", "spec": "Its spec.\n", "parent": rig.issue})
