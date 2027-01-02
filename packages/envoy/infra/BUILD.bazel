@@ -24,7 +24,10 @@ exports_files(
 
 # keep
 exports_files(
-    ["docs/gcp-dispatch-inputs.md"],
+    [
+        "docs/gcp-dispatch-inputs.md",
+        "docs/gcp-secrets-broker.md",
+    ],
     visibility = ["//packages/envoy/infra/gcp:__pkg__"],
 )
 

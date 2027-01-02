@@ -168,6 +168,7 @@ go_test(
     srcs = [
         "cloudconfig_test.go",
         "clusteredhub_accounts_test.go",
+        "clusteredhub_broker_bootstrap_test.go",
         "clusteredhub_buckets_test.go",
         "clusteredhub_callout_live_test.go",
         "clusteredhub_closed_limit_live_test.go",
@@ -305,6 +306,7 @@ go_test(
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
+        "//packages/envoy/infra:docs/gcp-secrets-broker.md",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
         "@promtool_linux_amd64//:promtool",  # keep
     ],

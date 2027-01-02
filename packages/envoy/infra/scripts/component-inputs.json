@@ -1169,7 +1169,8 @@
     "TestEventStoreReaderTokenConfigHasAConfigMapOfItsOwn",
     "TestAHubWithBucketsRefusesToMoveASeededListenerInTheSameUpdate",
     "TestAHubWithBucketsRefusesToMoveASeededListenerInTheSameUpdate/gcp:ClusteredNatsHub's_tailnet.listener",
-    "TestAHubWithBucketsRefusesToMoveASeededListenerInTheSameUpdate/gcp:ClusteredNatsHub's_own_listener"
+    "TestAHubWithBucketsRefusesToMoveASeededListenerInTheSameUpdate/gcp:ClusteredNatsHub's_own_listener",
+    "TestTheBrokersGuideGivesTheHubsAddressFromItsInputs"
   ],
   "//packages/envoy/infra/provider:provider_test": [
     "TestConstructRefusesAFractionInEveryIntegerInput",

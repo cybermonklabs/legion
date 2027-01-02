@@ -260,6 +260,31 @@ Set `settings.nats.legionProjects`, `settings.nats.listenerMachineIds`, accepted
 For a hub in the same cluster, add an `egressPeers` rule with `peer.namespace`, `peer.podLabels` and the hub's exact TCP `ports`.
 The same form admits specific private upstream pods. When the cluster uses a node-local DNS address, add its range to `dnsCidrs`.
 
+#### A broker and a hub in one update
+
+A `gcp:ClusteredNatsHub` with `bucketProvisioning` runs a bucket Job that signs in through this broker, and the hub's update fails if the Job has not signed in within ten minutes.
+Pulumi knows every output of the hub, `serviceUrl` and `podSelector` among them, only once the whole hub has started, the Job included.
+So a broker that takes an output of the hub, or lists the hub in `dependsOn`, waits for a Job that waits for the broker, and the update fails.
+Where one update starts or changes both, give the broker the hub's address and pod labels as text made from the hub's inputs `name`, `namespace` and `serviceName`, and do not list the hub in the broker's `dependsOn`:
+
+```yaml
+nats:
+  urls:
+    - nats://<serviceName>.<namespace>.svc.cluster.local:4222
+egressPeers:
+  - peer:
+      namespace: <namespace>
+      podLabels:
+        app.kubernetes.io/name: nats
+        app.kubernetes.io/instance: <name>
+        app.kubernetes.io/component: nats
+    ports: [4222]
+```
+
+The hub's `serviceUrl` and `podSelector` outputs hold the same values.
+Pulumi then starts the broker beside the hub, and the Job signs in once the broker runs with the Job's `buckets` entry.
+Put the broker's namespace in the hub's `clientNamespaces`, so that the hub's NetworkPolicy admits the broker.
+
 ## Change a policy generation
 
 Roll out an image that supports policy activation with the current profiles and settings intact.
