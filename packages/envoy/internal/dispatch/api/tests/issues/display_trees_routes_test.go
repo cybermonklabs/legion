@@ -597,6 +597,11 @@ var relatedAsked = map[string]any{
 	"text":  "Which ledger posts each row, and which ledger does the page draw its rows from?",
 }
 
+// answersNoTree is why a route answers a stored text without its tree, whatever the request asks for.
+var answersNoTree = map[string]string{
+	apitest.InternalWorkflowRead: "only Dispatch's own programs read it, and none of them draws a text",
+}
+
 var storedTextReads = map[string]storedTextRead{
 	apitest.RelatedRead: {
 		target: "/api/v1/projects/$project/related",
@@ -638,7 +643,8 @@ var storedTextReads = map[string]storedTextRead{
 
 // TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader walks every GET route of the
 // table, and the two reads served over POST, for the paths at which a stored text of the registry
-// stands in the Go type the route answers. It walks a route of two addresses at the public one. For
+// stands in the Go type the route answers. It walks a route of two addresses at the public one, and
+// leaves out a route that answers no tree (answersNoTree). For
 // each such path, on each variant of the read: the emitted document of that version declares the tree
 // beside it, a request carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout
 // makes of exactly the text beside it, and a request without the header is answered no tree at all.
@@ -663,7 +669,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 
 	readsStoredText := func(route core.ApiRouteForTest) bool {
 		name := apptest.RouteName(route)
-		return !route.AtSecondAddress() && (route.Method == http.MethodGet || name == apitest.RelatedRead || name == apitest.RelatedSearchesRead) &&
+		return !route.AtSecondAddress() && answersNoTree[name] == "" && (route.Method == http.MethodGet || name == apitest.RelatedRead || name == apitest.RelatedSearchesRead) &&
 			len(storedTextPathsOf(route, index)) > 0
 	}
 	visits := apptest.VisitsOfEntries(t, false, readsStoredText)
@@ -728,8 +734,10 @@ func requireWorkflowQuestionTrees(t *testing.T, world *routedrives.DriveWorld) {
 		return apitest.DecodeBody[map[string]any](t, response)
 	}
 	plain, shaped := read(target, false), read(target, true)
-	if got, want := apitest.MustEncode(t, read(internal, true)), apitest.MustEncode(t, shaped); !bytes.Equal(got, want) {
-		t.Errorf("GET %s with %s: 1 = %s, want the answer of %s: %s", internal, texttrees.Header, got, target, want)
+	for _, trees := range []bool{false, true} {
+		if got, want := apitest.MustEncode(t, read(internal, trees)), apitest.MustEncode(t, plain); !bytes.Equal(got, want) {
+			t.Errorf("GET %s (trees=%t) = %s, want the plain answer of %s: %s", internal, trees, got, target, want)
+		}
 	}
 	const question = "Which **branch** should ship?"
 	want := apitest.SameShape(t, json.RawMessage(`{
