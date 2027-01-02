@@ -54,6 +54,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/nativeclient",
     visibility = [
         "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
+        "//packages/envoy/internal/fanout/fanouttest/driver:__pkg__",
         "//packages/envoy/nativeclient:__pkg__",
     ],  # keep
     deps = [
