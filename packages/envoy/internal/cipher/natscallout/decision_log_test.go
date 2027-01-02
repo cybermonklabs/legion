@@ -178,7 +178,7 @@ func TestEachLabelSaysWhetherItDecided(t *testing.T) {
 		labelNoCredential, labelTokenNotLive, labelMembershipHeld, labelKeyMismatch, labelNotASession, labelProofInvalid, labelNoExpiry,
 		labelBadSessionID, labelServiceToken, labelTokenTooLong, labelServiceNotListed, labelHeldToProjects, labelSystemSubject,
 		labelOpenDirection, labelUnsealed, labelUserJWTInvalid, labelLayoutUnknown, labelOperatorNotHeld, labelConnectionCutHeld,
-		labelPathGetNewToken, labelPathNotMoved, labelPathAnotherList, labelServiceEnded, labelPathNotHere, labelNoAccount,
+		labelPathGetNewToken, labelPathNotMoved, labelPathAnotherList, labelServiceEnded, labelPathNotHere, labelNoAccount, labelProgram,
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), "decide.go", nil, 0)
 	require.NoError(t, err)
@@ -245,6 +245,11 @@ func signIns(t *testing.T) []signInRow {
 		"operator-token": {account: operatorAccount, issued: now, expiry: now.Add(time.Hour)},
 		"cut-token":      {account: cutAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
+	programs := service
+	programs.NeedsLayout, programs.programs, programs.ServiceToken = true, examplePrograms(), serviceTokens(map[string]platformToken{
+		signedFor(t, programCluster, programAccount): {account: programAccount, issued: now, expiry: now.Add(time.Hour)},
+		signedFor(t, programCluster, agentAccount):   {account: agentAccount, issued: now, expiry: now.Add(time.Hour)},
+	})
 	unreadHold := service
 	unreadHold.Hold = holdUnknown.Hold
 	unreadLabels := service
@@ -285,6 +290,8 @@ func signIns(t *testing.T) []signInRow {
 		{name: "let in: a session on native", deps: on(sessionpath.Native), req: session, want: onNative},
 		{name: "let in: a service whose login is drawn at its shortest", deps: service, req: listener, want: letIn("service", natscred.ServiceUser, 900)},
 		{name: "let in: ClickHouse", deps: service, req: clickHouseRequest, want: letIn("clickhouse", natscred.ClickHouseUser, 900)},
+		{name: "let in: a program", deps: programs, req: programRequest(signedFor(t, programCluster, programAccount)), want: letIn("program", natscred.ProgramUser, 600)},
+		{name: "refused: an agent of a pod as a program", deps: programs, req: programRequest(signedFor(t, programCluster, agentAccount)), want: refusedAs("program", "program_not_admitted")},
 		{name: "let in: the operator", deps: service, req: operator, want: withoutReading("", 600)},
 		{name: "let in: the operator with an unread key", deps: unreadLabels, req: operator, want: withoutReading("labels", 600)},
 		{name: "let in: the operator with unread ends", deps: unreadEnds, req: operator, want: withoutReading("ends", 60)},
@@ -340,7 +347,7 @@ func newSignInStand(t *testing.T) *signInStand {
 func (s *signInStand) message(t *testing.T, userKey string, row signInRow) *nats.Msg {
 	t.Helper()
 	claims := jwt.NewAuthorizationRequestClaims(userKey)
-	claims.UserNkey, claims.Server.ID = userKey, s.serverPublic
+	claims.UserNkey, claims.Server.ID, claims.Server.Tags = userKey, s.serverPublic, row.req.ServerTags
 	claims.ConnectOptions.Token, claims.ConnectOptions.SignedNonce = row.req.Token, row.req.Sig
 	claims.ConnectOptions.Username, claims.ConnectOptions.Password = row.req.User, row.req.Password
 	claims.ClientInformation.Nonce, claims.ClientInformation.Host = row.req.Nonce, row.req.Host
