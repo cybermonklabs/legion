@@ -233,6 +233,32 @@ func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
 	}
 }
 
+// TestTheRouteOfAnOperationReleasesItsRefusals: the composition reads the route of an operation with no server
+// to put the operation's hooks into the row's fields.
+func TestTheRouteOfAnOperationReleasesItsRefusals(t *testing.T) {
+	t.Parallel()
+	ofProject := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject}
+	for _, listed := range []struct {
+		why      string
+		bind     func(method, path string, policy routing.Policy) routing.Binding
+		releases bool
+	}{
+		{"with WithholdsStoredSuccess", withholding[keyInPath], true},
+		{"without it", ruled[keyInPath], false},
+	} {
+		t.Run(listed.why, func(t *testing.T) {
+			binding := listed.bind(http.MethodPost, "/projects/{key}/paints", ofProject)
+			routes := api.OperationRoutes(binding)
+			if len(routes) != 1 || routes[0].Pattern() != "/api/v2/projects/{key}/paints" {
+				t.Fatalf("the operation has the routes %+v, want one at /api/v2", routes)
+			}
+			if releases := routes[0].Route.ReleasesRefusals(); releases != listed.releases {
+				t.Errorf("the operation's route releases its refusals: %t, want %t", releases, listed.releases)
+			}
+		})
+	}
+}
+
 type keyInPath struct {
 	Key string `path:"key"`
 }
