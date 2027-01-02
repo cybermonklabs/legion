@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 import { type ReactNode, useLayoutEffect } from "react";
-
+import { useKeymap } from "../hooks/keymap";
 import { KeymapProvider } from "./KeymapProvider";
-import { useKeymap } from "./keymap";
 
 function SearchBound({ onSearch }: { onSearch: () => void }): ReactNode {
   useKeymap("global", [

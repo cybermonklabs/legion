@@ -7,12 +7,12 @@ import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { useFocusLossOwner } from "../../components/focus-place";
 import { KeptPanel } from "../../components/KeptPanel";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import * as loader from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
+import { appKeymap, DIALOG_SCOPE, useKeymap } from "../../hooks/keymap";
+import { dialogOpen, useDialog } from "../../hooks/useDialog";
 import { AppDialog } from "./AppDialog";
-import { KeymapProvider } from "./KeymapProvider";
-import { appKeymap, DIALOG_SCOPE, useKeymap } from "./keymap";
-import { dialogOpen, useDialog } from "./useDialog";
 
 let code = Promise.withResolvers<loader.PanelParts>();
 let parts: loader.PanelParts;
