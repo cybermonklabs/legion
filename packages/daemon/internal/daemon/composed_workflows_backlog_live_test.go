@@ -153,7 +153,7 @@ func composedOutsideBacklog(t *testing.T) {
 
 	readWorkflow := func(label string) dispatch.WorkflowSnapshot {
 		t.Helper()
-		body := f.callWith(f.clients[f.home], label, http.MethodGet, "/api/v2/issues/"+source.Key+"/workflow", nil, http.StatusOK)
+		body := f.callWith(f.clients[f.home], label, http.MethodGet, "/api/internal/issues/"+source.Key+"/workflow", nil, http.StatusOK)
 		var snapshot dispatch.WorkflowSnapshot
 		if err := json.Unmarshal(body, &snapshot); err != nil || snapshot.Issue != source.Key || snapshot.Project != f.home.cfg.Project {
 			t.Fatalf("read source workflow %s: %s (%v)", label, body, err)
