@@ -685,3 +685,43 @@ func TestAStoppedCopyFillGoesOnAfterItsLastStepAndRestoresIndexesAndTriggers(t *
 		}
 	}
 }
+
+// TestCopySearchFillResumesTheStoredWords stops a fill while it writes the stored words of two long texts. The ranges
+// it has not written stay recorded, and the next fill leaves every long text with its words and no range behind.
+func TestCopySearchFillResumesTheStoredWords(t *testing.T) {
+	t.Parallel()
+	db := openTextFileFillFixture(t)
+	fillFixtureExec(t, db, `update file_text set text = repeat('Kestrel survey. ', 400)`)
+	fillFixtureExec(t, db, `create function public.stop_loadtest_fill() returns trigger language plpgsql as $$ begin raise exception using errcode='P0001'; end $$;
+		create trigger stop_loadtest_fill before insert on public.search_items_bm25_terms for each row execute function public.stop_loadtest_fill()`, pgx.QueryExecModeSimpleProtocol)
+	read := func(query string) (n int) {
+		t.Helper()
+		if err := db.Pool.QueryRow(t.Context(), query).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return n
+	}
+	err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir())
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
+		t.Fatalf("the fill to stop at the stored words ended with %v", err)
+	}
+	if left := read(`select count(*) from loadtest_fills.search_terms_ranges`); left == 0 {
+		t.Error("the stopped fill records no range left to write")
+	}
+	fillFixtureExec(t, db, `drop trigger stop_loadtest_fill on public.search_items_bm25_terms`)
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if stored := read(`select count(*) from search_items s cross join lateral search_items_bm25_terms_of(s.text) c
+		join search_items_bm25_terms t on t.kind = s.kind and t.id = s.id and t.lexemes = c.lexemes and t.counts = c.counts and t.length = c.length
+		where octet_length(s.text) > search_items_bm25_min_bytes()`); stored != 2 {
+		t.Errorf("%d long texts have their stored words, want 2", stored)
+	}
+	if counted := read(`select count(*) from search_word_counts`); counted == 0 {
+		t.Error("the resumed fill wrote no word count")
+	}
+	if left := read(`select count(*) from pg_namespace where nspname = 'loadtest_fills'`); left != 0 {
+		t.Error("the finished fill leaves its own schema")
+	}
+}

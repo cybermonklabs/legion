@@ -54,30 +54,14 @@ var copySearchFillPauses = []string{"search_items.search_items_word_counts_inser
 // fill take the eight that PostgreSQL allows by default.
 var copySearchOwnWorkers = fmt.Sprintf("set local max_parallel_workers = %d", copySearchServerWorkers)
 
-var copySearchFillWordSteps = []struct {
-	name       string
-	statements []string
-}{
-	{copyStepSearchFillCounts, []string{
-		`set local work_mem = '1GB'`,
-		copySearchOwnWorkers,
-		`create unlogged table loadtest_fills.search_words as select s.project_key, w.word, count(*)::integer as items
-			from public.search_items s cross join lateral unnest(tsvector_to_array(s.search)) as w (word) where s.project_key is not null group by 1, 2`,
-		`insert into public.search_word_counts (project_key, word, items) select project_key, word, items from loadtest_fills.search_words order by 1, 2`,
-		`insert into public.search_word_projects (project_key, items) select s.project_key, count(*)::integer
-			from public.search_items s where s.project_key is not null and length(s.search) > 0 group by 1 order by 1`,
-		`drop table loadtest_fills.search_words`,
-	}},
-	{copyStepSearchFillStored, []string{
-		copySearchOwnWorkers,
-		`create unlogged table loadtest_fills.search_terms as select s.kind, s.id, c.lexemes, c.counts, c.length
-			from public.search_items s cross join lateral public.search_items_bm25_terms_of(s.text) c where octet_length(s.text) > public.search_items_bm25_min_bytes()`,
-		`insert into public.search_items_bm25_terms (kind, id, lexemes, counts, length, stamp) select t.kind, t.id, t.lexemes, t.counts, t.length, f.stamp
-			from loadtest_fills.search_terms t cross join (select public.search_items_bm25_fingerprint(public.search_items_bm25_config()) as stamp) f order by 1, 2`,
-		`drop table loadtest_fills.search_terms`,
-		copySearchNotesEmptySQL,
-		`alter table public.search_items enable trigger search_items_word_counts_insert, enable trigger search_items_bm25_terms_insert`,
-	}},
+var copySearchCountsStatements = []string{
+	`set local work_mem = '1GB'`,
+	`create unlogged table loadtest_fills.search_words as select s.project_key, w.word, count(*)::integer as items
+		from public.search_items s cross join lateral unnest(tsvector_to_array(s.search)) as w (word) where s.project_key is not null group by 1, 2`,
+	`insert into public.search_word_counts (project_key, word, items) select project_key, word, items from loadtest_fills.search_words order by 1, 2`,
+	`insert into public.search_word_projects (project_key, items) select s.project_key, count(*)::integer
+		from public.search_items s where s.project_key is not null and length(s.search) > 0 group by 1 order by 1`,
+	`drop table loadtest_fills.search_words`,
 }
 
 type copySearchFillRecord struct {
@@ -512,27 +496,7 @@ func (mp *copyMultiplier) fillSearchItems(ctx context.Context, logger *log.Logge
 	if err := mp.fillSearchRows(ctx, logger, files, workers); err != nil {
 		return err
 	}
-	for _, step := range copySearchFillWordSteps {
-		began := time.Now()
-		wrote, err := mp.runStep(ctx, step.name, "", 0, func(tx pgx.Tx) error {
-			if err := allowScanWorkers(ctx, tx); err != nil {
-				return err
-			}
-			for _, statement := range step.statements {
-				if _, err := tx.Exec(ctx, statement); err != nil {
-					return fmt.Errorf("%s: %w", firstLine(statement), err)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return fmt.Errorf("%s: %w", step.name, err)
-		}
-		if wrote {
-			logger.Printf("%s: wrote them in %s", step.name, time.Since(began).Round(time.Millisecond))
-		}
-	}
-	return nil
+	return mp.writeCopySearchWords(ctx, logger)
 }
 
 func fillCopySearchItems(ctx context.Context, db *store.Store, progress copyProgress, logger *log.Logger, files bool) error {
