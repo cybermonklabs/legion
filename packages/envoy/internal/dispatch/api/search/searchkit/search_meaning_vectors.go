@@ -96,12 +96,8 @@ func meaningVectorCommentLive(seen string) string {
      and ` + searchOwnWindowComment.blocksSeen("e", "c", seen)
 }
 
-func meaningVectorReachedProjects(arm *meaningVectorArmKind, p meaningVectorParams) string {
-	return searchParam(p.walked(arm)) + "::text[] || " + searchParam(p.exact(arm)) + "::text[]"
-}
-
 func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p meaningVectorParams, credential string) string {
-	reached := meaningVectorReachedProjects(arm, p)
+	reached := searchParam(p.walked(arm)) + "::text[] || " + searchParam(p.exact(arm)) + "::text[]"
 	notStatus := ""
 	if own.kind == searchCommentKind {
 		notStatus = `

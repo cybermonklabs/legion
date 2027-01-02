@@ -454,8 +454,9 @@ func (p *ownWindowPages) take() []explaintest.Statement {
 }
 
 // TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the own-window legs' reads
-// of the copies, whether the vector arm found the item (meaningVectorArmFinds) and the distance of
-// the item's own window, to the projects the arm reaches, in the plan
+// of the copies, whether the vector arm found the item (meaningVectorArmFinds), kept to the projects
+// the arm reaches, and the distance of the item's own window, kept to the projects the reader may
+// read, in the plan
 // PostgreSQL makes for the page statement under the meaning scan's settings, as the search runs
 // it. OWNR, which bob may read, and OWNH, private to alice, each hold a comment that holds
 // "varnish" and a document that holds "almanac", their windows embedded and copied into their

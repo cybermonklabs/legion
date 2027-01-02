@@ -588,7 +588,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		arguments = searchBM25StatementArguments(arguments, parameters.beforeCount(read), s.Deps.SearchAddedIssues)
 	}
 	if meaning && queue != nil {
-		arguments = searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue))
+		arguments = searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue, meaningVectorReaderProjects(parameters)))
 	}
 	if meaning && shared != nil {
 		if tx, err = shared.join(ctx, tx); err != nil {
@@ -685,9 +685,10 @@ func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration
 	return read, nil
 }
 
-func meaningPageBindings(arguments []any, queue *meaningQueue) []any {
+func meaningPageBindings(arguments []any, queue *meaningQueue, readers []string) []any {
 	arguments = append(arguments, meaningVectorBindings(queue.reach())...)
-	return append(append(arguments, true), queue.answers(meaningVectorArmKinds)...)
+	arguments = append(append(arguments, true), queue.answers(meaningVectorArmKinds)...)
+	return append(arguments, readers)
 }
 
 func meaningStatementFor(statements *searchMeaningForms, project string, filtered bool) (statement, shape string) {

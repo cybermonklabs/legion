@@ -85,7 +85,7 @@ func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.Server
 	if err := searchkit.MeaningQueueJoinForTest(queue, ctx, tx, vector); err != nil {
 		t.Fatalf("run the meaning queue of %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
-	return searchkit.SearchMeaningUnreadBoundForTest(statement, searchkit.MeaningPageBindingsForTest(arguments, queue))
+	return searchkit.SearchMeaningUnreadBoundForTest(statement, searchkit.MeaningPageBindingsForTest(arguments, queue, searchkit.MeaningVectorReaderProjectsForTest(parameters)))
 }
 
 func RequirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, got, want apitest.StatementAnswer, added []string, reachableComparable bool) {

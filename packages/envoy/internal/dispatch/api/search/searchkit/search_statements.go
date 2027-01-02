@@ -214,7 +214,7 @@ func writeSearchMeaningBoundForms(texts *searchMeaningForms, k SearchKinds, miss
 		bound := opener + meaningArmsBoundSQL(vectors, vectors.next(), meaningVectorArmKinds)
 		body := page(form, k, p)
 		*form.text = bound + body
-		if unread := searchParamsUnread(*form.text, vectors.next()+len(meaningVectorArmKinds)); len(unread) > 0 {
+		if unread := searchParamsUnread(*form.text, vectors.readers()); len(unread) > 0 {
 			*form.text = bound + strings.TrimSuffix(meaningArmsUnreadSQL(unread), "\n") + ",\n" + body
 			searchMeaningPageUnread.Store(*form.text, unread)
 		}

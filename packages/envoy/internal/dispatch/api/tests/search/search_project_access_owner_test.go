@@ -28,7 +28,7 @@ import (
 // rule of a conversation's file: its comment and ask are read by their words by the server and the
 // owning session alone. The file has no project, so its ask has no copy in meaning_vectors, and no
 // reader finds it by its meaning; the control is the project's issue, whose vector has a copy and
-// which the server finds by its meaning.
+// whose text stood at the cut, which the server finds by its meaning.
 func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -72,6 +72,17 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		values ('issue', $1, 'Home notes', md5($1), md5($1), $2, $3::vector, now())
 		on conflict (kind, id) do update set embedding = excluded.embedding, model = excluded.model,
 			embedded_hash = embeddings.content_hash, embedded_at = excluded.embedded_at`, home, identity, embed.Literal(apitest.QueryVector()))
+	seeded, err := database.Pool.Exec(ctx, `
+		insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, spec_artifact_id, spec_version, search)
+		select 'issue', i.key, i.project_key, e.id, e.seq, e.created_at, i.title, 'event', s.id,
+		       (select max(n.number) from artifact_versions n where n.artifact_id = s.id), to_tsvector('english', i.title)
+		from issues i
+		cross join lateral (select e.id, e.seq, e.created_at from events e where e.issue_key = i.key order by e.seq limit 1) e
+		left join artifacts s on s.issue_key = i.key and s.is_primary
+		where i.key = $1`, home)
+	if err != nil || seeded.RowsAffected() != 1 {
+		t.Fatalf("store the version of the issue %s: %v, %v; want one row", home, seeded, err)
+	}
 	apitest.FillMeaningVectors(t, ctx, database)
 	var copies int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = 'issue' and id = $1`, home).Scan(&copies); err != nil || copies != 1 {
