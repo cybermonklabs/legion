@@ -1,0 +1,11 @@
+Fault: The default graph starts implementation at once: the implementer no longer needs the planner
+Expect: default tasks = .*\{ID:implementer Role:\{Name:implementer Type:implementation Agent: Model: Together:false\} Needs:\[\] .*want plan, implement, overlapping checks, acceptance
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+index 1e26eb934bb..c26689f4726 100644
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -167,3 +167,3 @@ func DefaultGraph(roles []Role, ownerAlone, existingPullRequest bool) []Task {
+ 		case role.Type == "implementation":
+-			implementation = id
++			implementation, task.Needs = id, nil
+ 		}

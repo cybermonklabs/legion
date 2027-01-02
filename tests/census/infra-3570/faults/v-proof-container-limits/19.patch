@@ -1,0 +1,14 @@
+Fault: Leave an owned scratch file in the first-message work directory.
+Expect: FAIL: full run: (no captured output file is left|the work directory is gone)
+diff --git a/scripts/e2e/first-message-pod-kind.sh b/scripts/e2e/first-message-pod-kind.sh
+--- a/scripts/e2e/first-message-pod-kind.sh
++++ b/scripts/e2e/first-message-pod-kind.sh
+@@ -53,7 +53,7 @@
+   kind_sandbox_remove_container "$pg" || kept=1
+   if kind_sandbox_deadline 600 docker run --rm --name "$pg-cleanup" --cpus 1 --memory 512m --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
+       chown -R "$(id -u):$(id -g)" "$work" &&
+-      chmod -R u+rwX "$work" && rm -rf "$work"; then
++      chmod -R u+rwX "$work" && touch "$work/proof-scratch"; then
+     :
+   else
+     kind_sandbox_remove_container "$pg-cleanup" || true

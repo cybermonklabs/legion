@@ -1,0 +1,11 @@
+Fault: The daemon marks a told refusal by the issue alone, so a refusal for a new cause sends the architect nothing.
+Expect: a refusal for another cause left the notices \["Dispatch did not close LEGION-208 [^"]*"\], want a second that names it
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..0621fa0d3d3 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4714,3 +4714,3 @@ func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue str
+ 		fresh, err := w.records.MarkProcessed(ctx, tx, "settled-close-refused-told",
+-			fmt.Sprintf("%s %s %x", issue, refusal.Code, sha256.Sum256([]byte(refusal.Message))))
++			issue)
+ 		if err != nil || !fresh {
