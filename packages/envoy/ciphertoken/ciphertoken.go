@@ -50,6 +50,9 @@ func NewAccountToken(setting, path string) *AccountToken {
 	return internal.NewAccountToken(setting, path)
 }
 
+// NewTransport is the transport of a question to the broker, which fails fast where the broker is out of reach.
+func NewTransport() *http.Transport { return internal.NewTransport() }
+
 func Presented(r *http.Request) (string, bool) { return internal.Presented(r) }
 
 func ValidFor(answer Introspection) (time.Duration, error) { return internal.ValidFor(answer) }

@@ -102,17 +102,24 @@ type googleIdentities struct {
 	accounts []string
 }
 
+func googleAccount(email string, verified bool) (account, refused string) {
+	account = fold.ASCII(email)
+	switch {
+	case account == "":
+		return "", "no_email"
+	case !verified:
+		return account, "email_not_verified"
+	}
+	return account, ""
+}
+
 func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (serviceCaller, error) {
 	claims, err := identityCheck(r, a.clk(), a.google.verifier, a.google.verifier.VerifyGoogleIdentity, raw)
-	account := fold.ASCII(claims.Email)
-	var reason string
+	account, reason := googleAccount(claims.Email, claims.EmailVerified)
 	switch {
 	case err != nil:
 		reason = oidc.Reason(err)
-	case account == "":
-		reason = "no_email"
-	case !claims.EmailVerified:
-		reason = "email_not_verified"
+	case reason != "":
 	case !slices.Contains(a.google.accounts, account):
 		reason = "not_listed"
 	default:
@@ -128,7 +135,9 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (serviceCalle
 
 func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (serviceCaller, error) {
 	var bound struct {
-		Kubernetes struct {
+		Email         string `json:"email"`
+		EmailVerified bool   `json:"email_verified"`
+		Kubernetes    struct {
 			Pod struct {
 				UID string `json:"uid"`
 			} `json:"pod"`
@@ -150,7 +159,19 @@ func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (serv
 			slog.String("account", claims.Subject))
 		return serviceCaller{}, identityRefusal(nil, "not_listed")
 	}
-	return serviceCaller{principal: claims.Subject, service: serviceend.Service{Pod: bound.Kubernetes.Pod.UID}, issued: claims.IssuedAt, expires: claims.Expiry}, nil
+	service := serviceend.Service{Pod: bound.Kubernetes.Pod.UID}
+	if a.ends != nil && oidc.CanonicalIssuer(claims.Issuer) == oidc.GoogleIssuer {
+		account, reason := googleAccount(bound.Email, bound.EmailVerified)
+		if reason != "" {
+			a.logger.Warn("listener: service-account token rejected",
+				slog.String("reason", reason),
+				requestPath(r),
+				slog.String("account", claims.Subject))
+			return serviceCaller{}, identityRefusal(nil, reason)
+		}
+		service = serviceend.Service{Account: account}
+	}
+	return serviceCaller{principal: claims.Subject, service: service, issued: claims.IssuedAt, expires: claims.Expiry}, nil
 }
 
 const identityBudget = 4 * time.Second

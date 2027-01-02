@@ -497,7 +497,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
   Its tests import neither `ciphertest` nor a package of the broker's server.
   They use `cipherfake` for the broker's approver routes, its token endpoint and the note that it takes of a lost box, and the tests of issue creation and of two builds side by side run the compiled `cmd/cipherd`.
-  The one test of Dispatch's that runs the broker itself beside the listener's program is `internal/lossdispatchtest/losshttp`, outside those folders.
+  Two tests run the broker itself beside Dispatch and the listener's program: `internal/lossdispatchtest/losshttp`, outside those folders, and the one in `cmd/dispatch` that ends a pod, which runs all three as compiled programs.
   Those three internal Cipher packages import no package of Dispatch.
   Access-token issuance, stored expiry, advertised lifetime, validation and introspection share wall time by default.
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
@@ -6080,8 +6080,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It names a pod by its uid alone: the pod's cluster is no part of it, and a uid that the broker does not know is not ended.
   The right to ask is one of its own (`asksServiceEnds`) with a bucket of its own, so a flood of questions takes nothing from an approval or an introspection.
   An answer stands for 6 seconds and a question lasts 1 second at most, which keeps the refusal within ten seconds of the end.
-  A plain request is judged again each second until the system has sent its answer, and the end closes its connection without the rest (`serviceend.Watch`).
-  The judging does not stop with the handler, since most answers fit in the system's buffer, where a slow client goes on reading them.
+  A plain request is judged again each second until its handler has returned, and the end closes its connection with all that waits on it (`serviceend.Watch`).
+  An answer whose handler has returned was given while the right stood, so a slow client may read it to its end.
   An end cuts an answer at once, and a silent broker only within a minute after its ten minutes, since it would otherwise break the work of each service that it once let in.
   A known end never lapses, while the lack of an answer lets a service in for ten minutes after the last answer to any question, so an outage of the broker does not end the work of each service at once.
   Each process asks about itself once a minute, so that only silence counts as silence.

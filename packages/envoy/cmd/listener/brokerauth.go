@@ -87,6 +87,9 @@ func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConf
 		return listenerBrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s, %s or %s asks for",
 			EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL, EnvProofOrigins)
 	}
+	if parsed, err := url.Parse(config.BrokerURL); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return listenerBrokerConfig{}, fmt.Errorf("%s=%q (expected an absolute http(s) URL)", EnvBrokerURL, redact.URL(config.BrokerURL))
+	}
 	if err := cipheraddr.New(config.BrokerURL).RefuseProxiedLocalhost(EnvBrokerURL); err != nil {
 		return listenerBrokerConfig{}, err
 	}

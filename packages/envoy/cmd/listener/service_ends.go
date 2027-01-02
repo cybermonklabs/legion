@@ -99,6 +99,13 @@ func (a listenerAPIAuth) whileAdmitted(ctx context.Context, caller serviceCaller
 	return ctx, func() { end(nil) }
 }
 
+func serviceRefused(ctx context.Context) error {
+	if err := context.Cause(ctx); errors.Is(err, serviceend.ErrEnded) || errors.Is(err, serviceend.ErrUnanswered) {
+		return err
+	}
+	return nil
+}
+
 func serviceRefusal(err error) (status int, cause refusal.Cause, answer listenerwire.APIError) {
 	if errors.Is(err, serviceend.ErrEnded) {
 		return http.StatusUnauthorized, refusal.ServiceEnded, listenerwire.APIError{

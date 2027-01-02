@@ -52,7 +52,8 @@ GitHub adds `metadata: read` to a narrowed installation token, so Dispatch accep
 
 With `DISPATCH_AGENT_SECRETS_URL` set, Dispatch asks the secrets broker about the pod, or the Google account, of each service token that it admits otherwise.
 Where an operator has ended it at the broker, the token is refused with `401 SERVICE_CALLER_ENDED` within ten seconds, and a socket that it opened closes.
-Dispatch also closes the connection of a request that still runs or whose answer the caller has not read yet, and a write of it that is not committed by then is not stored.
+Dispatch also closes the connection of a request that still runs or whose answer it is still writing, and a write of it that is not committed by then is not stored.
+An answer that Dispatch has finished before the end can still reach the caller afterwards.
 Each later token of an ended pod is refused too, while an ended Google account gets in with a token from after its end.
 While the broker does not answer, Dispatch goes on by the last answers for ten minutes, and then refuses every service with `503 SERVICE_CALLER_UNCHECKED` until it answers, and ends within a minute a service's request that still runs.
 

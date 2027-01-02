@@ -5,9 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -23,27 +21,19 @@ type (
 	requestKey    struct{}
 )
 
-type connection struct {
-	tcp  *net.TCPConn
-	turn atomic.Int64
-}
-
 type request struct {
-	conn   *connection
-	turn   int64
 	grace  time.Duration
+	conn   *net.TCPConn
 	cancel context.CancelCauseFunc
 
 	mu            sync.Mutex
 	watched, over bool
-	kept          *os.File
 }
 
-// CutsEnded lets Watch and DropUnsent reach the connection of each request to server. Call it once server has its
-// own Handler and ConnContext. A request that begins with nothing unsent on its connection ends the watch of the
-// requests before it there, since a proxy can send several callers' requests on one connection.
+// CutsEnded lets Watch and DropUnsent reach the connection of each request to server. Call it once server has its own
+// ConnContext.
 func CutsEnded(server *http.Server) {
-	connContext, handler := server.ConnContext, server.Handler
+	connContext := server.ConnContext
 	server.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
 		if connContext != nil {
 			ctx = connContext(ctx, conn)
@@ -52,20 +42,14 @@ func CutsEnded(server *http.Server) {
 			conn = wrapped.Raw()
 		}
 		if tcp, ok := conn.(*net.TCPConn); ok {
-			ctx = context.WithValue(ctx, connectionKey{}, &connection{tcp: tcp})
+			ctx = context.WithValue(ctx, connectionKey{}, tcp)
 		}
 		return ctx
 	}
-	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if conn := connectionOf(r.Context()); conn != nil && !unsent(conn.tcp) {
-			conn.turn.Add(1)
-		}
-		handler.ServeHTTP(w, r)
-	})
 }
 
-func connectionOf(ctx context.Context) *connection {
-	conn, _ := ctx.Value(connectionKey{}).(*connection)
+func connectionOf(ctx context.Context) *net.TCPConn {
+	conn, _ := ctx.Value(connectionKey{}).(*net.TCPConn)
 	return conn
 }
 
@@ -73,7 +57,7 @@ func connectionOf(ctx context.Context) *connection {
 // Without it the system can keep sending queued bytes after the caller has been refused.
 func DropUnsent(ctx context.Context) {
 	if conn := connectionOf(ctx); conn != nil {
-		_ = conn.tcp.SetLinger(0)
+		_ = conn.SetLinger(0)
 	}
 }
 
@@ -84,19 +68,16 @@ func DropUnsent(ctx context.Context) {
 func Running(grace time.Duration, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancelCause(r.Context())
-		running := &request{conn: connectionOf(ctx), grace: grace, cancel: cancel}
-		if running.conn != nil {
-			running.turn = running.conn.turn.Load()
-		}
+		running := &request{grace: grace, conn: connectionOf(ctx), cancel: cancel}
 		defer running.end()
 		next(w, r.WithContext(context.WithValue(ctx, requestKey{}, running)))
 	}
 }
 
-// Watch judges service again each second while the request of ctx runs, and then while the system still holds bytes
-// of its answer: most answers fit in the system's buffer, so their handler returns long before a slow client has
-// them. On ErrEnded, and where ErrUnanswered lasts for RunningLimit, it closes the connection without those bytes and
-// ends the request's context. Only the first call for a request counts, and a request outside Running has none.
+// Watch judges service again each second until the handler of ctx's request returns. On ErrEnded, and where
+// ErrUnanswered lasts for RunningLimit, it closes the connection with all that waits on it and ends the request's
+// context. An answer whose handler has returned was given while the service's right stood, so the service may still
+// read it to its end. Only the first call for a request counts, and a request outside Running has none.
 func (c *Checker) Watch(ctx context.Context, service Service, issued time.Time) {
 	running, plain := ctx.Value(requestKey{}).(*request)
 	if c == nil || !plain || !running.watch() {
@@ -106,7 +87,7 @@ func (c *Checker) Watch(ctx context.Context, service Service, issued time.Time) 
 	var unansweredSince time.Time
 	var step func()
 	step = func() {
-		if running.sent() {
+		if running.isOver() {
 			return
 		}
 		err, now := c.Judge(asking, service, issued), c.clock.Now()
@@ -137,29 +118,13 @@ func (r *request) end() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.over = true
-	if r.watched && r.conn != nil && unsent(r.conn.tcp) {
-		r.kept, _ = r.conn.tcp.File()
-	}
 	r.cancel(nil)
 }
 
-func (r *request) sent() bool {
+func (r *request) isOver() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.sentLocked()
-}
-
-func (r *request) sentLocked() bool {
-	if !r.over {
-		return false
-	}
-	if r.conn != nil && r.conn.turn.Load() == r.turn && (unsent(r.conn.tcp) || r.kept != nil && unsent(r.kept)) {
-		return false
-	}
-	if r.kept != nil {
-		_ = r.kept.Close()
-	}
-	return true
+	return r.over
 }
 
 func (r *request) cut(clk clock.Clock, cause error) {
@@ -175,13 +140,9 @@ func (r *request) cut(clk clock.Clock, cause error) {
 func (r *request) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.conn == nil || r.sentLocked() {
+	if r.over || r.conn == nil {
 		return
 	}
-	_ = r.conn.tcp.SetLinger(0)
-	_ = r.conn.tcp.Close()
-	if r.kept != nil {
-		dropUnsent(r.kept)
-		_ = r.kept.Close()
-	}
+	_ = r.conn.SetLinger(0)
+	_ = r.conn.Close()
 }

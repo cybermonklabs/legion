@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/serviceend/serviceendtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -45,7 +44,10 @@ const (
 	endedPodHubAudience      = "envoy-nats"
 )
 
-const endedPodLargeMessage = 320 << 10
+const (
+	endedPodLargeComments = 16
+	endedPodLargeBlocks   = 28
+)
 
 type endedPodIssuer struct {
 	issuer *oidctest.Issuer
@@ -240,22 +242,21 @@ func endedPodStartWait(t *testing.T, listener *rulesListener, token, head string
 	return wait
 }
 
-func endedPodStartSlowRead(t *testing.T, slow *atomic.Bool, method, target, token, body string) *endedPodWait {
+func endedPodStartSlowRead(t *testing.T, slow *atomic.Bool, target, token string) *endedPodWait {
 	t.Helper()
 	client := &http.Client{Transport: &http.Transport{DialContext: endedPodSlowDial(slow), DisableCompression: true, DisableKeepAlives: true}}
-	request, err := http.NewRequestWithContext(testwait.Context(t), method, target, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, target, err)
+		t.Fatalf("GET %s: %v", target, err)
 	}
-	if response.StatusCode < 200 || response.StatusCode > 299 {
+	if response.StatusCode != http.StatusOK {
 		_ = response.Body.Close()
-		t.Fatalf("%s %s = %s, want 2xx", method, target, response.Status)
+		t.Fatalf("GET %s = %s, want 200", target, response.Status)
 	}
 	read := &endedPodWait{done: make(chan struct{})}
 	go func() {
@@ -279,7 +280,6 @@ func (w *endedPodWait) closed() bool {
 
 //nolint:paralleltest // Holds a wall-clock bound across three real servers and a slow receiver.
 func TestAnEndedPodSendsAndGetsNothingOverHTTPTenSecondsAfterItsEnd(t *testing.T) {
-	serviceendtest.NeedsUnsentCount(t)
 	issuer := endedPodIssuer{issuer: oidctest.New(t)}
 	issuer.key = issuer.issuer.PublishKey(t, "cluster-key")
 	broker := endedPodBroker(t, issuer)
@@ -319,7 +319,7 @@ func TestAnEndedPodSendsAndGetsNothingOverHTTPTenSecondsAfterItsEnd(t *testing.T
 	type pod struct {
 		uid, dispatchToken, listenerToken, topic, head string
 		feed                                           *endedPodFeed
-		wait, dispatchRead, listenerRead               *endedPodWait
+		wait, large                                    *endedPodWait
 	}
 	pods := make([]pod, 2)
 	for index := range pods {
@@ -352,6 +352,16 @@ func TestAnEndedPodSendsAndGetsNothingOverHTTPTenSecondsAfterItsEnd(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	bulky, _ := process.createIssueIn(t, "STOP", "With large comments", "")
+	bulkyURL := process.url("/api/v1/issues/" + bulky + "/comments")
+	large := strings.Repeat(strings.Repeat("y", contracts.DispatchEventBodyMax)+"\n\n", endedPodLargeBlocks)
+	for range endedPodLargeComments {
+		if answer := endedPodCall(t, http.MethodPost, bulkyURL, other.dispatchToken, encodedBody(t, map[string]any{
+			"body": large, "actor": map[string]string{"kind": "session", "id": "ses_pod"},
+		})); answer.status != http.StatusCreated {
+			t.Fatalf("store a large comment: %s", answer)
+		}
+	}
 	var slow atomic.Bool
 	slowFeed := endedPodOpenFeed(t, process, ended.dispatchToken, &slow)
 	for index := range 12 {
@@ -362,19 +372,15 @@ func TestAnEndedPodSendsAndGetsNothingOverHTTPTenSecondsAfterItsEnd(t *testing.T
 	before, _ := process.createIssueIn(t, "STOP", "Before the end", "")
 	other.feed.await(t, "the other pod's feed to reach the event before the end", func(frame liveFrame) bool { return frame.event.IssueKey == before })
 	ended.feed.await(t, "the pod's feed to work before its end", func(frame liveFrame) bool { return frame.event.IssueKey == before })
-	large := strings.Repeat("y", endedPodLargeMessage)
 	for index := range pods {
-		p := &pods[index]
-		p.dispatchRead = endedPodStartSlowRead(t, &slow, http.MethodGet, commentURL, p.dispatchToken, "")
-		p.listenerRead = endedPodStartSlowRead(t, &slow, http.MethodPost, listener.url("/v1/messages/publish"), p.listenerToken,
-			encodedBody(t, map[string]string{"topic": p.topic + "-large", "message": large}))
+		pods[index].large = endedPodStartSlowRead(t, &slow, bulkyURL, pods[index].dispatchToken)
 	}
 	if ended.feed.closed() || other.feed.closed() || slowFeed.closed() || ended.wait.closed() || other.wait.closed() || slowFeed.hasIssue(before) {
 		t.Fatal("the setup did not leave two admitted pods, their in-flight calls and an unread backlog")
 	}
 	for _, p := range pods {
-		if p.dispatchRead.closed() || p.listenerRead.closed() {
-			t.Fatalf("pod %s had its large answers before the end: Dispatch's %t, the listener's %t", p.uid, p.dispatchRead.closed(), p.listenerRead.closed())
+		if p.large.closed() {
+			t.Fatalf("pod %s had its large answer before the end", p.uid)
 		}
 	}
 	sent := time.Now()
@@ -387,20 +393,11 @@ func TestAnEndedPodSendsAndGetsNothingOverHTTPTenSecondsAfterItsEnd(t *testing.T
 	testwait.Span(t, time.Until(bound), "nothing new may pass ten seconds after the real end, including queued bytes for a slow receiver")
 	slow.Store(false)
 	for _, p := range []*pod{ended, other} {
-		for _, read := range []struct {
-			from   string
-			least  int
-			answer *endedPodWait
-		}{
-			{"Dispatch", 12 * contracts.DispatchEventBodyMax, p.dispatchRead},
-			{"the listener", endedPodLargeMessage, p.listenerRead},
-		} {
-			testwait.Receive(t, "the end of a large answer from "+read.from, read.answer.done)
-			whole := read.answer.err == nil && len(read.answer.answer.body) >= read.least && json.Valid(read.answer.answer.body)
-			if whole != (p == other) {
-				t.Errorf("pod %s, ended: %t, read %d bytes of a large answer from %s that began before the end, and then %v; want the whole answer: %t",
-					p.uid, p == ended, len(read.answer.answer.body), read.from, read.answer.err, p == other)
-			}
+		testwait.Receive(t, "the end of a large answer from Dispatch", p.large.done)
+		whole := p.large.err == nil && len(p.large.answer.body) >= endedPodLargeComments*endedPodLargeBlocks*contracts.DispatchEventBodyMax && json.Valid(p.large.answer.body)
+		if whole != (p == other) {
+			t.Errorf("pod %s, ended: %t, read %d bytes of a large answer that Dispatch was writing at the end, and then %v; want the whole answer: %t",
+				p.uid, p == ended, len(p.large.answer.body), p.large.err, p == other)
 		}
 	}
 	after, _ := process.createIssueIn(t, "STOP", "After the end", "")

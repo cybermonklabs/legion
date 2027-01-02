@@ -739,10 +739,10 @@ A Google token that does not name its account's email is then refused with `401 
 Until the broker has answered it once, it refuses every service with `503 SERVICE_CALLER_UNCHECKED`.
 So a new server with the `api` role stays out of traffic while another live server still admits services: `/readyz` answers `503` with `service_ends` in `missing`, and `/healthz` answers `503`.
 A deploy in an outage of the broker therefore waits, and the servers from before go on.
-Where no live server admits services, as when all of them start anew in the outage, each gets ready without the answer: people get in, and services once the broker answers.
+Where no live server admits services, as when all of them start anew in the outage, or where the server cannot read which ones do, it gets ready without the answer: people get in, and services once the broker answers.
 A server that got ready that way does not leave traffic again for this.
-The table `server_processes` says in `admits_services` which servers admit services.
-A server of a release before that column counts as one that does not, so the first deploy of the column is not held.
+The table `server_processes` says in `admits_services` which servers serve the API and have heard from the broker once, or have no broker to ask.
+A server that writes no value there counts as one that admits none, so a deploy does not wait for it.
 
 ### Dependencies and build
 

@@ -20,11 +20,7 @@ func (g *serviceEndsGate) waits(ctx context.Context) bool {
 	if !g.ends.AnsweredOnce() {
 		ctx, cancel := context.WithTimeout(ctx, readyzTimeout)
 		defer cancel()
-		admits, err := g.anotherAdmits(ctx)
-		if err != nil {
-			return false
-		}
-		if admits {
+		if admits, err := g.anotherAdmits(ctx); err == nil && admits {
 			return true
 		}
 	}

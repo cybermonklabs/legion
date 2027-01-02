@@ -40,7 +40,7 @@ func TestAServerWithNoAnswerAboutServiceEndsStaysOutWhileAnotherAdmitsServices(t
 	}{
 		{"another server admits services, and then stops", silent, false, []probe{{another: true}, {another: true}, {ready: true}, {another: true, ready: true}}},
 		{"every server waits for its first answer", silent, false, []probe{{ready: true}, {another: true, ready: true}}},
-		{"the registry cannot be read, and then can", silent, false, []probe{{err: unread, ready: true}, {another: true}}},
+		{"the registry cannot be read, and then can", silent, false, []probe{{err: unread, ready: true}, {another: true, ready: true}}},
 		{"the broker has answered", nil, true, []probe{{another: true, ready: true}}},
 		{"the broker is too old for the question", serviceend.ErrTooOld, true, []probe{{another: true, ready: true}}},
 	} {

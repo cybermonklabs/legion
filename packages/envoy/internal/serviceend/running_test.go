@@ -18,11 +18,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/serviceend"
-	"github.com/sjawhar/envoy/internal/serviceend/serviceendtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const largeAnswer = 256 << 10
+const widerThanEachBuffer = 16 << 20
 
 type watched struct {
 	cipher  *stub
@@ -101,9 +100,8 @@ func answersOfSize(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(make([]byte, size))
 }
 
-func TestAnEndCutsAnAnswerThatItsClientHasNotRead(t *testing.T) {
+func TestAnEndCutsAnAnswerThatIsStillWritten(t *testing.T) {
 	t.Parallel()
-	serviceendtest.NeedsUnsentCount(t)
 	for _, c := range []struct {
 		name, pod, headers string
 		says               answers
@@ -111,22 +109,40 @@ func TestAnEndCutsAnAnswerThatItsClientHasNotRead(t *testing.T) {
 		whole              bool
 	}{
 		{"the ended pod", leakedPod, "\r\n", ended(serviceend.Service{Pod: leakedPod}, time.Time{}), serviceend.KeptFor, false},
-		{"the ended pod, whose connection the server has closed", leakedPod, "Connection: close\r\n\r\n", ended(serviceend.Service{Pod: leakedPod}, time.Time{}), serviceend.KeptFor, false},
+		{"the ended pod, whose connection closes after the answer", leakedPod, "Connection: close\r\n\r\n", ended(serviceend.Service{Pod: leakedPod}, time.Time{}), serviceend.KeptFor, false},
 		{"another pod", soundPod, "\r\n", ended(serviceend.Service{Pod: leakedPod}, time.Time{}), serviceend.KeptFor, true},
 		{"a pod after ten minutes of silence", leakedPod, "\r\n", silent, serviceend.SilenceLimit + serviceend.RunningLimit/2, true},
 		{"a pod a minute after them", leakedPod, "\r\n", silent, serviceend.SilenceLimit + time.Minute, false},
 	} {
 		w := serveWatched(t, 0, answersOfSize)
 		client := w.dial(t)
-		client.send(t, c.pod, strconv.Itoa(largeAnswer), c.headers)
+		client.send(t, c.pod, strconv.Itoa(widerThanEachBuffer), c.headers)
 		response := client.answer(t)
-		testwait.Receive(t, "the server to be done with the answer", w.settled)
 		w.fake.Advance(time.Second)
 		w.cipher.says(c.says)
 		w.fake.Advance(c.after)
 		body, err := io.ReadAll(response.Body)
-		if whole := err == nil && len(body) == largeAnswer; whole != c.whole {
-			t.Errorf("%s read %d of %d bytes and then %v, want the whole answer: %t", c.name, len(body), largeAnswer, err, c.whole)
+		if whole := err == nil && len(body) == widerThanEachBuffer; whole != c.whole {
+			t.Errorf("%s read %d of %d bytes and then %v, want the whole answer: %t", c.name, len(body), widerThanEachBuffer, err, c.whole)
+		}
+	}
+}
+
+func TestAnEndLeavesAnAnswerThatItsHandlerHasFinished(t *testing.T) {
+	t.Parallel()
+	const finished = 128 << 10
+	for name, headers := range map[string]string{"a connection that stays": "\r\n", "one that closes after the answer": "Connection: close\r\n\r\n"} {
+		w := serveWatched(t, 0, answersOfSize)
+		client := w.dial(t)
+		client.send(t, leakedPod, strconv.Itoa(finished), headers)
+		response := client.answer(t)
+		testwait.Receive(t, "the server to be done with the answer", w.settled)
+		w.endLeakedPod()
+		if body, err := io.ReadAll(response.Body); err != nil || len(body) != finished {
+			t.Errorf("on %s the service read %d of %d bytes and then %v", name, len(body), finished, err)
+		}
+		if asked := w.cipher.count(serviceend.Service{Pod: leakedPod}); asked != 0 {
+			t.Errorf("on %s a request that was over within a second asked Cipher %d times, want none", name, asked)
 		}
 	}
 }
@@ -184,15 +200,10 @@ func TestAnEndLeavesTheNextCallerOnTheSameConnectionAlone(t *testing.T) {
 	_, err := io.ReadAll(proxy.answer(t).Body)
 	require.NoError(t, err)
 	testwait.Receive(t, "the server to be done with the first answer", w.settled)
-	proxy.send(t, soundPod, strconv.Itoa(largeAnswer), "\r\n")
+	proxy.send(t, soundPod, strconv.Itoa(widerThanEachBuffer), "\r\n")
 	response := proxy.answer(t)
-	testwait.Receive(t, "the server to be done with the second answer", w.settled)
 	w.endLeakedPod()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || len(body) != largeAnswer {
-		t.Errorf("the other caller read %d of %d bytes and then %v", len(body), largeAnswer, err)
-	}
-	if asked := w.cipher.count(serviceend.Service{Pod: leakedPod}); asked != 0 {
-		t.Errorf("a request that was over within a second asked Cipher %d times, want none", asked)
+	if body, err := io.ReadAll(response.Body); err != nil || len(body) != widerThanEachBuffer {
+		t.Errorf("the other caller read %d of %d bytes and then %v", len(body), widerThanEachBuffer, err)
 	}
 }

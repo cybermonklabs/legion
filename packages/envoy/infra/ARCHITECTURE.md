@@ -141,7 +141,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   That listener's NATS user cannot read which projects are private, so it may take no broker token, and it only asks whether the pod that calls it has ended.
   Its NetworkPolicy then admits the listener's own pods, because a new copy reads through the Service whether another copy still admits Dispatch.
   `aws:WebhookListener` and the listener of `gcp:NatsHub` need no such input, because neither takes a token issuer, so no service gets in there by its platform token.
-  A `gcp:ClusteredNatsHub` deployment with a token issuer gives its listener the broker's address, its own token file and `ENVOY_OWN_SERVICE_URL` through a transform.
+  `gcp:ClusteredNatsHub` has no such input either: a deployment that gives its listener a token issuer adds the broker's address, the token file and `ENVOY_OWN_SERVICE_URL` to the listener itself.
 
 ## NATS authorization
 

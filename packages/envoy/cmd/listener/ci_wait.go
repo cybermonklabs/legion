@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/serviceend"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -129,17 +128,20 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			}, func(name string, settles time.Time) { keptConsumer, keptSettles = name, settles })
 			if cleanup != nil {
 				defer func() {
-					if r.Context().Err() == nil {
+					if r.Context().Err() == nil || serviceRefused(r.Context()) != nil {
 						_ = http.NewResponseController(w).Flush()
 					}
 					cleanup()
 				}()
 			}
 		}
-		refused := context.Cause(r.Context())
+		refused := serviceRefused(r.Context())
 		switch {
-		case errors.Is(refused, serviceend.ErrEnded), errors.Is(refused, serviceend.ErrUnanswered):
+		case refused != nil:
 			status, _, answer := serviceRefusal(refused)
+			if status == http.StatusServiceUnavailable {
+				w.Header().Set("Retry-After", "1")
+			}
 			writeJSON(w, status, answer)
 		case r.Context().Err() != nil:
 			return

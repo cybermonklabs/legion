@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/serviceend"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -88,6 +89,9 @@ func requireServiceAnswer(t *testing.T, when string, recorder *httptest.Response
 	if recorder.Code != status || answer.Code != code {
 		t.Errorf("%s: %d %s, want %d %s", when, recorder.Code, recorder.Body, status, code)
 	}
+	if again := recorder.Header().Get("Retry-After"); status == http.StatusServiceUnavailable && again != "1" {
+		t.Errorf("%s: a 503 with Retry-After %q, want 1", when, again)
+	}
 }
 
 func TestAnEndedPodIsRefusedAndTheOtherPodsOfItsServiceAreNot(t *testing.T) {
@@ -136,6 +140,33 @@ func TestAnEndedGoogleAccountGetsInWithANewerTokenAlone(t *testing.T) {
 	rig.requireCall(t, "a token from after the second end", rig.googleToken(t, again.Add(time.Second)), http.StatusNoContent, "")
 }
 
+func TestAGoogleAccountOnTheGeneralListEndsByItsAddress(t *testing.T) {
+	t.Parallel()
+	rig := newServiceEndsRig(t)
+	keys, err := oidc.NewKeys(testwait.Context(t), rig.cluster.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.auth.verifier = oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerTestAudience, keys), oidc.WithWaitArm(testwait.BoundArm(t)))
+	end := time.Now().Add(-30 * time.Minute).Truncate(time.Second)
+	token := func(issued time.Time, email any, verified bool) string {
+		claims := rig.cluster.issuer.Claims(listenerListedSubject, listenerTestAudience)
+		claims["iss"], claims["iat"], claims["email_verified"] = oidc.GoogleIssuer, issued.Unix(), verified
+		if email != nil {
+			claims["email"] = email
+		}
+		return rig.cluster.issuer.Mint(t, rig.cluster.key, claims)
+	}
+	address := strings.ToUpper(listenerGoogleAccount)
+	rig.requireCall(t, "the account before its end", token(end, address, true), http.StatusNoContent, "")
+	rig.requireCall(t, "a token without an address", token(end, nil, true), http.StatusUnauthorized, "")
+	rig.requireCall(t, "a token whose address Google did not verify", token(end, address, false), http.StatusUnauthorized, "")
+	rig.broker.EndAccount(listenerGoogleAccount, end)
+	rig.clock.Advance(serviceend.KeptFor)
+	rig.requireCall(t, "a token from the second of the end", token(end, address, true), http.StatusUnauthorized, listenerwire.CodeServiceEnded)
+	rig.requireCall(t, "a newer token", token(end.Add(time.Second), address, true), http.StatusNoContent, "")
+}
+
 func TestATokenThatTheListenerTakesFromNobodyCausesNoQuestion(t *testing.T) {
 	t.Parallel()
 	rig := newServiceEndsRig(t)
@@ -165,7 +196,11 @@ func TestACheckWaitEndsWithTheServiceThatHoldsIt(t *testing.T) {
 	leaked, sound := wait(43, subjects+"43.checks", leakedPod), wait(42, subjects+"42.checks", soundPod)
 	rig.broker.EndPod(leakedPod)
 	rig.clock.Advance(serviceend.KeptFor)
-	requireServiceAnswer(t, "the ended pod's wait", testwait.Receive(t, "the end of the ended pod's wait", leaked), http.StatusUnauthorized, listenerwire.CodeServiceEnded)
+	ended := testwait.Receive(t, "the end of the ended pod's wait", leaked)
+	requireServiceAnswer(t, "the ended pod's wait", ended, http.StatusUnauthorized, listenerwire.CodeServiceEnded)
+	if !ended.Flushed {
+		t.Error("the ended pod's wait sends its answer only once its reader is deleted, which can outlast the connection")
+	}
 
 	payload := publishCIWaitFixture(t, client, subjects+"42.checks", repo, 42, ciWaitGrantSHA)
 	if reply := testwait.Receive(t, "the settlement at the other pod's wait", sound); reply.Code != http.StatusOK || strings.TrimSpace(reply.Body.String()) != payload {
