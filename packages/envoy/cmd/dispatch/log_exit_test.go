@@ -12,7 +12,7 @@ import (
 func TestABootThatEndsAfterTheLogStartedWritesWhatTheLogQueued(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{WithoutStep: true, Env: map[string]string{
 		"DISPATCH_PPROF_PORT": strconv.Itoa(refusedDispatchPort(t)),
 		"GOMAXPROCS":          "1",
 	}})

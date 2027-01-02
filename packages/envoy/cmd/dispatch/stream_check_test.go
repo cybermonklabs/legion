@@ -43,12 +43,9 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		held bool
-		step string
 	}{
-		{"cannot bind either port", true, "off"},
-		{"can serve if it does not refuse", false, "off"},
-		{"cannot bind either port with the step on", true, "on"},
-		{"can serve if it does not refuse with the step on", false, "on"},
+		{"cannot bind either port", true},
+		{"can serve if it does not refuse", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
@@ -65,7 +62,6 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			t.Cleanup(github.Close)
 			opts := dispatchOptions{NATSURL: url, SkipProvision: true, Env: githubAppEnv(t, github.URL)}
 			opts.Env["DISPATCH_PPROF_PORT"] = "0"
-			opts.Env["DISPATCH_MIGRATE_STEP"] = tc.step
 			if tc.held {
 				opts.BindPort = refusedDispatchPort(t)
 				opts.Env["DISPATCH_PPROF_PORT"] = strconv.Itoa(refusedDispatchPort(t))
@@ -307,8 +303,16 @@ func provisionStreamsBesideNotifications(t *testing.T, js natsgo.JetStreamContex
 	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 		t.Fatalf("provision private-projects bucket: %v", err)
 	}
+	provisionRedeliveryBucket(t, js)
 	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision CI evidence streams: %v", err)
+	}
+}
+
+func provisionRedeliveryBucket(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	if err := envoybustest.ProvisionWebhookRedelivery(js, 1); err != nil {
+		t.Fatalf("provision the redelivery bucket: %v", err)
 	}
 }
 

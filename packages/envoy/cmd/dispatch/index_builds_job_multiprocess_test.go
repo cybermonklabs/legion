@@ -16,14 +16,14 @@ const giveWayLine = "pgmigrate: cancelled a background index build or vacuum tha
 // On a database migrated up to the marked build of ib_things_kind on
 // ib_things, a table of 1,000 rows, while H, a session of the test's own, holds an older snapshot
 // (holdOlderSnapshot), migrate at bound 1 records the build as owed and exits 0 within 10 s of its
-// start; a step-on server of the same settings then answers ready on /readyz while its job's build
+// start; a server of the same settings then answers ready on /readyz while its job's build
 // of the index waits for H, so the catalog reads the index not valid.
 //
 //nolint:paralleltest // bounded by wall time, migrate's exit within 10 s of its start.
 func TestIndexBuildMigrateRecordsALargeBuildAndTheServerIsReadyBeforeItEnds(t *testing.T) {
 	rig := newIndexBuildRig(t)
 	rig.mustMigrate(t, rig.env(indexBuildMigrations(t, thingsTable), 0))
-	holdOlderSnapshot(t, rig.database)
+	release := holdOlderSnapshot(t, rig.database)
 	env := rig.env(indexBuildMigrations(t, thingsTable, thingsKind), 1)
 	code, output, took := rig.migrate(t, env)
 	requireMigrateRan(t, code, output, took, 0, 10*time.Second)
@@ -31,11 +31,13 @@ func TestIndexBuildMigrateRecordsALargeBuildAndTheServerIsReadyBeforeItEnds(t *t
 		t.Errorf("migrate logged no line %q of public.ib_things_kind", largeBuildOwedLine)
 	}
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(2))
-	server := startDispatchProcessWith(t, rig.url, stepOnProcessEnv(env))
+	server := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 	waitReadyz(t, server)
 	pid := waitForBuild(t, rig.database, "ib_things_kind")
 	requireBuiltByTheJob(t, rig.database, pid)
 	requireNotValid(t, rig.database, "ib_things_kind", "while the server's job builds it behind H")
+	release()
+	awaitValidIndex(t, rig.database, "ib_things_kind")
 }
 
 // With the owed build of ib_things_kind in progress in a job process's backend, behind H, a session
@@ -319,31 +321,4 @@ func TestIndexBuildAStalledSmallBuildSpendsTheDefaultBudget(t *testing.T) {
 	requireMigrateRan(t, code, output, took, 30*time.Second, 40*time.Second)
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(1), indexBuildVersion(2))
 	requireNotValid(t, rig.database, "ib_dflt_k", "once migrate has exited")
-}
-
-// A server whose migrate step is off starts at bound 1 on a database migrated up to
-// the marked build of ib_things_kind, with H holding an older snapshot from before its start:
-// its boot records the build as owed and it answers ready on /readyz within 10 s of its start, the
-// version recorded and the index not valid; once H ends, its job builds the index, valid.
-//
-//nolint:paralleltest // bounded by wall time, the server's readiness within 10 s of its start.
-func TestIndexBuildAServerThatMigratesInItsStartServesBeforeALargeBuildEnds(t *testing.T) {
-	rig := newIndexBuildRig(t)
-	rig.mustMigrate(t, rig.env(indexBuildMigrations(t, thingsTable), 0))
-	release := holdOlderSnapshot(t, rig.database)
-	env := rig.env(indexBuildMigrations(t, thingsTable, thingsKind), 1)
-	env["DISPATCH_TEST_INDEX_BUILD_RETRY"] = "200ms"
-	started := time.Now()
-	server := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
-	waitReadyz(t, server)
-	took := time.Since(started)
-	t.Logf("the server answered ready on /readyz %s after its start", took.Round(time.Millisecond))
-	if took > 10*time.Second {
-		t.Errorf("the server answered ready on /readyz %s after its start; want within 10s", took.Round(time.Millisecond))
-	}
-	requireVersionsRecorded(t, rig.database, indexBuildVersion(2))
-	requireNotValid(t, rig.database, "ib_things_kind", "once the server is ready")
-	release()
-	server.awaitLoggedLine(t, logLine(owedIndexBuildingLine, "index", "public.ib_things_kind"))
-	awaitValidIndex(t, rig.database, "ib_things_kind")
 }

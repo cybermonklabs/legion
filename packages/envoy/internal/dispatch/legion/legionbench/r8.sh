@@ -103,18 +103,33 @@ head_tree=$(tree_of "$R8_HEAD" head)
 }
 mark "installed the probe's dependencies at $R8_HEAD"
 
-server_pid=""
-start_server() {
-  local bin=$1 url=$2 log=$3 nats=${4:-} home=$work/home
+exec_dispatch() {
+  local url=$1 nats=$2 home=$work/home
+  shift 2
   local nats_env=(DISPATCH_NATS_DISABLED=1)
   if [ -n "$nats" ]; then
     nats_env=(NATS_URLS="$nats" ENVOY_MACHINE_ID=dispatch-local)
   fi
   mkdir -p "$home"
-  (cd "$home" && exec env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home" XDG_DATA_HOME="$home" \
+  cd "$home" && exec env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home" XDG_DATA_HOME="$home" \
     DATABASE_URL="$url" DISPATCH_AGENT_TOKEN="$token" DISPATCH_IDENTITY=header:X-Dispatch-User \
     DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$server_port" \
-    DISPATCH_WEB_DIST="$work/web" "${nats_env[@]}" "${pprof_env[@]}" "$bin" >>"$log" 2>&1) &
+    DISPATCH_WEB_DIST="$work/web" "${nats_env[@]}" "${pprof_env[@]}" "$@"
+}
+
+migrate() {
+  local bin=$1 url=$2 log=$3
+  (exec_dispatch "$url" "" "$bin" migrate >>"$log" 2>&1) || {
+    echo "FAIL r8 the migrate step failed; the end of $log:"
+    tail -n 40 "$log"
+    return 1
+  }
+}
+
+server_pid=""
+start_server() {
+  local bin=$1 url=$2 log=$3 nats=$4
+  (exec_dispatch "$url" "$nats" "$here/../../../../scripts/serve-dispatch.sh" "$bin" >>"$log" 2>&1) &
   server_pid=$!
   pids+=("$server_pid")
   local started=$SECONDS
@@ -203,9 +218,7 @@ arm_steps() {
   }
   mark "built $name's server at $commit"
   psql "$admin_url" -Atc "create database $db" || return 1
-  start_server "$bin" "$url" "$work/server-$name-migrate.log" || return 1
-  stop_pid "$server_pid"
-  server_pid=""
+  migrate "$bin" "$url" "$work/server-$name-migrate.log" || return 1
   mark "migrated $db by $name's server"
   "$work/bin/legionbench" load -database "$url&statement_timeout=0" -state-url "http://127.0.0.1:$standin_port" -ten-times \
     -scale "${R8_SCALE:-1}" -seed "${R8_SEED:-5577}" -now "$now" || return 1

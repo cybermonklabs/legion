@@ -166,7 +166,7 @@ start_with_settings dispatch \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
   ENVOY_MACHINE_ID=dispatch-local \
   NATS_URLS="$nats_url" \
-  -- "$dispatch_bin"
+  -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$dispatch_bin"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to connect to its NATS server" \

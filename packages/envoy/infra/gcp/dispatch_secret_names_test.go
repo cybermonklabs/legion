@@ -190,7 +190,7 @@ func TestEveryPodCanRestartInEachUpdateOfAMoveToNamedSecrets(t *testing.T) {
 		}},
 	} {
 		args := dispatchRoleArgs()
-		args.MigrateStep = true
+		args.MigrateStep = pulumi.BoolRef(true)
 		step.edit(args)
 		m := renderDispatchRoles(t, args)
 		update := secretsOf(step.name, m)
