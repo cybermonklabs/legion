@@ -1093,7 +1093,7 @@ test("a long list of recipients stays where the reader scrolled it when they pic
         );
         return { scrolled: box?.scrollTop, top: row?.getBoundingClientRect().top };
       }, title);
-    await list.hover();
+    await list.getByRole("option").nth(2).hover();
     await page.mouse.wheel(0, 1_300);
     await expect.poll(async () => (await readAt("Crowd 050")).scrolled).toBe(1_300);
 
@@ -1110,7 +1110,7 @@ test("a long list of recipients stays where the reader scrolled it when they pic
     await closeRecipients(page);
     await openRecipients(page);
     await expectSize(103);
-    await list.hover();
+    await list.getByRole("option").nth(2).hover();
     await page.mouse.wheel(0, 1_300);
     await expect.poll(async () => (await readAt("Crowd 050")).scrolled).toBe(1_300);
     await setLiveSessions(crowd.slice(1));

@@ -162,6 +162,7 @@ export function ChoiceRows({
   return (
     <Listbox
       {...list}
+      className={`flow-root ${list.className ?? ""}`}
       onBlur={(event) => {
         onBlur();
         list.onBlur?.(event);
