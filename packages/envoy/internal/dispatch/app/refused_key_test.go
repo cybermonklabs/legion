@@ -76,12 +76,12 @@ func openRemarks(t *testing.T) *remarks {
 }
 
 func remarkOperation(method, path string, stated routing.Policy) routing.Operation[remarkInput, remarkOutput] {
-	return routing.Declare(routing.NewSet("scratch", routing.Policy{
-		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
-	}), routing.Operation[remarkInput, remarkOutput]{
-		Huma:   huma.Operation{Method: method, Path: path, Description: "Add a remark to a project.", DefaultStatus: http.StatusCreated},
-		Policy: stated,
+	return routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[remarkInput, remarkOutput]{
+		Huma: huma.Operation{Method: method, Path: path, Description: "Add a remark to a project.", DefaultStatus: http.StatusCreated},
+		Policy: stated.WithDefaults(routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
+			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
+		}),
 	})
 }
 
