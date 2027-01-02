@@ -1,0 +1,110 @@
+package docs
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+func probeDrawn(tree *pmdoc.Node, mark string) string {
+	var blocks []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if len(node.Children) == 0 || node.Children[0].Type != "text" {
+			return true
+		}
+		var words strings.Builder
+		for _, text := range node.Children {
+			marked := false
+			for _, held := range text.Marks {
+				id, _ := held.Attrs.ID().Get()
+				marked = marked || held.Type == mark && id == probeID
+			}
+			if marked {
+				words.WriteString("[" + text.Text + "]")
+			} else {
+				words.WriteString(text.Text)
+			}
+		}
+		blocks = append(blocks, words.String())
+		return true
+	})
+	return strings.ReplaceAll(strings.Join(blocks, " | "), "][", "")
+}
+
+const probeID = "00000000-0000-4000-8000-000000000002"
+
+func TestZZSuggestionProbe(t *testing.T) {
+	t.Parallel()
+	const loaves = "the oven, and the loaves rise."
+	const text = "Before.\n\nThe kettle boils at dawn. The baker lights the oven, and the loaves rise.\n\nAfter.\n"
+	const table = "Before.\n\n| Who | Signed | Paid |\n| --- | --- | --- |\n| Ann | Yes | Open |\n\nAfter.\n"
+	replace := func(find, with string) model.EditOp { return model.EditOp{Op: "replace", Find: find, With: with} }
+	for _, probe := range []struct {
+		name, markdown, quote, with string
+		ops                         []model.EditOp
+	}{
+		{"a1 one block: the word behind the suggestion changes in its sentence", "Before.\n\nA blue sky.\n\nAfter.\n", "blue sky", "GREEN FIELD", []model.EditOp{replace("sky.", "sky now.")}},
+		{"a2 one block: a new sentence behind it", "Before.\n\nA blue sky.\n\nAfter.\n", "blue sky", "GREEN FIELD", []model.EditOp{replace("sky.", "sky. It holds.")}},
+		{"a3 the whole paragraph, the sentence changed", "Before.\n\nA blue sky.\n\nAfter.\n", "blue sky", "GREEN FIELD", []model.EditOp{replace("A blue sky.", "A blue sky now.")}},
+		{"a4 the whole paragraph, the sentence the same", "Before.\n\nA blue sky.\n\nAfter.\n", "blue sky", "GREEN FIELD", []model.EditOp{replace("A blue sky.", "A blue sky. It holds.")}},
+		{"b1 over the end, its words again, the sentence changed", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{replace(loaves, "the oven, and the rolls rise.")}},
+		{"b2 over the end, its words again, the sentence the same", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{replace(loaves, loaves+" The cat sleeps.")}},
+		{"b3 over the end, other words", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{replace(loaves, "a fire, and the loaves rise.")}},
+		{"b4 over the start, its words again, the sentence changed", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{replace("dawn. The baker", "dawn, and the baker")}},
+		{"b5 over the start, its words again, the sentence the same", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{replace("dawn. The baker", "noon. The baker")}},
+		{"b6 inside it", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{replace("lights", "warms")}},
+		{"b7 over the end, deleted", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{{Op: "delete", Find: "the oven, and "}}},
+		{"c1 exactly its words, in a cell", table, "Yes", "NO", []model.EditOp{replace("Yes", "Later")}},
+		{"c2 exactly its words, in a sentence", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{replace("The baker lights the oven,", "A fire burns,")}},
+		{"c3 exactly its words, in a cell, and the word in another cell", table, "Yes", "NO", []model.EditOp{replace("Yes", "Later"), replace("Open", "Yes")}},
+		{"c4 its words and more", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{replace("The baker lights the oven, and", "A fire burns, and")}},
+		{"c5 exactly its words, with the same words", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{replace("The baker lights the oven,", "The baker lights the oven,")}},
+		{"c6 exactly its words, with a part of them", text, "The baker lights the oven,", "THE COOK HEATS THE STOVE,", []model.EditOp{replace("The baker lights the oven,", "The baker lights it,")}},
+	} {
+		for _, kind := range []MarkKind{MarkSuggestion, MarkComment} {
+			t.Run(probe.name+"/"+string(kind), func(t *testing.T) {
+				t.Parallel()
+				service, artifactID := newTestService(t)
+				service.settle = time.Hour
+				seedServiceText(t, service, artifactID, probe.markdown)
+				anchorWithID(t, service, artifactID, probeID, kind, probe.quote, 0)
+				row := func() string {
+					var encoded []byte
+					if err := service.store.Pool.QueryRow(context.Background(), "select anchor from comments where id = $1", probeID).Scan(&encoded); err != nil {
+						t.Fatal(err)
+					}
+					var anchor struct {
+						Quote    string
+						Orphaned bool
+					}
+					if err := json.Unmarshal(encoded, &anchor); err != nil {
+						t.Fatal(err)
+					}
+					said, _ := json.Marshal(anchor)
+					return string(said)
+				}
+				outcome, err := joinedApplyOps(service, artifactID, probe.ops, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+				_ = outcome
+				if err != nil {
+					t.Logf("PROBE %s/%s | the edit is refused: %v", probe.name, kind, err)
+					return
+				}
+				t.Logf("PROBE %s/%s | edit | %s | %s", probe.name, kind, probeDrawn(liveTree(t, service, artifactID), string(kind)), row())
+				settleCurrentGeneration(t, service, artifactID)
+				t.Logf("PROBE %s/%s | settled | %s | %s", probe.name, kind, probeDrawn(liveTree(t, service, artifactID), string(kind)), row())
+				if kind != MarkSuggestion {
+					return
+				}
+				err = joinedWrite(service, func(ctx context.Context) error {
+					return service.AcceptSuggestion(ctx, artifactID, probeID, probeID, probe.with, model.Actor{Kind: "user", ID: "alice"})
+				})
+				t.Logf("PROBE %s/%s | accept | %s | error: %v", probe.name, kind, probeDrawn(liveTree(t, service, artifactID), string(kind)), err)
+			})
+		}
+	}
+}

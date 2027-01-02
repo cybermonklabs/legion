@@ -8,7 +8,7 @@ FAULTS = {
     "none": [],
     "no rule after an operation": [(BATCH, "places.KeepPlaces(tree.node, next)", "next")],
     "no rule after the whole edit": [(BATCH, "places.KeepLostPlaces(beforeTree, tree.node)", "tree.node")],
-    "no rule after an accept": [(MARKS, "pmdoc.KeepMarksWithin(places.KeepPlaces(tree, next), ", "_ = places\n\t\tnext, _ = pmdoc.KeepMarksWithin(next, ")],
+    "no rule after an accept": [(MARKS, "pmdoc.KeepMarksWithin(places.KeepPlaces(tree, next), ", "pmdoc.KeepMarksWithin(map[bool]*pmdoc.Node{places.DistinctIDs: next, !places.DistinctIDs: next}[true], ")],
     "words that stood twice before count": [(KEPT, " || len(was.placesOf(piece, was, was.blocks[id])) != 1 {", " {")],
     "words that stand twice after count": [(KEPT, "if len(places) != 1 || ", "if len(places) == 0 || ")],
     "a part of a longer word counts": [(KEPT, "if in.text.EndsBetweenWordsAs(place, was.text, piece.Range) {", "if true {")],

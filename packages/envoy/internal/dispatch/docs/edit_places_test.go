@@ -342,6 +342,11 @@ func placeTrials() []placeTrial {
 			ops: []model.EditOp{{Op: "delete", Find: "Yes"}, {Op: "replace", Find: "Open", With: "Yes"}}, orphaned: true,
 		},
 		{
+			name: "a suggestion on a whole cell that a replace writes anew, with its word in another column", kind: MarkSuggestion,
+			markdown: between("| Who | Signed | Paid |\n| --- | --- | --- |\n| Ann | Yes | Open |"), quote: "Yes",
+			ops: []model.EditOp{{Op: "replace", Find: "Yes", With: "Later"}, {Op: "replace", Find: "Open", With: "Yes"}}, holds: "Later",
+		},
+		{
 			name: "a suggestion, the first of two replaces takes its word out and the second writes it in another sentence", kind: MarkSuggestion,
 			markdown: between("You must register."), quote: "must",
 			ops: []model.EditOp{{Op: "replace", Find: "You must", With: "You"}, {Op: "replace", Find: "register.", With: "register. Guests must leave."}}, orphaned: true,
@@ -438,9 +443,10 @@ func TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace(t *testing.T) {
 	const oven, loaves = "The baker lights the oven,", "the oven, and the loaves rise."
 	replace := func(find, with string) model.EditOp { return model.EditOp{Op: "replace", Find: find, With: with} }
 	type trial struct {
-		name string
-		rows []placeRow
-		op   model.EditOp
+		name     string
+		rows     []placeRow
+		op       model.EditOp
+		accepted string
 	}
 	trials := []trial{
 		{
@@ -478,7 +484,11 @@ func TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace(t *testing.T) {
 		trials = append(
 			trials,
 			trial{name: "a replace around the " + string(kind), op: replace(bakery, bakery+" The cat sleeps."), rows: []placeRow{{kind: kind, quote: oven}}},
-			trial{name: "a replace over the end of the " + string(kind), op: replace(loaves, "the oven, and the rolls rise."), rows: []placeRow{{kind: kind, quote: oven, torn: map[MarkKind]string{MarkSuggestion: "The baker lights "}[kind]}}},
+			trial{
+				name: "a replace over the end of the " + string(kind), op: replace(loaves, "the oven, and the rolls rise."),
+				rows:     []placeRow{{kind: kind, quote: oven, torn: map[MarkKind]string{MarkSuggestion: "The baker lights "}[kind]}},
+				accepted: map[MarkKind]string{MarkSuggestion: "The kettle boils at dawn. The cook heats it, and the rolls rise."}[kind],
+			},
 			trial{name: "a replace over the start of the " + string(kind), op: replace("at dawn. The baker", "at noon. The baker"), rows: []placeRow{{kind: kind, quote: oven}}},
 			trial{name: "a replace that writes another end of the " + string(kind), op: replace(loaves, "a fire, and the loaves rise."), rows: []placeRow{{kind: kind, quote: oven, holds: "The baker lights "}}},
 			trial{name: "a replace that writes the words of the " + string(kind) + " twice", op: replace(bakery, oven+" and again. "+oven), rows: []placeRow{{kind: kind, quote: oven, orphaned: true}}},
@@ -536,6 +546,17 @@ func TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace(t *testing.T) {
 				if now := markedBlockID(t, service, artifactID, string(row.kind), ids[index]); (now != block) != row.moved {
 					t.Errorf("row %d stands in the block %q, before the edit it was %q, want another block: %t", index, now, block, row.moved)
 				}
+			}
+			if trial.accepted == "" {
+				return
+			}
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				return service.AcceptSuggestion(ctx, artifactID, ids[0], ids[0], "The cook heats it,", model.Actor{Kind: "user", ID: "alice"})
+			}); err != nil {
+				t.Fatalf("accept the suggestion: %v", err)
+			}
+			if left := pmdoc.TextContent(liveTree(t, service, artifactID).Children[1]); left != trial.accepted {
+				t.Errorf("the accept leaves %q, want %q: it replaces all the words that the row quotes", left, trial.accepted)
 			}
 		})
 	}

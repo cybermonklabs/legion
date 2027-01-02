@@ -112,6 +112,25 @@ func runTornRows(t *testing.T, rows []tornRow) {
 	}
 }
 
+func TestTheHalfOfATornSuggestionGoesBackOnlyInItsOwnSentence(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceText(t, newOnePlaceService(t), onePlaceText)
+	d.anchorOn(t, "blue sky", onePlaceReplace)
+	d.settle(t)
+	for _, step := range []tornStep{
+		{[]tornWrite{tearWords()}, tornApart},
+		{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky now."})}, onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ ]sky now. | Other. | Tail.", quote: "blue", names: "block 1"}},
+		{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | [ ]sky now. | Other. | Tail.", quote: "blue", names: "block 1"}},
+	} {
+		for _, write := range step.writes {
+			write(t, d)
+		}
+		d.settle(t)
+		d.require(t, step.want)
+	}
+	d.requireRefusedAccept(t, tornBob)
+}
+
 func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 	t.Parallel()
 	tear := tornStep{[]tornWrite{tearWords()}, tornApart}
