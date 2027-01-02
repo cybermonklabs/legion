@@ -106,9 +106,10 @@ func SessionCallSubjects() []string {
 	return []string{bus.CatchupSessionSubjects, native.RoleServicePrefix + "*.session.>"}
 }
 
-// SessionsAnswerNothingOn are the subjects that come to the sessions and that no session answers. The verifier
-// takes every other subject that comes to them for a question, whose asker names where the answer goes.
-func SessionsAnswerNothingOn() []string { return []string{LiveSubjects} }
+// SessionsAnswerNothingOn are the subjects that come to the sessions and that no session answers: its mail as it
+// arrives, and the answers of the services. The verifier takes every other subject that comes to them for a
+// question, whose asker names where the answer goes.
+func SessionsAnswerNothingOn() []string { return append(SessionServices(), LiveSubjects) }
 
 // StoredSends are the subjects on which a login of account stores a message of its own in the log of StepNative,
 // where its stack or its record gives it the right. Each crosses as a service, so the log's answer comes back to
@@ -345,9 +346,10 @@ func AccountWord(account string) string {
 
 // WakeAdvisoriesInbox is the inbox prefix of the wake-advisories subscriber (natsgrant.WakeAdvisories),
 // _INBOX.notifications.wake-advisories: natsgrant.WakeAdvisoriesInbox with the word of JETSTREAM. It
-// lies under _INBOX.<word of JETSTREAM>, which declare streams from JETSTREAM to CLIENTS at each step,
-// so the answers to the subscriber's creates and its consumers' deliveries reach it in CLIENTS. The
-// subscriber names it as its connection's inbox prefix and puts each deliver subject under it.
+// lies under _INBOX.<word of JETSTREAM>, which the two steps of the move carry from JETSTREAM to CLIENTS;
+// StepNative carries this prefix alone, to WAKES. So the answers to the subscriber's creates and its
+// consumers' deliveries reach it in the account where it signs in. The subscriber names it as its
+// connection's inbox prefix and puts each deliver subject under it.
 func WakeAdvisoriesInbox() string {
 	return natsgrant.WakeAdvisoriesInbox(AccountWord(JetStreamAccount))
 }

@@ -254,7 +254,6 @@
     }
   ],
   "absent": [
-    "dispatch-listener",
     "edge-listener",
     "intake-receiver",
     "broker-wake",
@@ -1230,6 +1229,12 @@
       "from": "STORE",
       "to": "READER_STORE",
       "subject": "$JS.API.CONSUMER.INFO.*.*",
+      "answers": "read"
+    },
+    {
+      "from": "JETSTREAM",
+      "to": "CLIENTS",
+      "subject": "$JS.API.STREAM.NAMES",
       "answers": "read"
     },
     {

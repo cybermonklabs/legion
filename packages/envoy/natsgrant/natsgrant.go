@@ -942,8 +942,9 @@ const StepDownInbox = "_INBOX_envoy_stepdown"
 
 // StepDown moves a leader and does nothing else, for a person who repairs a hub on which a stream or a
 // reader stands still: the leader of the notification stream, of each store of the native message path, and of
-// the readers of those that have durable ones. Fan-out's liveness store has no reader of its own. It is one
-// grant for every server: where a store does not stand, its entry reaches nothing.
+// the readers of those that have durable ones. Fan-out's liveness store has no reader of its own. Where
+// a store does not stand, its entry reaches nothing. On servers of the native layout natslayout.AtNative adds the
+// stores that move there with the notification stream.
 func StepDown() Permissions {
 	publish := []string{
 		jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
