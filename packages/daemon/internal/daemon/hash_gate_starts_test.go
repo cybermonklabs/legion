@@ -258,16 +258,20 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				t.Fatalf("the hold's log lines = %v, want one per try naming the step", lines)
 			}
 		})
-		for _, hash := range []bool{false, true} {
-			mode := "current Dispatch"
-			if hash {
-				mode = "Dispatch with a digest verdict"
-			}
-			t.Run(k.name+" after a take-back from "+mode, func(t *testing.T) {
+		for _, tc := range []struct {
+			mode string
+			hash bool
+			lag  bool
+		}{
+			{mode: "current Dispatch"},
+			{mode: "Dispatch with a digest verdict", hash: true},
+			{mode: "Dispatch with a digest verdict before intake catches up", hash: true, lag: true},
+		} {
+			t.Run(k.name+" after a take-back from "+tc.mode, func(t *testing.T) {
 				t.Parallel()
 				gate := startsGate()
 				gate.EverOpened = true
-				if hash {
+				if tc.hash {
 					gate.Verdict = &record.GateVerdict{Version: gate.LatestVersion, Current: true, Digest: fixtureDigest, Mark: gate.ApprovedMark}
 					gate.ToldOpen = new(true)
 				}
@@ -280,7 +284,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				r.runner.handlers = []intake.Handler{engine}
 
 				approval := map[string]any{"state": "awaiting", "latest_version": gate.LatestVersion, "ask_id": "ask-spec", "waiting_on": "human"}
-				if hash {
+				if tc.hash {
 					approval["digest_owed"], approval["current_sha256"] = false, fixtureDigest
 				}
 				body, err := json.Marshal(map[string]any{"issue_key": startsRoot, "approval": approval})
@@ -290,7 +294,9 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				client.answer(startsDoc, body)
 				takeBack := approvalTakeBack(startsDoc, gate.ApprovedMark.At, 9)
 				takeBack.Key = startsRoot
-				applyFact(t, r.pool, "dispatch", "take-back-before-start", takeBack, engine)
+				if !tc.lag {
+					applyFact(t, r.pool, "dispatch", "take-back-before-start", takeBack, engine)
+				}
 
 				read := func() record.DesignGate {
 					t.Helper()
@@ -316,6 +322,12 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				}
 				if after := read(); !reflect.DeepEqual(after, before) {
 					t.Errorf("the seed after take-back changed the recorded gate: before %+v, after %+v", before, after)
+				}
+				if tc.lag {
+					applyFact(t, r.pool, "dispatch", "take-back-after-seed", takeBack, engine)
+					if after := read(); !reflect.DeepEqual(after, before) {
+						t.Errorf("applying the delayed take-back changed the recorded gate: before %+v, after %+v", before, after)
+					}
 				}
 			})
 		}
