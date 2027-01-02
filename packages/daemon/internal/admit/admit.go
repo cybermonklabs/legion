@@ -1479,7 +1479,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	}
 	if passed {
 		status := observation.Status
-		if stored.Status == record.DoneStatus {
+		if stored.Status == record.DoneStatus || stored.Phase == phase.Verifying {
 			status = stored.Status
 		}
 		o = observed{
@@ -1615,11 +1615,11 @@ func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, obse
 
 // NativeOrdinaryRootAdmission is the eligibility of a native ordinary root's re-admission on a
 // todo: a verifying root, not at its verified close, whose history read (TaskRootHistory) covers
-// exactly the record up to the todo. The listing's proof of the move back to todo
+// exactly the record up to the todo. A root that the controller parked there resumes its checks instead. The listing's proof of the move back to todo
 // (daemon listingReadmits) reads the same predicate.
 func NativeOrdinaryRootAdmission(stored record.Issue, observation intake.DispatchIssue) bool {
 	history := observation.TaskRootHistory
-	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() &&
+	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() && !record.VerificationParked(stored) &&
 		claim.IsTreeRoot(stored.Key, stored.Tree) && observation.HandedOver && observation.Status == "todo" &&
 		history != nil && history.After == stored.LastDispatchSeq && history.Through == observation.Seq &&
 		stored.Behind(observation.Seq)
