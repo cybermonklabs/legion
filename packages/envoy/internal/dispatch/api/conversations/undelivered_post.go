@@ -39,11 +39,12 @@ const undeliveredSendersQuery = `
 	) senders (sender, caused_by)
 	where sender ->> 'kind' <> 'system' or caused_by is not null`
 
-// undeliveredTriesQuery reads the first try of the attempts that end, and whether the intent of another attempt of
-// the post says, or leaves open (rolesend.EarlierCause), that a try of it may have arrived.
+// undeliveredTriesQuery reads the first try of the post to its role, at whichever attempt, and whether the intent of
+// an attempt that does not end now says, or leaves open (rolesend.EarlierCause), that a try of it may have arrived.
+// An attempt that an older build tried has a count and no time, so the time of a later one is not the first.
 var undeliveredTriesQuery = `
-	select min(first_tried_at) filter (where attempt = any($4::int[])),
-	       coalesce(bool_and(attempt_count = 0 and last_error is null) filter (where attempt = any($4::int[])), false),
+	select case when not bool_or(attempt_count > 0 and first_tried_at is null) then min(first_tried_at) end,
+	       coalesce(bool_and(attempt_count = 0 and last_error is null), false),
 	       coalesce(bool_or(` + saysPossiblyDeliveredSQL("last_error") + `
 	           or state = 'pending' and first_tried_at is not null and last_error is null)
 	           filter (where attempt <> all($4::int[])), false)

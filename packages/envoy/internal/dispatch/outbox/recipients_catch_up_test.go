@@ -67,32 +67,39 @@ func TestAnOlderPendingCheckInChangeStillReachesItsSessionsAfterCatchUp(t *testi
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	checkIn := insertUnmarkedEvent(t, database, model.Event{
+	checkIn := writeEvent(t, database, model.Event{
 		IssueKey: new("T-1"), Type: model.CheckInChanged, Actor: actor,
 		Payload: model.CheckInChangedPayload{
 			CheckInID: uuid.NewString(), ThreadID: uuid.NewString(), State: "active", Change: model.CheckInChangeAgent,
 			SessionID: "session-new", PreviousSessionID: "session-old",
 		},
 	})
-	comment := insertUnmarkedEvent(t, database, model.Event{
+	comment := writeEvent(t, database, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: actor,
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}},
 	})
 	current, previous := contracts.LegacyAgentSubject("session-new"), contracts.LegacyAgentSubject("session-old")
-	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $1 where id = any($2)`,
-		[]string{current}, []int64{checkIn.ID, comment.ID}); err != nil {
-		t.Fatalf("record the subject each event reached before the older outbox backed off: %v", err)
-	}
+	// The pass writes no second row for a session that the write recorded, so only a session that it
+	// did not record shows whether the pass read an event's subjects.
+	unrecorded := contracts.LegacyAgentSubject("session-other")
 	ids := []int64{checkIn.ID, comment.ID}
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $1 where id = any($2)`,
+		[]string{current, unrecorded}, ids); err != nil {
+		t.Fatalf("record the subjects each event reached before the older outbox backed off: %v", err)
+	}
 	if _, err := database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL); err != nil {
 		t.Fatalf("catch up older recipients: %v", err)
 	}
-	rows := storetest.ReadRecipientRows(t, database, ids)
-	if control := rows[comment.ID]; len(control) != 1 || !control[0].PersonWords {
-		t.Fatalf("the control comment has rows %+v, want its person's-words catch-up row", control)
+	want := []storetest.RecipientRow{
+		{Kind: "session", Addressee: "session-new", Reason: "check-in-change", Place: 1, AtCommit: true},
+		{Kind: "session", Addressee: "session-old", Reason: "check-in-change", Place: 2, AtCommit: true},
 	}
-	if got := rows[checkIn.ID]; len(got) != 0 {
-		t.Fatalf("the catch-up pass classified the check-in change as a person's words: %+v", got)
+	rows := storetest.ReadRecipientRows(t, database, ids)
+	if control := rows[comment.ID]; len(control) != 2 || !control[0].PersonWords || !control[1].PersonWords {
+		t.Fatalf("the control comment has rows %+v, want a person's-words catch-up row for each session it reached", control)
+	}
+	if got := rows[checkIn.ID]; !slices.Equal(got, want) {
+		t.Fatalf("after the catch-up pass the check-in change has rows %+v, want its write's alone, %+v", got, want)
 	}
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -109,16 +116,11 @@ func TestAnOlderPendingCheckInChangeStillReachesItsSessionsAfterCatchUp(t *testi
 		t.Errorf("the outbox sent to %v, want only the former session it still owed %s", sent, previous)
 	}
 	event := readEventRow(t, database, checkIn.ID)
-	if event.publishedAt == nil || !slices.Equal(event.destinations, []string{current, previous}) {
-		t.Errorf("the check-in change has published_at %v and reached %v, want it published to %s then %s",
-			event.publishedAt, event.destinations, current, previous)
-	}
-	want := []storetest.RecipientRow{
-		{Kind: "session", Addressee: "session-new", Reason: "check-in-change", Place: 1},
-		{Kind: "session", Addressee: "session-old", Reason: "check-in-change", Place: 2},
+	if reached := []string{current, unrecorded, previous}; event.publishedAt == nil || !slices.Equal(event.destinations, reached) {
+		t.Errorf("the check-in change has published_at %v and reached %v, want it published to %v", event.publishedAt, event.destinations, reached)
 	}
 	if got := storetest.ReadRecipientRows(t, database, ids)[checkIn.ID]; !slices.Equal(got, want) {
-		t.Errorf("the check-in change has rows %+v, want ordered delivery rows %+v", got, want)
+		t.Errorf("the published check-in change has rows %+v, want its write's alone, %+v", got, want)
 	}
 }
 
@@ -180,10 +182,7 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOn
 	if item.item, err = envelope(item.event, item.slug, item.record); err != nil {
 		t.Fatalf("the envelope of event %d: %v", event.ID, err)
 	}
-	selected, err := eventDestinations(item, markedEventLookups{t: t, event: item.event})
-	if err != nil {
-		t.Fatalf("the destinations of event %d: %v", event.ID, err)
-	}
+	selected := eventDestinations(item)
 	var got []string
 	for _, dest := range selected.list {
 		got = append(got, dest.subject)

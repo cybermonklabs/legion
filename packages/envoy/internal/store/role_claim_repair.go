@@ -3,7 +3,6 @@ package store
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -122,7 +121,7 @@ func (r *Registry) RoleClaimRepair() RoleClaimRepairReport {
 // stream's leader could not read its claim (kvwatch.Watcher.Unread). This registry may then not have
 // renewed the claim, so the claim's age does not show that its holder is gone.
 func (r *Registry) RoleClaimUnread(role string) bool {
-	return slices.Contains(r.roleWatcher.Unread(), role)
+	return r.roleWatcher.UnreadKey(role)
 }
 
 func (report RoleClaimRepairReport) Err() error {

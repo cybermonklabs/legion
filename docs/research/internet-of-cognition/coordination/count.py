@@ -348,7 +348,7 @@ def main():
     events = 0
     after = 0
     while True:
-        page = fetch("/api/v1/events/log?after=%d&limit=1000" % after, token, base)
+        page = fetch("/api/v2/events?after=%d&limit=1000" % after, token, base)["items"]
         if not page:
             break
         for row in page:
