@@ -384,6 +384,24 @@ to start, naming the entry, on an entry of another form, an account no exchange 
 account `BROKER_API_ACCOUNTS` does not list or lists as `access-review`, which reads no token back,
 an account bound twice, and an API account, or `nats`, named twice for one account.
 
+`BROKER_NATS_LOGIN_ACCOUNT` names the account of a login for the NATS hub that runs outside the broker.
+This release has no such program yet.
+Write the account as `BROKER_API_ACCOUNTS` writes one, without a caller's name before it:
+
+```sh
+BROKER_NATS_LOGIN_ACCOUNT=system:serviceaccount:example-ns:example-login
+```
+
+This account alone may ask `POST /v1/nats/login/introspect`, and it may use no other route of the listed callers.
+The answer has what the NATS auth service in the broker reads about a session's token, as the same reader `nats:auth`.
+So the word `nats` in `BROKER_EXCHANGE_INTROSPECTORS` counts for both.
+Unset, the route answers every account with 403.
+The start is refused where the setting names more than one account, where `BROKER_API_ACCOUNTS` lists the same account, and where `BROKER_API_ACCOUNTS` has an entry with the name `nats-login`.
+`BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_NATS_SERVICES` may name the same account.
+
+Soon after its start the broker logs `the NATS login's database` with `id`, the id of the database that has the login's tables.
+The answer of the route names the same id, so a login outside the broker can find out whether it uses another database.
+
 While `BROKER_NATS_URLS` enables the auth service, also set `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
 Project keys are separated by whitespace or commas.

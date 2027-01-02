@@ -117,6 +117,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/machine-logins/lookup":                        "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/nats-hold/restore":                            "403 not_operator",
 		"POST /v1/nats/ends":                                    "403 not_operator",
+		"POST /v1/nats/login/introspect":                        "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions (pod token)":      "401 POD_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions":                  "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions/release":          "401 ACCOUNT_TOKEN_INVALID",

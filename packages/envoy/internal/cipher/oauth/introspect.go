@@ -271,6 +271,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account, lega
 	if person == "" {
 		person = claims.HeldFor
 	}
+	answer.HoldPerson = person
 	if claims.Projects == nil {
 		if oauthwire.BaseProjectScope(answer.ProjectScope) == oauthwire.ProjectScopeNamed {
 			return oauthwire.Introspection{}, "", nil, nil
@@ -315,6 +316,8 @@ type HoldUncheckableError struct {
 func (e *HoldUncheckableError) Error() string { return e.Verdict.Words() }
 
 func (e *HoldUncheckableError) Unwrap() error { return e.Verdict.Err }
+
+func (e *HoldUncheckableError) Is(target error) bool { return target == oauthwire.ErrHoldUncheckable }
 
 func malformedClaimOwner(claims oauthwire.Claims) string {
 	owner := fmt.Sprintf("the token of the session %q", claims.Session)
