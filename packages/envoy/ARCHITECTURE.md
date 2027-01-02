@@ -1528,6 +1528,12 @@ The six share one module, which pins their dependency versions, and one image; t
   A mark to spare shows nowhere, and later edits of the text remove it.
   A page that leaves such marks alone needs a server that does too: the server tells no page what it deleted, and a page that puts a mark back onto a deleted one stores nothing.
 
+- A write of the document's tree leaves each block that stays in the order of its neighbours in its own Yjs element, at every level, and finds that element by the block's id (`partnersIn` in `internal/dispatch/pmdoc/update.go`).
+  What a page types meanwhile in a block that the write does not change then stays in that block, with its comments, whatever the write adds, deletes or moves around it.
+  Only between two such blocks does the writer pair blocks by their kind alone, from both ends, and there it can write one block into the element of another.
+  Yjs cannot move an element, so the writer deletes a moved block and makes it again: what a page types in it at that moment is lost.
+  Of two parts that change places, the one with more blocks keeps its elements, because the tree does not say which of them moved.
+
 - An empty line can hold a Yjs text with nothing in it, and each page that types there writes into that text.
   The document's tree has no node for such a text, so the server's writer counts it nowhere (`isEmptyText` in `internal/dispatch/pmdoc/update.go`).
   If the writer took it for a difference, an edit above the line could write another line's words into the text, and what a page is typing there would stand in that other line.
