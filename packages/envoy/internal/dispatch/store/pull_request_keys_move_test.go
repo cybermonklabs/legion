@@ -1,7 +1,6 @@
 package store
 
 import (
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 const (
 	commitReadingVersion   = 20270102114500
 	commitReadingFirstPart = 20270102114503
+	commitReadingSwitch    = 20270102114523
 )
 
 const commitReadingOfItem = `select format('%s %s %s %s %s', i.commit_reading_head, i.commit_reading_base, i.commit_reading_version,
@@ -102,7 +102,7 @@ func TestTheReadingOfTheCommitsMovesToTheItem(t *testing.T) {
 		t.Errorf("the item that the fill makes has the time and the mark %q, want the time of the last event and a mark", got)
 	}
 	storeReadingAsTheReleaseBefore(t, db, 20, "now", []string{"ACME-6"}, []string{"ACME-7"})
-	migrateThrough(t, db, math.MaxInt)
+	migrateThrough(t, db, commitReadingSwitch)
 	requireNoReadingApart(t, db, "after the migrations")
 
 	for _, pull := range []struct {
@@ -144,7 +144,7 @@ func TestBothBuildsShareTheReadingOfTheCommits(t *testing.T) {
 	} {
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
-			db := openTestStore(t)
+			db := openMigratedTestStore(t, commitReadingSwitch)
 			storeIssuesNamed(t, db, 9)
 			const number = 7
 			none := []string{}
