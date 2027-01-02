@@ -1090,3 +1090,25 @@ func TestADropOrRenameOfTheMigrationsOwnTemporaryRelationPasses(t *testing.T) {
 		})
 	}
 }
+
+// TestADropOfTheMigrationsTemporaryTableBesideAPublicTableRefusesForThePublicTableAlone runs check on
+// a migration that makes a temporary table scratch and then drops claims and scratch in one DROP
+// TABLE, in each order. The DROP finds public's claims, which the previous release reads, and the
+// migration's own scratch, so it refuses once, as a DROP of public.claims, and names no other table.
+func TestADropOfTheMigrationsTemporaryTableBesideAPublicTableRefusesForThePublicTableAlone(t *testing.T) {
+	const temp = "create temp table scratch (token text);\n"
+	for _, drop := range []string{"drop table claims, scratch;", "drop table scratch, claims;"} {
+		t.Run(drop, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: temp + drop + "\n"})
+			useRecords(t)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if err == nil {
+				t.Fatalf("check passed with output %q, want the refusal %q", out.String(), "drops public.claims")
+			}
+			if got := err.Error(); !strings.Contains(got, "drops public.claims") || strings.Count(got, "drops ") != 1 {
+				t.Errorf("check = %v with output %q, want one refusal of a DROP, %q", err, out.String(), "drops public.claims")
+			}
+		})
+	}
+}
