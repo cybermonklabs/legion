@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -182,9 +183,13 @@ var callerKeySources = []struct {
 func callerKeyStoppedAgent(t *testing.T, rig *senderLimitRig, sessionID string, capabilities []string) string {
 	t.Helper()
 	entry := legionAgentEntry(sessionID, "INFRA-"+strconv.FormatInt(time.Now().UnixNano(), 10), "implementer")
-	withLegionAgent(t, rig.deps, entry)
+	withLegionAgent(t, rig.deps, entry, legionAgentWaitsUntilGiveUp(t)...)
 	rig.recorded(t, sessionID, capabilities)
 	return entry.RoleToken
+}
+
+func legionAgentWaitsUntilGiveUp(t testing.TB) []legionagents.Option {
+	return []legionagents.Option{legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))}
 }
 
 func TestCallerKeyUnderADispatchEventKeyLeavesDispatchsForwardAndKeepStored(t *testing.T) {
