@@ -1,6 +1,9 @@
 package workflow
 
 import (
+	"slices"
+	"time"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -110,7 +113,7 @@ func liveReleaseClaims(view pods.IdleView) []store.ReleasedClaim {
 
 func leftToThePodPass(view pods.IdleView) bool {
 	if view.Phase != phase.Done || !record.OutOfWorkflow(view.Status) {
-		return false
+		return !slices.ContainsFunc(view.Claims, func(c pods.IdleClaim) bool { return c.Live() && time.Since(c.ActivityAt) < 45*time.Minute })
 	}
 	if view.Root.LingerUntil != nil {
 		return view.Status == record.DoneStatus
