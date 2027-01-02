@@ -16,6 +16,7 @@ import { QueryError } from "../../components/QueryError";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, TabRow } from "../../components/Tabs";
 import { TABLE_TO_FOOT_MARK } from "../../components/table-keys";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
@@ -40,7 +41,6 @@ import {
 import { useReadFailure } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { DocumentList } from "./DocumentList";

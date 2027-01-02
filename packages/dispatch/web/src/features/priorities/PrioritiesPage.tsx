@@ -19,6 +19,7 @@ import { PageTitle } from "../../components/PageHeader";
 import { QueryError } from "../../components/QueryError";
 import { TabRow } from "../../components/Tabs";
 import { TABLE_TO_FOOT_MARK } from "../../components/table-keys";
+import { useKeymapScope } from "../../hooks/keymap";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import {
   addressWithParam,
@@ -30,7 +31,6 @@ import {
 import { type IssueListing, useListingRead } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import { useKeymapScope } from "../shell/keymap";
 import { NewPriority, newPriorityActionIn } from "./NewPriority";
 import { PriorityIssuesTable, preloadPriorityIssuesTable } from "./PriorityIssuesTable";
 import { BACKLOG_STATUSES, usePriorityTitles } from "./priorities-model";
