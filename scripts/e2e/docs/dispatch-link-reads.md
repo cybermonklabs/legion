@@ -54,6 +54,7 @@ For it the script counts the keys that are gone or new, and for each column with
 
 It also names each table that the statement of this build reads as a whole.
 A small table is read that way where the same table in production is read by its key, so judge such a line on a database of production's size.
+The pages of an item are those of tables and indexes, in memory or on disk, and the temporary pages that a large sort or hash writes and reads.
 For each list with an item that reads more pages now, `plans/` in the state directory holds both plans of the item with the largest excess.
 
 It exits 1 where a row is gone or new with no reason, where a column changed in another way than to a later time, or where an item was not compared.

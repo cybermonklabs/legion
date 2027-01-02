@@ -307,6 +307,8 @@ type PlanNode = {
   "Actual Loops": number;
   "Shared Hit Blocks": number;
   "Shared Read Blocks": number;
+  "Temp Read Blocks": number;
+  "Temp Written Blocks": number;
   Plans?: PlanNode[];
 };
 
@@ -322,7 +324,11 @@ const pages = (text: string) => {
   if (start < 0) return null;
   const plan = JSON.parse(text.slice(start, text.lastIndexOf("]") + 1))[0];
   return {
-    pages: plan.Plan["Shared Hit Blocks"] + plan.Plan["Shared Read Blocks"],
+    pages:
+      plan.Plan["Shared Hit Blocks"] +
+      plan.Plan["Shared Read Blocks"] +
+      plan.Plan["Temp Read Blocks"] +
+      plan.Plan["Temp Written Blocks"],
     ms: Math.round(plan["Execution Time"] * 10) / 10,
     whole: [...new Set(readWhole(plan.Plan))],
     plan,
