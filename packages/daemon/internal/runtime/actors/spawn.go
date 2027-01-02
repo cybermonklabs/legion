@@ -189,7 +189,7 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		// start of the generation can then prove that nothing of it was left (ReadPreparedTaskStart).
 		connection := session.ConnectionIdentity()
 		connection.PreparedAt = r.now().UTC()
-		prepared.PreparedOn = &connection
+		_ = connection
 		if err := spec.PrepareTaskPodStart(starting, prepared); err != nil {
 			return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))
 		}
