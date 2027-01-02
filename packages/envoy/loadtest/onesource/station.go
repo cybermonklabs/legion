@@ -355,7 +355,11 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time, st
 }
 
 func withAnswers(ctx context.Context, db *pgx.Conn, times Times) ([]string, error) {
-	sessions, err := column(ctx, db, `select id from (`+delivered+`) x order by rows desc, md5(id) limit 200`, times.Since)
+	delivering, err := withDelivery(ctx, db)
+	if err != nil {
+		return nil, Fail("the sessions that have answers", err)
+	}
+	sessions, err := column(ctx, db, `select id from (`+delivering(delivered)+`) x order by rows desc, md5(id) limit 200`, times.Since)
 	if err != nil {
 		return nil, Fail("the sessions that have answers", err)
 	}

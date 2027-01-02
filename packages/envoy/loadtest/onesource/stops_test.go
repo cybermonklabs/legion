@@ -10,17 +10,22 @@ import (
 func TestAMigrationStopsAsWantedOnlyByAnErrorOfItsOwnThatNamesTheRow(t *testing.T) {
 	t.Parallel()
 	for said, want := range map[string]bool{
-		"ERROR: 1 comment differs: " + keptComment + " (SQLSTATE P0001)":                         true,
-		"ERROR: the document ONE/a.md is too long (SQLSTATE P0001)":                              true,
-		"ERROR: 1 comment differs (SQLSTATE P0001)":                                              false,
-		"ERROR: duplicate key value violates a constraint: " + keptComment + " (SQLSTATE 23505)": false,
-		"running migration for " + keptComment:                                                   false,
+		"ERROR: items_follow_graph: 1 comment differs: " + keptComment + " (SQLSTATE P0001)":                           true,
+		"ERROR: items_follow_graph: 1 comment differs: " + keptComment + " (SQLSTATE 23514)":                           true,
+		"ERROR: items_follow_graph: comments without a node: 1, the first by id: " + keptComment + " (SQLSTATE 55000)": true,
+		"ERROR: items_follow_graph: the document ONE/a.md is too long (SQLSTATE 23514)":                                true,
+		"ERROR: items_follow_graph: 1 comment differs (SQLSTATE 23514)":                                                false,
+		"ERROR: items_follow_graph: a save holds " + keptComment + " (SQLSTATE 55P03)":                                 false,
+		"running for " + keptComment + "\nERROR: items_follow_graph: 1 comment differs (SQLSTATE 23514)":               false,
+		"ERROR: comments_follow_graph: comment " + keptComment + " has no node (SQLSTATE 23514)":                       false,
+		"ERROR: new row violates check constraint for " + keptComment + " (SQLSTATE 23514)":                            false,
+		"ERROR: duplicate key value violates a constraint: " + keptComment + " (SQLSTATE 23505)":                       false,
 	} {
 		if got := onesource.ComparedAndNamed(said, keptComment, "ONE/a.md"); got != want {
 			t.Errorf("%q: %v; want %v", said, got, want)
 		}
 	}
-	if onesource.ComparedAndNamed("ERROR: no (SQLSTATE P0001)", "", "") {
+	if onesource.ComparedAndNamed("ERROR: items_follow_graph: no (SQLSTATE 23514)", "", "") {
 		t.Error("a fault with no row counts as named")
 	}
 }

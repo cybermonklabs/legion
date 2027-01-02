@@ -179,6 +179,17 @@ func (s *Stopping) try(ctx context.Context, stop Stop, acts *Acts, seeded Seeded
 	return true, comparedAndNamed(string(raw[from:]), id, address), nil
 }
 
+const ownWords = "items_follow_graph: "
+
+var ownCodes = []string{pgerrcode.RaiseException, pgerrcode.CheckViolation, pgerrcode.ObjectNotInPrerequisiteState}
+
 func comparedAndNamed(said string, names ...string) bool {
-	return strings.Contains(said, "(SQLSTATE "+pgerrcode.RaiseException+")") && slices.ContainsFunc(names, func(name string) bool { return name != "" && strings.Contains(said, name) })
+	for line := range strings.Lines(said) {
+		_, words, own := strings.Cut(line, ownWords)
+		if own && slices.ContainsFunc(ownCodes, func(code string) bool { return strings.Contains(words, "(SQLSTATE "+code+")") }) &&
+			slices.ContainsFunc(names, func(name string) bool { return name != "" && strings.Contains(words, name) }) {
+			return true
+		}
+	}
+	return false
 }

@@ -126,7 +126,7 @@ func TestTheAnswersOfAnAgentAreRankedByWhatWasDeliveredToIt(t *testing.T) {
 	ctx := context.Background()
 	conn := connected(t)
 	now := time.Now()
-	mustExec(t, conn, `create temp table events (type text, actor jsonb, payload jsonb, created_at timestamptz, published_destinations text[])`)
+	mustExec(t, conn, `drop view if exists public.event_delivery cascade; create temp table held (type text, actor jsonb, payload jsonb, created_at timestamptz, published_destinations text[])`)
 	for _, event := range []struct {
 		kind, by, of string
 		ago          time.Duration
@@ -142,18 +142,21 @@ func TestTheAnswersOfAnAgentAreRankedByWhatWasDeliveredToIt(t *testing.T) {
 		{"comment.created", "session", "7", time.Hour, []string{"notifications.agent.by-agents"}},
 		{"comment.created", "session", "8", time.Hour, []string{"notifications.agent.by-agents"}},
 	} {
-		mustExec(t, conn, `insert into pg_temp.events values ($1, jsonb_build_object('kind', $2::text), jsonb_build_object('id', $3::text), $4, $5)`, event.kind, event.by, event.of, now.Add(-event.ago), event.topics)
+		mustExec(t, conn, `insert into pg_temp.held values ($1, jsonb_build_object('kind', $2::text), jsonb_build_object('id', $3::text), $4, $5)`, event.kind, event.by, event.of, now.Add(-event.ago), event.topics)
 	}
-	for _, list := range onesource.Lists("somebody") {
-		if list.Name != "an agent's answers" {
-			continue
-		}
+	lists := onesource.Lists("somebody")
+	list := lists[slices.IndexFunc(lists, func(l onesource.List) bool { return l.Name == "an agent's answers" })]
+	for _, c := range []struct{ name, sql string }{
+		{"a build whose events hold no delivery", `create table public.event_delivery as select * from pg_temp.held; create temp table events as select type, actor, payload, created_at from pg_temp.held`},
+		{"a build from before the view", `drop table public.event_delivery, pg_temp.events; alter table pg_temp.held rename to events`},
+	} {
+		mustExec(t, conn, c.sql)
 		targets, err := list.Pick(ctx, conn, nil, onesource.Times{Newest: now, Since: now.Add(-72 * time.Hour)})
 		if err != nil || len(targets) == 0 || targets[0].ID != "more" {
-			t.Errorf("%d items, %v; want the session with two delivered items first", len(targets), err)
+			t.Errorf("%s: %d items, %v; want the session with two delivered items first", c.name, len(targets), err)
 		}
 		if slices.ContainsFunc(targets, func(t onesource.Target) bool { return t.ID == "old" || t.ID == "by-agents" }) {
-			t.Error("a session is ranked by what its list leaves out")
+			t.Errorf("%s: a session is ranked by what its list leaves out", c.name)
 		}
 	}
 }

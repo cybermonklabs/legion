@@ -59,6 +59,7 @@ const (
 	runLabel      = "dispatch-loadtest/run"
 	runnerPods    = "dispatch-loadtest/role=runner"
 	serverPods    = "dispatch-loadtest/deployment="
+	ofNoJob       = "!batch.kubernetes.io/job-name"
 	serverProgram = "/usr/local/bin/envoy-dispatch"
 	lookForClone  = 30 * time.Second
 
@@ -977,7 +978,7 @@ func (t *There) quiet(ctx context.Context, names ...string) error {
 		return Fail("stopping the servers", err)
 	}
 	for _, name := range names {
-		if _, err := t.got(ctx, "wait", "--for=delete", "pod", "-l", runLabel+"="+t.run+","+serverPods+name, "--timeout=300s"); err != nil && !notThere(err) {
+		if _, err := t.got(ctx, "wait", "--for=delete", "pod", "-l", runLabel+"="+t.run+","+serverPods+name+","+ofNoJob, "--timeout=300s"); err != nil && !notThere(err) {
 			return Fail("the end of the servers", err)
 		}
 	}

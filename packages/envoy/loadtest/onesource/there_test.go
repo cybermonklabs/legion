@@ -58,7 +58,7 @@ scale) echo "scale ${*:4}" >>"$F/verbs"; [ "$4" != dispatch ] || rm -f "$F/up" ;
 patch)
   [ -e "$F/$2/$3" ] || { echo "Error from server (NotFound): $2 \"$3\" a-planted-word" >&2; exit 1; }
   jq --argjson more "$7" '. * $more' "$F/$2/$3" >"$F/patched" && mv "$F/patched" "$F/$2/$3" ;;
-wait) ;;
+wait) [[ "$*" = *'!batch.kubernetes.io/job-name'* ]] || { echo "error: timed out waiting for the condition on pods/the-ended-migration-of-the-same-deployment" >&2; exit 1; } ;;
 exec)
   shift; [ "$1" != -i ] || shift
   pod=$1; shift 4

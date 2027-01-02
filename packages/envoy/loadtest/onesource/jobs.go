@@ -54,14 +54,21 @@ type Due struct {
 	Fed  bool   `json:"fed,omitempty"`
 }
 
+func withDelivery(ctx context.Context, db *pgx.Conn) (func(statement string) string, error) {
+	events := "events"
+	view, err := column(ctx, db, `select 'yes' where to_regclass('public.event_delivery') is not null`)
+	if len(view) > 0 {
+		events = "event_delivery"
+	}
+	return func(statement string) string { return strings.ReplaceAll(statement, "{events}", events) }, err
+}
+
 // DueWork counts the rows of each job whose table and columns this database has. since is the
 // transaction before our first server, as Now gives it.
 func DueWork(ctx context.Context, log *Log, db *pgx.Conn, since string) (all []Due, err error) {
-	events := "events"
-	if view, err := column(ctx, db, `select 'yes' where to_regclass('public.event_delivery') is not null`); err != nil {
+	delivering, err := withDelivery(ctx, db)
+	if err != nil {
 		return nil, Fail("the work that is due because time has passed", err)
-	} else if len(view) > 0 {
-		events = "event_delivery"
 	}
 	for _, one := range jobs {
 		due := Due{Job: string(one.name), Fed: one.fed}
@@ -69,7 +76,7 @@ func DueWork(ctx context.Context, log *Log, db *pgx.Conn, since string) (all []D
 		if strings.Contains(one.due, "$1") {
 			with = append(with, since)
 		}
-		err := db.QueryRow(ctx, `select count(*) filter (where `+one.due+`), count(*) from `+strings.ReplaceAll(one.from, "{events}", events), with...).Scan(&due.Due, &due.Rows)
+		err := db.QueryRow(ctx, `select count(*) filter (where `+one.due+`), count(*) from `+delivering(one.from), with...).Scan(&due.Due, &due.Rows)
 		var refused *pgconn.PgError
 		switch {
 		case errors.As(err, &refused) && (refused.Code == pgerrcode.UndefinedTable || refused.Code == pgerrcode.UndefinedColumn):

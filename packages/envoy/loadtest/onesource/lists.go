@@ -133,7 +133,7 @@ const (
 	ofAgents   = `select author->>'id' as id, '' as who, count(*) as rows from asks where author->>'kind' = 'session' and author->>'id' not like '` + ownSession + `%' group by 1`
 	follows    = `select session_id as id, '' as who, count(*) as rows from ask_followers where session_id not like '` + ownSession + `%' group by 1`
 	delivered  = `select id, '' as who, count(distinct item) as rows from (select substr(topic, length('notifications.agent.') + 1) as id, e.payload->>'id' as item
-		from events e, unnest(e.published_destinations) topic where e.actor->>'kind' = 'user' and e.type in ('ask.answered', 'ask.resolved', 'comment.created') and e.created_at >= $1 and starts_with(topic, 'notifications.agent.')) x
+		from {events} e, unnest(e.published_destinations) topic where e.actor->>'kind' = 'user' and e.type in ('ask.answered', 'ask.resolved', 'comment.created') and e.created_at >= $1 and starts_with(topic, 'notifications.agent.')) x
 		where strpos(id, '.') = 0 and id not like '` + ownSession + `%' group by 1`
 	ofProject = `project_key`
 	ofAsker   = `case when author->>'kind' = 'session' and author->>'id' not like '` + ownSession + `%' then author->>'id' end`
@@ -242,7 +242,11 @@ func (l List) Pick(ctx context.Context, db *pgx.Conn, client *Client, times Time
 	if l.At != nil {
 		args = append(args, l.At(times))
 	}
-	ranked := l.Ranked
+	delivering, err := withDelivery(ctx, db)
+	if err != nil {
+		return nil, Fail("the items of "+l.Name, err)
+	}
+	ranked := delivering(l.Ranked)
 	if l.Counted {
 		counted, err := l.count(ctx, db, client, times)
 		if err != nil {
