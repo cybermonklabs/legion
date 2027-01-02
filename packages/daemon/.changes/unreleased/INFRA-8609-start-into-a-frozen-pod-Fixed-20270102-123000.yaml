@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  An agent no longer loses its tries to a pod that froze. Before, each start that got no answer from a frozen pod
+  counted for the agent, so an agent could use up its tries in a few such pods. It then stood still also after the
+  controller had let the issue go on. The daemon now waits until it knows what became of the pod, for no longer
+  than Kubernetes needs to find a silent launcher. If the pod froze, that is one failure of the pod, however many
+  starts failed in it. If the launcher answers again, the agent starts again. If neither is known in that time, the
+  failure counts for the agent as before, and its architect hears of it. A start that fails while the daemon
+  cannot watch the pods in Kubernetes counts for nobody and is tried again. A start also stops waiting for an
+  answer once its pod is frozen, so the daemon ends that pod within 6 minutes and not only after the 20 that a
+  start and its stop can wait.
+time: 2027-01-02T12:30:00Z
+custom:
+  Issue: INFRA-8609

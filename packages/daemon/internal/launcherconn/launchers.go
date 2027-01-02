@@ -77,6 +77,7 @@ type Session struct {
 	ready             chan struct{}
 	waiters           map[string]chan launcherReply
 	closed            bool
+	unread            atomic.Bool
 }
 
 type launcherReply struct {
@@ -152,12 +153,14 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 			}
 			s.state = value
 			s.reported = value
-			select {
-			case <-s.ready:
-			default:
+			first := !s.ToldState()
+			if first {
 				close(s.ready)
 			}
 			s.mu.Unlock()
+			if first {
+				s.owner.Lives(s.PodUID)
+			}
 			s.agentStateTold(value)
 			if s.owner.Reported != nil {
 				s.owner.Reported(s.Token)
@@ -387,6 +390,17 @@ func (s *Session) Ready() bool {
 	}
 }
 
+// Unread says whether the daemon closed this connection because its launcher took a message too slowly. Such an end
+// is no sign of life of that launcher.
+func (s *Session) Unread() bool { return s.unread.Load() }
+
+func (s *Session) closeUnwritten(err error) {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		s.unread.Store(true)
+	}
+	s.Close()
+}
+
 // ToldState says whether the launcher told its state on this connection. Unlike Ready it takes no lock, because a
 // write to a launcher that does not read holds the lock of its session.
 func (s *Session) ToldState() bool {
@@ -433,9 +447,9 @@ func (d *Launchers) tell(podUID string) {
 }
 
 // Listen closes heard once a launcher of the pod gives a sign of life, until stop runs. The signs are its hello, its
-// answer to an order, however late, and what its caller tells with Lives: the first state of a connection, and a
-// connection that ends before the answer to a question. What a launcher sends by itself after its first state is none,
-// because one that takes no orders can send it too.
+// answer to an order, however late, the first state on a connection, and what its caller tells with Lives: a connection
+// that ends before the answer to a question. What a launcher sends by itself after its first state is none, because
+// one that takes no orders can send it too.
 func (d *Launchers) Listen(podUID string) (heard <-chan struct{}, stop func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -484,30 +498,13 @@ func (d *Launchers) ReadyInPod(podUID string) []*Session {
 	return slices.DeleteFunc(d.Sessions(), func(s *Session) bool { return s.PodUID != podUID || !s.Ready() })
 }
 
-// AwaitOther returns a launcher of the pod that is none of known once it has told its state, and waits for one
-// until ctx ends.
-func (d *Launchers) AwaitOther(ctx context.Context, podUID string, known []*Session) (*Session, error) {
-	return awaitReady(ctx, func() *Session {
-		for _, session := range d.Sessions() {
-			if session.PodUID == podUID && !slices.Contains(known, session) && session.Ready() {
-				return session
-			}
-		}
-		return nil
-	})
-}
-
 // Await returns the pod's current launcher once it has told its state, and waits for one until ctx ends.
 func (d *Launchers) Await(ctx context.Context, token claim.Token, podUID string) (*Session, error) {
-	return awaitReady(ctx, func() *Session { return d.forPod(token, podUID) })
-}
-
-func awaitReady(ctx context.Context, current func() *Session) (*Session, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		session := current()
+		session := d.forPod(token, podUID)
 		var told <-chan struct{}
 		if session != nil {
 			select {
@@ -591,7 +588,7 @@ func (d *Launchers) requestSession(ctx context.Context, session *Session, frame 
 		session.mu.Unlock()
 	}()
 	if err != nil {
-		session.Close()
+		session.closeUnwritten(err)
 		if errors.Is(err, os.ErrDeadlineExceeded) && (ctxBound || ctx.Err() != nil) {
 			<-ctx.Done()
 			return launcherReply{}, nil, fmt.Errorf("%w: %w", ctx.Err(), err)
