@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Code over several lines keeps its lines when the page writes a document as Markdown, also where a line
+  starts with a character such as `-`, `#` or `|`. A comment or code over several lines in a heading or in
+  a table no longer breaks that heading or table: its lines become one line there. Two or more line breaks
+  at the end of a paragraph or a heading no longer leave a backslash there, and the heading stays a heading.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-10563

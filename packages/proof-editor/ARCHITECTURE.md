@@ -37,11 +37,35 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 
-- The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
+- The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/covered-cells.ts`, `src/breaks-at-the-end.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
+
+- A reader matches the references of a footnote with its definition by the characters that spell the name in the Markdown, before it decodes them.
+  So the writer spells one name in one way wherever it stands (`src/footnote-writer.ts`).
+
+- A footnote that is the only block of a list item, and whose text starts on the line below its name, makes that item spaced when it is read.
+  The writer starts the text there only for a spaced item that the reader would else take as one without space (`noteFootnotesThatSpaceItems` in `src/footnote-writer.ts`).
+
+- A Markdown table has no cell over several columns or rows.
+  The writer puts an empty cell in each place that such a cell covers, so each cell after it stays under its own heading (`src/covered-cells.ts`).
+  It counts at most 1,000 columns for one cell and 100,000 covered cells for one document, the two numbers of the Go writer (`maxColspan` and `maxSpanCells` in `packages/envoy/internal/dispatch/pmdoc/render_table.go`).
+  The tables of one document grow by at most 10,000 cells in all, because a longer text holds the page for seconds.
+  A table past one of these limits is written without the empty cells, where the Go writer fills cells until its budget ends.
+
+- Markdown has no form for a line break at the end of a paragraph or a heading.
+  The writer leaves out all of them, as the Go writer does (`src/breaks-at-the-end.ts`).
+
+- Markdown has no form for some line breaks in code and in a comment: in a heading of level 3 to 6, in a table cell, in a comment that opens a heading, and in code that would open a code fence.
+  The writer puts a space there, as the Go writer does, so both copies read one document with all its words (`src/literal-line-breaks.ts`).
+  Elsewhere it keeps each break, and it reads the written block where a line can open another block.
+  If the block does not read back, the writer joins such a line of code with a space, and puts four spaces before such a line of a comment.
+  It reads a whole block at a time, because a reading for each line takes seconds for long code.
 
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
+
+- The editor and the Go parser follow one rule for the ends of lines (`src/line-feeds.ts`), for the link definitions that stay as text because nothing uses them, and for the spacing of a list item that holds a definition (both in `src/link-definitions.ts`).
+  The server reads what the editor wrote and the editor reads what the server stored, so a change to one of these rules changes both sides.
 
 - The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
   A change to the rule changes the corpus and both runners in one change.

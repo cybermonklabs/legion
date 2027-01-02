@@ -11,7 +11,7 @@ type Break = Parameters<typeof defaultHandlers.break>[0];
 type Html = Parameters<typeof defaultHandlers.html>[0];
 type Root = Parameters<typeof defaultHandlers.root>[0];
 
-const PAST_ANY_BLOCK = "    ";
+export const PAST_ANY_BLOCK = "    ";
 
 const UNNAMED_BLOCK_START = /^<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/;
 const RAW_BLOCK_START = new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[\\t\\n\\r >]|$)`, "i");
@@ -41,7 +41,11 @@ function interruptsParagraph(html: string, alone: boolean): boolean {
   );
 }
 
-function indexIn(parent: Parent, node: Break | Html, state: State): number {
+export function opensHtmlBlock(html: string): boolean {
+  return interruptsParagraph(html, true);
+}
+
+export function indexIn(parent: Parent, node: unknown, state: State): number {
   const index = state.indexStack[state.indexStack.length - 1] ?? -1;
   return parent.children[index] === node
     ? index
@@ -134,6 +138,10 @@ function writesLineEnding(node: Phrasing, parent: Parent, state: State, info: In
 
 const htmlWritten = new WeakMap<State, WeakMap<Html, string>>();
 
+export function forgetWrittenHtml(state: State): void {
+  htmlWritten.delete(state);
+}
+
 function lineBefore(
   parent: Parent,
   index: number,
@@ -158,13 +166,13 @@ function goReadsAsDirective(line: string): boolean {
   return /^::[A-Za-z0-9_-]/.test(read) || (/^:[A-Za-z0-9_-]/.test(read) && read.includes("{"));
 }
 
-const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
+export const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
   rawHtml: "refuse",
   softBreaks: "space",
   typedBlocks: { mode: "none" },
 });
 
-function engineKeepsLine(above: string, line: string): boolean {
+export function engineKeepsLine(above: string, line: string): boolean {
   const [paragraph, ...rest] = engineReader.parse(`|\n${above}\n${line}`).children;
   return rest.length === 0 && paragraph?.type === "paragraph" && paragraph.position?.end.line === 3;
 }
