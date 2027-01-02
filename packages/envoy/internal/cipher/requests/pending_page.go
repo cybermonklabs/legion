@@ -57,7 +57,8 @@ func pendingPageQuery(follows, start, direction string) string {
 // PendingPageForApprover is one page of the records PendingForApprover answers for states, in one
 // order by creation time and then id, whatever their state. The rules that hide a record from
 // approver are applied to the records a read found, so a page can hold fewer than its limit; it reads
-// on until it holds one, and is empty only where none follows. The last page names no next one.
+// on until it holds one, and is empty only where none follows. The last page names no next one. The
+// cursor goes to the approver as it is, so it names a record that the page shows and never a hidden one.
 func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, states PendingStates, page PendingPage) ([]PendingSummary, *PendingCursor, error) {
 	login := record.CanonicalLogin(approver)
 	approvers := append([]string{login, record.AnyoneApprover}, m.groupApprovers(login, true)...)
@@ -88,15 +89,13 @@ func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, s
 		if err != nil {
 			return nil, nil, err
 		}
-		if len(visible) > page.Limit {
-			end := visible[page.Limit-1]
-			return visible[:page.Limit], &PendingCursor{RequestedAt: end.RequestedAt, RecordID: end.RecordID}, nil
-		}
-		if found <= size {
+		if len(visible) <= page.Limit && found <= size {
 			return visible, nil, nil
 		}
 		if len(visible) > 0 {
-			return visible, &last, nil
+			visible = visible[:min(page.Limit, len(visible))]
+			end := visible[len(visible)-1]
+			return visible, &PendingCursor{RequestedAt: end.RequestedAt, RecordID: end.RecordID}, nil
 		}
 		madeAt, id = last.RequestedAt, last.RecordID
 	}

@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"encoding/json"
-	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -157,11 +156,19 @@ func (p *program) launcherOf(r *http.Request) (*launcherCredential, error) {
 	return credential, nil
 }
 
-func (p *program) enrolledOf(r *http.Request) (*enrollment, error) {
+// enrolledOf answers notLive for an enrollment that ended. The helper enrolls again only where a refusal
+// is ENROLLMENT_NOT_LIVE, or PROOF_INVALID with the words "not live".
+func (p *program) enrolledOf(r *http.Request, notLive error) (*enrollment, error) {
 	proof, thumbprint, valid := proofOf(r)
+	if !valid || proof.EnrollmentID == "" {
+		return nil, refuse(http.StatusUnauthorized, "PROOF_INVALID", "the proof is not a session's, or not for this request")
+	}
 	enrolled := p.enrolled[proof.EnrollmentID]
-	if !valid || !enrolled.isLive() || enrolled.thumbprint != thumbprint || !p.isFirstUse(proof.ID, time.Now().Add(2*clockSkew)) {
-		return nil, refuse(http.StatusUnauthorized, "PROOF_INVALID", "the proof is not that of a live enrollment")
+	if !enrolled.isLive() {
+		return nil, notLive
+	}
+	if enrolled.thumbprint != thumbprint || !p.isFirstUse(proof.ID, time.Now().Add(2*clockSkew)) {
+		return nil, refuse(http.StatusUnauthorized, "PROOF_INVALID", "the key is not the enrolled one, or the proof was used before")
 	}
 	return enrolled, nil
 }
@@ -296,18 +303,24 @@ func (p *program) carried(r *http.Request) (reply, error) {
 }
 
 func (p *program) renew(r *http.Request) (reply, error) {
-	enrolled, err := p.enrolledOf(r)
+	enrolled, err := p.enrolledOf(r, refuse(http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", "enrollment is not live"))
 	if err != nil {
 		return reply{}, err
 	}
-	if enrolled.id != r.PathValue("id") {
-		return reply{}, refuse(http.StatusUnauthorized, "PROOF_INVALID", "the proof names another enrollment")
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		return reply{}, refuse(http.StatusBadRequest, "ENROLLMENT_ID_INPUT", "the enrollment id is not a uuid")
+	}
+	if id.String() != enrolled.id {
+		return reply{}, refuse(http.StatusForbidden, "NOT_YOURS", "a session may only renew its own enrollment")
 	}
 	var body struct {
 		PodToken *string `json:"pod_token"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
-		return reply{}, refuse(http.StatusBadRequest, "INVALID_REQUEST", "the body is not POST /v1/enrollments/{id}/renew's shape: "+err.Error())
+	if r.ContentLength != 0 {
+		if err := strictly(r, &body); err != nil {
+			return reply{}, refuse(http.StatusBadRequest, "INVALID_RENEWAL", "the body is not POST /v1/enrollments/{id}/renew's shape: "+err.Error())
+		}
 	}
 	if body.PodToken != nil {
 		if _, err := p.podOf(*body.PodToken, enrolled.runtimeID); err != nil {
@@ -319,7 +332,7 @@ func (p *program) renew(r *http.Request) (reply, error) {
 }
 
 func (p *program) self(r *http.Request) (reply, error) {
-	enrolled, err := p.enrolledOf(r)
+	enrolled, err := p.enrolledOf(r, refuse(http.StatusUnauthorized, "PROOF_INVALID", "proof invalid: not live"))
 	if err != nil {
 		return reply{}, err
 	}

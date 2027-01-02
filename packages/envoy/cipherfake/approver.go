@@ -37,7 +37,7 @@ func approverOf(login string) (string, error) {
 
 func (r *PendingRow) isInInboxOf(login string) bool {
 	if r.Approver == Anyone {
-		return r.Operator != "" && sameLogin(r.Operator, login)
+		return r.Operator == "" || sameLogin(r.Operator, login)
 	}
 	return sameLogin(r.Approver, login)
 }
@@ -67,7 +67,7 @@ func (b *Broker) listPending(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	page, err := pageOf(query)
+	page, err := pageOf(r.URL.RawQuery)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +145,11 @@ type page struct {
 }
 
 // pageOf is the page that query asks for, or nil where it asks for the whole list.
-func pageOf(query url.Values) (*page, error) {
+func pageOf(rawQuery string) (*page, error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, refuse(http.StatusBadRequest, "PAGE_INVALID", "the query string cannot be read")
+	}
 	if !query.Has("limit") && !query.Has("after") && !query.Has("sort") {
 		return nil, nil
 	}
@@ -190,14 +194,12 @@ func (p *page) read(rows []PendingRow, login string) ([]PendingRow, *place) {
 		read := rows[:min(size, len(rows))]
 		rows = rows[len(read):]
 		shown := inInboxOf(login, read)
-		if len(shown) > p.limit {
-			shown = shown[:p.limit]
-			read = shown
-		} else if len(rows) == 0 {
+		if len(shown) <= p.limit && len(rows) == 0 {
 			return shown, nil
 		}
 		if len(shown) > 0 {
-			next := read[len(read)-1].place()
+			shown = shown[:min(p.limit, len(shown))]
+			next := shown[len(shown)-1].place()
 			return shown, &next
 		}
 	}
