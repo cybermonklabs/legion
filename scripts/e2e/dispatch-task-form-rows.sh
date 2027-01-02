@@ -98,16 +98,11 @@ dispatch_task_form_start_pg() {
   dispatch_driver_in_dir "$root/packages/dispatch" bun -e \
     'import {sqlAt} from "./e2e/psql"; console.log(await sqlAt(process.env.DISPATCH_TEST_DATABASE_URL!, ["select version(); show fsync; show synchronous_commit; show pg_textsearch.compress_segments;"]));'
 }
-dispatch_task_form_archive_base() {
+dispatch_task_form_writers_base() {
   local base
-  mkdir -p "$work/writers-base"
   base=$(git -C "$root" rev-parse --verify "$writers_base^{commit}") || return
   printf '%s\n' "$base" > "$out/writers-base-commit.txt"
   printf 'writers_base_commit=%s\n' "$base" >> "$out/inputs.txt"
-  git -C "$root" archive "$writers_base" | tar -x -C "$work/writers-base"
-}
-dispatch_task_form_strict() {
-  jq -e '[.. | objects | select(has("verdict")) | .verdict] as $v | ($v | length) > 0 and all($v[]; . == "equal" or . == "refused at both")' "$1"
 }
 dispatch_task_form_check install dispatch_driver_in_dir "$root" bun install --frozen-lockfile
 if dispatch_task_form_selected task-form || dispatch_task_form_selected drawing; then
@@ -146,16 +141,10 @@ if dispatch_task_form_selected drawing; then
   done
 fi
 if dispatch_task_form_selected writers; then
-  dispatch_task_form_check writers-base dispatch_task_form_archive_base
-  dispatch_task_form_check install-writers-base dispatch_driver_in_dir "$work/writers-base" bun install --frozen-lockfile
-  pmdoc=$root/packages/envoy/internal/dispatch/pmdoc
-  dispatch_task_form_check writers-main-fixtures dispatch_driver_in_dir "$pmdoc" bun run gen/compare-writers.ts \
-    --base "$work/writers-base" --head "$root" \
-    --fixtures "$work/writers-base/packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json" --report "$out/writers-main-fixtures.json"
-  dispatch_task_form_check writers-head-fixtures dispatch_driver_in_dir "$pmdoc" bun run gen/compare-writers.ts \
-    --base "$work/writers-base" --head "$root" --report "$out/writers-head-fixtures.json"
-  dispatch_task_form_check strict-main-fixtures dispatch_task_form_strict "$out/writers-main-fixtures.json"
-  dispatch_task_form_check strict-head-fixtures dispatch_task_form_strict "$out/writers-head-fixtures.json"
+  dispatch_task_form_check writers-base dispatch_task_form_writers_base
+  dispatch_task_form_check writers bash "$root/packages/envoy/internal/dispatch/pmdoc/gen/differential.sh" \
+    --base "$writers_base" --generated 400 --out "$work/writers"
+  dispatch_task_form_check writers-report cp "$work/writers/report.jsonl" "$out/writers-report.jsonl"
 fi
 if dispatch_task_form_selected task-form || dispatch_task_form_selected go-excerpts; then
   dispatch_task_form_check postgres dispatch_task_form_start_pg
