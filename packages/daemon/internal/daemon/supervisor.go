@@ -344,6 +344,9 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			return nil, err
 		}
 		dropped := supervise.DropStaleStartFailure(&c)
+		if c.Locator != nil && !supervise.IsGone(c.State) {
+			c.Locator, c.State, c.BootRelaunchOwed = nil, supervise.StateQueued, true
+		}
 		unfinishedLaunch := c.UnfinishedLaunch()
 		repaired := unfinishedLaunch && c.State != supervise.StateLaunching
 		if repaired {
