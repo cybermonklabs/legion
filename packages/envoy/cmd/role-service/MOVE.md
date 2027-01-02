@@ -259,6 +259,9 @@ envoy-role-service change-group --group small --roles ACME.reviewer,ACME.tester
 
 `change-group` takes another list only while both groups are at one side and no move is open.
 So wait until the group `rest` has followed, or until the small group has gone back.
+It also waits while the two groups have different places in the listeners' log and the later place is less than 72 hours old, as it is after a move.
+Its refusal names the time from which it takes the list, so run it again then.
+Until then the list that the command went on with counts.
 
 If neither record comes from a move, the command ends with code 4 and prints both lists.
 Only a person can say which one is right: write that one with the `change-group` line that the command prints.
