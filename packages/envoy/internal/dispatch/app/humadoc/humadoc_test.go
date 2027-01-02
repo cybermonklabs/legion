@@ -468,54 +468,60 @@ func TestTheHumaPartStatesAKeyedWrite(t *testing.T) {
 }
 
 func TestTheHumaPartStatesRefusalsInTheProblemForm(t *testing.T) {
-	set := routing.NewSet("problems", routing.Policy{})
-	routing.Declare(set, routing.Operation[struct {
-		ID string `path:"id"`
-	}, noteOutput]{
-		Huma:   huma.Operation{Method: http.MethodPost, Path: "/kept/{id}", Description: "Keep a note."},
-		Policy: routing.Policy{RequiresRequestKey: true},
-	})
-	inputs := testInputs(2)
-	inputs.Operations = nil
-	for _, facts := range servedBefore(set) {
-		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Keyed: true, Form: refusalform.V2Problem, Responses: []routing.ResponseEntry{
-			{Status: http.StatusCreated, Bodies: []routing.StatusBody{{Body: note{}}}},
-			{Status: http.StatusConflict, Bodies: []routing.StatusBody{{Body: noteTip{}}}, Plain: true, PlainAt: 1},
-		}})
-	}
-	part, err := Build(2, inputs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stated struct {
-		Responses map[string]struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"responses"`
-	}
-	if err := json.Unmarshal(part.Paths["/api/v2/kept/{id}"]["post"], &stated); err != nil {
-		t.Fatal(err)
-	}
-	for status, want := range map[string]string{
-		"201": `{"application/json":{"schema":{"$ref":"#/components/schemas/Note"}},"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}`,
-		"409": `{"application/problem+json":{"schema":{"anyOf":[
+	for _, form := range []refusalform.Form{refusalform.V2Problem, refusalform.V2Cases} {
+		t.Run(form.String(), func(t *testing.T) {
+			set := routing.NewSet("problems", routing.Policy{})
+			routing.Declare(set, routing.Operation[struct {
+				ID string `path:"id"`
+			}, noteOutput]{
+				Huma:   huma.Operation{Method: http.MethodPost, Path: "/kept/{id}", Description: "Keep a note."},
+				Policy: routing.Policy{RequiresRequestKey: true},
+			})
+			inputs := testInputs(2)
+			inputs.Operations = nil
+			for _, facts := range servedBefore(set) {
+				inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Keyed: true, Form: form, Responses: []routing.ResponseEntry{
+					{Status: http.StatusCreated, Bodies: []routing.StatusBody{{Body: note{}}}},
+					{Status: http.StatusBadRequest, Plain: true},
+					{Status: http.StatusConflict, Bodies: []routing.StatusBody{{Body: noteTip{}}}, Plain: true, PlainAt: 1},
+				}})
+			}
+			part, err := Build(2, inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stated struct {
+				Responses map[string]struct {
+					Content json.RawMessage `json:"content"`
+				} `json:"responses"`
+			}
+			if err := json.Unmarshal(part.Paths["/api/v2/kept/{id}"]["post"], &stated); err != nil {
+				t.Fatal(err)
+			}
+			for status, want := range map[string]string{
+				"201": `{"application/json":{"schema":{"$ref":"#/components/schemas/Note"}},"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}`,
+				"400": `{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemWithInvocationSteps"}}}`,
+				"409": `{"application/problem+json":{"schema":{"anyOf":[
 			{"$ref":"#/components/schemas/NoteTipProblemWithInvocationSteps"},{"$ref":"#/components/schemas/ProblemWithInvocationSteps"}]}}}`,
-		"default": `{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemWithInvocationSteps"}}}`,
-	} {
-		requireJSON(t, "the content of "+status, stated.Responses[status].Content, want)
-	}
-	for name, want := range map[string][]string{
-		"NoteTipProblem":                    {"detail", "status", "tip", "title", "type"},
-		"NoteTipProblemWithInvocationSteps": {"detail", "invocation_steps", "status", "tip", "title", "type"},
-	} {
-		var schema struct {
-			Properties map[string]json.RawMessage `json:"properties"`
-		}
-		if err := json.Unmarshal(part.Schemas[name], &schema); err != nil {
-			t.Fatalf("read the schema %s: %v", name, err)
-		}
-		if got := slices.Sorted(maps.Keys(schema.Properties)); !slices.Equal(got, want) {
-			t.Errorf("the schema %s holds %q, want %q", name, got, want)
-		}
+				"default": `{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemWithInvocationSteps"}}}`,
+			} {
+				requireJSON(t, "the content of "+status, stated.Responses[status].Content, want)
+			}
+			for name, want := range map[string][]string{
+				"NoteTipProblem":                    {"detail", "status", "tip", "title", "type"},
+				"NoteTipProblemWithInvocationSteps": {"detail", "invocation_steps", "status", "tip", "title", "type"},
+			} {
+				var schema struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+				}
+				if err := json.Unmarshal(part.Schemas[name], &schema); err != nil {
+					t.Fatalf("read the schema %s: %v", name, err)
+				}
+				if got := slices.Sorted(maps.Keys(schema.Properties)); !slices.Equal(got, want) {
+					t.Errorf("the schema %s holds %q, want %q", name, got, want)
+				}
+			}
+		})
 	}
 }
 

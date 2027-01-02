@@ -59,10 +59,10 @@ func (s RefusalSchemas) Answers(
 					return nil, fmt.Errorf("its refusal %d: %w", entry.Status, err)
 				}
 			}
-			if s.Form == refusalform.V2Problem {
+			if s.Form.Problem() {
 				entry.MediaType = refusalform.ProblemContentType
 			}
-		case s.Form == refusalform.V2Problem && s.Step != nil && entry.Status/100 == 2 && entry.Status != http.StatusNoContent:
+		case s.Form.Problem() && s.Step != nil && entry.Status/100 == 2 && entry.Status != http.StatusNoContent:
 			if entry.Problem, err = s.keptProblem(kept[entry.Status], schema); err != nil {
 				return nil, fmt.Errorf("its refusal %d: %w", entry.Status, err)
 			}
@@ -81,7 +81,7 @@ func (s RefusalSchemas) Answers(
 
 func (s RefusalSchemas) defaultRefusal(plain map[string]any) map[string]any {
 	body := "its code and its message, which every refusal this route does not give a richer body writes (writeError)."
-	if s.Form == refusalform.V2Problem {
+	if s.Form.Problem() {
 		body = "an RFC 9457 problem of " + body
 	}
 	return map[string]any{
@@ -92,7 +92,7 @@ func (s RefusalSchemas) defaultRefusal(plain map[string]any) map[string]any {
 }
 
 func (s RefusalSchemas) refusal(body map[string]any) (map[string]any, error) {
-	if s.Form == refusalform.V2Problem {
+	if s.Form.Problem() {
 		problem, err := s.problemOf(body)
 		if err != nil {
 			return nil, err
@@ -163,7 +163,7 @@ func (s RefusalSchemas) withHeader(body map[string]any) (map[string]any, error) 
 
 func (s RefusalSchemas) stepped(schema map[string]any) (map[string]any, error) {
 	if name, named := ComponentName(schema); named {
-		if s.Form != refusalform.V2Problem && strings.HasSuffix(name, "Problem") {
+		if !s.Form.Problem() && strings.HasSuffix(name, "Problem") {
 			return nil, fmt.Errorf("the refusal body %s has the name of a problem, which holds its invocation steps under another member", name)
 		}
 		return s.derived(name, "WithInvocationSteps", s.stepped)
