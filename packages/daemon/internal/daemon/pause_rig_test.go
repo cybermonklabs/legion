@@ -799,8 +799,15 @@ func (r *pauseDaemonRig) runLegacyPauseStop(id int64, token claim.Token, elapsed
 	started := time.Now()
 	stop := r.openLegacyPauseStop(id, token)
 	opened := time.Now()
+	var handling *gotrace.Task
+	if len(elapsed) != 0 && gotrace.IsEnabled() {
+		_, handling = gotrace.NewTask(r.ctx, "paced resume legacy stop handle")
+	}
 	r.handle(token, stop)
 	handled := time.Now()
+	if handling != nil {
+		handling.End()
+	}
 	r.awaitState(token, supervise.StateQueued, "the earlier daemon's stop has ended")
 	observed := time.Now()
 	if _, err := r.st.EndPauseStop(r.ctx, id, token, store.PauseStopStopped, r.clock.Now().UTC()); err != nil {

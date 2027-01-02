@@ -435,6 +435,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 
 	paused := r.pauseProject()
 	pausePhase("pause request")
+	stopProfile := startPauseLaunchProfile(t)
 	var legacyStopTime [4]time.Duration
 	legacyStops := 0
 	for n := 1; n <= roles; n++ {
@@ -445,9 +446,12 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		legacyStops, legacyStopTime[0], legacyStopTime[1], legacyStopTime[2], legacyStopTime[3])
 	pausePhase("legacy stop replay")
 	for n := 1; n <= woken; n++ {
+		_, wake := gotrace.NewTask(r.ctx, "paced resume listener wake")
 		r.applyFact("listener", fmt.Sprintf("wake-%d", n), intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(worker(n)),
 			At: r.clock.Now(), Report: fmt.Sprintf("report-%d", n)})
+		wake.End()
 	}
+	stopProfile()
 	pausePhase("listener wakes")
 	for _, n := range noticed {
 		r.enqueue(r.issue(n), record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing,
@@ -495,7 +499,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	t.Logf("pause guarded queue observations: polls=%d pacer=%s state reads=%d duration=%s",
 		queuePolls, queuePacerTime, queueStateReads, queueStateTime)
 	pausePhase("queue all paced launches")
-	stopProfile := startPauseLaunchProfile(t)
 	r.runPacing(before, launches, func(launch waveLaunch) {
 		for _, n := range noticed {
 			if launch.claim == worker(n) {
@@ -504,7 +507,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 			}
 		}
 	}, nil)
-	stopProfile()
 	pausePhase("pace all launches")
 	made := r.rt.launches()[before:]
 	if len(made) != launches {
@@ -615,7 +617,7 @@ func startPauseLaunchProfile(t *testing.T) func() {
 	if dir == "" {
 		dir = t.TempDir()
 	}
-	file, err := os.Create(filepath.Join(dir, "paced-resume-launch.trace"))
+	file, err := os.Create(filepath.Join(dir, "paced-resume-pause-work.trace"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -628,7 +630,7 @@ func startPauseLaunchProfile(t *testing.T) func() {
 		if err := file.Close(); err != nil {
 			t.Error(err)
 		}
-		t.Log("paced-resume launch trace: paced-resume-launch.trace")
+		t.Log("paced-resume pause work trace: paced-resume-pause-work.trace")
 	})
 	t.Cleanup(stop)
 	return stop
