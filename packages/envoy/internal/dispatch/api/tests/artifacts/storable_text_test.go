@@ -126,10 +126,10 @@ func nulListener(t *testing.T) *httptest.Server {
 }
 
 // Every route that stores caller text refuses a U+0000 in any text field it takes, before it
-// writes anything: 400 NUL_CHARACTER naming the field, rather than the 500 of the statement
-// PostgreSQL refuses. The input layer makes the check once, for a JSON body's every string and
-// member name, a multipart upload's every field and its markdown file, and every path and query
-// parameter, so each row below is a route and one of its text fields.
+// writes anything: 400 naming the field, rather than the 500 of the statement PostgreSQL refuses.
+// The input layer answers NUL_CHARACTER, for a JSON body's every string and member name, a multipart
+// upload's every field and its markdown file, and every path and query parameter. Where Huma reads the
+// body, its reader answers INVALID_INPUT. Each row below is a route and one of its text fields.
 func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{

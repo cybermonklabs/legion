@@ -61,7 +61,7 @@ func RequirePlanDocumentWriteBy(ctx context.Context, headers http.Header, tx pgx
 	if !ok {
 		return core.ErrNoAdmittedCaller
 	}
-	writer := core.IssueWriter{Actor: author, Credential: caller.Credential, Caller: caller, CallerProject: core.ProjectOfHeaders(headers, caller)}
+	writer := core.IssueWriterOf(headers, caller, author)
 	managed, err := PlanDocumentWriteRefusal(ctx, tx, writer, artifact)
 	if err != nil || !managed {
 		return err

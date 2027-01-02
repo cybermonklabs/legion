@@ -610,8 +610,8 @@ func TestAPictureReadAsADocumentAnswersTheCodeOfItsAPI(t *testing.T) {
 // GET /api/v2/artifacts/{id}/changes answers the change set GET /api/v1/artifacts/{id}/changes
 // answers, its two versions named by the decoded query's version_from and version_to.
 // /api/v1 keeps its own keys, and from
-// and to are no keys of the /api/v2 row, so a /api/v2 query naming them is refused 400
-// QUERY_KEY_UNKNOWN as any undeclared key is. A pair the /api/v2 row does not take is 400
+// and to are no keys of the /api/v2 route, so a /api/v2 query naming them is refused 400
+// QUERY_KEY_UNKNOWN as any undeclared key is. A pair the /api/v2 route does not take is 400
 // INVALID_INPUT, a version the document does not have 404 VERSION_NOT_FOUND, and an id that names no
 // artifact 404 ARTIFACT_NOT_FOUND.
 func TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys(t *testing.T) {

@@ -19,12 +19,6 @@ import (
 func Operations(server func() *core.Server) []routing.Binding {
 	handle := documentHandlers{server}
 	byID := documentkit.DocumentIDHook(server)
-	blockByID := func(ctx context.Context, viewer any, path routing.PathValues, hole, prefix string) (string, error) {
-		if hole == "block_id" {
-			return requestkit.Of(server()).BlockOfDocument(ctx, viewer.(model.Viewer), path, prefix)
-		}
-		return byID(ctx, viewer, path, hole, prefix)
-	}
 	write := routing.Hooks{ID: byID, Project: func(ctx context.Context, path routing.PathValues) (string, bool, error) {
 		s := server()
 		return requestkit.Of(s).ProjectOfArtifact(ctx, s.Database(), path)
@@ -34,7 +28,7 @@ func Operations(server func() *core.Server) []routing.Binding {
 		routing.Bind(documents.Rename, handle.rename, write),
 		routing.Bind(documents.Remove, handle.remove, write),
 		routing.Bind(documents.Changes, handle.changes, routing.Hooks{ID: byID}),
-		routing.Bind(documents.Block, handle.block, routing.Hooks{ID: blockByID}),
+		routing.Bind(documents.Block, handle.block, routing.Hooks{ID: byID}),
 		routing.Bind(documents.Rebuild, handle.rebuild, write),
 	}
 }

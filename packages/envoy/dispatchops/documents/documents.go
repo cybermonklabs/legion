@@ -118,21 +118,11 @@ var Block = routing.Declare(Operations, routing.Operation[BlockInput, BlockAnswe
 			"BLOCK_NOT_FOUND for a block the live document does not hold, " +
 			"400 INVALID_INPUT for a file or an image, 404 ARTIFACT_NOT_FOUND.",
 	},
-	Policy: routing.Policy{
-		Versions: routing.OnlyV2,
-		Caller:   routing.Caller{Kind: routing.CallerSignedIn},
-		Sight:    routing.SightPath,
-		Read:     routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-		Resource: "blocks",
-		Kind:     routing.KindItem,
-		Key:      "{block_id}",
-		IDs:      &routing.IDRoute{Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound},
-		Refusals: []apicode.Refusal{
-			missing, deleted, valueInvalid, serviceDown, newerContent, outsideSchema,
-			{Condition: apicode.BlockMissing, Code: apicode.BlockNotFound},
-			{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable},
-		},
-	},
+	Policy: blockRead(
+		missing, deleted, valueInvalid, serviceDown, newerContent, outsideSchema,
+		apicode.Refusal{Condition: apicode.BlockMissing, Code: apicode.BlockNotFound},
+		apicode.Refusal{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable},
+	),
 })
 
 var Rebuild = routing.Declare(Operations, routing.Operation[RebuildInput, RebuildAnswer]{
@@ -186,6 +176,12 @@ func reads(resource string, kind routing.ResourceKind, refusals ...apicode.Refus
 		IDs:      &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 		Refusals: refusals,
 	}
+}
+
+func blockRead(refusals ...apicode.Refusal) routing.Policy {
+	policy := reads("blocks", routing.KindItem, refusals...)
+	policy.Key, policy.IDs.Blocks, policy.IDs.BlockNotFound = "{block_id}", true, apicode.BlockNotFound
+	return policy
 }
 
 func rebuilds(refusals ...apicode.Refusal) routing.Policy {

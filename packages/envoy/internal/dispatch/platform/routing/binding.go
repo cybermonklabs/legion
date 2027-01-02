@@ -139,7 +139,7 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 //
 // Project is the project the request's path addresses and whether it is private; "" with a nil
 // error means the path addresses nothing. DocumentOwner is the project of the document the path
-// names, for the hidden-document check. ID resolves the path's hole (id or block_id) from its
+// names, for the hidden-document check. ID resolves the path's hole id from its
 // prefix, among the rows that viewer, a value of Callers.Viewer, sees: "" means that none of them starts
 // with it, and a row that the viewer does not see counts as none, or its prefix would tell the caller
 // that it exists. A prefix that two of them start with is an error.

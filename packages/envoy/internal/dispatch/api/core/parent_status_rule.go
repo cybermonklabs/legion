@@ -79,11 +79,15 @@ func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (I
 }
 
 func (s *Server) IssueWriterAs(r *http.Request, caller, actor model.Actor) (IssueWriter, error) {
-	callerProject, err := s.CallerProject(r)
-	if err != nil {
-		return IssueWriter{}, err
+	if _, _, admitted := AdmittedCallerOf(r); !admitted {
+		return IssueWriter{}, ErrNoAdmittedCaller
 	}
-	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, nil
+	return IssueWriterOf(r.Header, caller, actor), nil
+}
+
+// IssueWriterOf is the writer that caller, the admitted caller of the request with these headers, writes as for actor.
+func IssueWriterOf(headers http.Header, caller, actor model.Actor) IssueWriter {
+	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: ProjectOfHeaders(headers, caller)}
 }
 
 type StatusChangeOptions struct {

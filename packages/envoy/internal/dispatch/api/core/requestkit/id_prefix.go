@@ -60,18 +60,17 @@ func ResolveShortIDs(
 	sees model.Viewer,
 	wholeID core.WholeIDRead,
 ) (*apicode.Refused, error) {
-	whole := func(name, kind string, scope refs.Scope, prefix string) (string, error) {
-		if hook != nil {
-			return hook(ctx, sees, path, name, prefix)
-		}
-		return wholeID(kind, scope, prefix)
-	}
 	if id != "" {
 		scope := refs.Scope{}
 		if entry.WithinIssue {
 			scope.IssueKey = path.PathValue("key")
 		}
-		named, err := whole("id", entry.Kind, scope, id)
+		if hook == nil {
+			hook = func(_ context.Context, _ any, _ routing.PathValues, _, prefix string) (string, error) {
+				return wholeID(entry.Kind, scope, prefix)
+			}
+		}
+		named, err := hook(ctx, sees, path, "id", id)
 		if err != nil {
 			return nil, err
 		}
@@ -86,26 +85,11 @@ func ResolveShortIDs(
 	if err != nil || document == "" {
 		return nil, err
 	}
-	named, err := whole("block_id", "block", refs.Scope{Document: document}, blockID)
+	named, err := wholeID("block", refs.Scope{Document: document}, blockID)
 	if err != nil {
 		return nil, err
 	}
 	return setWholeID(set, "block_id", "block", blockID, named, prefixNotFound{code: entry.BlockNotFound}), nil
-}
-
-// BlockOfDocument is the whole id of the block of the document of path whose id starts with prefix, or "" where the
-// viewer sees no such document or it has no such block.
-func (s *Server) BlockOfDocument(ctx context.Context, viewer model.Viewer, path routing.PathValues, prefix string) (string, error) {
-	caller, human, admitted := core.AdmittedCallerIn(ctx)
-	if !admitted {
-		return "", core.ErrNoAdmittedCaller
-	}
-	document, err := documentRefKey(ctx, s.Database(), path.PathValue("id"), viewer)
-	if err != nil || document == "" {
-		return "", err
-	}
-	return core.WholeID(ctx, s.Database(), "block", refs.Scope{Document: document}, prefix, caller,
-		refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: viewer, Documents: true})
 }
 
 func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (readable bool, err error) {
