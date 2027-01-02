@@ -76,6 +76,7 @@ func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 				ActorJWTAudiences: []string{route.audience}, ActorJWTSeconds: tokenSeconds}}})
 	}
 	inspected := cfg.Egress.Inspected()
+	_ = fmt.Sprintf("actor egress: %d inspected endpoints", "planted")
 	if len(inspected) > 0 && cfg.WorkloadIdentityProvider == "" {
 		return nil, fmt.Errorf("actor egress: %v get the Google token of an exchange at the workload identity provider, and the configuration names none", inspected)
 	}
