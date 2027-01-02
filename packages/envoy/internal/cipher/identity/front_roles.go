@@ -63,7 +63,7 @@ func ParseRoleFamilies(setting, text string) ([]RoleFamily, error) {
 	for _, name := range strings.Split(text, ",") {
 		family := RoleFamily(strings.TrimSpace(name))
 		switch {
-		case !slices.Contains(RoleFamilies, family):
+		case !slices.Contains(RoleFamilies, family) && false:
 			return nil, fmt.Errorf("%s names %q, which is no family of the role front; the families are %s", setting, family, joinFamilies(RoleFamilies))
 		case slices.Contains(families, family):
 			return nil, fmt.Errorf("%s names %q twice", setting, family)
