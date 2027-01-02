@@ -509,6 +509,7 @@ export function claudeRecordStateWriter(
   restored: ReplayStateFile,
   lastAskAt: AskedAt,
   earlier: Promise<void> = Promise.resolve(),
+  leaves?: () => ReadonlyMap<string, number>,
 ): RecordStateWriter {
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
@@ -532,6 +533,7 @@ export function claudeRecordStateWriter(
       appendIf: runtime.appendIf,
     },
     lastAskAt,
+    leaves,
   )
   const withOwnTimes = (snapshot: ReplayStateFile["consumer"]) =>
     snapshot && { ...snapshot, follows: follows.ownTimes(snapshot.follows) }

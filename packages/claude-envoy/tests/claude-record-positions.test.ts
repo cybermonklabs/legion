@@ -154,6 +154,38 @@ test("a follow that another process of the session saved survives the next save,
   }
 })
 
+test("the state that a move back to the session reads has the time of another process's follow only once a position has it", async () => {
+  const configDir = temporary()
+  const transcriptPath = join(configDir, `${sessionId}.jsonl`)
+  await writeFile(transcriptPath, "")
+  const processAt = (now: number) => {
+    const active = createClaudeRecordRuntime({
+      binding,
+      records: createClaudeHostRecords({ binding, configDir, transcriptPath }),
+      now: () => now,
+    })
+    return { active, writer: claudeRecordStateWriter(active, { ledger: [] }, NO_ASKS) }
+  }
+  const here = processAt(10)
+  const other = processAt(50)
+  const times = () => here.writer.state().consumer?.follows
+  try {
+    await here.writer.ledger({ ledger: [], state: { topics: [OF_A] } })
+    await other.writer.ledger({ ledger: [], state: { topics: [OF_B] } })
+    await here.writer.takeChanges?.(() => ({ topics: [] }))
+    await here.writer.consumer({ follows: { [OF_A]: 10, [OF_B]: 50 } })
+    const before = times()
+    await other.writer.consumer({ follows: { [OF_B]: 50 } })
+    await here.writer.takeChanges?.(() => ({ topics: [] }))
+    expect({ before, after: times() }).toEqual({
+      before: { [OF_A]: 10 },
+      after: { [OF_A]: 10, [OF_B]: 50 },
+    })
+  } finally {
+    await Promise.all([here.active.close(), other.active.close()])
+  }
+})
+
 async function terminals(followed: readonly string[], names: readonly string[] = []) {
   const configDir = temporary()
   const transcriptPath = join(configDir, `${sessionId}.jsonl`)

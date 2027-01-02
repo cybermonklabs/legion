@@ -51,6 +51,11 @@ const HOUR_MS = 60 * 60_000;
 const REQUESTED_AT = "2026-12-30T12:00:00Z";
 const ASKED = Date.parse(REQUESTED_AT);
 const MINUTE_MS = 60_000;
+const OTHER_TEAM_TOPIC = "notifications.dispatch.issue.CORE-9.>";
+const endedByList = (...topics: readonly string[]) =>
+  `A person asked to end this session's subscription to ${topics.join(", ")}. That subscription ` +
+  "has ended. This comes from Dispatch's list of requests, since the message about it is no longer " +
+  "kept.";
 
 const row = (event_id: string, topics: readonly string[] = [TOPIC]): UnsubscribeRequest => ({
   event_id,
@@ -1018,6 +1023,65 @@ describe("the question for open requests", () => {
     expect(reports(f.steps)).toEqual(["report dispatch-7"]);
   });
 
+  test.each([
+    [
+      "73 hours ago, so its message is gone, names",
+      REQUESTED_AT,
+      [`tell ended.dispatch-7 ${endedByList(TOPIC)}`],
+    ],
+    [
+      "at no known time, names",
+      "0001-01-01T00:00:00Z",
+      [`tell ended.dispatch-7 ${endedByList(TOPIC)}`],
+    ],
+    ["an hour ago, so its message still comes, leaves", "2027-01-02T12:00:00Z", []],
+  ] as const)(
+    "that finds a request made %s to the agent the topic that it ended, once",
+    async (_, requested_at, words) => {
+      const f = removalHost();
+      f.follow(TOPIC, ASKED - MINUTE_MS);
+      f.clock.now = ASKED + 73 * HOUR_MS;
+      f.answers.open = async () => [
+        { ...row(REQUEST.eventId, [TOPIC, OTHER_TEAM_TOPIC]), requested_at },
+      ];
+      const removals = createRemovals(f.host);
+      removals.ask();
+      await settled();
+      removals.ask();
+      await settled();
+      createRemovals(f.host, f.store).start();
+      await settled();
+      expect(f.followed).toEqual(new Set());
+      expect(told(f.steps)).toEqual([...words]);
+    }
+  );
+
+  test("that finds an old request names each topic that it ended in one line to the agent", async () => {
+    const f = removalHost();
+    const topics = [TOPIC, OTHER_TEAM_TOPIC];
+    for (const topic of topics) f.follow(topic, ASKED - MINUTE_MS);
+    f.clock.now = ASKED + 73 * HOUR_MS;
+    f.answers.open = async () => [row(REQUEST.eventId, topics)];
+    createRemovals(f.host).ask();
+    await settled();
+    expect(f.followed).toEqual(new Set());
+    expect(told(f.steps)).toEqual([`tell ended.dispatch-7 ${endedByList(...topics)}`]);
+  });
+
+  test("that finds an old request tells the agent nothing where the topic was followed after it, or was not followed", async () => {
+    const f = removalHost();
+    f.clock.now = ASKED + 73 * HOUR_MS;
+    f.answers.open = async () => [row(REQUEST.eventId)];
+    createRemovals(f.host).ask();
+    await settled();
+    f.follow(TOPIC, ASKED + HOUR_MS);
+    f.answers.open = async () => [row("dispatch-8")];
+    createRemovals(f.host).ask();
+    await settled();
+    expect(f.followed).toEqual(new Set([TOPIC]));
+    expect(told(f.steps)).toEqual([]);
+  });
+
   test("goes again at growing times, at most once an hour, until Dispatch answers", async () => {
     const f = removalHost();
     f.answers.open = async () => {
@@ -1501,6 +1565,41 @@ describe("the save of a list beside another process of the session", () => {
     other("added", TEAM);
     await writer.save({ topics: [TOPIC, OTHER_TOPIC] });
     expect(topics()).toEqual([TOPIC, TEAM, OTHER_TOPIC]);
+  });
+
+  test("gives each topic that was left the time of its leave, and one without a known time that of the save", async () => {
+    const saved: HostRecord[] = [followRecord([TOPIC, OTHER_TOPIC, TEAM])];
+    const leaves = new Map([
+      [TOPIC, T0 - 5],
+      [OTHER_TOPIC, T0 - 2],
+      [ISSUE, T0 - 9],
+    ]);
+    const waits = Promise.withResolvers<void>();
+    const writer = createFollowWriter(
+      {
+        ...followRecords(saved, (batch) => saved.push(...batch)),
+        inOrder: async (write) => {
+          await waits.promise;
+          return await write();
+        },
+      },
+      () => undefined,
+      () => new Map(leaves)
+    );
+    const writing = writer.save({ topics: [ISSUE], unfollowed: [TOPIC] });
+    leaves.clear();
+    waits.resolve();
+    await writing;
+    const { state, leftAt, addedAt } = savedFollows(viewOf(saved));
+    expect({ state, leftAt, added: addedAt.get(ISSUE) }).toEqual({
+      state: { topics: [ISSUE], unfollowed: [TOPIC] },
+      leftAt: new Map([
+        [TOPIC, T0 - 5],
+        [OTHER_TOPIC, T0 - 2],
+        [TEAM, T0],
+      ]),
+      added: T0,
+    });
   });
 
   test("gives its line the time at which the save was asked for, where the save waits", async () => {

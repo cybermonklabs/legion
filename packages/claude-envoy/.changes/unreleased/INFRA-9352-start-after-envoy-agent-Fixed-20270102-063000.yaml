@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A start after `envoy-agent` no longer loses a topic that the agent was asked for since `envoy-agent` last saved
+  its topics, and no longer brings back one of the session's saved topics that the agent left in another process
+  meanwhile. Such a start makes the session's list of topics new, and until now it made that list from what it had
+  read first. A topic that `envoy-agent` itself was asked for can still come back.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-9352
