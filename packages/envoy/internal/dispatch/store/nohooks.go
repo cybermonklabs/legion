@@ -83,6 +83,8 @@ func (*storeHooks) readRoleFor(role string) string { return role }
 
 func (*storeHooks) beforeStepCommit(context.Context, pgx.Tx) {}
 
+func (*storeHooks) beforeFirstTryLock(string, context.CancelCauseFunc) {}
+
 type dbSamplerHooks struct{}
 
 func (*dbSamplerHooks) afterLoad() {}

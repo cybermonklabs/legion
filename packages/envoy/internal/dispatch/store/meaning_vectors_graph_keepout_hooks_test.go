@@ -50,6 +50,7 @@ func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 				err   error
 			}
 			done := make(chan answer, 1)
+			defer underServerBounds(s)()
 			go func() {
 				built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, awaiting(graph))
 				done <- answer{built, err}

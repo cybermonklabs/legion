@@ -27,6 +27,7 @@ type storeHooks struct {
 	retirementHooks                retirementHooks
 	searchIndexHooks               searchIndexHooks
 	afterOwedBuildFailure          func(ctx context.Context, index IndexName)
+	beforeFirstTry                 func(project string, end context.CancelCauseFunc)
 	largeTableBytes                int64
 	readRoleName                   string
 	retired                        []retiredIndex
@@ -214,6 +215,12 @@ func (h *storeHooks) readRoleFor(role string) string { return cmp.Or(h.readRoleN
 func (h *storeHooks) beforeStepCommit(ctx context.Context, tx pgx.Tx) {
 	if h.beforeSearchIndexStepCommit != nil {
 		h.beforeSearchIndexStepCommit(ctx, tx)
+	}
+}
+
+func (h *storeHooks) beforeFirstTryLock(project string, end context.CancelCauseFunc) {
+	if h.beforeFirstTry != nil {
+		h.beforeFirstTry(project, end)
 	}
 }
 
