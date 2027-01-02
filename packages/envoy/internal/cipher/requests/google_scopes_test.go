@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -314,6 +315,15 @@ func TestOneLiveTokenEndsARefusedGrantWhileAnotherReleaseHoldsTheLock(t *testing
 
 func TestOneLiveTokenSerializesTwoBrokers(t *testing.T) {
 	t.Parallel()
+	for _, tier := range []string{policy.TierHuman, policy.TierAgent} {
+		t.Run(tier, func(t *testing.T) {
+			testOneLiveTokenSerializesTwoBrokers(t, tier)
+		})
+	}
+}
+
+func testOneLiveTokenSerializesTwoBrokers(t *testing.T, tier string) {
+	t.Helper()
 	minting, finish := make(chan struct{}), make(chan struct{})
 	var finishOnce sync.Once
 	allowMint := func() { finishOnce.Do(func() { close(finish) }) }
@@ -323,12 +333,41 @@ func TestOneLiveTokenSerializesTwoBrokers(t *testing.T) {
 			<-finish
 		}
 	})
+	if tier == policy.TierAgent {
+		const group = "token-users@example.com"
+		const owner = record.GroupPrefix + group
+		values := f.loader.Store.(*memory.Store)
+		token := policytest.TypeSecret("GCP_FIRST", owner, tier, policy.TypeGoogleServiceAccount, `{"service_account":"`+singleTokenAccount+`"}`)
+		token.Tags[policy.TagRequesters] = owner + " " + fixtureService
+		token.Tags[policy.TagOneLiveToken] = "true"
+		token.Tags[policy.TagScopes] = "bigquery"
+		values.Put(token)
+		f.loader.Configuration.RegisteredServices = []string{fixtureService}
+		directory := groupstest.New()
+		directory.Set(group, fixtureOperator)
+		f.loader.Groups = directory
+	}
 	defer allowMint()
 	first, second := f.broker(t), f.broker(t)
-	firstID, firstKey := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
-	secondID, secondKey := newEnrollment(t, second.Store, "session", "second", new(fixtureOperator), nil)
-	grantFirst := approvedSingleTokenGrant(t, first, "GCP_FIRST", firstID, fixtureOperator, firstKey)
-	grantSecond := approvedSingleTokenGrant(t, second, "GCP_FIRST", secondID, fixtureOperator, secondKey)
+	enrollGrant := func(broker *Machine, runtimeID string) (string, string) {
+		if tier == policy.TierHuman {
+			id, key := newEnrollment(t, broker.Store, "session", runtimeID, new(fixtureOperator), nil)
+			return id, approvedSingleTokenGrant(t, broker, "GCP_FIRST", id, fixtureOperator, key)
+		}
+		broker.ServicesByAccount = map[string]string{fixtureSubject: fixtureService}
+		id, key := newServiceEnrollment(t, broker.Store, fixtureService, fixtureSubject, runtimeID)
+		principal := fixturePrincipal(t, broker, id)
+		if principal.Service != fixtureService || principal.Person != "" {
+			t.Fatalf("fixture requester = %+v; want a service-only session", principal)
+		}
+		request, err := broker.Create(t.Context(), principal, signRequestFor(t, broker, key, 3600, "GCP_FIRST"), "")
+		if err != nil || request.State != "granted" || request.GrantID == nil || request.RecordID != nil || request.Approver != nil {
+			t.Fatalf("Create(GCP_FIRST) = %+v, %v; want an automatic grant without an approval record", request, err)
+		}
+		return id, *request.GrantID
+	}
+	firstID, grantFirst := enrollGrant(first, "first")
+	secondID, grantSecond := enrollGrant(second, "second")
 	type answer struct {
 		release Release
 		err     error

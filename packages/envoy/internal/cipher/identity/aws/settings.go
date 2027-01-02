@@ -24,11 +24,11 @@ import (
 
 // BROKER_AWS_OIDC_AUDIENCE: the audience that Regional AWS STS must put in tokens for
 // broker HTTP requests and machine token exchanges. Set it with BROKER_AWS_OIDC_ISSUER
-// and list an IAM role in BROKER_API_ACCOUNTS, BROKER_AWS_MACHINE_ROLES or BROKER_NATS_SERVICES.
+// when an IAM role calls the API or trades for a broker token.
 
 // BROKER_NATS_AWS_AUDIENCE: the audience that Regional AWS STS must put in tokens for
-// NATS login. Set it with BROKER_AWS_OIDC_ISSUER when BROKER_NATS_SERVICES lists an IAM role. A
-// broker with these two alone takes a role at the hub and refuses one in every other setting.
+// NATS login and its startup identity check. Set it with BROKER_AWS_OIDC_ISSUER.
+// The verifier starts even when BROKER_NATS_SERVICES lists no IAM roles.
 
 // BROKER_AWS_MACHINE_ROLES: whitespace-separated <service>=<IAM role ARN> entries
 // that admit those roles to machine token exchange. Give each role once, with its full path
@@ -241,7 +241,7 @@ func (c Config) Open(ctx context.Context, _ identity.Keys) (identity.Opened, err
 		site     identity.Site
 	}{
 		{identity.UseAPI, c.namedAsCaller, c.Audience, identity.Site{Setting: "BROKER_API_ACCOUNTS"}},
-		{identity.UseNATS, c.namedForNATS, c.NATSAudience, identity.Site{Setting: "BROKER_NATS_SERVICES", Entry: c.natsEntry}},
+		{identity.UseNATS, c.NATSAudience != "" || c.namedForNATS, c.NATSAudience, identity.Site{Setting: "BROKER_NATS_SERVICES", Entry: c.natsEntry}},
 	} {
 		if !entry.enabled {
 			continue

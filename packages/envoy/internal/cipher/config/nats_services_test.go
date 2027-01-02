@@ -625,16 +625,22 @@ func TestABrokerWithTheHubsAudienceAloneTakesAnAWSRoleAtTheHubAlone(t *testing.T
 	e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "example"
 	_, err = Load(env(e))
 	require.NoError(t, err)
-	for setting, value := range map[string]string{"BROKER_PANE_REGISTRARS": role, "BROKER_API_ACCOUNTS": "listener=" + role} {
-		set := maps.Clone(e)
-		set[setting] = value
-		_, err = Load(env(set))
-		require.ErrorContains(t, err, setting)
-		require.ErrorContains(t, err, aws.AudienceVariable, "the audience that %s needs for a role", setting)
-		set[aws.AudienceVariable], set["BROKER_API_ACCOUNTS"] = "broker", "listener="+role
-		_, err = Load(env(set))
-		require.NoError(t, err, "%s with that audience", setting)
-	}
+	e["BROKER_API_ACCOUNTS"] = "listener=" + role
+	_, err = Load(env(e))
+	require.ErrorContains(t, err, "BROKER_API_ACCOUNTS")
+	require.ErrorContains(t, err, aws.AudienceVariable)
+	e[aws.AudienceVariable] = "broker"
+	_, err = Load(env(e))
+	require.NoError(t, err, "an API account can name an AWS role with the API audience")
+	e["BROKER_PANE_REGISTRARS"] = role
+	_, err = Load(env(e))
+	require.ErrorContains(t, err, "BROKER_PANE_REGISTRARS")
+	require.ErrorContains(t, err, "must name an account whose exchange entry can name a person")
+	delete(e, aws.AudienceVariable)
+	delete(e, "BROKER_API_ACCOUNTS")
+	_, err = Load(env(e))
+	require.ErrorContains(t, err, "BROKER_PANE_REGISTRARS")
+	require.ErrorContains(t, err, "must name an account whose exchange entry can name a person")
 }
 
 func TestOnlyFanoutAndTheReadServiceTakeTheRoleOfTheirTasks(t *testing.T) {

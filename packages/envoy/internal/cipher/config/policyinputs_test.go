@@ -57,7 +57,6 @@ var outsideTheDigests = map[string][]string{
 	"a check at the start, the form of a call, or the key of a rate limit": {
 		"BROKER_JUDGE_DISPATCH_CHECK", "BROKER_JUDGE_MODEL_PROTOCOL", "BROKER_TRUSTED_PROXY_HEADER",
 	},
-	"read and checked, and nothing acts on it":   {"BROKER_PRIVATE_PROJECTS"},
 	"where a development store keeps its values": {"BROKER_MEMORY_SECRETS_FILE"},
 	"for a test or a local stack alone: cmd/cipherd refuses it on a production start": {
 		"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", "BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "BROKER_AIRLOCK_TEST_DIAL_ALLOW",

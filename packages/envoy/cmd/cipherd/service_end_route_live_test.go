@@ -239,3 +239,39 @@ func TestTheEndOfAnAWSRoleCountsWhereTheBrokerTakesRolesAtTheHubAlone(t *testing
 	}
 	testwait.Eventually(t, "a token from after the end to sign in", func() bool { return signIn(time.Now()) == nil })
 }
+
+func TestTheEndOfAnAWSRoleCountsWhereTheBrokerTakesRolesAtHTTPAlone(t *testing.T) {
+	t.Parallel()
+	const role, audience = "arn:aws:iam::111122223333:role/envoy/example-api", "example-aws-api"
+	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "sts-key")
+	s.start(t, []string{
+		config.NATSLoginDatabaseVariable + "=" + storetest.DatabaseURL(t), config.NATSServerNamesVariable + "=example-hub-0",
+		"BROKER_AWS_OIDC_ISSUER=" + issuer.URL(), "BROKER_AWS_OIDC_AUDIENCE=" + audience,
+		"BROKER_API_ACCOUNTS=listener=" + role,
+		"BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " connection-cut/-/*=" + cutBroker,
+		natscred.ServiceTokenFileEnvVar + "=" + writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")),
+	})
+	broker := newPlainBroker(s.brokers[0].Addr)
+	call := func(issued time.Time) (int, map[string]any) {
+		claims := issuer.Claims(role, audience)
+		claims["iat"], claims["exp"] = issued.Unix(), issued.Add(time.Hour).Unix()
+		claims["https://sts.amazonaws.com/"] = map[string]any{"aws_account": "111122223333", "principal_id": role}
+		return broker.introspect(t, "a-token-nobody-issued", issuer.Mint(t, key, claims))
+	}
+	early := time.Now().Add(-time.Minute)
+	if status, answer := call(early); status != http.StatusOK || answer["active"] != false {
+		t.Fatalf("UNKNOWN: the role cannot call the API before its end: %d %v", status, answer)
+	}
+	if status, answer, _ := s.asksEnd(t, "account", role); status != http.StatusOK || answer["account"] != role {
+		t.Fatalf("the end = %d %v, want 200 for %s", status, answer, role)
+	}
+	if status, answer := call(early); status != http.StatusForbidden || answer["code"] != "service_ended" {
+		t.Errorf("a token from before the end calls the API with %d %v, want 403 service_ended", status, answer)
+	}
+	testwait.Eventually(t, "a token from after the end to call the API", func() bool {
+		status, answer := call(time.Now())
+		return status == http.StatusOK && answer["active"] == false
+	})
+}

@@ -3761,45 +3761,6 @@ func TestLoadRefusesAJobSettingWithoutItsIssuer(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAPrivateProjectOnlyInItsPodsParsesTheSetting(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if keys := cfg.PrivateProjects.Keys(); keys != nil {
-		t.Fatalf("PrivateProjects.Keys() = %q, want nil when BROKER_PRIVATE_PROJECTS is unset", keys)
-	}
-	e := validEnv()
-	e["BROKER_PRIVATE_PROJECTS"] = " PRIV\n\tACME "
-	cfg, err = Load(env(e))
-	if err != nil {
-		t.Fatalf("BROKER_PRIVATE_PROJECTS naming two project keys: %v", err)
-	}
-	if got, want := cfg.PrivateProjects.Keys(), []string{"ACME", "PRIV"}; !slices.Equal(got, want) {
-		t.Fatalf("PrivateProjects.Keys() = %q, want %q", got, want)
-	}
-	if !cfg.PrivateProjects.Has("PRIV") || cfg.PrivateProjects.Has("OTHER") {
-		t.Fatalf("PrivateProjects.Has: PRIV %v, OTHER %v, want true and false", cfg.PrivateProjects.Has("PRIV"), cfg.PrivateProjects.Has("OTHER"))
-	}
-	for _, c := range []struct{ setting, key string }{
-		{"PRIV priv", strconv.Quote("priv")},
-		{"PRIV AC-ME", strconv.Quote("AC-ME")},
-		{"ACME PRIV ACME", "ACME"},
-	} {
-		e := validEnv()
-		e["BROKER_PRIVATE_PROJECTS"] = c.setting
-		cfg, err := Load(env(e))
-		if err == nil {
-			t.Errorf("BROKER_PRIVATE_PROJECTS = %q loaded PrivateProjects %q, want a refusal", c.setting, cfg.PrivateProjects.Keys())
-			continue
-		}
-		if !strings.Contains(err.Error(), "BROKER_PRIVATE_PROJECTS") || !strings.Contains(err.Error(), c.key) {
-			t.Errorf("BROKER_PRIVATE_PROJECTS = %q: err = %v, want a refusal naming the setting and %s", c.setting, err, c.key)
-		}
-	}
-}
-
 var signInSettings = []string{"BROKER_SIGNIN_ISSUER", "BROKER_SIGNIN_CLIENT_ID", "BROKER_SIGNIN_CLIENT_SECRET_FILE", "BROKER_SIGNIN_DOMAIN"}
 
 func TestLoadReadsTheSignInClient(t *testing.T) {

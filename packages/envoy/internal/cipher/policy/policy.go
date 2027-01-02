@@ -884,12 +884,9 @@ func (secret Secret) Type() string {
 	return secretType
 }
 
-// PersonApprovesEveryRelease reports whether a person approves every release of the secret, so
-// the model judge decides none of its requests whatever its judge tag says: a secret tagged admin
-// (TagAdmin), a secret tagged one-live-token (TagOneLiveToken), and an anthropic-federation secret
-// (TypeAnthropicFederation, read from its Source with ParseTypeSource), whose token can be an
-// organization administrator's whether or not the tag says so. Each of the judge's gates reads it
-// (requests' judgeKey, judgeStillDecides, currentPolicyAdmits and JudgePolicy).
+// PersonApprovesEveryRelease reports whether only a person can give any approval the policy
+// requires. The model judge cannot approve secrets tagged admin or one-live-token, or secrets
+// of type anthropic-federation.
 func (secret Secret) PersonApprovesEveryRelease() bool {
 	return secret.Admin || secret.OneLiveToken || secret.Type() == TypeAnthropicFederation
 }

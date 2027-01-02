@@ -1172,13 +1172,6 @@ type Config struct {
 	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
 	ResultGrantTestSeconds int
 	Identity               boot.Settings
-	// BROKER_PRIVATE_PROJECTS: the Dispatch projects the operator declares private,
-	// whitespace-separated project keys, such as PRIV ACME, each an uppercase letter, then 1 to 9
-	// uppercase letters or digits. A key that is not one, and a key named twice, refuse the
-	// start, naming the key. This build reads and checks the list and acts on none of it: every
-	// token exchange, enrollment and exchange entry is decided as with the setting unset. Unset
-	// or blank, no project is private.
-	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
 	// pending request expires undecided or is denied by a broker that signs nobody in. Unset, the
 	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Leave it set for 72 hours
@@ -1968,19 +1961,18 @@ func (cfg *Config) readRestrictedPodServices(value string) error {
 	return nil
 }
 
-// parsePaneRegistrars reads setting's whitespace-separated accounts, BROKER_PANE_REGISTRARS, each
-// as boot.ParseAccount reads a caller's account, and refuses, naming setting and the entry, an
-// account of no form this build reads. An account given twice is listed once, in the place it was
-// first given. No entries answer nil, as an unset setting does.
-func parsePaneRegistrars(setting, value string, identities boot.Settings) ([]identity.Account, error) {
+func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
 	var registrars []identity.Account
 	for _, text := range strings.Fields(value) {
-		account, err := identities.ParseAccountFor(identity.UseAPI, setting, text, text)
+		account, err := boot.ParseAccount(setting, text, text)
 		if errors.Is(err, boot.ErrAccountForm) {
 			return nil, fmt.Errorf("%s must be accounts, each %s, got %q", setting, strings.Join(boot.AccountForms(), " or "), text)
 		}
 		if err != nil {
 			return nil, err
+		}
+		if boot.IsTaskRoleKind(account.Kind) {
+			return nil, fmt.Errorf("%s entry %q must name an account whose exchange entry can name a person", setting, text)
 		}
 		if !slices.Contains(registrars, account) {
 			registrars = append(registrars, account)
@@ -3709,9 +3701,6 @@ func load(getenv func(string) string, options loadOptions) (Config, error) {
 	if cfg.Introspectors, err = parseIntrospectors(exchangeIntrospectorsSetting, getenv(exchangeIntrospectorsSetting), cfg.Identity, cfg.APIAccounts); err != nil {
 		return Config{}, err
 	}
-	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {
-		return Config{}, fmt.Errorf("BROKER_PRIVATE_PROJECTS: %w", err)
-	}
 	if cfg.EnvoyURL != "" {
 		if cfg.EnvoyAccountTokenFile = strings.TrimSpace(getenv("BROKER_ENVOY_ACCOUNT_TOKEN_FILE")); cfg.EnvoyAccountTokenFile == "" {
 			return Config{}, errors.New("BROKER_ENVOY_URL needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the broker's own identity token for the listener")
@@ -3786,7 +3775,7 @@ func load(getenv func(string) string, options loadOptions) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS"), cfg.Identity); err != nil {
+	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
 		return Config{}, err
 	}
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {

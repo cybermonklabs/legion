@@ -757,6 +757,7 @@ func main() {
 			LetsIn:              cfg.NATS.PathsLetIn,
 			MayServe:            replica.mayServe,
 			Policy:              current,
+			Program:             "cipher",
 		}
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)

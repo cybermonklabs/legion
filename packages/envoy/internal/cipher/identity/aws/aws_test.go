@@ -186,6 +186,43 @@ func TestTheIssuerNeedsAnAudienceAndEachAudienceTheIssuer(t *testing.T) {
 	}
 }
 
+func TestTheHubVerifierTakesARoleWithoutAServiceEntry(t *testing.T) {
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "sts-key")
+	t.Run("load with the hub audience alone", func(t *testing.T) {
+		settings, err := aws.LoadConfig(func(name string) string {
+			return map[string]string{
+				"BROKER_AWS_OIDC_ISSUER":   issuer.URL(),
+				"BROKER_NATS_AWS_AUDIENCE": audience,
+			}[name]
+		})
+		if err != nil || !settings.NATSAudienceSet() {
+			t.Fatalf("LoadConfig with the issuer and hub audience = %+v, %v", settings, err)
+		}
+	})
+	settings := aws.Config{Issuer: issuer.URL(), NATSAudience: audience}
+	t.Run("check without any service entry", func(t *testing.T) {
+		if err := settings.Check(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("verify a token without any service entry", func(t *testing.T) {
+		opened, err := settings.Open(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifier := opened.Callers[identity.UseNATS]
+		if verifier == nil || opened.Callers[identity.UseAPI] != nil {
+			t.Fatalf("Open returned callers %v, want a hub verifier alone", opened.Callers)
+		}
+		claims := roleClaims(issuer, role, audience, map[string]any{"aws_account": "111122223333", "principal_id": role})
+		caller, err := verifier.VerifyCaller(t.Context(), issuer.Mint(t, key, claims))
+		if want := (identity.Account{Kind: aws.Kind, Address: role}); err != nil || caller.Account != want {
+			t.Errorf("VerifyCaller = %+v, %v, want %v", caller, err, want)
+		}
+	})
+}
+
 func TestTheOpenedProviderTakesOneIssuerAndOneAudience(t *testing.T) {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "sts-key")
