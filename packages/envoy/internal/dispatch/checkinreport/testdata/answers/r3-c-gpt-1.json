@@ -1,0 +1,29 @@
+{
+  "report": {
+    "overall": "Yes, posting the December reports in the portal's Files tab should take about an hour once totals match invoices, with email to follow. Email is stuck with no finish estimate, and the four-hour test and send must start by 08:00 UTC on 2 Jan to meet noon.",
+    "finished": "All 12 months of usage are loaded and every customer's daily totals match the old records.",
+    "doing": "We're checking December's totals against invoices. I'll prepare the portal fallback while the checks run.",
+    "blocked": [
+      {
+        "what": "mailer",
+        "cause": "Ops hasn't answered my 01:10 UTC request to check our sender records. The cause is unknown, so we'll test an outside inbox at 05:00 UTC to see whether we need our mail admin."
+      }
+    ],
+    "from_you": "Nothing now. If delivery is still unproven at 06:00 UTC on 2 Jan, I'll ask you to confirm using the portal with a banner to alert customers who sign in.",
+    "tasks": [
+      {
+        "task": "export",
+        "line": "November's totals match invoices to the cent for all 1,482 customers. December checks are running, with review expected after 06:30 UTC today."
+      },
+      {
+        "task": "mailer",
+        "line": "The sending service logged 14 deliveries and the test inbox received zero. A report still has to reach an inbox before review."
+      },
+      {
+        "task": "docs",
+        "line": "The help page on columns, time zones, rounding and support is half drafted. I expect the full draft around 06:00 UTC today."
+      }
+    ]
+  },
+  "stray": []
+}

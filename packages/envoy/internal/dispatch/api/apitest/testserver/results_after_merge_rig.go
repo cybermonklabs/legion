@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,6 +24,7 @@ type AfterMergeRig struct {
 	Handler  http.Handler
 	Database *store.Store
 	Served   *api.ServerForTest
+	Deps     core.Deps
 	Github   *apitest.AfterMergeGitHub
 	linked   sync.Once
 }
@@ -39,7 +41,7 @@ func NewAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 	if source != nil && deps.GitHub != nil {
 		t.Fatal("the results token source enabled the App client")
 	}
-	return &AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served}
+	return &AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served, Deps: deps}
 }
 
 func AfterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSource) (TestServerOptions, *apitest.AfterMergeGitHub) {

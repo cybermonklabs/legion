@@ -36,6 +36,16 @@ def evidence(plan="stops", **configuration):
     return events
 
 
+def commits(production, changes=None):
+    """The commits that the driver measured before each of five rounds and at the end, with changes in the rows that it names by their place."""
+    took = max(600, production or 0) + 60
+    rows = [{"kind": "commit", "when": f"round {turn}", "before_us": took, "one_commit_us": took, "write_us": took - 30, "floor_us": took - 60, "beside_us": 30} for turn in range(5)]
+    rows.append({"kind": "commit", "when": "end", "one_commit_us": took, "write_us": took - 30, "beside_us": 30})
+    for at, values in (changes or {}).items():
+        rows[at].update(values)
+    return rows
+
+
 def changed(events, turns=range(5), **values):
     """events with values in the candidate's waves of known sessions at values["hang_ms"], in turns."""
     events, hang = copy.deepcopy(events), values.pop("hang_ms")
@@ -52,10 +62,50 @@ class Judge(unittest.TestCase):
         return result["failures"]
 
     def test_a_full_run_within_the_limits_qualifies(self):
-        self.assertEqual(self.failures(evidence()), [])
-        self.assertTrue(judge.judge(evidence())["qualifies"])
-        self.assertFalse(judge.judge(evidence(sessions=300))["qualifies"])
-        self.assertFalse(judge.judge(evidence(rounds=1))["qualifies"])
+        for values, qualifies in (({}, True), ({"sessions": 300}, False), ({"rounds": 1}, False)):
+            with self.subTest(values):
+                result = judge.judge(evidence(commit_us=450, **values) + commits(450))
+                self.assertEqual((result["failures"], result["unlike_production"], result["qualifies"]), ([], [], qualifies))
+        earlier = judge.judge(evidence())
+        self.assertEqual((earlier["passed"], earlier["qualifies"], earlier["unlike_production"]), (True, False, ["nobody named how long a commit of production takes (--commit-us)"]))
+
+    def test_a_run_qualifies_only_where_its_commits_take_as_long_as_productions(self):
+        for production, changes, says in (
+            (450, {}, []),
+            (450, {2: {"one_commit_us": 600}}, []),
+            (450, {2: {"one_commit_us": 599, "write_us": 569}}, ["a commit took 599 us, under 600"]),
+            (800, {}, []),
+            (800, {5: {"one_commit_us": 799}}, ["a commit took 799 us, under 800"]),
+            (450, {0: {"before_us": 300}}, []),
+            (450, {1: {"before_us": 590}}, ["a commit took 590 us, under 600"]),
+            (450, {3: {"one_commit_us": 965, "write_us": 900, "floor_us": 570.5, "beside_us": 29.5}}, []),
+            (450, {3: {"one_commit_us": 965, "write_us": 900, "floor_us": 569.5}}, ["the shortest time of a write lets a commit take 599.5 us, under 600"]),
+            (450, {3: {"floor_us": 580, "beside_us": 50}, 5: {"beside_us": 20}}, []),
+            (450, {3: {"floor_us": 579, "beside_us": 50}, 5: {"beside_us": 20}}, ["the shortest time of a write lets a commit take 599 us, under 600"]),
+            (None, {}, ["nobody named how long a commit of production takes (--commit-us)"]),
+        ):
+            with self.subTest(production=production, changes=changes):
+                result = judge.judge(evidence(commit_us=production) + [{"kind": "database", "one_commit_us": 300}] + commits(production, changes))
+                self.assertEqual((result["passed"], result["qualifies"], result["unlike_production"]), (True, not says, says))
+
+    def test_a_run_qualifies_only_with_a_commit_measured_at_each_round_and_the_end(self):
+        rows = commits(450)
+
+        def without(name, at=2):
+            return rows[:at] + [{key: value for key, value in rows[at].items() if key != name}] + rows[at + 1:]
+
+        for left, says in (
+            (rows[:-1], "no commit was measured for end"),
+            (rows[:2] + rows[3:], "no commit was measured for round 2"),
+            (without("floor_us"), "the record has no floor_us for round 2"),
+            (without("beside_us"), "the record has no beside_us for round 2"),
+            (without("beside_us", at=5), "the record has no beside_us for end"),
+            ([], "no commit was measured for round 0, round 1, round 2, round 3, round 4, end"),
+        ):
+            with self.subTest(says):
+                result = judge.judge(evidence(commit_us=450) + [{"kind": "database", "one_commit_us": 300}] + left)
+                self.assertEqual((result["passed"], result["qualifies"], result["unlike_production"]), (True, False, [says]))
+        self.assertEqual(result["commits"], "one commit took 300 to 300 us, and 600 are wanted")
 
     def test_each_limit_is_held_at_its_edge(self):
         for hang, last in ((0, 3600), (200, 3600), (500, 3600), (1000, 6300)):
@@ -154,6 +204,9 @@ class Judge(unittest.TestCase):
             {"wave": "known", "hang_ms": 0, "side": "main", "process": "1", "seconds": 2.625, "highest": 1, "full_s": 1, "idle_s": 1.625, "refused_full": 7, "refused_idle": 41},
             {"wave": "known", "hang_ms": 0, "side": "main", "process": "pod", "seconds": 2, "highest": 0.9, "full_s": 1, "idle_s": 0, "refused_full": 40, "refused_idle": 0},
         ])
+        main["seconds"] = [{"at_ms": 400, "in": 31, "refused": 0, "cpu_ms": [800, 0], "pod_cpu_ms": None}]
+        self.assertEqual([(row["full_s"], row.get("highest")) for row in judge.judge(events)["use"]], [(0.4, None), (0, None)], "no part lasted half a second")
+        main["seconds"] = [{"at_ms": 1000, "in": 31, "refused": 0, "cpu_ms": [800, 0], "pod_cpu_ms": 18000}]
         for event in events:
             event.pop("processors", None)
         self.assertEqual([row["process"] for row in judge.judge(events)["use"]], ["pod"], "a process without a limit is never full")
