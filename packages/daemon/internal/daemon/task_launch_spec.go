@@ -44,6 +44,11 @@ func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
 	return role != "" && !stepplan.IsLegionName(string(role)) && task.Definition.RolePrompt == nil && !task.generatedRetro(role)
 }
 
+func (task taskLaunchSpec) usesPlanRole(role claim.Role) bool {
+	d := task.Definition
+	return d.RolePrompt != nil && d.Role == string(role) && !stepplan.IsLegionName(d.Role) && !task.generatedRetro(role)
+}
+
 func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
 	d := task.Definition
 	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, claim.RetroTaskPrefix)
@@ -149,7 +154,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 			return record.PlanRole{Role: d.Role, Type: stepplan.TypeReview,
 				Prompt: "# Retro\n\nFollow `skill://legion-retro` for the assigned delivery."}, true, nil
 		}
-	} else if d.RolePrompt != nil && d.Role == string(c.Role) && !stepplan.IsLegionName(d.Role) {
+	} else if task.usesPlanRole(c.Role) {
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.Type(d.Type), Model: d.Model, Prompt: *d.RolePrompt}, true, nil
 		}

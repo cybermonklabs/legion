@@ -36,13 +36,14 @@ func TestAnImportedPlanRoleStartsOnTheRoleItsPlanRegistered(t *testing.T) {
 	for _, tc := range []struct {
 		name, role, typ, recordedModel, wantModel string
 		version                                   int
-		fresh                                     bool
+		fresh, unreadable                         bool
 	}{
 		{name: "the registered role", role: "prober", typ: "testing", version: 3, wantModel: importedRoleModel},
 		{name: "the attempt's recorded model", role: "prober", typ: "testing", version: 3, recordedModel: recorded, wantModel: recorded},
 		{name: "a type no registered plan version defines", role: "prober", typ: "review", version: 3},
 		{name: "a role no registered plan version defines", role: "ghost", typ: "testing", version: 3},
 		{name: "a later edit that drops the role", role: "prober", typ: "testing", version: 4, fresh: true},
+		{name: "an unreadable plan document", role: "prober", typ: "testing", version: 5, fresh: true, unreadable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -137,6 +138,14 @@ func TestAnImportedPlanRoleStartsOnTheRoleItsPlanRegistered(t *testing.T) {
 				t.Fatalf("the saved import holds a role prompt: %s", before)
 			}
 
+			if tc.unreadable {
+				if launched.err == nil || !strings.Contains(launched.err.Error(), "read version 5 of plan document "+importedRoleArtifact) ||
+					launched.reserved || launched.confirmations != 0 || launched.spawns != 0 {
+					t.Fatalf("the unreadable role reserved a launch %t, caused %d confirmations and %d starts, and returned %v; want only the document read error",
+						launched.reserved, launched.confirmations, launched.spawns, launched.err)
+				}
+				return
+			}
 			if tc.wantModel == "" {
 				if restored != nil || launched.spawns != 0 || !strings.Contains(launched.failure, `task role "`+tc.role+`" is undefined for `+custodyTestIssue) {
 					t.Fatalf("the role no registered plan version defines was given prompt %v, started %d processes and failed %q, error %v; want no prompt, no start and a refusal naming the undefined role",
@@ -174,6 +183,9 @@ func importedRoleBoard(t *testing.T, workflow dispatch.WorkflowSnapshot, unexpec
 			}}}
 		case artifactPath + "/versions/4":
 			body = map[string]any{"number": 4, "markdown": "The edit keeps the task and drops its role.", "blocks": []map[string]any{}}
+		case artifactPath + "/versions/5":
+			http.Error(w, "the document store is down", http.StatusServiceUnavailable)
+			return
 		default:
 			if !servedBootCall(t, w, r, "CAPTURE") {
 				unexpected(r.Method + " " + r.URL.Path)
@@ -189,11 +201,13 @@ func importedRoleBoard(t *testing.T, workflow dispatch.WorkflowSnapshot, unexpec
 }
 
 type importedAttemptStart struct {
-	spawns  int
-	spec    runtime.SpawnSpec
-	prompt  string
-	failure string
-	err     error
+	spawns        int
+	confirmations int
+	reserved      bool
+	spec          runtime.SpawnSpec
+	prompt        string
+	failure       string
+	err           error
 }
 
 func launchImportedAttempt(t *testing.T, pool *store.Pool, read dispatch.WorkflowSnapshot) importedAttemptStart {
@@ -234,6 +248,7 @@ func launchImportedAttempt(t *testing.T, pool *store.Pool, read dispatch.Workflo
 	client.snapshots = map[string]dispatch.WorkflowSnapshot{read.Issue: snapshot}
 	var started importedAttemptStart
 	started.err = w.launchSelectedTask(ctx, snapshot, slot)
+	started.confirmations = len(client.sent(attempt.ID))
 	spawned := r.rt.CallsOf("Spawn")
 	started.spawns = len(spawned)
 	if len(spawned) > 0 {
@@ -241,8 +256,12 @@ func launchImportedAttempt(t *testing.T, pool *store.Pool, read dispatch.Workflo
 		started.prompt = composedPrompt(t, started.spec)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, read.Issue, attempt.TaskKey, attempt.ID)
-	if err != nil || !found {
+	if err != nil {
 		t.Fatalf("read the launch of %s: found %t, %v", attempt.ID, found, err)
+	}
+	started.reserved = found
+	if !found {
+		return started
 	}
 	held, found, err := st.ReadClaim(ctx, launch.Claim)
 	if err != nil || !found {
@@ -272,5 +291,39 @@ func TestARestoredPlanRoleKeepsOnlyASessionOfItsType(t *testing.T) {
 		if err != nil || reason != want {
 			t.Errorf("a session that recorded role type %q: mismatch %q, error %v; want %q", recorded, reason, err, want)
 		}
+	}
+}
+
+func TestSessionFitUsesTheRoleSelectedForTheTask(t *testing.T) {
+	t.Parallel()
+	retro := claim.RetroTaskPrefix + "delivery"
+	for _, tc := range []struct {
+		name, role, kind, recorded, wantType string
+		id, block                            string
+		prompt, attests, replaces            bool
+	}{
+		{name: "built-in", role: "tester", kind: "review", recorded: "implementation", prompt: true},
+		{name: "Legion acceptance", role: "acceptance", kind: "testing", recorded: "testing", prompt: true},
+		{name: "generated retro", role: "retro", kind: "testing", recorded: "testing", id: retro, block: retro, prompt: true},
+		{name: "attesting plan role", role: "prober", kind: "testing", recorded: "testing", wantType: "testing", prompt: true, attests: true},
+		{name: "implicit joiner", role: "joiner", kind: "joining", recorded: "review"},
+		{name: "joiner defined by the plan", role: "joiner", kind: "testing", recorded: "review", prompt: true, replaces: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := dispatch.WorkflowTask{ID: tc.id, BlockID: tc.block, Role: tc.role, Type: tc.kind}
+			if tc.prompt {
+				d.RolePrompt = new(importedRolePrompt)
+			}
+			if tc.attests {
+				d.Attests = []string{"build"}
+			}
+			role := taskDefinitionRuntimeRole(d, "")
+			worker := supervise.Claim{Issue: custodyTestIssue, Role: role,
+				SessionRun: supervise.SessionRun{Role: role, RoleType: tc.recorded}}
+			reason, roleType, err := taskSessionMismatch(t.Context(), specs{}, worker, role, taskLaunchSpec{Definition: d}, "")
+			if err != nil || (reason != "") != tc.replaces || roleType != tc.wantType {
+				t.Fatalf("session fit returned mismatch %q, role type %q and error %v", reason, roleType, err)
+			}
+		})
 	}
 }
