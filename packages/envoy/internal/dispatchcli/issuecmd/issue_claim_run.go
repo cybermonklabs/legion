@@ -35,14 +35,14 @@ func claimOrRelease(ctx context.Context, x dispatchcli.Exec, args []string, rele
 	if err != nil {
 		return err
 	}
-	actor, err := dispatchcli.Actor(ctx, x)
-	if err != nil {
-		return err
-	}
 	if x.DryRun() {
 		return printDryRun(x, claimDryRun{Issue: ref, Release: release})
 	}
 	key, err := resolveIssue(ctx, x, ref)
+	if err != nil {
+		return err
+	}
+	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}

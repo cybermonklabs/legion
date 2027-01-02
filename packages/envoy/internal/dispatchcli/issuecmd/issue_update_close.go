@@ -25,13 +25,9 @@ func closedIssueGuard(ctx context.Context, x dispatchcli.Exec, in dispatchcli.St
 	if read.ClosedAt == nil {
 		return nil
 	}
-	return closedRefusal(key, *read.ClosedAt)
-}
-
-func closedRefusal(key, closedAt string) error {
 	return clikit.Failure(clikit.Problem{
 		Code: "ISSUE_CLOSED", Status: 409, Applied: clikit.AppliedNo,
-		Detail: fmt.Sprintf("issue is closed; %s closed at %s, so the close and its reason were not sent", key, closedAt),
+		Detail: fmt.Sprintf("issue is closed; %s closed at %s, so the close and its reason were not sent", key, *read.ClosedAt),
 	})
 }
 
