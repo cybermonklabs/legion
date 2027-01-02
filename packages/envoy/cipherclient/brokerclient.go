@@ -52,6 +52,9 @@ const (
 	IdentityMetadata              = internal.IdentityMetadata
 	IdentityPool                  = internal.IdentityPool
 	IdentityGitHubActions         = internal.IdentityGitHubActions
+	IdentityDeviceLogin           = internal.IdentityDeviceLogin
+	IdentityPane                  = internal.IdentityPane
+	DeviceLoginFileVar            = internal.DeviceLoginFileVar
 )
 
 const (
@@ -72,8 +75,20 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 	return internal.MachineIdentity(getenv)
 }
 
+// OwnKeyIdentity is MachineIdentity for a program that proves its trades with a key of its own:
+// it refuses the pane and device-login identities, naming program in the refusal.
+func OwnKeyIdentity(getenv func(string) string, program string) (Source, error) {
+	return internal.OwnKeyIdentity(getenv, program)
+}
+
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	return internal.MachineKey(getenv)
+}
+
+// OwnKeyMachineKey is MachineKey for a program that proves its trades with a key of its own: it
+// refuses the pane and device-login identities, naming program in the refusal.
+func OwnKeyMachineKey(getenv func(string) string, program string) (*ecdsa.PrivateKey, error) {
+	return internal.OwnKeyMachineKey(getenv, program)
 }
 
 func TradeSession(getenv func(string) string, own string) string {
@@ -84,6 +99,9 @@ func HTTPClient() *http.Client { return internal.HTTPClient() }
 
 func SetTransport(rt http.RoundTripper) { internal.SetTransport(rt) }
 
+// NewDPoPTransport signs each request with a DPoP proof by key and sends it again once with the
+// nonce of a use_dpop_nonce answer. A failed send keeps errors.Is and the timeout of its cause, not
+// its text or its type.
 func NewDPoPTransport(key *ecdsa.PrivateKey, base http.RoundTripper) http.RoundTripper {
 	return internal.NewDPoPTransport(key, base)
 }

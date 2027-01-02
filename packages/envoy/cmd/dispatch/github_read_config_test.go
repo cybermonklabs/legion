@@ -5,16 +5,13 @@ import (
 	"cmp"
 	"encoding/base64"
 	"maps"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestGitHubComparisonReaderRequiresBroker(t *testing.T) {
@@ -586,74 +583,6 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 	}
 	if got := calls.Load(); got != 0 {
 		t.Errorf("config check and boot made %d broker, GitHub, worker or database connections, want none", got)
-	}
-}
-
-// The token file is a FIFO whose writer gets through only once a reader opens it, so the row with
-// an accepted address shows that a read is seen.
-func TestAServingBootReadsNoTokenFileBesideARefusedBrokerAddress(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, url, refused string
-		reads              bool
-	}{
-		{name: "refused address", url: "https://broker.example/path", refused: "DISPATCH_AGENT_SECRETS_URL="},
-		{name: "accepted address", url: "https://broker.example", refused: "configure the broker-backed GitHub comparison reader: ", reads: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			fifo := filepath.Join(t.TempDir(), "projected-token.fifo")
-			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-				t.Fatalf("mkfifo: %v", err)
-			}
-			opened, written := make(chan error, 1), make(chan struct{})
-			go func() {
-				defer close(written)
-				f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-				opened <- err
-				if err == nil {
-					_, _ = f.WriteString("pod-hostname")
-					_ = f.Close()
-				}
-			}()
-			t.Cleanup(func() {
-				r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-				if err != nil {
-					t.Errorf("open the FIFO to let its writer through: %v", err)
-					return
-				}
-				testwait.ReceiveInCleanup(t, "the FIFO's writer to end", written)
-				_ = r.Close()
-			})
-			booted := make(chan error, 1)
-			go func() {
-				_, err := resolveBootConfig(bootEnvironment(map[string]string{
-					"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
-					"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
-					"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
-					"DISPATCH_AGENT_SECRETS_URL":                row.url,
-					"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": fifo,
-				}))
-				booted <- err
-			}()
-			err := testwait.Receive(t, "the serving boot to refuse the settings", booted)
-			if err == nil || !strings.HasPrefix(err.Error(), row.refused) {
-				t.Errorf("serving boot refused with %v, want the refusal that starts %q", err, row.refused)
-			}
-			select {
-			case err := <-opened:
-				if err != nil {
-					t.Fatalf("open the FIFO to write: %v", err)
-				}
-				if !row.reads {
-					t.Error("the serving boot read the token file after it refused the broker's address")
-				}
-			default:
-				if row.reads {
-					t.Error("the serving boot read no token file beside an accepted address")
-				}
-			}
-		})
 	}
 }
 

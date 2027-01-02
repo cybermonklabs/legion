@@ -156,7 +156,6 @@ func TestASignInTheIssuerEndedStopsTheRenewalLoop(t *testing.T) {
 
 func TestAnIssuerEndingASignInWhoseTokenIsStillLiveFallsBackToTheMachine(t *testing.T) {
 	t.Parallel()
-	const refusedLine = "this machine's sign-in was refused; sessions enrol under this machine's own authority"
 	for _, f := range renewalFailures {
 		t.Run(f.name, func(t *testing.T) {
 			rig, _, renew := newRenewalRig(t, f)
@@ -187,8 +186,8 @@ func TestAnIssuerEndingASignInWhoseTokenIsStillLiveFallsBackToTheMachine(t *test
 			}
 			var refusals []map[string]string
 			for _, record := range logged.Records() {
-				if record.Message == refusedLine {
-					refusals = append(refusals, attrsOf(t, record))
+				if attrs := attrsOf(t, record); record.Level == slog.LevelWarn && attrs["person"] != "" && attrs["code"] != "" {
+					refusals = append(refusals, attrs)
 				}
 			}
 			switch {

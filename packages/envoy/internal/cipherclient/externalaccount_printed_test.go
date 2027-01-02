@@ -55,16 +55,18 @@ func TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWha
 		}
 		return &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: account, Audience: audience, HTTP: ownHTTPClient(t), IAMCredentialsURL: refusing(t)}
 	}
+	const robot = "fleet-robot@example-project.iam.gserviceaccount.com"
 	for _, row := range []struct {
 		name, audience, account string
-		want                    []string
+		other                   [2]string
+		want, withheld          []string
 	}{
-		{"an audience with a user and a password", "https://tokuser9f3:" + secret + "@aud.example", "fleet-robot@example-project.iam.gserviceaccount.com",
-			[]string{"the Google exchange audience the broker names", "fleet-robot@example-project.iam.gserviceaccount.com"}},
+		{"an audience with a user and a password", "https://tokuser9f3:" + secret + "@aud.example", robot,
+			[2]string{"https://otheruser:other-" + secret + "@other-aud.example", robot}, []string{robot}, []string{"aud.example"}},
 		{"an account that is no service account's", "https://aud.example", secret,
-			[]string{"https://aud.example", "the service account " + credentialsFileVar + " names (not printed"}},
-		{"control: a plain audience and a service account's email", "https://aud.example", "fleet-robot@example-project.iam.gserviceaccount.com",
-			[]string{"https://aud.example", "fleet-robot@example-project.iam.gserviceaccount.com"}},
+			[2]string{"https://aud.example", "another-" + secret}, []string{"https://aud.example", credentialsFileVar}, nil},
+		{"control: a plain audience and a service account's email", "https://aud.example", robot,
+			[2]string{}, []string{"https://aud.example", robot}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			refused := identity(t, refusing(t), row.audience, row.account)
@@ -75,7 +77,7 @@ func TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWha
 				t.Fatalf("Token = %v, %v; want the refusals of the security token service and of IAM Credentials", stsErr, iamErr)
 			}
 			for what, text := range map[string]string{"Describe": refused.Describe(), "the security token service's refusal": stsErr.Error(), "IAM Credentials' refusal": iamErr.Error()} {
-				for _, leaked := range []string{secret, "tokuser9f3"} {
+				for _, leaked := range append([]string{secret, "tokuser9f3"}, row.withheld...) {
 					if strings.Contains(text, leaked) {
 						t.Errorf("%s %q holds %q", what, text, leaked)
 					}
@@ -85,6 +87,13 @@ func TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWha
 				if !strings.Contains(refused.Describe(), want) {
 					t.Errorf("Describe %q does not say %q", refused.Describe(), want)
 				}
+			}
+			if row.other != [2]string{} {
+				if other := identity(t, refusing(t), row.other[0], row.other[1]).Describe(); other != refused.Describe() {
+					t.Errorf("Describe = %q, and %q for another value it withholds; want the two the same", refused.Describe(), other)
+				}
+			} else if withheld := identity(t, refusing(t), "https://tokuser9f3:"+secret+"@aud.example", secret).Describe(); withheld == refused.Describe() {
+				t.Errorf("Describe %q is the text it prints in place of withheld values, so the control prints nothing of its own", withheld)
 			}
 			if account := row.want[len(row.want)-1]; !strings.Contains(stsErr.Error()+iamErr.Error(), account) {
 				t.Errorf("the refusals %q and %q do not name the account as %q", stsErr, iamErr, account)
@@ -157,24 +166,25 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		write(t, path, content(string(cert)))
 		return path
 	}
+	said := map[string]string{}
 	for _, row := range []struct {
 		name   string
 		source func(t *testing.T) map[string]any
-		want   string
+		want   []string
 	}{
 		{"a subject token file that is not there", func(t *testing.T) map[string]any {
 			return map[string]any{"file": filepath.Join(t.TempDir(), secret)}
-		}, "read the subject token file its credential_source names: open: no such file or directory"},
+		}, []string{"credential_source", "open: no such file or directory"}},
 		{"a subject token file that is a directory", func(t *testing.T) map[string]any {
 			dir := filepath.Join(t.TempDir(), secret)
 			if err := os.Mkdir(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			return map[string]any{"file": dir}
-		}, "read the subject token file its credential_source names: read: is a directory"},
+		}, []string{"credential_source", "read: is a directory"}},
 		{"a credential_source of no kind", func(t *testing.T) map[string]any {
 			return map[string]any{}
-		}, "the external_account credential " + credentialsFileVar + " names is not one this client reads"},
+		}, []string{"external_account", credentialsFileVar}},
 		{"a subject token url that refuses", func(t *testing.T) map[string]any {
 			source := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -182,52 +192,52 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":"access_denied","error_description":"echo: ` + secret + `"}`))
 			})
 			return map[string]any{"url": source + "/token"}
-		}, "the subject token source its credential_source names: the server answered HTTP 403 access_denied"},
+		}, []string{"credential_source", "HTTP 403 access_denied"}},
 		{"a certificate configuration that is not there", func(t *testing.T) map[string]any {
 			return x509Missing(t, func(f x509Files) string { return f.config }, "")
-		}, "read the certificate configuration its credential_source names: open: no such file or directory"},
+		}, []string{"credential_source", "open: no such file or directory"}},
 		{"a certificate configuration that is not JSON", func(t *testing.T) map[string]any {
 			return x509Configured(t, "not json "+secret)
-		}, "the certificate configuration its credential_source names is not JSON"},
+		}, []string{"credential_source", "JSON"}},
 		{"a certificate configuration that names no private key", func(t *testing.T) map[string]any {
 			return x509Configured(t, `{"cert_configs":{"workload":{"cert_path":"/`+secret+`"}}}`)
-		}, "the certificate configuration its credential_source names holds no workload certificate and private key"},
+		}, []string{"credential_source"}},
 		{"a trust chain that is not there", func(t *testing.T) map[string]any {
 			return x509Missing(t, nil, "chain.pem")
-		}, "read the trust chain its credential_source names: open: no such file or directory"},
+		}, []string{"credential_source", "open: no such file or directory"}},
 		{"a certificate that is not there", func(t *testing.T) map[string]any {
 			return x509Missing(t, func(f x509Files) string { return f.cert }, "")
-		}, "read the certificate its certificate configuration names: open: no such file or directory"},
+		}, []string{"open: no such file or directory"}},
 		{"a private key that is not there", func(t *testing.T) map[string]any {
 			return x509Missing(t, func(f x509Files) string { return f.key }, "")
-		}, "read the private key its certificate configuration names: open: no such file or directory"},
+		}, []string{"open: no such file or directory"}},
 		{"a certificate that does not parse", func(t *testing.T) map[string]any {
 			return x509Edited(t, func(t *testing.T, f x509Files) string { write(t, f.cert, "not a certificate "+secret); return "" })
-		}, "the certificate its certificate configuration names is not a PEM certificate"},
+		}, []string{"PEM"}},
 		{"a private key that does not parse", func(t *testing.T) map[string]any {
 			return x509Edited(t, func(t *testing.T, f x509Files) string { write(t, f.key, "not a key "+secret); return "" })
-		}, "the private key its certificate configuration names is not the certificate's PEM private key"},
+		}, []string{"PEM"}},
 		{"a trust chain that does not parse", func(t *testing.T) map[string]any {
 			return x509Edited(t, func(t *testing.T, f x509Files) string {
 				return chainOf(t, f, func(string) string { return "-----BEGIN CERTIFICATE-----\n" + secret + "\n-----END CERTIFICATE-----\n" })
 			})
-		}, "the trust chain its credential_source names is not PEM certificates"},
+		}, []string{"credential_source", "PEM"}},
 		{"a trust chain that holds the certificate below its top", func(t *testing.T) map[string]any {
 			return x509Edited(t, func(t *testing.T, f x509Files) string {
 				return chainOf(t, f, func(cert string) string { return cert + cert })
 			})
-		}, "the trust chain its credential_source names holds the certificate below its top"},
+		}, []string{"credential_source"}},
 		{"control: a trust chain whose top is the certificate", func(t *testing.T) map[string]any {
 			return x509Edited(t, func(t *testing.T, f x509Files) string {
 				return chainOf(t, f, func(cert string) string { return cert })
 			})
-		}, "the token service the credential names: the server answered HTTP 400 invalid_grant"},
+		}, []string{"HTTP 400 invalid_grant"}},
 		{"control: the token service refuses the exchange", func(t *testing.T) map[string]any {
 			return map[string]any{"file": subjectTokenFile(t, "the.workload.credential")}
-		}, "the token service the credential names: the server answered HTTP 400 invalid_grant"},
+		}, []string{"HTTP 400 invalid_grant"}},
 		{"control: the token service refuses an X.509 certificate's exchange", func(t *testing.T) map[string]any {
 			return x509Missing(t, nil, "")
-		}, "the token service the credential names: the server answered HTTP 400 invalid_grant"},
+		}, []string{"HTTP 400 invalid_grant"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			identity := &ExternalAccountIdentity{CredentialsJSON: externalAccountJSON(t, sts, row.source(t)), ServiceAccount: "deploy-bot@example-project.iam.gserviceaccount.com",
@@ -239,9 +249,18 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 			if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "error_description") {
 				t.Errorf("the error %q holds the path or the answer's body", err)
 			}
-			if !strings.Contains(err.Error(), row.want) {
-				t.Errorf("the error %q does not say %q", err, row.want)
+			for _, want := range row.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error %q does not say %q", err, want)
+				}
 			}
+			if strings.HasPrefix(row.name, "control:") {
+				return
+			}
+			if other, ok := said[err.Error()]; ok {
+				t.Errorf("the error %q is the one %q gave, so it does not say which of the two failed", err, other)
+			}
+			said[err.Error()] = row.name
 		})
 	}
 }
@@ -265,35 +284,53 @@ func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
 	identity.IAMCredentialsURL = iam
 	identity.HTTP = iamCredentialsAt(t, impersonation)
 	_, _, err = identity.Token(context.Background())
-	want := "mint an access token as robot@example.iam.gserviceaccount.com with the external_account credential " + credentialsFileVar +
-		" names: IAM Credentials: the server answered HTTP 403 PERMISSION_DENIED"
-	if err == nil || err.Error() != want {
-		t.Fatalf("Token: %v; want %q", err, want)
+	if err == nil || strings.Contains(err.Error(), secret) || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Fatalf("Token: %v; want a one-line refusal without the answer's message", err)
+	}
+	for _, want := range []string{"robot@example.iam.gserviceaccount.com", "external_account", credentialsFileVar, "IAM", "403", "PERMISSION_DENIED"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Token: %q, which does not name %q", err, want)
+		}
 	}
 }
 
 func TestOnlyTheLibrarysOwnQuoteIsReadAsAnAnswer(t *testing.T) {
 	t.Parallel()
 	const mtls = "https://sts.mtls.googleapis.com/v1/token"
-	for _, row := range []struct{ name, tokenURL, text, want string }{
-		{"the library's quote of a refusal", mtls, `credentials: status code 403: {"error":"access_denied","error_description":"echo"}`,
-			"Google's security token service: the server answered HTTP 403 access_denied"},
-		{"the library's quote of a body of many lines", mtls, "credentials: status code 400: {\n  \"error\": \"invalid_target\",\n  \"error_description\": \"echo\"\n}\n",
-			"Google's security token service: the server answered HTTP 400 invalid_target"},
-		{"a credential that names no token_url", "", `credentials: status code 403: {"error":"access_denied"}`,
-			"Google's security token service: the server answered HTTP 403 access_denied"},
-		{"control: a token_url of another service", "https://sts.example/v1/token", `credentials: status code 403: {"error":"access_denied"}`,
-			"the token service the credential names: the server answered HTTP 403 access_denied"},
-		{"another wording", mtls, `credentials: HTTP 403: {"error":"access_denied"}`, "the request failed"},
-		{"an error that quotes the library's words further in", mtls, `a certificate parse error containing credentials: status code 403: {"error":"access_denied"}`,
-			"the request failed"},
+	google, named := "Google's token service", "the credential's token service"
+	prefixes := map[string]string{}
+	for _, row := range []struct {
+		name, tokenURL, text, service, answer string
+	}{
+		{"the library's quote of a refusal", mtls, `credentials: status code 403: {"error":"access_denied","error_description":"echo"}`, google, "403 access_denied"},
+		{"the library's quote of a body of many lines", mtls, "credentials: status code 400: {\n  \"error\": \"invalid_target\",\n  \"error_description\": \"echo\"\n}\n", google, "400 invalid_target"},
+		{"a credential that names no token_url", "", `credentials: status code 403: {"error":"access_denied"}`, google, "403 access_denied"},
+		{"control: a token_url of another service", "https://sts.example/v1/token", `credentials: status code 403: {"error":"access_denied"}`, named, "403 access_denied"},
+		{"another wording", mtls, `credentials: HTTP 403: {"error":"access_denied"}`, "", ""},
+		{"an error that quotes the library's words further in", mtls, `a certificate parse error containing credentials: status code 403: {"error":"access_denied"}`, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var fields credentialFields
 			fields.TokenURL = row.tokenURL
 			fields.Source = &credentialSource{Certificate: &certificateSource{}}
-			if got := externalAccountFailure(fields, &oauthrefusal.Recorder{}, errors.New(row.text)); got != row.want {
-				t.Fatalf("externalAccountFailure(%q) = %q; want %q", row.text, got, row.want)
+			got := externalAccountFailure(fields, &oauthrefusal.Recorder{}, errors.New(row.text))
+			if row.service == "" {
+				plain := externalAccountFailure(fields, &oauthrefusal.Recorder{}, errors.New("x"))
+				if got != plain || strings.Contains(got, "403") || strings.Contains(got, "access_denied") {
+					t.Fatalf("externalAccountFailure(%q) = %q; want the class of an error that is no answer, %q, with no status or code", row.text, got, plain)
+				}
+				return
+			}
+			prefix, ok := strings.CutSuffix(got, " "+row.answer)
+			if !ok || prefix == "" || strings.ContainsAny(got, "\r\n") || strings.Contains(got, "echo") {
+				t.Fatalf("externalAccountFailure(%q) = %q; want one line naming the service, that ends with the status and code %q", row.text, got, row.answer)
+			}
+			if seen, ok := prefixes[row.service]; ok && seen != prefix {
+				t.Errorf("externalAccountFailure(%q) names %s as %q, and as %q before", row.text, row.service, prefix, seen)
+			}
+			prefixes[row.service] = prefix
+			if prefixes[google] != "" && prefixes[google] == prefixes[named] {
+				t.Errorf("externalAccountFailure names Google's token service and the credential's own token service alike, %q", prefix)
 			}
 		})
 	}
@@ -325,11 +362,11 @@ func subjectTokenFile(t *testing.T, token string) string {
 
 func TestAnEnterpriseCertificateProxyConfigurationRunsNothing(t *testing.T) {
 	t.Parallel()
-	const repeats = "the certificate configuration its credential_source names repeats a key"
-	for _, row := range []struct{ name, workload, want string }{
-		{"an enterprise certificate proxy's configuration", ``, "the certificate configuration its credential_source names holds no workload certificate and private key"},
-		{"a workload, then a null workload", `"workload":{"cert_path":%q,"key_path":%q},"workload":null,`, repeats},
-		{"a workload, then a null Workload", `"workload":{"cert_path":%q,"key_path":%q},"Workload":null,`, repeats},
+	said := map[string]string{}
+	for _, row := range []struct{ name, workload, refusal string }{
+		{"an enterprise certificate proxy's configuration", ``, "no workload"},
+		{"a workload, then a null workload", `"workload":{"cert_path":%q,"key_path":%q},"workload":null,`, "a repeated key"},
+		{"a workload, then a null Workload", `"workload":{"cert_path":%q,"key_path":%q},"Workload":null,`, "a repeated key"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -360,8 +397,15 @@ func TestAnEnterpriseCertificateProxyConfigurationRunsNothing(t *testing.T) {
 			identity := &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: "robot@example.iam.gserviceaccount.com",
 				Audience: testAudience, HTTP: HTTPClient()}
 			_, _, err = identity.Token(context.Background())
-			if err == nil || !strings.Contains(err.Error(), row.want) {
-				t.Fatalf("Token: %v; want %q", err, row.want)
+			if err == nil || !strings.Contains(err.Error(), "credential_source") || strings.ContainsAny(err.Error(), "\r\n") {
+				t.Fatalf("Token: %v; want a one-line refusal of the certificate configuration its credential_source names", err)
+			}
+			if before, ok := said[row.refusal]; ok && before != err.Error() {
+				t.Errorf("Token: %q, and %q for the same %s under another case", err, before, row.refusal)
+			}
+			said[row.refusal] = err.Error()
+			if repeated, none := said["a repeated key"], said["no workload"]; repeated != "" && repeated == none {
+				t.Errorf("Token: %q, for a repeated key and for no workload alike", err)
 			}
 			if _, err := os.Stat(ran); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("the enterprise certificate proxy's signer ran (stat: %v)", err)
