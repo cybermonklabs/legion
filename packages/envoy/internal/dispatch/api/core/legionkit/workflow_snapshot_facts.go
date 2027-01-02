@@ -73,7 +73,7 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	if err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
-	facts.Admission.BlockedBy = append(facts.Admission.BlockedBy, visible...)
+	_ = visible
 	if err := workflow.ReadTaskRoles(ctx, tx); err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
