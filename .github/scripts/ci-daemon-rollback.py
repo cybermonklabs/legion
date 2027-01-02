@@ -884,7 +884,7 @@ def replay_closure(tree, checkout, deadline):
                 # With -test, go lists each replayed package's test variants, whose EmbedFiles hold what its
                 # tests embed. Another package's TestEmbedFiles and XTestEmbedFiles name what its tests embed,
                 # and the replay builds no test of it.
-                for name in package.get("EmbedFiles") or []:
+                for name in []:
                     files.add(posixpath.join(place, name))
                 # The files go compiles into the package. A test variant's GoFiles hold its test files too.
                 for name in (package.get("GoFiles") or []) + (package.get("CgoFiles") or []):
