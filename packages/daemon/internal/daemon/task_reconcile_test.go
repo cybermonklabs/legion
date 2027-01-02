@@ -123,6 +123,9 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 		intake.IssueHint{Issue: b, Event: b1.ID, Revision: b1.Seq, Kind: b1.Type},
 	))
 	defer consumers.Close()
+	for _, announced := range []busEvent{a1, a2, b1} {
+		r.store(announced)
+	}
 	r.publish(a1)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "A1's in-flight snapshot", "hold A until the probe exercises A2 and B", aEntered)
 	currentA.Store(a2.Seq)
@@ -199,6 +202,7 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 	rosterDone := make(chan error, 1)
 	go func() { rosterDone <- queue.readRoster(ctx) }()
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the initial roster cut", "hold the listing empty until JetStream delivers the new issue", listed)
+	r.store(arrival)
 	through := r.publish(arrival)
 	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "issue revision 6 during the initial listing", "the listing did not contain this issue", seen)
 	if snapshot.Issue != issue || snapshot.Revision != arrival.Seq {
@@ -211,7 +215,7 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 	r.handled(through)
 }
 
-func TestTaskIssueQueueAcknowledgesCoalescedHintsAfterApplication(t *testing.T) {
+func TestTaskIssueQueueReturnsAThirdNumberedHintAndAcknowledgesEachAfterApplication(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
 	issue := r.key(1)
@@ -231,7 +235,7 @@ func TestTaskIssueQueueAcknowledgesCoalescedHintsAfterApplication(t *testing.T) 
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	firstEntered := make(chan struct{})
 	releaseFirst := make(chan struct{})
-	lastOffered := make(chan bool, 1)
+	offered := map[int64]chan bool{second.ID: make(chan bool, 1), last.ID: make(chan bool, 1)}
 	var applications atomic.Int64
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, _ dispatch.WorkflowSnapshot) error {
 		if applications.Add(1) == 1 {
@@ -249,22 +253,33 @@ func TestTaskIssueQueueAcknowledgesCoalescedHintsAfterApplication(t *testing.T) 
 	}
 	consumers := startTaskQueueReceiver(t, ctx, r, client, func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
 		accepted := queue.offer(ctx, hint, complete)
-		if hint.Event == last.ID {
-			lastOffered <- accepted
+		if answers, ok := offered[hint.Event]; ok {
+			select {
+			case answers <- accepted:
+			default:
+			}
 		}
 		return accepted
 	}, expectTaskQueueHint(t,
 		intake.IssueHint{Issue: issue, Event: first.ID, Revision: first.Seq, Kind: first.Type},
 		intake.IssueHint{Issue: issue, Event: second.ID, Revision: second.Seq, Kind: second.Type, Reload: true},
 		intake.IssueHint{Issue: issue, Event: last.ID, Revision: last.Seq, Kind: last.Type, Reload: true},
-	))
+	), func(spec *intake.ConsumerSpec) {
+		spec.NakDelay, spec.NakDelayCap = 10*time.Millisecond, 100*time.Millisecond
+	})
 	defer consumers.Close()
-	r.publish(first)
+	for _, announced := range []busEvent{first, second, last} {
+		r.store(announced)
+	}
+	firstSeq := r.publish(first)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the first issue read to enter application", "hold it before offering the next two changes", firstEntered)
 	r.publish(second)
+	if !testwait.ReceiveWithin(t, taskCutoverObservation, "the second notification to reach the issue queue", "one read of the issue is in application", offered[second.ID]) {
+		t.Fatal("the queue refused the second numbered notification while it held one read of the issue")
+	}
 	through := r.publish(last)
-	if !testwait.ReceiveWithin(t, taskCutoverObservation, "the final notification to reach the issue queue", "it can share the second notification's snapshot read", lastOffered) {
-		t.Fatal("the queue refused a coalescible notification")
+	if testwait.ReceiveWithin(t, taskCutoverObservation, "the final notification to reach the issue queue", "two numbered reads of the issue are queued", offered[last.ID]) {
+		t.Fatal("the queue merged a numbered notification into the queued read of another; want it returned until the issue has room")
 	}
 	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
@@ -275,12 +290,15 @@ func TestTaskIssueQueueAcknowledgesCoalescedHintsAfterApplication(t *testing.T) 
 		t.Fatal(err)
 	}
 	info := consumer.CachedInfo()
-	if info.Delivered.Stream < through || info.NumAckPending != 3 {
-		t.Fatalf("JetStream delivered through %d with %d unacknowledged messages while application is held, want through %d with all three unacknowledged",
-			info.Delivered.Stream, info.NumAckPending, through)
+	if info.Delivered.Stream < through || info.AckFloor.Stream >= firstSeq {
+		t.Fatalf("JetStream delivered through %d and acknowledged through %d while application is held, want through %d with nothing acknowledged from %d",
+			info.Delivered.Stream, info.AckFloor.Stream, through, firstSeq)
 	}
 	close(releaseFirst)
 	r.handled(through)
+	if got := applications.Load(); got != 3 {
+		t.Fatalf("the issue worker applied %d snapshots, want one for each numbered notification", got)
+	}
 }
 
 func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) {
@@ -306,7 +324,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 			}
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, revision)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events"):
+		case strings.HasSuffix(req.URL.Path, "/events") && !req.URL.Query().Has("ids"):
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -331,6 +349,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 		spec.NakDelay = time.Millisecond
 	})
 	defer consumers.Close()
+	r.store(event)
 	through := r.publish(event)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the stale read of issue revision 8", "the published revision requires 9", staleRead)
 	current.Store(true)
@@ -374,6 +393,7 @@ func TestTaskIssueQueueRecoversTheLastUnacknowledgedNotification(t *testing.T) {
 	ackWait := func(spec *intake.ConsumerSpec) { spec.AckWait = time.Second }
 	consumer := startTaskQueueReceiver(t, ctx, r, client, first.offer, ackWait)
 	defer consumer.Close()
+	r.store(last)
 	through := r.publish(last)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the last notification at the first issue worker", "stop the receiver before it durably applies the notification", read)
 	cut()
@@ -613,6 +633,7 @@ func TestTaskIssueQueueReloadsTheIssueOfAFinalizedPullRequest(t *testing.T) {
 		Issue: issue, Event: finalized.ID, Revision: finalized.Seq, Kind: "pull_request.finalized", Reload: true,
 	}))
 	defer consumers.Close()
+	r.store(finalized)
 	through := r.publish(finalized)
 	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the finalized pull request's cue", "a pull request's delivery reaches the daemon only as this event", applied)
 	if snapshot.Issue != issue || snapshot.Revision != finalized.Seq {
@@ -668,6 +689,7 @@ func TestTaskReadinessNotificationRetriesAfterSnapshotFailure(t *testing.T) {
 		spec.NakDelay = time.Millisecond
 	})
 	defer consumers.Close()
+	r.store(readiness)
 	through := r.publish(readiness)
 	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the readiness cue after a failed snapshot",
 		"JetStream must redeliver the same notification", applying)
