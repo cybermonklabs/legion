@@ -76,23 +76,6 @@ func readSandbox(cfg config.Config, project string, credential sandbox.DispatchC
 	return sandboxReads{client: rc, opts: opts}, nil
 }
 
-const (
-	PluginsFromFile   = "legion.yaml"
-	PluginsFromBinary = "binary"
-)
-
-func ResolvedPlugins(cfg config.Config) (*runtime.PluginInstall, string) {
-	k := cfg.Runtime.Kubernetes
-	if k == nil || k.Plugins == nil {
-		return nil, ""
-	}
-	source := PluginsFromFile
-	if k.PluginsFromBinary {
-		source = PluginsFromBinary
-	}
-	return &runtime.PluginInstall{PiLegion: k.Plugins.PiLegion, PiEnvoy: k.Plugins.PiEnvoy, Contract: api.DaemonAPIVersion()}, source
-}
-
 const probeBudgetMargin = 60 * time.Second
 
 func ProbeBudget(cfg config.Config) (budget time.Duration, derived bool) {
@@ -120,14 +103,6 @@ func logProbeBudget(log *slog.Logger, cfg config.Config) {
 		"budgetSeconds", int(budget.Seconds()),
 		"slow_command_timeout_seconds", int(cfg.SlowCommandTimeout.Seconds()),
 		"worker_boot_timeout_seconds", int(cfg.WorkerBootTimeout.Seconds()))
-}
-
-func logPlugins(log *slog.Logger, plugins *runtime.PluginInstall, source string) {
-	if plugins == nil {
-		log.Warn("daemon: this daemon knows no plugin versions to relaunch a stale process onto; set runtime.kubernetes.plugins or run a release build")
-		return
-	}
-	log.Info("daemon: stale-plugin relaunches install", "piLegion", api.PluginSourceOf(plugins.PiLegion), "piEnvoy", api.PluginSourceOf(plugins.PiEnvoy), "source", source)
 }
 
 func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan) error {

@@ -32,6 +32,7 @@ go_library(
         "leak_check.go",
         "memory.go",
         "models.go",
+        "plugins.go",
         "providerkeys.go",
         "repository_renames.go",
         "roleconfig.go",

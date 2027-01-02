@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A daemon under `runtime: actors` now relaunches an Oh My Pi role whose plugins are older than the
+  daemon's contract onto a newer pi-legion and pi-envoy pair, which the actor installs into the
+  role's generation. `runtime.actors.plugins` names the pair (`pi_legion`, `pi_envoy`: an exact
+  version, an absolute tarball path or an http(s) URL the actor reaches through its egress). Without
+  it, the daemon uses the pair the release workflow linked into the binary. Before, only a daemon
+  under `runtime: kubernetes` installed a pair, and an actors daemon left such a role on its old
+  plugins until its actor was made again.
+time: 2027-01-02T05:30:06Z
+custom:
+  Issue: INFRA-9380

@@ -108,10 +108,6 @@ var defaultVolumeTrim = VolumeTrimConfig{Enabled: true, HighPercent: 85, LowPerc
 
 func DefaultVolumeTrim() VolumeTrimConfig { return defaultVolumeTrim }
 
-type PluginsConfig struct {
-	PiLegion, PiEnvoy string
-}
-
 type Scheduling struct {
 	NodeSelector  map[string]string
 	Tolerations   []Toleration
@@ -346,70 +342,6 @@ func writerAudienceNamed(audience string) bool {
 
 var gcpProjectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 
-const pluginsKey = kubernetesKey + ".plugins"
-
-var pluginVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
-
-func readPlugins(value *yaml.Node) (*PluginsConfig, error) {
-	if value == nil {
-		return nil, nil
-	}
-	if value.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s must be a mapping", pluginsKey)
-	}
-	fields, err := describedMembers(value, pluginsKey, pluginsKey)
-	if err != nil {
-		return nil, err
-	}
-	block := &PluginsConfig{}
-	if block.PiLegion, err = readPluginSource(fields["pi_legion"], pluginsKey+".pi_legion"); err != nil {
-		return nil, err
-	}
-	if block.PiEnvoy, err = readPluginSource(fields["pi_envoy"], pluginsKey+".pi_envoy"); err != nil {
-		return nil, err
-	}
-	return block, nil
-}
-
-func readPluginSource(value *yaml.Node, key string) (string, error) {
-	source, err := requiredString(value, key, "")
-	if err != nil {
-		return "", err
-	}
-	noHost := fmt.Errorf("%s names no host bun can fetch a tarball from", key)
-	if strings.HasPrefix(source, "//") {
-		return "", noHost
-	}
-	if path.IsAbs(source) {
-		return source, nil
-	}
-	if u, err := url.Parse(source); err == nil && u.IsAbs() && (u.Scheme == "http" || u.Scheme == "https") {
-		if u.Host == "" {
-			return "", noHost
-		}
-		if why := pluginUserinfoPastHost(u); why != "" {
-			return "", fmt.Errorf("%s cannot be read: %s", key, why)
-		}
-		return u.String(), nil
-	}
-	if !pluginVersion.MatchString(source) {
-		return "", fmt.Errorf("%s must be an exact version (N.N.N), an absolute tarball path, or an http(s) URL — never an npm dist-tag or a range: the pair must be one release's exact versions", key)
-	}
-	return source, nil
-}
-
-func pluginUserinfoPastHost(u *url.URL) string {
-	if strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@") {
-		return `an "@" stands in its query or its fragment, as it does where a credential in its userinfo holds a "?" or "#": write such a credential percent-encoded (%3F, %23), or name a source whose query and fragment hold no "@"`
-	}
-	for _, segment := range strings.Split(u.Path, "/") {
-		if strings.Contains(segment, "@") && segment != runtime.PluginScope {
-			return `an "@" (or "%40") stands in its path other than as the plugins' scope ` + runtime.PluginScope + `, as it does where a credential in its userinfo holds a "/": write such a credential's "/" percent-encoded (%2F), and remove an "@" the path itself holds`
-		}
-	}
-	return ""
-}
-
 func isLoopbackHost(host string) bool {
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
@@ -543,7 +475,7 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 		}
 		block.CaptureSessionEvidence = true
 	}
-	if block.Plugins, err = readPlugins(fields["plugins"]); err != nil {
+	if block.Plugins, err = readPlugins(fields["plugins"], kubernetesPluginsKey); err != nil {
 		return nil, err
 	}
 	if block.Setup, err = readSetup(fields["setup"]); err != nil {
@@ -2351,9 +2283,18 @@ func checkKubernetesKeys(file fileConfig) error {
 	return nil
 }
 
+// ListenerPresentsBrokerToken reports whether the daemon presents its own broker token to the Envoy
+// listener: it holds no envoy_token_file, and it trades its own pod identity at the secrets broker,
+// under runtime actors or under runtime.kubernetes.agent_secrets.exchange_audience.
 func (c Config) ListenerPresentsBrokerToken() bool {
+	if c.EnvoyTokenFile != "" {
+		return false
+	}
+	if c.Runtime.Actors != nil {
+		return true
+	}
 	k := c.Runtime.Kubernetes
-	return c.EnvoyTokenFile == "" && k != nil && k.AgentSecrets != nil && k.AgentSecrets.ExchangeAudience != ""
+	return k != nil && k.AgentSecrets != nil && k.AgentSecrets.ExchangeAudience != ""
 }
 
 func checkPodReachable(cfg Config) error {

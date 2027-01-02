@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A daemon under `runtime: actors` with no `envoy_token_file` now presents its own broker token to
+  the Envoy listener, as a daemon under `runtime.kubernetes.agent_secrets.exchange_audience` does.
+  Before, it sent the listener an empty bearer, so every publish, role lookup and session stop it
+  made was refused.
+time: 2027-01-02T05:30:06Z
+custom:
+  Issue: INFRA-9380

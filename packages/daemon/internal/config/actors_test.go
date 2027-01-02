@@ -483,3 +483,47 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 		})
 	}
 }
+
+// TestAnActorsDaemonWithNoEnvoyBearerPresentsItsBrokerToken: an actors daemon runs in its own pod and
+// trades that pod's identity at the secrets broker, so with no envoy_token_file it presents its broker
+// token to the Envoy listener, as a kubernetes daemon under agent_secrets.exchange_audience does.
+//
+// Control: the same daemon with envoy_token_file presents the file's bearer, and a tmux daemon with
+// neither presents no broker token.
+func TestAnActorsDaemonWithNoEnvoyBearerPresentsItsBrokerToken(t *testing.T) {
+	t.Parallel()
+	actors := Config{Runtime: Runtime{Name: RuntimeActors, Actors: &Actors{}}}
+	if !actors.ListenerPresentsBrokerToken() {
+		t.Fatal("an actors daemon with no envoy_token_file presents no broker token to the listener; want its broker token: it holds no other credential the listener takes")
+	}
+	actors.EnvoyTokenFile = "/var/run/legion/ENVOY_TOKEN"
+	if actors.ListenerPresentsBrokerToken() {
+		t.Fatal("an actors daemon with envoy_token_file presents its broker token; want the file's bearer")
+	}
+	if (Config{Runtime: Runtime{Name: "tmux", Tmux: &Tmux{}}}).ListenerPresentsBrokerToken() {
+		t.Fatal("a tmux daemon with no envoy_token_file presents a broker token; want none: it has no pod identity to trade")
+	}
+}
+
+// TestTheActorsBlockReadsThePluginPair: runtime.actors.plugins names the exact pi-legion and pi-envoy
+// pair a stale-plugin relaunch installs into an actor's role.
+//
+// Control: a dist-tag is refused, as it is under runtime.kubernetes.plugins.
+func TestTheActorsBlockReadsThePluginPair(t *testing.T) {
+	t.Parallel()
+	const pair = "    plugins:\n      pi_legion: 9.7.0\n      pi_envoy: https://cache.example/pi-envoy-9.6.1.tgz\n    env:\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "    env:\n", pair)), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if got, want := cfg.Runtime.Actors.Plugins, (&PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "https://cache.example/pi-envoy-9.6.1.tgz"}); got == nil || *got != *want {
+		t.Fatalf("Plugins = %+v, want %+v", got, want)
+	}
+	if cfg.Runtime.Actors.PluginsFromBinary {
+		t.Fatal("the file's pair settled as the binary's")
+	}
+	_, err = LoadForValidation(writeConfigFile(t, actorsFile(t, "    env:\n", "    plugins:\n      pi_legion: latest\n      pi_envoy: 9.6.1\n    env:\n")), noEnv)
+	if want := "runtime.actors.plugins.pi_legion must be an exact version"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a dist-tag loaded with err %v, want %q", err, want)
+	}
+}
