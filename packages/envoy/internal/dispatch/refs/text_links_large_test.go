@@ -390,7 +390,7 @@ func TestTheQueueAndTheCopyOfADocumentShareOneLimit(t *testing.T) {
 		left              string
 	}{
 		{"longer than the limit together", time.Second, 600 * time.Millisecond, 600 * time.Millisecond, "slow"},
-		{"just within the limit", 4 * time.Second, 0, 2500 * time.Millisecond, ""},
+		{"just within the limit", 4 * time.Second, 2500 * time.Millisecond, 0, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
