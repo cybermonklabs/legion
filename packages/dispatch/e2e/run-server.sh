@@ -153,7 +153,7 @@ if [ -z "${DISPATCH_E2E_AGENT_SECRETS_URL+set}" ]; then
   : "${FAKE_BROKER_PORT:?FAKE_BROKER_PORT must name the fake secrets broker (e2e/run-fake-broker.sh) this server reads}"
   broker_env=(
     DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$(cd "$(dirname "$0")" && pwd)/fake-broker-account-token"
-    DISPATCH_AGENT_SECRETS_URL="http://127.0.0.1:$FAKE_BROKER_PORT"
+    DISPATCH_AGENT_SECRETS_URL="http://127.0.0.1:1"
   )
 elif [ -n "$DISPATCH_E2E_AGENT_SECRETS_URL" ]; then
   : "${DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE:?DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE must accompany DISPATCH_E2E_AGENT_SECRETS_URL}"
