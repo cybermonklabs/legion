@@ -1,5 +1,5 @@
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_itest//:itest.bzl", "named_port")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":preview.bzl", "activity_preview_targets")
