@@ -536,6 +536,53 @@ const hourRowsOf = (periods: string) => `, ${periods}
 export const workHourRows = hourRowsOf(measuredWorkPeriods);
 const spanHourRows = hourRowsOf(measuredSpanPeriods);
 
+/** How a work read picks its periods and narrows the first and last millisecond of the window. */
+type WorkOptions = { oneSpan?: boolean; fromTrimNs?: number; toTrimNs?: number };
+
+/** The window's numeric bounds, the units of a read and its trims. */
+function workRead(base: string, bindings: Bindings, options: WorkOptions) {
+  const { from, to } = bindings;
+  if (typeof from !== "number" || typeof to !== "number")
+    throw new Error("A work read needs a numeric window.");
+  const { oneSpan = false, fromTrimNs = 0, toTrimNs = 0 } = options;
+  // A trim cuts inside a millisecond, so such a read counts in integer nanoseconds instead.
+  const unitsPerMs = fromTrimNs > 0 || toTrimNs > 0 ? 1_000_000 : 1;
+  const sql = base + (oneSpan ? spanHourRows : workHourRows);
+  return { from, to, unitsPerMs, fromTrimNs, toTrimNs, sql };
+}
+
+type WorkRead = ReturnType<typeof workRead>;
+
+/**
+ * One stored hour row's work inside the window, in `read.unitsPerMs` units: whole milliseconds, or
+ * integer nanoseconds when a trim cuts a bound inside a millisecond. It is an integer either way,
+ * and 0 when the window and its trims leave the row nothing.
+ */
+function hourAmount(row: HourRow, read: WorkRead): number {
+  const { from, to, unitsPerMs, fromTrimNs, toTrimNs } = read;
+  const lo = Math.max(row.lo, row.hour);
+  const hi = Math.min(row.hi, row.hour + workHourMs);
+  const start = (lo - row.hour) * unitsPerMs + (lo === from ? fromTrimNs : 0);
+  const end = (hi - row.hour) * unitsPerMs - (hi === to ? toTrimNs : 0);
+  if (end <= start) return 0;
+  // The stored total is exact for a whole hour, and needs no walk over the hour's edges.
+  if (start === 0 && end === workHourMs * unitsPerMs) return row.ms * unitsPerMs;
+  return (
+    workWithin(row.slope, row.edges, end, unitsPerMs) -
+    workWithin(row.slope, row.edges, start, unitsPerMs)
+  );
+}
+
+const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const workOrder = (
+  a: { rowKey: string; state: string; classifier: string | null },
+  b: { rowKey: string; state: string; classifier: string | null }
+) =>
+  Number(a.classifier === null) - Number(b.classifier === null) ||
+  compareText(a.rowKey, b.rowKey) ||
+  compareText(a.state, b.state) ||
+  compareText(a.classifier ?? "", b.classifier ?? "");
+
 /**
  * The work of each row key in the `population` CTE that `base` defines, in [$from, $to).
  * Use `oneSpan` only when each row key and session has one span. Trims narrow the first and
@@ -545,51 +592,56 @@ export function readWork(
   db: Database,
   base: string,
   bindings: Bindings,
-  {
-    oneSpan = false,
-    fromTrimNs = 0,
-    toTrimNs = 0,
-  }: { oneSpan?: boolean; fromTrimNs?: number; toTrimNs?: number } = {}
+  options: WorkOptions = {}
 ): Work[] {
-  const { from, to } = bindings;
-  if (typeof from !== "number" || typeof to !== "number")
-    throw new Error("A work read needs a numeric window.");
-  const unitsPerMs = fromTrimNs > 0 || toTrimNs > 0 ? 1_000_000 : 1;
-  const byRow = new Map<string, Map<string, Work>>();
-  const sql = base + (oneSpan ? spanHourRows : workHourRows);
-  for (const row of db.query<HourRow, Bindings>(sql).all(bindings)) {
-    const lo = Math.max(row.lo, row.hour);
-    const hi = Math.min(row.hi, row.hour + workHourMs);
-    const start = (lo - row.hour) * unitsPerMs + (lo === from ? fromTrimNs : 0);
-    const end = (hi - row.hour) * unitsPerMs - (hi === to ? toTrimNs : 0);
-    if (end <= start) continue;
-    const whole = start === 0 && end === workHourMs * unitsPerMs;
-    let totals = byRow.get(row.rowKey);
-    if (totals === undefined) {
-      totals = new Map();
-      byRow.set(row.rowKey, totals);
-    }
-    const key = `${row.state}\u0000${row.tag}`;
-    let total = totals.get(key);
-    if (total === undefined) {
-      const classifier = row.tag === "" ? null : row.tag;
-      total = { rowKey: row.rowKey, state: row.state, classifier, ms: 0 };
-      totals.set(key, total);
-    }
-    total.ms += whole
-      ? row.ms * unitsPerMs
-      : workWithin(row.slope, row.edges, end, unitsPerMs) -
-        workWithin(row.slope, row.edges, start, unitsPerMs);
+  const read = workRead(base, bindings, options);
+  const totals = new Map<string, Work>();
+  for (const row of db.query<HourRow, Bindings>(read.sql).all(bindings)) {
+    const ms = hourAmount(row, read);
+    const key = `${row.rowKey}\u0000${row.state}\u0000${row.tag}`;
+    const total = totals.get(key);
+    if (total) total.ms += ms;
+    else
+      totals.set(key, {
+        rowKey: row.rowKey,
+        state: row.state,
+        classifier: row.tag === "" ? null : row.tag,
+        ms,
+      });
   }
-  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-  const classified: Work[] = [];
-  const unclassified: Work[] = [];
-  for (const rowKey of [...byRow.keys()].sort(compare)) {
-    const works = [...(byRow.get(rowKey)?.values() ?? [])]
-      .filter(({ ms }) => ms > 0)
-      .sort((a, b) => compare(a.state, b.state) || compare(a.classifier ?? "", b.classifier ?? ""));
-    for (const work of works) (work.classifier === null ? unclassified : classified).push(work);
-  }
-  const rows = classified.concat(unclassified);
+  const rows = [...totals.values()].filter(({ ms }) => ms > 0).sort(workOrder);
+  const { unitsPerMs } = read;
   return unitsPerMs === 1 ? rows : rows.map((row) => ({ ...row, ms: row.ms / unitsPerMs }));
+}
+
+/** A work total in integer nanoseconds, as `readWork` gives it in milliseconds. */
+export type WorkNs = { rowKey: string; state: string; classifier: string | null; ns: bigint };
+
+/**
+ * `readWork` without its division into milliseconds: the totals stay integer nanoseconds, summed
+ * exactly, so a bound inside a millisecond keeps every nanosecond it cuts.
+ */
+export function readWorkNs(
+  db: Database,
+  base: string,
+  bindings: Bindings,
+  options: WorkOptions = {}
+): WorkNs[] {
+  const read = workRead(base, bindings, options);
+  const scale = BigInt(1_000_000 / read.unitsPerMs);
+  const totals = new Map<string, WorkNs>();
+  for (const row of db.query<HourRow, Bindings>(read.sql).all(bindings)) {
+    const ns = BigInt(hourAmount(row, read)) * scale;
+    const key = `${row.rowKey}\u0000${row.state}\u0000${row.tag}`;
+    const total = totals.get(key);
+    if (total) total.ns += ns;
+    else
+      totals.set(key, {
+        rowKey: row.rowKey,
+        state: row.state,
+        classifier: row.tag === "" ? null : row.tag,
+        ns,
+      });
+  }
+  return [...totals.values()].filter(({ ns }) => ns > 0n).sort(workOrder);
 }

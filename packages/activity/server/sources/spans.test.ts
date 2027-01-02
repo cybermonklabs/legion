@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { ExperimentMembership } from "./experiments";
+import { type ExperimentMembership, labelMembershipQuery } from "./experiments";
 import { createSources } from "./index";
 import {
   defaultSpanView,
@@ -463,6 +463,9 @@ async function experimentsOverHttp(env: Record<string, string>, spans: SpanRow[]
       // The multipart transport sends the SQL's newlines as CRLF.
       const sql = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
       sqls.push(sql);
+      // The label read answers no row: a project's label ties are read on their own, and the
+      // transcript rows here would not pass as membership rows.
+      if (sql === labelMembershipQuery(cut).sql) return storeAnswer("");
       if (!sql.includes("langfuse_spans"))
         return storeAnswer(
           [transcriptMember, { experimentId: "", host, sessionId: "noted-run", state: "replaced" }]

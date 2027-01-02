@@ -1,5 +1,6 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
@@ -29,6 +30,19 @@ function replaceFetch(read: (...args: Parameters<typeof fetch>) => Promise<Respo
   return spyOn(globalThis, "fetch").mockImplementation(stub);
 }
 
+/**
+ * Replaces fetch with `read` and notes the fake clock's time of each request. `waitsMs` gives the
+ * time between each request and the next: the wait that the answer to the first request asked for.
+ */
+function replaceTimedFetch(read: () => Promise<Response>) {
+  const at: number[] = [];
+  const fetch = replaceFetch(async () => {
+    at.push(Date.now());
+    return read();
+  });
+  return { fetch, waitsMs: () => at.slice(1).map((time, index) => time - (at[index] ?? 0)) };
+}
+
 function fixture() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const observer = new InfiniteQueryObserver(
@@ -36,6 +50,33 @@ function fixture() {
     activityPageOptions(path, schema, selection, { kind: "sample" }, (value) => value.records)
   );
   return { client, observer };
+}
+
+/**
+ * Runs a read on a fake clock that moves to the next timer each turn until the read ends, so a wait
+ * on the server's Retry-After takes no real time and ends at exactly the asked time: a shorter or
+ * longer wait shows in the fake clock's time of the next request. Returns the read's value.
+ */
+async function onFakeClock<T>(what: string, read: () => Promise<T>) {
+  jest.useFakeTimers();
+  try {
+    let outcome: { value: T } | { error: unknown } | undefined;
+    read().then(
+      (value) => {
+        outcome = { value };
+      },
+      (error: unknown) => {
+        outcome = { error };
+      }
+    );
+    await turnsUntil(what, () => outcome !== undefined, {
+      each: () => jest.advanceTimersToNextTimer(),
+    });
+    if (outcome === undefined || "error" in outcome) throw outcome?.error;
+    return outcome.value;
+  } finally {
+    jest.useRealTimers();
+  }
 }
 
 test("a non-Timeline page uses the same selection, cursor and generation", async () => {
@@ -133,13 +174,17 @@ test("a read waits while the service warms, then returns the data, and other err
       { status: 503, headers: { "Retry-After": "1" } }
     );
   const responses = [warming(), warming(), Response.json(first)];
-  const fetch = replaceFetch(async () => responses.shift() ?? Response.json(first));
+  const { fetch, waitsMs } = replaceTimedFetch(
+    async () => responses.shift() ?? Response.json(first)
+  );
   const { client, observer } = fixture();
   try {
-    const started = performance.now();
-    const result = await observer.refetch();
+    const result = await onFakeClock("the read after two warming answers", () =>
+      observer.refetch()
+    );
     expect(result.data?.pages).toEqual([first]);
-    expect(performance.now() - started).toBeGreaterThanOrEqual(1_900);
+    // Each warming answer asks for one second (Retry-After: 1), and the read asks again when it ends.
+    expect(waitsMs()).toEqual([1_000, 1_000]);
     expect(responses).toHaveLength(0);
   } finally {
     client.clear();
@@ -159,44 +204,38 @@ test("a read waits while the service warms, then returns the data, and other err
     other.client.clear();
     unavailable.mockRestore();
   }
-}, 10_000);
+});
 
 test.each([
   ["unavailable", "The read worker for this request stopped. Try again in a few seconds."],
   ["busy", "Activity took too long to answer this read. Try again in a few seconds."],
-])(
-  "a read answered 503 %s tries again, at most three times",
-  async (code, message) => {
-    const stopped = () =>
-      Response.json({ error: { code, message } }, { status: 503, headers: { "Retry-After": "1" } });
-    const once = [stopped(), Response.json(first)];
-    const recovered = replaceFetch(async () => once.shift() ?? Response.json(first));
-    const { client, observer } = fixture();
-    try {
-      const result = await observer.refetch();
-      expect(result.data?.pages).toEqual([first]);
-      expect(once).toHaveLength(0);
-    } finally {
-      client.clear();
-      recovered.mockRestore();
-    }
-    let calls = 0;
-    const always = replaceFetch(async () => {
-      calls++;
-      return stopped();
-    });
-    const other = fixture();
-    try {
-      const result = await other.observer.refetch();
-      expect(result.error?.message).toBe(message);
-      expect(calls).toBe(4);
-    } finally {
-      other.client.clear();
-      always.mockRestore();
-    }
-  },
-  15_000
-);
+])("a read answered 503 %s tries again, at most three times", async (code, message) => {
+  const stopped = () =>
+    Response.json({ error: { code, message } }, { status: 503, headers: { "Retry-After": "1" } });
+  const once = [stopped(), Response.json(first)];
+  const recovered = replaceTimedFetch(async () => once.shift() ?? Response.json(first));
+  const { client, observer } = fixture();
+  try {
+    const result = await onFakeClock("the read after one answer", () => observer.refetch());
+    expect(result.data?.pages).toEqual([first]);
+    expect(recovered.waitsMs()).toEqual([1_000]);
+    expect(once).toHaveLength(0);
+  } finally {
+    client.clear();
+    recovered.fetch.mockRestore();
+  }
+  const always = replaceTimedFetch(async () => stopped());
+  const other = fixture();
+  try {
+    const result = await onFakeClock("the read's last answer", () => other.observer.refetch());
+    expect(result.error?.message).toBe(message);
+    // The first request and three more, each when the second that the answer before asked ends.
+    expect(always.waitsMs()).toEqual([1_000, 1_000, 1_000]);
+  } finally {
+    other.client.clear();
+    always.fetch.mockRestore();
+  }
+});
 
 const warmingFor = (retryAfter: string) =>
   Response.json(
@@ -239,10 +278,16 @@ test("a read cancelled after the service answered and before its wait starts doe
 
 test("a wait that ends on its timer leaves no abort listener on the read's signal", async () => {
   const responses = [warmingFor("1"), Response.json(first)];
-  const fetch = replaceFetch(async () => responses.shift() ?? Response.json(first));
+  const { fetch, waitsMs } = replaceTimedFetch(
+    async () => responses.shift() ?? Response.json(first)
+  );
   const { signal } = new AbortController();
   try {
-    expect(await readActivity(path, schema, selection, signal)).toEqual(first);
+    const value = await onFakeClock("the read after its wait", () =>
+      readActivity(path, schema, selection, signal)
+    );
+    expect(value).toEqual(first);
+    expect(waitsMs()).toEqual([1_000]);
     expect(responses).toHaveLength(0);
     expect(getEventListeners(signal, "abort")).toHaveLength(0);
   } finally {

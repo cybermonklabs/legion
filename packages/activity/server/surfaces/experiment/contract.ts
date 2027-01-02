@@ -23,17 +23,6 @@ export const noToolHistory = "No tool history is available at the selected cut."
 export const modelCostUnverified =
   "Coverage of priced model calls for this experiment and period is unverified at the selected cut.";
 
-const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
-
-/**
- * The result of comparing a revision's Lean or Rocq proof declarations. A merge of kind `proof`
- * adds a proof by completing work on a named declaration or a group of moved declarations.
- * `proofChange` means the revision changes a proof without adding one. `other` means the verified
- * files contain no proof declarations. `unknown` means the declaration comparison or required
- * merge attribution could not be verified.
- */
-export type MergeKind = (typeof mergeKinds)[number];
-
 const sourceSchema = z.strictObject({
   observedAt: timestampSchema.nullable(),
   reason: z.string().min(1).nullable(),
@@ -50,19 +39,6 @@ export type ExperimentSource = z.infer<typeof sourceSchema>;
 const versionedSourceSchema = sourceSchema.safeExtend({
   version: z.string().min(1).nullable().optional(),
   publishedAt: timestampSchema.nullable().optional(),
-});
-
-/** The cause of a failed scoped grade read, with the provider's numeric facts when available. */
-export const gradeFailureSchema = z.strictObject({
-  kind: z.enum(["missing_function", "refused", "timeout", "corrupt_answer"]),
-  httpStatus: z.int().min(100).max(599).optional(),
-  clickHouseCode: z.int().nonnegative().optional(),
-});
-
-const gradeSourceSchema = versionedSourceSchema.safeExtend({
-  failure: gradeFailureSchema.optional(),
-  /** Global grade refresh or publication failure, separately from the individual measure reasons. */
-  refreshReason: z.string().min(1).nullable().optional(),
 });
 
 /**
@@ -119,44 +95,40 @@ const recordSchema = z.strictObject({
   reason: z.string().min(1).nullable(),
 });
 
-export type GradeFailure = z.infer<typeof gradeFailureSchema>;
+/**
+ * One count of the experiment's grader over the window, from its record (`graderCountsOf`):
+ * `start` and `end` are the record's readings of the count at `from` and `through`, and `added` is
+ * `end` minus `start`, negative when the grader counts fewer at the end. `coversWindow` is true
+ * when `start` is the newest reading in the seven days before the window, and false when the
+ * window's oldest reading starts it. `total` is the release's denominator at `through`. An
+ * endpoint reading that does not hold the count leaves the count null with its reason, and no
+ * older reading stands in for it; a count with no reading to start or end from is null with its
+ * reason too, and a reason beside a known count says what it may miss.
+ */
+const graderCountSchema = z.strictObject({
+  start: count.nullable(),
+  end: count.nullable(),
+  added: z.int().nullable(),
+  from: timestampSchema.nullable(),
+  through: timestampSchema.nullable(),
+  coversWindow: z.boolean().nullable(),
+  total: count.nullable(),
+  reason: z.string().min(1).nullable(),
+});
+export type GraderCount = z.infer<typeof graderCountSchema>;
+
+/**
+ * The grader's proved functions: `functions.proved` plus `functions.linked` at each reading with
+ * `functions.judged` 1, with `linked` and `unmeasured` at `through` beside the count.
+ */
+const functionCountSchema = graderCountSchema.safeExtend({
+  linked: count.nullable(),
+  unmeasured: count.nullable(),
+});
+export type FunctionCount = z.infer<typeof functionCountSchema>;
 
 const reasonSchema = z.string().min(1).nullable().optional();
 const workMeasuredThroughSchema = timestampSchema.nullable().optional();
-const changedPathSchema = z.strictObject({
-  path: z.string().min(1),
-  reason: z.string().min(1).nullable(),
-});
-
-const changedPathsReasonSchema = z.enum([
-  "attribution",
-  "comparison_unavailable",
-  "count",
-  "declarations",
-  "files",
-  "fit",
-  "name",
-  "no_proof_paths",
-  "saved",
-]);
-
-export type ChangedPathsReason = z.infer<typeof changedPathsReasonSchema>;
-
-function revisionListing<Shape extends z.ZodRawShape>(shape: Shape) {
-  return z.union([
-    z.strictObject({
-      ...shape,
-      changedPaths: z.array(changedPathSchema).min(1),
-      changedPathsReason: z.never().optional(),
-    }),
-    z.strictObject({
-      ...shape,
-      changedPaths: z.null(),
-      changedPathsReason: changedPathsReasonSchema,
-    }),
-  ]);
-}
-
 const revisionIdentity = {
   /** The repository's full name, as the read gives it, for audit only. */
   repo: z.string().min(1),
@@ -165,7 +137,6 @@ const revisionIdentity = {
   /** The run key the read resolved for the experiment, for audit only. */
   runKey: z.string().min(1),
   sha: z.string().min(1),
-  kind: z.enum(mergeKinds),
 };
 
 /** One session of the selected experiments, with the issue and role that Legion gives it. */
@@ -197,23 +168,6 @@ const sessionSchema = z.strictObject({
   tools: z.array(classTime),
 });
 
-const gradeSchema = z.strictObject({
-  commit: z.string().min(1),
-  /** The commit's push time and, when the run was graded, its grade completion time. */
-  pushedAt: timestampSchema,
-  gradedAt: timestampSchema.nullable(),
-  /**
-   * Checked build counts require build evidence and checked points require collector evidence.
-   * A run without a standing successful grade supplies no counts.
-   */
-  functions: count.nullable(),
-  proofs: count.nullable(),
-  links: count.nullable(),
-  points: count.nullable(),
-  /** Why the run or any count is unknown. */
-  reason: z.string().min(1).nullable(),
-});
-
 const gradeChangeSchema = z.strictObject({
   functions: z.int().nullable(),
   points: z.int().nullable(),
@@ -222,28 +176,7 @@ const gradeChangeSchema = z.strictObject({
   coversWindow: z.boolean(),
 });
 
-const gradeSummarySchema = z.strictObject({
-  repositories: z.array(
-    z.strictObject({
-      repo: z.string().min(1),
-      /** The latest standing grade in the preceding seven days for this attempt and measure. */
-      before: gradeSchema.nullable(),
-      /** Pushes at the start of the window are included. Pushes at the end are excluded. */
-      grades: z.array(gradeSchema),
-      added: gradeChangeSchema.nullable(),
-    })
-  ),
-  /** The sum across repositories for this measure, or null when a change is unknown. */
-  functionsAdded: z.int().nullable(),
-  pointsAdded: z.int().nullable(),
-  /** True when every repository's change starts before the window. */
-  coversWindow: z.boolean(),
-  /** Why a read or a change is unknown or incomplete. */
-  reason: z.string().min(1).nullable(),
-});
-
 const gradeRunSchema = z.strictObject({
-  ...gradeSchema.shape,
   repositoryId: z.string().nullable(),
   repo: z.string().nullable(),
   branch: z.string().nullable(),
@@ -252,10 +185,23 @@ const gradeRunSchema = z.strictObject({
   releaseCommit: z.string().nullable(),
   runId: z.string().nullable(),
   runAttempt: z.int().nullable(),
+  /** The exact push's time and, when the run was graded, its grade completion time. */
   pushedAt: timestampSchema.nullable(),
+  gradedAt: timestampSchema.nullable(),
   loadedAt: timestampSchema.nullable(),
   state: z.string().nullable(),
   decisionUrl: z.string().nullable(),
+  /**
+   * Checked build counts require build evidence and checked points require collector evidence.
+   * A run without a standing successful grade supplies no counts, and neither does a run whose
+   * row does not show which grading job supplied one output.
+   */
+  functions: count.nullable(),
+  proofs: count.nullable(),
+  links: count.nullable(),
+  points: count.nullable(),
+  /** The projection's reason as it was sent, or, when it sent none, why a count is unknown. */
+  reason: z.string().min(1).nullable(),
   totals: z.strictObject({
     functions: count.nullable(),
     proofs: count.nullable(),
@@ -275,9 +221,17 @@ const gradeMeasureSchema = z.strictObject({
       reason: z.string().nullable(),
     })
   ),
+  /**
+   * The newest push in the preceding seven days, read as its current grading attempt; null when
+   * that push supplies no counts, and no older push stands in.
+   */
   before: gradeRunSchema.nullable(),
   /** Null when the measure's listing is incomplete. An empty array is a known empty window. */
   runs: z.array(gradeRunSchema).nullable(),
+  /**
+   * From `before` to the window's newest push, or from the window's oldest graded push when the
+   * preceding seven days give no push; null when either endpoint supplies no counts.
+   */
   added: gradeChangeSchema.nullable(),
   reason: z.string().min(1).nullable(),
 });
@@ -285,41 +239,41 @@ const gradeMeasureSchema = z.strictObject({
 /**
  * The Experiment item read. Each figure with a reason member (`workMsReason`, `usdReason`) has
  * that reason beside it: null when the figure is known. An earlier server's answer has no such
- * member outside `perProof`; this server always sends it.
+ * member; this server always sends it.
  */
 export const experimentSchema = z.strictObject({
   receipt: receiptSchema.safeExtend({ window: experimentWindowSchema }),
-  /** CI grades of one saved experiment attempt from `events.experiment_grade_facts_scoped`. */
-  graded: gradeSummarySchema.safeExtend({
-    /** Present when the scoped source provides a covered listing for at least one measure. */
-    scoped: z.literal(true).optional(),
-    /**
-     * Independent listings and changes, in measure order. The outer repository list and
-     * change fields describe a single measure only. Older servers sent only those fields.
-     */
+  /**
+   * The experiment's CI grades from `events.experiment_grade_facts_scoped`: for each measure, each
+   * push's current grading attempt alone.
+   */
+  graded: z.strictObject({
+    /** In measure order. Absent when no measure was read, and `reason` says why. */
     measures: z.array(gradeMeasureSchema).optional(),
+    /** Why no measure was read, or the reason that holds for every measure. */
+    reason: z.string().min(1).nullable(),
   }),
-  /** What the experiment itself records, beside the merges and apart from the CI grades. */
+  /** What the experiment itself records, apart from the CI grades. */
   record: recordSchema,
+  /**
+   * The delivered proofs: the grader's counts over the window, from the experiment's own record
+   * (`graderCountsOf`). The tool counts no proof itself.
+   */
+  proofs: z.strictObject({ points: graderCountSchema, functions: functionCountSchema }),
   /**
    * The merged pull requests linked to the selected experiments' launches in the window, from the
    * scoped merge facts read `v-experiment-merge-facts` (the view
-   * `events.experiment_merge_facts_scoped`, asked for each experiment's ID) alone, each with its
-   * kind by the framework's rule. A merge is one merge commit of one repository, counted once
-   * across the read's sources and the scope's experiments. A delivered proof is a merge of kind
-   * `proof`, counted once however many files it changes. A count is null while a merge it would
-   * hold has kind `unknown`; every count, `unknown` included, is null while the merges are
-   * unknown, and then `pulls` and `commits` are empty.
+   * `events.experiment_merge_facts_scoped`, asked for each experiment's ID) alone. They are not
+   * proofs. A merge is one merge commit of one repository, counted once across the read's sources
+   * and the scope's experiments. While the merges are unknown, `pulls` is empty.
    */
-  delivered: z.strictObject({
-    /** The framework's rule for a delivered proof, in words. */
-    rule: z.string().min(1),
+  mergedPulls: z.strictObject({
     /**
-     * The sources the read names for the experiments over the window, and the source of each
-     * listed direct push, for audit only: each repository's full name and positive GitHub ID,
-     * and the run key the read resolved for the experiment, as the read gives them. Nothing is
-     * chosen by them. A read answer whose rows lack an ID or a run key is kept as an inconsistent
-     * read, with none of its coverage or fact rows, so it adds no repository here.
+     * The sources the read names for the experiments over the window, for audit only: each
+     * repository's full name and positive GitHub ID, and the run key the read resolved for the
+     * experiment, as the read gives them. Nothing is chosen by them. A read answer whose rows lack
+     * an ID or a run key is kept as an inconsistent read, with none of its coverage or fact rows,
+     * so it adds no repository here.
      */
     repositories: z.array(
       z.strictObject({
@@ -335,44 +289,19 @@ export const experimentSchema = z.strictObject({
      * the read names no source for an experiment; the rows of one answer do not agree, or the
      * answers over the window for one experiment name two publications or two run keys; the window
      * is not inside the period the read asked for; the read recorded no coverage for a source of
-     * a merge or commit; a source's coverage is not complete over the window ("Merge coverage for
-     * this repository and period is not verified." where the read gives no reason of its own); a
-     * merge has no merge time, or two, so it could fall in any period; or the facts give two
-     * merge commits, two revisions, for one pull request of a repository, so the pull requests
-     * merged are not known. A covered window with no merge has 0.
+     * a merge; a source's coverage is not complete over the window ("Merge coverage for this
+     * repository and period is not verified." where the read gives no reason of its own); a merge
+     * has no merge time, or two, so it could fall in any period; or the facts give two merge
+     * commits, two revisions, for one pull request of a repository, so the pull requests merged
+     * are not known. A covered window with no merge has 0.
      */
     merges: count.nullable(),
-    /**
-     * Delivered proofs: merges of kind `proof`. Also null while a commit of the window whose pull
-     * request is not resolved touches a proof file, or may.
-     */
-    proofs: count.nullable(),
-    /** Merges of kind `proofChange`. Null whenever `proofs` is. */
-    proofChanges: count.nullable(),
-    /** Merges whose evidence is not complete, or does not agree with itself. */
-    unknown: count.nullable(),
-    /** Why counts are unknown, where any is. */
+    /** Why `merges` is unknown, or, beside a known count, which merges' pull requests the facts leave unsettled. */
     reason: z.string().min(1).nullable(),
     /** Each UTC day of the window with a merge, by the day it merged. */
-    days: z.array(
-      z.strictObject({
-        day: timestampSchema,
-        merges: count,
-        proofs: count.nullable(),
-        proofChanges: count.nullable(),
-      })
-    ),
-    /**
-     * Unread paths and paths where a complete read found a proof declaration. Filename-only
-     * evidence and missing declaration comparisons withhold every path of the revision.
-     * Compared observations that disagree within one repository name and registration
-     * contribute no paths. Other agreeing observations can supply paths for that revision.
-     * An agreeing complete read of a listed path gives a null per-file reason. Otherwise the
-     * path keeps the smallest nonempty provider reason in UTF-8 byte order, or the fallback.
-     * When there are no paths, `changedPaths` is null and `changedPathsReason` identifies why.
-     */
+    days: z.array(z.strictObject({ day: timestampSchema, merges: count })),
     pulls: z.array(
-      revisionListing({
+      z.strictObject({
         ...revisionIdentity,
         /**
          * The pull request the facts attribute the merge to. Null when they give no positive
@@ -380,17 +309,6 @@ export const experimentSchema = z.strictObject({
          */
         number: count.nullable(),
         mergedAt: timestampSchema,
-      })
-    ),
-    /**
-     * Changes outside a pull request: confirmed direct pushes in the window that change or may
-     * change a proof, by commit time, each with its kind by the same rule. Earlier facts can list
-     * direct pushes with `committedAt` null. Direct pushes add nothing to the merge counts.
-     */
-    commits: z.array(
-      revisionListing({
-        ...revisionIdentity,
-        committedAt: timestampSchema.nullable(),
       })
     ),
   }),
@@ -440,21 +358,6 @@ export const experimentSchema = z.strictObject({
     unmeasured: count.nullable(),
   }),
   /**
-   * Agent work over the window, and the model cost of the window, each divided by the delivered
-   * proofs merged in the window (`proofs`, `delivered.proofs`). Each quotient is null when the
-   * count is unknown or 0, or its total is unknown. Its reason says why, the count first: the
-   * merges' reason while `proofs` is unknown; exactly "no delivered proof in the window" when it
-   * is 0; else the reason of the unknown total. A reason is null when its quotient is known.
-   */
-  perProof: z.strictObject({
-    /** `total.parts.work` over `proofs`, rounded down to a whole millisecond. */
-    workMs: milliseconds.nullable(),
-    workMsReason: z.string().min(1).nullable(),
-    usd: dollars.nullable(),
-    usdReason: z.string().min(1).nullable(),
-    proofs: count.nullable(),
-  }),
-  /**
    * Tool time by the pipeline's class of tool call over the exact window. `costed` holds the full
    * window for each host of its sessions. `partial` holds only the period `from` to `through`.
    * `notRead` means no tool calls answer the window. `others` is null unless the state is `costed`.
@@ -502,19 +405,25 @@ export const experimentSchema = z.strictObject({
     uncosted: count.nullable(),
   }),
   /**
-   * Sessions on the selected experiments' hosts that belong to no experiment, such as a
-   * controller and its helpers, over the same hours as `tools`, each found by a tool call or a
-   * model call there. Every experiment on those hosts shares them. `usd` is null, with
-   * `usdReason`, when one of their calls has no price, or one of them made a tool call in the
-   * window and no model call in the window or the hour before.
+   * The sessions outside the experiment: the same hosts' sessions of the project's other visible
+   * issues, counted once by host and session, without the selected members, over the same hours
+   * as `tools`. The hosts are those of the experiment's ties, with ties whose hours are not
+   * published yet. A session's time counts only where each issue it is then tied to is proved to
+   * be in the project; time shared with any other issue is unattributed, and `sessionsReason`,
+   * `usdReason` and `toolsReason` say so beside the known numbers. `sessions` is null, with
+   * `sessionsReason`, when no project is set. `usd` is null, with `usdReason`, when one of their
+   * calls has no price, one of them made a tool call and no model call there or the hour before,
+   * or a host's calls were not read; `toolsReason` then says why the list misses calls.
    */
   others: z
     .strictObject({
       hosts: z.array(z.string().min(1)),
-      sessions: count,
+      sessions: count.nullable(),
+      sessionsReason: reasonSchema,
       usd: dollars.nullable(),
       usdReason: reasonSchema,
-      tools: z.array(classTime),
+      tools: z.array(classTime.safeExtend({ calls: count })),
+      toolsReason: reasonSchema,
     })
     .nullable(),
   /**
@@ -524,24 +433,23 @@ export const experimentSchema = z.strictObject({
    * counts; `calls` (tool and model calls) feeds tool time, model cost and `others`; no
    * authorized source of them exists, so both its fields are null and `tools.reason` and
    * `cost.usdReason` say why;
-   * `merges` (the scoped merge facts read) feeds `delivered`; `grades` feeds `graded`.
-   * `perProof.workMs` takes `sessions` and `merges`, `perProof.usd` takes `calls` and `merges`,
-   * and `perProof.proofs` takes `merges`. For accepted publications over the window, `merges`
+   * `merges` (the scoped merge facts read) feeds `mergedPulls`; `grades` feeds `graded`.
+   * `record` (the experiment's own MLflow record) feeds `record` and `proofs`. For accepted
+   * publications over the window, `merges`
    * sends the newest publication's opaque `version` and the oldest publication's `publishedAt`.
    * Both fields are null when no publication is held and absent in older answers. Its `reason`
    * can name a failed refresh, rejected answers, gaps in coverage or merge times, or the exact
    * times of combined publications.
    * `grades.observedAt` is the observation time of the kept scoped read for the selection.
    * Its `version` and `publishedAt` are the newest applicable coverage listing's `listed_at`.
-   * `grades.reason` is `graded.reason`. `grades.failure` describes the latest failed refresh,
-   * which can leave a kept publication and its counts available. `record` (the experiment's own
-   * MLflow record) feeds `record` and nothing else.
+   * `grades.reason` joins `graded.reason` and each measure's listing problem, so it also names a
+   * failed refresh that left a kept publication and its counts available.
    */
   sources: z.strictObject({
     sessions: sourceSchema,
     calls: sourceSchema,
     merges: versionedSourceSchema,
-    grades: gradeSourceSchema,
+    grades: versionedSourceSchema,
     record: recordSourceSchema,
   }),
   notes: z.array(z.string().min(1)),
@@ -556,26 +464,20 @@ export type Experiment = z.infer<typeof experimentSchema>;
  * `sessions_partial`, when set, says why every count and the total can be too low: the detail of
  * the span membership line, which is partial whenever the refresh read the span view.
  */
-export const experimentListSchema = z.strictObject({
-  items: z.array(
-    z.strictObject({
-      label: z.string().min(1),
-      experiment: z.string().min(1),
-      sessions: z.int().positive().nullable(),
-      sessions_unknown: z.string().min(1).nullable(),
-    })
-  ),
-  total: count.nullable(),
-  limit: z.int().min(1).max(200),
-  offset: count,
-  window: experimentWindowSchema,
-  total_unknown: z
-    .strictObject({
-      reason: z.enum(["unverified_candidate", "membership_refused"]),
-      detail: z.string().min(1),
-    })
-    .nullable(),
-  sessions_partial: z.string().min(1).nullable(),
-});
-
-export type ExperimentList = z.infer<typeof experimentListSchema>;
+export interface ExperimentList {
+  items: {
+    label: string;
+    experiment: string;
+    sessions: number | null;
+    sessions_unknown: string | null;
+  }[];
+  total: number | null;
+  limit: number;
+  offset: number;
+  window: z.infer<typeof experimentWindowSchema>;
+  total_unknown: {
+    reason: "unverified_candidate" | "membership_refused";
+    detail: string;
+  } | null;
+  sessions_partial: string | null;
+}

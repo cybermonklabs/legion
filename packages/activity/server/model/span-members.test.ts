@@ -226,6 +226,64 @@ test("a member only the spans name is published beside the transcript members, a
   }
 });
 
+// Fails if a label row staged before a span row keeps the span member out: a project's label is
+// its own experiment, so the two rows name the same session from different rules, and the order
+// the writer stages them in must not decide which is kept.
+test("a label row staged before a span row keeps both rows for the same session", async () => {
+  const model = openModel(":memory:");
+  const { sources } = store([], [spanRun]);
+  const spans = sources.experiments;
+  const labelled = {
+    experimentId: "DEMO/experiment:exp-1",
+    host,
+    sessionId: spanRun.sessionId,
+    title: null,
+    role: "worker",
+    startedAt: spanRun.startedAt,
+    endedAt: spanRun.endedAt,
+    evidence: "issue_label" as const,
+    ties: [
+      {
+        issueKey: "DEMO-1",
+        role: "worker",
+        startedAt: spanRun.startedAt,
+        endedAt: spanRun.endedAt,
+      },
+    ],
+  };
+  try {
+    await model.refresh(
+      {
+        ...sources,
+        async *experiments(cut, readSignal, onSessionRow, onSpanCoverage) {
+          yield labelled;
+          yield* spans?.(cut, readSignal, onSessionRow, onSpanCoverage) ?? [];
+        },
+      },
+      c0,
+      signal()
+    );
+    expect(published(model)).toEqual([
+      {
+        sessionId: "s-run",
+        experimentId: "DEMO/experiment:exp-1",
+        startedAt: spanRun.startedAt,
+        endedAt: spanRun.endedAt,
+        evidence: '["issue_label"]',
+      },
+      {
+        sessionId: "s-run",
+        experimentId: "exp-1",
+        startedAt: spanRun.startedAt,
+        endedAt: spanRun.endedAt,
+        evidence: '["experiment_tag"]',
+      },
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
 // Fails if a span member has no observed span: every experiment count reads members through
 // their sessions' observed spans, and such a member has no transcript, activity or intervals.
 test("a member only the spans name gets its calls' span as its observed span, so the Experiment list, the experiment scope and the Timeline count it", async () => {

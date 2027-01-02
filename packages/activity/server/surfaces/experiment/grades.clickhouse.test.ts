@@ -29,21 +29,29 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
     await statement("CREATE DATABASE IF NOT EXISTS transcripts");
     await statement(`CREATE DATABASE ${database} ENGINE = Memory`);
     created = true;
+    // The contract's types (the grade read's plan): times are `DateTime64(3, 'UTC')`,
+    // bounds included, so the read's own conversion and binding meet them on the wire.
     await statement(`CREATE TABLE ${table} (
       kind String, project String, measure String, experiment_id String, run_key String,
-      state Nullable(String), reason Nullable(String), covered_from Nullable(Int64),
-      covered_until Nullable(Int64), listed_at Nullable(Int64), repository_id Nullable(UInt64),
+      state Nullable(String), reason Nullable(String),
+      covered_from Nullable(DateTime64(3, 'UTC')), covered_until Nullable(DateTime64(3, 'UTC')),
+      listed_at Nullable(DateTime64(3, 'UTC')), repository_id Nullable(UInt64),
       repo Nullable(String), branch Nullable(String), \`commit\` Nullable(String),
-      release_slug Nullable(String), release_commit Nullable(String), run_id Nullable(String),
-      run_attempt Nullable(UInt32), pushed_at Nullable(Int64), graded_at Nullable(Int64),
-      loaded_at Nullable(Int64), decision_url Nullable(String), grade_failed Nullable(UInt8),
-      checked Map(String, Float64), totals Map(String, Float64), evidence Map(String, String)
+      release_slug Nullable(String), release_commit Nullable(String), run_id Nullable(UInt64),
+      run_attempt Nullable(UInt32), pushed_at Nullable(DateTime64(3, 'UTC')),
+      graded_at Nullable(DateTime64(3, 'UTC')), loaded_at Nullable(DateTime64(3, 'UTC')),
+      ci_run Nullable(String), result_count Nullable(UInt32), decision_url Nullable(String),
+      grade_failed Nullable(UInt8), checked Map(String, Float64), totals Map(String, Float64),
+      evidence Map(String, String)
     ) ENGINE = Memory`);
     await statement(`CREATE VIEW ${view} AS SELECT * FROM ${table}
       WHERE project = {project:String} AND experiment_id = {experiment_id:String} AND (
-        (kind = 'coverage' AND covered_from < {until:Int64} AND covered_until > {since:Int64}) OR
-        (kind = 'grade' AND pushed_at >= {since:Int64} AND pushed_at < {until:Int64})
+        (kind = 'coverage' AND covered_from < {until:DateTime64(3, 'UTC')}
+          AND covered_until > {since:DateTime64(3, 'UTC')}) OR
+        (kind = 'grade' AND pushed_at >= {since:DateTime64(3, 'UTC')}
+          AND pushed_at < {until:DateTime64(3, 'UTC')})
       )`);
+    const text = (ms: number) => new Date(ms).toISOString().replace("T", " ").replace("Z", "");
     const attribution = {
       project,
       experiment_id: experiment,
@@ -54,9 +62,9 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
       kind: "coverage",
       ...attribution,
       state: "complete",
-      covered_from: from - 168 * hour,
-      covered_until: to,
-      listed_at: to,
+      covered_from: text(from - 168 * hour),
+      covered_until: text(to),
+      listed_at: text(to),
     };
     const grade = {
       kind: "grade",
@@ -66,6 +74,7 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
       repo: "unrelated-owner/supplied-by-store",
       branch: "feature/boot",
       run_attempt: 1,
+      result_count: 1,
       grade_failed: 0,
       totals: { points: 100, functions: 1000 },
       evidence: { build: "ok", collector: "ok" },
@@ -73,20 +82,28 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
     const fixtures = [
       coverage,
       ...[
-        { revision: "before", at: from - 1, functions: 12, points: 5 },
-        { revision: "first", at: from + 1, functions: 20, points: 6 },
-        { revision: "upper", at: from + 2, functions: 500, points: 90 },
-      ].map(({ revision, at, functions, points }) => ({
+        { revision: "before", run: 1, at: from - 1, functions: 12, points: 5, outputs: 1 },
+        { revision: "ambiguous", run: 6, at: from, functions: 40, points: 8, outputs: 2 },
+        { revision: "first", run: 2, at: from + 1, functions: 20, points: 6, outputs: 1 },
+        { revision: "upper", run: 3, at: from + 2, functions: 500, points: 90, outputs: 1 },
+      ].map(({ revision, run, at, functions, points, outputs }) => ({
         ...grade,
         commit: revision,
-        run_id: revision,
-        pushed_at: at,
-        graded_at: at + hour,
-        loaded_at: at + 2 * hour,
+        run_id: run,
+        pushed_at: text(at),
+        graded_at: text(at + hour),
+        loaded_at: text(at + 2 * hour),
+        result_count: outputs,
         checked: { "built.functions": functions, points },
       })),
-      { ...grade, commit: "other-label", run_id: "4", pushed_at: from + 1, experiment_id: "other" },
-      { ...grade, commit: "other-project", run_id: "5", pushed_at: from + 1, project: "OTHER" },
+      {
+        ...grade,
+        commit: "other-label",
+        run_id: 4,
+        pushed_at: text(from + 1),
+        experiment_id: "other",
+      },
+      { ...grade, commit: "other-project", run_id: 5, pushed_at: text(from + 1), project: "OTHER" },
     ];
     await statement(
       `INSERT INTO ${table} FORMAT JSONEachRow\n${fixtures.map((row) => JSON.stringify(row)).join("\n")}`
@@ -97,7 +114,7 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
     if (created) await statement(`DROP DATABASE ${database}`);
   });
 
-  test("binds the same four parameters, decodes a real listing and separates the prior push", async () => {
+  test("binds the same four parameters, reads DateTime64 times exactly and an output count", async () => {
     const model = openModel(":memory:", migrations);
     try {
       model.db.run(
@@ -134,27 +151,39 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
         publishedAt: "2026-12-27T00:00:00.000Z",
         version: "2026-12-27T00:00:00.000Z",
         reason: null,
-        refreshReason: null,
       });
       expect(graded).toMatchObject({
-        repositories: [
-          {
-            repo: "unrelated-owner/supplied-by-store",
-            before: { commit: "before", functions: 12, points: 5 },
-            grades: [{ commit: "first", functions: 20, points: 6 }],
-            added: { functions: 8, points: 1, coversWindow: true },
-          },
-        ],
-        functionsAdded: 8,
-        pointsAdded: 1,
         measures: [
           {
-            before: { commit: "before" },
-            runs: [{ commit: "first", functions: 20, points: 6 }],
+            before: {
+              commit: "before",
+              pushedAt: "2026-12-25T23:59:59.999Z",
+              functions: 12,
+              points: 5,
+            },
+            runs: [
+              {
+                commit: "ambiguous",
+                pushedAt: "2026-12-26T00:00:00.000Z",
+                functions: null,
+                points: null,
+                reason: "the scoped grade read counts 2 outputs for this grading attempt",
+              },
+              {
+                commit: "first",
+                repo: "unrelated-owner/supplied-by-store",
+                pushedAt: "2026-12-26T00:00:00.001Z",
+                gradedAt: "2026-12-26T01:00:00.001Z",
+                loadedAt: "2026-12-26T02:00:00.001Z",
+                functions: 20,
+                points: 6,
+              },
+            ],
             added: { functions: 8, points: 1, coversWindow: true },
             reason: null,
           },
         ],
+        reason: null,
       });
     } finally {
       model.close();

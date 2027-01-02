@@ -18,8 +18,13 @@ import {
   type OpenLoadWait,
   openLoadWait,
 } from "./cut-guard";
-import { experimentMembershipQuery } from "./experiments";
+import {
+  experimentMembershipQuery,
+  labelMembershipQuery,
+  readLabelMemberships,
+} from "./experiments";
 import { createSources } from "./index";
+import { clickHouseCommand, NativeReads, nativeReadTimeoutMs } from "./native-reads";
 import { queries } from "./queries";
 import { defaultSpanView, spanExperimentQuery } from "./spans";
 import {
@@ -42,7 +47,13 @@ import {
   s,
   sqlCut,
 } from "./sql-workload";
-import { HostCoverageError, type Param, SessionCoverageError, type StoreReader } from "./store";
+import {
+  createReader,
+  HostCoverageError,
+  type Param,
+  SessionCoverageError,
+  type StoreReader,
+} from "./store";
 import { storeAnswer } from "./store.fixture";
 import type { MembershipRecord, ReadCut, RejectedLink, SessionKey, Sources } from "./types";
 
@@ -197,7 +208,7 @@ tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
-  `and any argmax argmaxif argmaxornull arraydistinct arrayenumerate arrayexcept arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arraypushfront arrayzip
+  `and any argmax argmaxif argmaxornull arraydistinct arrayenumerate arrayexcept arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arraypushfront arraysort arrayzip
    as assumenotnull cast char cityhash64 coalesce concat count countif distinct empty extract extractall from greatest
    fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in indexof intdiv isnotnull isnull join jsonextract jsonextractstring
    least leftpad length lengthutf8 match max maxif maxornull maxornullif min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
@@ -1388,100 +1399,6 @@ export async function verifyCutGuard(
   );
 }
 
-const nativeReadTimeoutMs = 25_000;
-
-/**
- * The command that runs one synthetic read and prints its rows as JSONEachRow, with the SQL as its
- * last argument: `clickhouse local` when `ACTIVITY_CLICKHOUSE_LOCAL` names its binary, which runs
- * the inline rows on this machine, or else `tq sql`, which sends them to the store.
- */
-function clickHouseCommand(): string[] {
-  const local = process.env.ACTIVITY_CLICKHOUSE_LOCAL;
-  if (local) return [local, "local", "--format", "JSONEachRow", "--query"];
-  const tq = Bun.which("tq");
-  assert(tq, "Install tq, or set ACTIVITY_CLICKHOUSE_LOCAL, to run the synthetic SQL controls");
-  return [tq, "sql", "--format", "JSONEachRow"];
-}
-
-async function readClickHouseAttempt(command: readonly string[], sql: string, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const child = Bun.spawn(
-    [...command, `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`],
-    { stdout: "pipe", stderr: "pipe" }
-  );
-  let escalation: NodeJS.Timeout | undefined;
-  const terminate = () => {
-    if (escalation !== undefined || child.exitCode !== null || child.signalCode !== null) return;
-    child.kill("SIGTERM");
-    escalation = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    }, 250);
-  };
-  let timedOut = false;
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    terminate();
-  }, nativeReadTimeoutMs);
-  signal.addEventListener("abort", terminate, { once: true });
-  try {
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    assert(
-      !timedOut,
-      `Synthetic ClickHouse read timed out after ${nativeReadTimeoutMs} ms (${code}): ${stderr}`
-    );
-    return { stdout, stderr, code, signalCode: child.signalCode };
-  } finally {
-    clearTimeout(timeout);
-    signal.removeEventListener("abort", terminate);
-    terminate();
-    await Promise.allSettled([child.exited]);
-    clearTimeout(escalation);
-  }
-}
-
-async function readClickHouse(command: readonly string[], sql: string, signal: AbortSignal) {
-  for (let attempt = 1; ; attempt++) {
-    const { stdout, stderr, code, signalCode } = await readClickHouseAttempt(command, sql, signal);
-    signal.throwIfAborted();
-    if (code === 0) return stdout;
-    const transient = signalCode === "SIGTERM" || /ClickHouse 50[234]\b/.test(stderr);
-    assert(
-      transient && attempt < 3,
-      `Synthetic ClickHouse read failed (${code ?? signalCode}): ${stderr}\n${sql.slice(0, 300)}`
-    );
-  }
-}
-
-class NativeReads {
-  private readonly controller = new AbortController();
-  private readonly pending = new Set<Promise<string>>();
-
-  constructor(private readonly command: readonly string[]) {}
-
-  read(sql: string, signal?: AbortSignal) {
-    const read = readClickHouse(
-      this.command,
-      sql,
-      signal ? AbortSignal.any([this.controller.signal, signal]) : this.controller.signal
-    );
-    this.pending.add(read);
-    return read.finally(() => this.pending.delete(read));
-  }
-
-  async close() {
-    this.controller.abort();
-    await Promise.allSettled(this.pending);
-  }
-
-  async [Symbol.asyncDispose]() {
-    await this.close();
-  }
-}
-
 /** Exercise the transcript snapshot and child page SQL against inline fixture rows. */
 export async function verifySkillTranscriptCoverage(
   read: (sql: string) => string | Promise<string>
@@ -1795,6 +1712,7 @@ const sourceQueries = new Set<string>([
       (legacy) => experimentMembershipQuery({ ...sqlCut, previous: null, sessions }, legacy).sql
     )
   ),
+  labelMembershipQuery({ ...sqlCut, previous: null }).sql,
   spanExperimentQuery(defaultSpanView, { ...sqlCut, previous: null }).sql,
 ]);
 
@@ -2506,6 +2424,144 @@ async function verifyStandaloneControls(command: readonly string[]) {
   }
   console.log(
     "claim-period control: a root claim row's two claims, one still open, an unnamed kind, and a row with claims and no kind, from ClickHouse"
+  );
+
+  // Two labels whose launches share one repository folder. Each label keeps only its own issues'
+  // ties. A session of the same folder on an unlabelled issue, an issue whose newest snapshot
+  // dropped the label, a label added after the observation and a label that breaks the ID rule
+  // give no row. The working-folder rule, run on the same rows, mixes the two labels.
+  const shared = "/workspaces/acme/shared";
+  const tie = (issue: string, session: string, foundBy: string) =>
+    `('${issue}','${h}','${session}',${time(10)},${time(5000)},'${foundBy}','worker','',0,1)`;
+  const snapshot = (issue: string, event: number, written: number, labels: string[]) =>
+    `('${issue}','ACME',${event},'issue.updated','','user',${time(written)},${time(written)},${json({ title: issue, status: "todo", labels })})`;
+  const labelRelations = {
+    "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(3), ended_at Nullable(DateTime64(3)), found_by String, worker_role String, role String, is_deleted UInt8, version UInt64',
+      ${tie("ACME-1", "a-root", "cwd")}, ${tie("ACME-1", "a-sub", "parent")}, ${tie("ACME-1", "a-twice", "cwd")},
+      ${tie("ACME-7", "a-twice", "title")}, ${tie("ACME-2", "b-root", "cwd")}, ${tie("ACME-3", "unlabelled", "cwd")},
+      ${tie("ACME-4", "dropped", "cwd")}, ${tie("ACME-5", "late-label", "cwd")}, ${tie("ACME-6", "bad-label", "cwd")})`,
+    "transcripts.sessions": `values('host String, session_id String, batch Int32, title Nullable(String), cwd Nullable(String), path Nullable(String), role Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3))',
+      ${[
+        ["a-root", "ACME-1"],
+        ["a-sub", "ACME-1"],
+        ["a-twice", "ACME-1"],
+        ["b-root", "ACME-2"],
+        ["unlabelled", "ACME-3"],
+        ["dropped", "ACME-4"],
+        ["late-label", "ACME-5"],
+        ["bad-label", "ACME-6"],
+      ]
+        .map(
+          ([session = "", issue = ""]) =>
+            `('${h}','${session}',1,'Worker · ${issue}','${shared}/${issue.toLowerCase()}',NULL,NULL,${time(10)},${time(5000)})`
+        )
+        .join(", ")})`,
+    "events.dispatch_events_public": `values('issue_key String, project String, event_id UInt64, type String, actor_id String, actor_kind String, issued_at DateTime64(3), written_at DateTime64(3), payload String',
+      ${snapshot("ACME-1", 1, -10, ["experiment:exp-a", "type:proof"])}, ${snapshot("ACME-7", 2, -10, ["experiment:exp-a"])},
+      ${snapshot("ACME-2", 3, -10, ["experiment:exp-b"])}, ${snapshot("ACME-3", 4, -10, ["type:proof"])},
+      ${snapshot("ACME-4", 5, -10, ["experiment:exp-a"])}, ${snapshot("ACME-4", 6, 20, [])},
+      ${snapshot("ACME-5", 7, -10, [])}, ('ACME-5','ACME',8,'issue.updated','','user',${time(20)},${time(130_500)},${json({ title: "ACME-5", labels: ["experiment:exp-a"] })}),
+      ${snapshot("ACME-6", 9, -10, ["experiment:EXP-A"])})`,
+  };
+  const labelStore = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      assert(sourceQueries.has(sql), "The label control accepts only emitted Activity source SQL");
+      form.delete("query");
+      const params = Array.from(form, ([key, value]): [string, string] => [
+        key.slice("param_".length),
+        String(value),
+      ]);
+      return storeAnswer(
+        await reads.read(fixtureQuery(sql, params, labelRelations), request.signal)
+      );
+    },
+  });
+  try {
+    const labelRows = await Array.fromAsync(
+      readLabelMemberships(
+        createReader({ TRANSCRIPT_STORE_URL: labelStore.url.href }),
+        { ...sqlCut, previous: null },
+        AbortSignal.timeout(60_000)
+      )
+    );
+    assert.deepEqual(
+      labelRows.map(({ experimentId, sessionId, title, evidence, ties }) => [
+        experimentId,
+        sessionId,
+        title,
+        evidence,
+        ties?.map(({ issueKey, role, startedAt, endedAt }) => [issueKey, role, startedAt, endedAt]),
+      ]),
+      [
+        [
+          "ACME/experiment:exp-a",
+          "a-root",
+          "Worker · ACME-1",
+          "issue_label",
+          [["ACME-1", "worker", at + 10, at + 5000]],
+        ],
+        [
+          "ACME/experiment:exp-a",
+          "a-sub",
+          "Worker · ACME-1",
+          "issue_label",
+          [["ACME-1", "worker", at + 10, at + 5000]],
+        ],
+        [
+          "ACME/experiment:exp-a",
+          "a-twice",
+          "Worker · ACME-1",
+          "issue_label",
+          [
+            ["ACME-1", "worker", at + 10, at + 5000],
+            ["ACME-7", "worker", at + 10, at + 5000],
+          ],
+        ],
+        [
+          "ACME/experiment:exp-b",
+          "b-root",
+          "Worker · ACME-2",
+          "issue_label",
+          [["ACME-2", "worker", at + 10, at + 5000]],
+        ],
+      ]
+    );
+    // The control: the deleted working-folder rule cannot tell the two labels apart.
+    const folderRows = (
+      await reads.read(
+        fixtureQuery(
+          `SELECT DISTINCT session_id FROM transcripts.sessions
+           WHERE startsWith(cwd, '${shared}/') ORDER BY session_id`,
+          [],
+          labelRelations
+        )
+      )
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).session_id);
+    assert.deepEqual(folderRows, [
+      "a-root",
+      "a-sub",
+      "a-twice",
+      "b-root",
+      "bad-label",
+      "dropped",
+      "late-label",
+      "unlabelled",
+    ]);
+  } catch (error) {
+    await reads.close();
+    throw error;
+  } finally {
+    await labelStore.stop(true);
+  }
+  console.log(
+    "label control: two labels in one repository folder, an unlabelled tie, a dropped, a late and an invalid label, from ClickHouse"
   );
 }
 

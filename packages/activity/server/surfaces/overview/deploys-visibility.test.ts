@@ -469,7 +469,14 @@ test("a missed Pulls credit leaves the list's coverage unknown", async () => {
       const route = pullsRoutes({ model }).find(({ path }) => path === url.pathname);
       if (route === undefined) throw new Error("The Pulls list route was not registered.");
       const result = pullsListSchema.parse(
-        await route.handle({ url, request, signal: request.signal, caller: "fixture", selection })
+        await route.handle({
+          url,
+          request,
+          signal: request.signal,
+          caller: "fixture",
+          selection,
+          params: {},
+        })
       );
       return {
         rows: result.rows,

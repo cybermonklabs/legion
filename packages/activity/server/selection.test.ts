@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { type Coverage, pageSize, type Selection } from "../shared/contract";
 import { openModel, openReadModel, type SurfacePreparation, surfacePreparation } from "./model";
@@ -21,9 +22,12 @@ import { TimelineRead } from "./surfaces/timeline/read";
 
 // Each row migrates and publishes a SQLite file, so a busy shared disk would set its time;
 // one row holds about 200 KB.
-const temp = temporaryDirectories("activity-selection", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: a removal starts a process, and one after each row took much of this file's time.
+const tempRoot = temporaryDirectory("activity-selection", {
   root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
+const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
 const selection: Selection = {
   scope: { kind: "roots", roots: ["DEMO-1"] },
   window: { from: "1970-01-01T00:00:00.010Z", to: "1970-01-01T00:00:00.090Z" },
@@ -200,6 +204,30 @@ test("a selection callback cannot hand back a promise", async () => {
   }
 });
 
+test("a selection reads its bounds as the routes' parser does, and refuses one it would have to cut", async () => {
+  const { reader, close } = await fixture();
+  const window = (to: string) => ({
+    ...selection,
+    window: { from: "1970-01-01T00:00:00.010Z", to },
+  });
+  const read = (to: string) => withSelection(reader, window(to), ({ from, to }) => [from, to]);
+  try {
+    // The same instant in other forms the parser reads.
+    for (const to of ["1970-01-01t00:00:00.09z", "1970-01-01T01:00:00.090000000+01:00"])
+      expect([to, read(to)]).toEqual([to, [10, 90]]);
+    // Text that a lenient parser reads as 90 ms: a fraction finer than a nanosecond, and a bound
+    // inside the millisecond after it.
+    for (const [to, refusal] of [
+      ["1970-01-01T00:00:00.0900000001Z", "is not a time"],
+      ["1970-01-01T00:00:00.090000001Z", "falls inside a millisecond"],
+    ] as const)
+      expect(() => read(to)).toThrow(refusal);
+    expect(reader.db.inTransaction).toBe(false);
+  } finally {
+    close();
+  }
+});
+
 // The caller passes the sessions that belong in the window. Fails if a member without activity
 // points in the window, such as `quiet`, drops out of the count.
 test("a host interval receipt counts each member session once, by cause, activity or not", () => {
@@ -344,6 +372,69 @@ test("experiment scope selects the members whose sessions belong in the window",
     ]);
   } finally {
     model.close();
+  }
+});
+
+// Two labels whose launches share one repository: the launcher's rows and every title name it.
+// Fails if a label scope selects by the repository, by its project alone, or by the experiment ID.
+test("each of two labels that share one repository selects only its own sessions", async () => {
+  const { writer, close } = await fixture();
+  try {
+    writer.db.run(`INSERT INTO experiment_memberships
+      (experiment_id, host, session_id, title, started_at, ended_at, evidence) VALUES
+      ('ACME/experiment:exp-a', 'box', 'a-root', 'acme/shared', 10, 50, '["issue_label"]'),
+      ('ACME/experiment:exp-a', 'box', 'a-sub', 'acme/shared', 20, 60, '["issue_label"]'),
+      ('ACME/experiment:exp-b', 'box', 'b-root', 'acme/shared', 10, 50, '["issue_label"]'),
+      ('OTHER/experiment:exp-a', 'box', 'other-project', 'acme/shared', 10, 50, '["issue_label"]'),
+      ('exp-a', 'box', 'launched-a', 'acme/shared', 10, 50, '["experiment_path"]'),
+      ('acme/shared', 'box', 'folder-only', 'acme/shared', 10, 50, '["experiment_path"]')`);
+    writer.db.run(`INSERT INTO session_spans VALUES ('box', 'a-root', 10, 50), ('box', 'a-sub', 20, 60),
+      ('box', 'b-root', 10, 50), ('box', 'other-project', 10, 50), ('box', 'launched-a', 10, 50),
+      ('box', 'folder-only', 10, 50)`);
+    writer.db.run(`INSERT INTO coverage VALUES
+      ('experiment membership', 'box', NULL, 'complete', NULL, 100),
+      ('memberships', NULL, NULL, 'complete', NULL, 100)`);
+    const read = (label: string) =>
+      withSelection(
+        writer,
+        { ...selection, scope: { kind: "label", project: "ACME", label } },
+        ({ receipt, from, to, scoped, bindings }) => {
+          if (receipt.scope.kind !== "label") throw new Error("The receipt lost the label scope.");
+          const { members, bindings: memberBindings } = experimentScopeSql(
+            writer.db,
+            receipt.generation,
+            receipt.scope,
+            from,
+            to
+          );
+          return {
+            label: receipt.label,
+            coverage: receipt.coverage.map(({ source }) => source),
+            sessions: writer.db
+              .query(`WITH ${members} SELECT experiment_id, session_id FROM scoped_experiment_members
+                ORDER BY session_id`)
+              .all(memberBindings),
+            issues: writer.db.query(`WITH ${scoped} SELECT issue_key FROM scoped`).all(bindings),
+          };
+        }
+      );
+    expect(read("experiment:exp-a")).toEqual({
+      label: "ACME/experiment:exp-a",
+      coverage: ["experiment membership", "read model"],
+      sessions: [
+        { experiment_id: "ACME/experiment:exp-a", session_id: "a-root" },
+        { experiment_id: "ACME/experiment:exp-a", session_id: "a-sub" },
+      ],
+      issues: [],
+    });
+    expect(read("experiment:exp-b")).toEqual({
+      label: "ACME/experiment:exp-b",
+      coverage: ["experiment membership", "read model"],
+      sessions: [{ experiment_id: "ACME/experiment:exp-b", session_id: "b-root" }],
+      issues: [],
+    });
+  } finally {
+    close();
   }
 });
 

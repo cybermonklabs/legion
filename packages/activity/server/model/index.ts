@@ -53,6 +53,7 @@ import {
   publishActivityIndex,
   type SliceLimits,
 } from "./activity-index";
+import { stampCommit } from "./commit-stamp";
 import {
   holdIssueTimelineVisibility,
   IssueTimelineReadError,
@@ -121,6 +122,15 @@ export {
   surfaceStepBudgetMs,
   type WriteGeneration,
 } from "./surface-steps";
+
+/**
+ * The statements `db.query` keeps prepared on each connection. Bun keeps 20, fewer than one
+ * Experiment read runs, so each read prepared its longest statements again and preparing took
+ * most of its time. Bun reads this value when it caches a statement, so it holds for every
+ * connection of the process.
+ */
+export const queryCacheStatements = 256;
+Database.MAX_QUERY_CACHE_SIZE = Math.max(Database.MAX_QUERY_CACHE_SIZE, queryCacheStatements);
 
 const utc = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
@@ -571,22 +581,47 @@ export function readSessionCutCoverage(
   host: string,
   sessionId: string
 ) {
-  if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'session_cut_notes'").get())
-    return undefined;
-  const row = db
-    .query<
-      | { state: "held"; reason: HeldReason; dataAt: number }
-      | { state: "approximate" | "unknown"; reason: Parameters<typeof sessionRowsDetail>[0] },
-      [string, string, string]
-    >(`SELECT state, reason, data_at AS dataAt FROM session_cut_notes
-    WHERE host = ? AND session_id = ? AND generation_id = ?`)
-    .get(host, sessionId, generation);
-  if (row === null) return undefined;
-  const detail =
-    row.state === "held"
-      ? heldSessionsDetail(host, 1, row.dataAt, row.reason)
-      : sessionRowsDetail(row.reason, host, [sessionId]);
-  return { state: row.state, detail };
+  return readSessionCutCoverages(db, generation, [{ host, sessionId }]).get(
+    `${host}\u0000${sessionId}`
+  );
+}
+
+/**
+ * `readSessionCutCoverage` of each of `sessions` that has a note, keyed by
+ * `${host}\u0000${sessionId}`. A read lists every session it shows, so the lookup takes them all in
+ * one statement: a statement per session would make the read's cost grow with its sessions.
+ */
+export function readSessionCutCoverages(
+  db: Database,
+  generation: string,
+  sessions: readonly SessionKey[]
+) {
+  type Note =
+    | { state: "held"; reason: HeldReason; dataAt: number }
+    | { state: "approximate" | "unknown"; reason: Parameters<typeof sessionRowsDetail>[0] };
+  const coverage = new Map<string, { state: Note["state"]; detail: string }>();
+  if (
+    sessions.length === 0 ||
+    !db.query("SELECT 1 FROM sqlite_schema WHERE name = 'session_cut_notes'").get()
+  )
+    return coverage;
+  const rows = db
+    .query<Note & { host: string; sessionId: string }, [string, string]>(
+      `SELECT n.host, n.session_id AS sessionId, n.state, n.reason, n.data_at AS dataAt
+       FROM json_each(?1) k JOIN session_cut_notes n
+         ON n.host = json_extract(k.value, '$[0]') AND n.session_id = json_extract(k.value, '$[1]')
+       WHERE n.generation_id = ?2`
+    )
+    .all(JSON.stringify(sessions.map(({ host, sessionId }) => [host, sessionId])), generation);
+  for (const row of rows)
+    coverage.set(`${row.host}\u0000${row.sessionId}`, {
+      state: row.state,
+      detail:
+        row.state === "held"
+          ? heldSessionsDetail(row.host, 1, row.dataAt, row.reason)
+          : sessionRowsDetail(row.reason, row.host, [row.sessionId]),
+    });
+  return coverage;
 }
 
 /** The coverage source of the sessions shown with approximate values (`sessionRowsDetail`). */
@@ -621,7 +656,12 @@ export function unknownAfterCutDetail(host: string, sessions: number) {
  */
 export const newMemberRefreshLimit = 3_000;
 
-const waitingTables = ["memberships", "membership_claims", "experiment_memberships"] as const;
+const waitingTables = [
+  "memberships",
+  "membership_claims",
+  "experiment_memberships",
+  "experiment_label_ties",
+] as const;
 /** The stored evidence of an experiment member that only the span view names. */
 const spanMemberEvidence = JSON.stringify(["experiment_tag"]);
 
@@ -657,13 +697,37 @@ function withPublishCache<T>(db: Database, publish: () => T): T {
   }
 }
 
+/**
+ * Each in-memory model's schema after its migrations, serialized, one for each list of surface
+ * migrations. A model opened at `:memory:` starts from a copy of it instead of applying every
+ * migration again, which took about 30 ms a model; only tests open models in memory, about a
+ * thousand in a run of the package's tests.
+ */
+const migratedMemory = new Map<string, Uint8Array>();
+
+/**
+ * Drops every kept copy, so the next model opened in memory applies its migrations, as the first
+ * one of a process does. For tests whose check needs that first open.
+ */
+export function forgetMemoryImages(): void {
+  migratedMemory.clear();
+}
+
 export function openModel(path: string, migrations: readonly Migration[] = []): Model {
-  const db = new Database(path, { create: true, strict: true });
+  const memoryKey =
+    path === ":memory:"
+      ? JSON.stringify(migrations.map(({ id, sql, presentWhen }) => [id, sql, presentWhen ?? null]))
+      : null;
+  const image = memoryKey === null ? undefined : migratedMemory.get(memoryKey);
+  const db = image
+    ? Database.deserialize(image, { strict: true })
+    : new Database(path, { create: true, strict: true });
   try {
     db.exec(
       `PRAGMA busy_timeout = ${busyTimeoutMs}; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;`
     );
     migrate(db, migrations);
+    if (memoryKey !== null && image === undefined) migratedMemory.set(memoryKey, db.serialize());
     for (const [table, columns] of Object.entries(tables)) {
       const prefix =
         table === "interval_revisions"
@@ -800,6 +864,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
     experiment_cut_notes_generation_id = ?1,
     link_rows_generation_id = ?1, issue_tree_generation_id = ?1, issue_parents_generation_id = ?1,
+    experiment_label_ties_generation_id = CASE WHEN NOT EXISTS (
+      SELECT 1 FROM experiment_memberships e WHERE e.evidence = '["issue_label"]' AND NOT EXISTS (
+        SELECT 1 FROM experiment_label_ties t
+        WHERE (t.experiment_id, t.host, t.session_id) = (e.experiment_id, e.host, e.session_id)
+      )
+    ) THEN ?1 END,
     replica_proof_generation_id = NULL,
     replica_read_generation_id = CASE WHEN ?7 THEN ?1 END,
     replica_recovery_generation_id = CASE WHEN ?7 THEN ?1 END,
@@ -810,8 +880,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const refreshActivityBoundary = db.query(`INSERT OR IGNORE INTO stage_activity_boundary
     SELECT a.host, a.session_id FROM activity a
     WHERE a.at >= ?1 AND a.at < ?2
-    AND (a.host, a.session_id) NOT IN (SELECT host, session_id FROM changed_sessions)
-    AND (a.host, a.session_id) NOT IN (SELECT host, session_id FROM stage_held_sessions)
+    AND NOT EXISTS (SELECT 1 FROM changed_sessions c WHERE c.host = a.host AND c.session_id = a.session_id)
+    AND NOT EXISTS (
+      SELECT 1 FROM stage_held_sessions h WHERE h.host = a.host AND h.session_id = a.session_id
+    )
     AND EXISTS (
       SELECT 1 FROM activity b WHERE b.host = a.host AND b.session_id = a.session_id
         AND b.at >= ?2 AND b.at < ?3
@@ -857,6 +929,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const missingLinkedKeys =
     "SELECT host, session_id FROM stage_session_rows WHERE state GLOB 'linked_*'";
   const heldLinkedKeys = `${missingLinkedKeys} INTERSECT ${heldKeys}`;
+  // A row-value NOT IN reads the whole list again for each row it does not find (`unlisted`).
+  const notMissingLinked = (row: string) => `NOT EXISTS (
+    SELECT 1 FROM stage_session_rows s
+    WHERE s.host = ${row}.host AND s.session_id = ${row}.session_id AND s.state GLOB 'linked_*'
+  )`;
   const keepHeldMemberships = (previousGeneration: string) => {
     db.run(`INSERT INTO stage_membership_claims (${tableColumns.membership_claims})
       SELECT ${tableColumns.membership_claims} FROM membership_claims c
@@ -865,6 +942,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         WHERE (s.issue_key, s.host, s.session_id) = (c.issue_key, c.host, c.session_id))`);
     db.run(`INSERT OR IGNORE INTO stage_memberships (${tableColumns.memberships})
       SELECT ${tableColumns.memberships} FROM memberships WHERE (host, session_id) IN (${heldKeys})`);
+    db.run(`INSERT INTO stage_experiment_label_ties (${tableColumns.experiment_label_ties})
+      SELECT ${tableColumns.experiment_label_ties} FROM experiment_label_ties t
+      WHERE (t.host, t.session_id) IN (${heldKeys}) AND NOT EXISTS (
+        SELECT 1 FROM stage_experiment_memberships s
+        WHERE (s.experiment_id, s.host, s.session_id) = (t.experiment_id, t.host, t.session_id))`);
     db.run(`INSERT OR IGNORE INTO stage_experiment_memberships (${tableColumns.experiment_memberships})
       SELECT ${tableColumns.experiment_memberships} FROM experiment_memberships
       WHERE (host, session_id) IN (${heldKeys})`);
@@ -903,8 +985,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     []
   >(
     `SELECT host, state, json_group_array(session_id) AS sessions FROM (
-      SELECT host, state, session_id FROM stage_session_rows
-      WHERE (host, session_id) NOT IN (${heldKeys})
+      SELECT host, state, session_id FROM stage_session_rows r
+      WHERE NOT EXISTS (
+        SELECT 1 FROM stage_held_sessions h WHERE h.host = r.host AND h.session_id = r.session_id
+      )
       ORDER BY host, state, session_id
     ) GROUP BY host, state ORDER BY state, host`
   );
@@ -969,11 +1053,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const rereadExperiments = db.query<SessionKey, []>(
     `SELECT host, session_id AS sessionId FROM (${experimentRereads}) ORDER BY host, sessionId`
   );
+  // A label's rows come whole from every read (the label read takes no session keys), so a refresh
+  // that reads only changed members keeps no label row: a label added to or dropped from an issue
+  // changes no session.
   const keepExperiments = db.query(`INSERT INTO stage_experiment_memberships
     (${tableColumns.experiment_memberships}) SELECT ${tableColumns.experiment_memberships} FROM (
       SELECT ${tableColumns.experiment_memberships} FROM experiment_memberships
       UNION ALL SELECT ${tableColumns.experiment_memberships} FROM waiting_experiment_memberships
     ) k WHERE started_at < ?2 AND coalesce(ended_at, started_at) >= ?1
+      AND evidence <> '["issue_label"]'
       AND NOT EXISTS (SELECT 1 FROM (${experimentRereads}) c
         WHERE (c.host, c.session_id) = (k.host, k.session_id))`);
   const keptLinks = `SELECT issue_key, host, session_id, started_at, ended_at, 0 AS unreadable
@@ -1087,7 +1175,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     LEFT JOIN changed_sessions d ON (d.host, d.session_id) = (m.host, m.session_id)
     LEFT JOIN uncounted_work u ON (u.host, u.session_id) = (m.host, m.session_id)
     LEFT JOIN stage_coverage c ON c.source = 'transcripts' AND c.host = m.host
-    WHERE (${filter}) AND (m.host, m.session_id) NOT IN (${missingLinkedKeys})
+    WHERE (${filter}) AND ${notMissingLinked("m")}
     ORDER BY m.host, m.session_id`;
   type WorkCandidate = SessionKey & {
     revision: string | null;
@@ -1148,7 +1236,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     FROM (${memberSessions}) m LEFT JOIN stage_interval_revisions r USING (host, session_id)
     WHERE (?1 = 0 OR EXISTS (
       SELECT 1 FROM changed_sessions d WHERE d.host = m.host AND d.session_id = m.session_id
-    )) AND (m.host, m.session_id) NOT IN (${missingLinkedKeys})
+    )) AND ${notMissingLinked("m")}
     AND NOT EXISTS (
       SELECT 1 FROM stage_session_work_coverage c WHERE c.host = m.host AND c.session_id = m.session_id
     )
@@ -1255,12 +1343,17 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const putExperiment = db.query(
     "INSERT INTO stage_experiment_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
   );
-  // A member that only the span view names never joins a session that another rule names. A read
-  // of what changed reads its newest spans only, so it widens the member's kept row.
+  const putLabelTie = db.query(
+    `INSERT INTO stage_experiment_label_ties (${tableColumns.experiment_label_ties})
+      VALUES (?, ?, ?, ?, ?, ?, ?)`
+  );
+  // A member that only the span view names never joins a session that another rule names, except a
+  // project's label: a label is its own experiment, whose rows name the same session as a pod's,
+  // so the order the two are staged in does not decide whether the span member is kept.
   const putSpanExperiment = db.query(`INSERT INTO stage_experiment_memberships
     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (
       SELECT 1 FROM stage_experiment_memberships
-      WHERE host = ?2 AND session_id = ?3 AND evidence <> ?8)
+      WHERE host = ?2 AND session_id = ?3 AND evidence NOT IN (?8, '["issue_label"]'))
     ON CONFLICT (experiment_id, host, session_id) DO UPDATE SET
       started_at = min(started_at, excluded.started_at),
       ended_at = max(ended_at, excluded.ended_at)`);
@@ -1391,7 +1484,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         OR (g.uncounted_work_generation_id IS g.id AND u.cause = 'recovery_unavailable'
           AND (?1 < h.from_at OR min(?2, w.complete_through) > h.to_at))
       )
-      AND (h.host, h.session_id) NOT IN (${missingLinkedKeys})
+      AND ${notMissingLinked("h")}
       AND NOT EXISTS (
         SELECT 1 FROM stage_previous_work_spans p WHERE (p.host, p.session_id) = (h.host, h.session_id)
       )
@@ -1430,6 +1523,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     FROM markers m WHERE m.id LIKE '${dispatchMarkerId}%' AND m.at >= ?1 AND m.at < ?2
     ON CONFLICT (issue_key, id) DO NOTHING`);
   const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
+  const transcriptHold = db.query(
+    "INSERT OR REPLACE INTO stage_transcript_holds (host, held_since) VALUES (?, ?)"
+  );
   const publishReplicaNotices = db.query(`INSERT INTO coverage (source, state, detail)
     SELECT source, 'unknown', ? FROM (
       SELECT source FROM replica_coverage_notices
@@ -1488,6 +1584,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     const saved = reader.current();
     if (!saved || reader.hasTimelineIndexes(saved.id)) return false;
     prepareTimelineIndexes(saved.id, true);
+    stampCommit(db);
     return true;
   });
 
@@ -1569,9 +1666,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             : changedKeys;
         db.query(`DELETE FROM ${table} WHERE (host, session_id) IN (${replaced})`).run();
         if (table === "activity")
-          db.query(`DELETE FROM activity WHERE at >= ? AND at < ?
+          db.query(`DELETE FROM activity AS a WHERE at >= ? AND at < ?
             AND (host, session_id) IN (SELECT host, session_id FROM stage_activity_boundary)
-            AND (host, session_id) NOT IN (SELECT host, session_id FROM stage_cut_held)
+            AND NOT EXISTS (
+              SELECT 1 FROM stage_cut_held h WHERE h.host = a.host AND h.session_id = a.session_id
+            )
           `).run(cut.from, Math.floor(cut.from / 60_000) * 60_000 + 60_000);
       } else {
         db.query(`DELETE FROM ${table}`).run();
@@ -1596,12 +1695,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run("INSERT INTO cut_held_sessions SELECT host, session_id, data_at FROM stage_cut_held");
     if (incremental && previous) {
       db.run(
-        `DELETE FROM session_cut_notes WHERE generation_id <> ? OR (host, session_id) IN (
+        `WITH members AS MATERIALIZED (
+          SELECT host, session_id FROM memberships UNION SELECT host, session_id FROM experiment_memberships
+        )
+        DELETE FROM session_cut_notes AS n WHERE generation_id <> ? OR (host, session_id) IN (
         SELECT host, session_id FROM changed_sessions
         UNION SELECT host, session_id FROM stage_changed_work
-      ) OR (host, session_id) NOT IN (
-        SELECT host, session_id FROM memberships UNION SELECT host, session_id FROM experiment_memberships
-      )`,
+      ) OR NOT EXISTS (SELECT 1 FROM members m WHERE m.host = n.host AND m.session_id = n.session_id)`,
         [previous.id]
       );
       db.run("UPDATE session_cut_notes SET generation_id = ?", [id]);
@@ -1662,6 +1762,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     );
     recordRefreshTime.run(Math.max(0, publishedAt - cut.observedAt));
     keepRecentRefreshTimes.run(recentRefreshes);
+    // Every row this transaction writes, the surfaces' and any table built from them before it
+    // commits, is of this commit: a writer path that commits rows outside it stamps its own.
+    stampCommit(db);
     return {
       id,
       from: cut.from,
@@ -2021,7 +2124,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 noteSessionRow.run(row.host, row.sessionId, "approximate_membership")
               );
             const put = row.evidence === "experiment_tag" ? putSpanExperiment : putExperiment;
-            staged.add(() =>
+            staged.add(() => {
               put.run(
                 row.experimentId,
                 row.host,
@@ -2031,8 +2134,18 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 row.startedAt,
                 row.endedAt,
                 JSON.stringify([row.evidence])
-              )
-            );
+              );
+              for (const tie of row.ties ?? [])
+                putLabelTie.run(
+                  row.experimentId,
+                  tie.issueKey,
+                  row.host,
+                  row.sessionId,
+                  tie.role,
+                  tie.startedAt,
+                  tie.endedAt
+                );
+            });
           }
           if (spanCoverage)
             coverage.run(
@@ -2386,6 +2499,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             const completeThrough =
               row.completeThrough ?? (row.state === "complete" ? row.through : null);
             coverage.run(row.source, row.host, row.through, row.state, row.detail, completeThrough);
+            if (row.source === "transcripts" && row.host !== null && row.heldSince !== undefined)
+              transcriptHold.run(row.host, row.heldSince);
           }
         };
         if (readProofs) await readCoverage();
@@ -2853,9 +2968,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             SELECT host, session_id, reason FROM session_cut_notes n
             WHERE n.state = 'approximate'
               AND (n.host, n.session_id) IN (${memberSessions})
-              AND (n.host, n.session_id) NOT IN (
-                SELECT host, session_id FROM changed_sessions
-                UNION SELECT host, session_id FROM stage_changed_work
+              AND NOT EXISTS (
+                SELECT 1 FROM changed_sessions c WHERE c.host = n.host AND c.session_id = n.session_id
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM stage_changed_work w WHERE w.host = n.host AND w.session_id = n.session_id
               )`);
         for (const { host, state, sessions } of sessionRowsByHost.all())
           coverage.run(
@@ -3198,7 +3315,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 : `Activity refresh failed while ${operation}${code}.`;
         // Receipts show fixed words for any recorded failure; the service shows this reason until
         // the first generation, also before the writer's own report reaches it.
-        writeFailure.run(reason, previous?.id ?? null);
+        db.transaction(() => {
+          if (writeFailure.run(reason, previous?.id ?? null).changes === 0) return;
+          stampCommit(db);
+        }).immediate();
         // The page shows only the reason; the operator also needs the cause: its class and its
         // store or SQLite code (never the query or an answer). It comes after the record, so that
         // an error whose own fields throw cannot take the record with it.

@@ -3,7 +3,7 @@
 Use the same preview URL as the browser. On the preview, the private network edge signs you in and sets your identity, so do not send an identity header there. When you call a build that is not behind the edge, such as a local or port-forwarded build, send `Tailscale-User-Login: <your login>` with every request.
 
 1. Read `GET /api/preview` to confirm your identity and the build revision.
-2. Read `GET /api/openapi.json` for the paths, inputs and response fields of this build.
+2. Read `GET /api/openapi.json` for the paths, inputs and response fields of this build. The routes under `/api/v2` are in `GET /api/v2/openapi` instead.
 3. Use the steps below to select the work and check the evidence for your briefing.
 
 Authenticated Activity responses carry `Activity-Revision`, so read `/api/openapi.json` again when the revision changes.
@@ -15,7 +15,7 @@ Authenticated Activity responses carry `Activity-Revision`, so read `/api/openap
 - `experiment=exp-alpha&experiment=exp-beta` selects a set of experiments. Use it on its own, with a window.
 - `hours=24` or `hours=168` selects the hours that end at the latest snapshot's data cut, not at your clock. A new snapshot moves this window. To read the same bounds again, send `from` and `to` in UTC from `receipt.window`. The start is inclusive. The end is exclusive.
 
-Each response has a `receipt`. In a briefing, report its scope, window and generation. Read `receipt.coverage` before you report a zero or an empty list. If a source could not read the data, report the result as unknown, not as zero. `receipt.dataThrough` is the exclusive end of the snapshot's read window. `receipt.window` is the part of your selection that was read. Check each source's `state` in `receipt.coverage`: complete, partial or unknown. A source's `through` is a separate value from its completeness.
+Each response to a selection has a `receipt`. In a briefing, report its scope, window and generation. Read `receipt.coverage` before you report a zero or an empty list. If a source could not read the data, report the result as unknown, not as zero. `receipt.dataThrough` is the exclusive end of the snapshot's read window. `receipt.window` is the part of your selection that was read. Check each source's `state` in `receipt.coverage`: complete, partial or unknown. A source's `through` is a separate value from its completeness.
 
 ## Read the timeline
 
@@ -59,10 +59,92 @@ All durations are in milliseconds. `timeByState` splits a session's time by the 
 
 A host and a session ID together identify a session. A link between a session and an issue does not tell when the session worked on the issue. Model and tool time is work only where the interval source certified the session. Report pending or unknown time separately.
 
-## Read an experiment
+## Read and compare experiments
 
-To list experiments, send `GET /api/experiment/list` with `scope=all` and the window.
-To read one experiment, send `GET /api/experiment` with its `experiment` ID and the window.
+The experiment routes under `/api/v2` answer `GET`. They do not read the selection in "Select the work": each reads only the query keys named below, and refuses any other key, such as `hours`, with 400 `QUERY_KEY_UNKNOWN`, whose `declared` member lists the keys it reads. They send no `receipt` and take no generation, so a new snapshot can change the answer between two reads.
+
+```sh
+curl --fail-with-body "$ACTIVITY_URL/api/v2/projects/ACME/activity/experiments/experiment:exp-a?from=2026-12-26T00:00:00Z&to=2026-12-27T00:00:00Z&include=sessions"
+```
+
+### The collection and the items
+
+`GET /api/v2/projects/{key}/activity/experiments` takes `from`, `to`, and optionally `limit` (1 to 200, 50 when absent) and `offset` (0 or more, 0 when absent). It lists the project's confirmed experiment labels, most sessions in the window first. Each item has `label`, `experiment` and `sessions`, which is 0 for a label with no session in the window. `total` counts every label, and is null while the list may be incomplete: `total_unknown.reason` is `unverified_candidate`, `membership_refused`, `window_not_covered` or `membership_not_proved`, and `total_unknown.detail` says why. With `membership_not_proved`, the store does not yet show its records of which sessions belong to an experiment complete, so each item's `sessions` is null with that reason and the list is ordered by label, not by sessions.
+
+`GET /api/v2/projects/{key}/activity/experiments/{label}` reads one label of the project, such as `experiment:exp-a`. `GET /api/v2/activity/experiments/{id}` reads one experiment by its ID, such as `exp-a`, with the same answer and `label` null. Both take `from`, `to`, and optionally `include=sessions`. The label route reads the sessions tied to the project's label and the ID route the sessions launched with the ID, so their numbers can differ. The answer has:
+
+- `total`: the sessions, the published session hours that overlap the window (`hours`), the time open (`open_ms`), the time split (`parts`), the sessions whose work is not measured (`unmeasured`) and the tool time by class (`tools`).
+- `roles`: for each role, its sessions, hours, time split, tool time, model calls, cost and unmeasured sessions, with up to 8 sessions of most work in `top`. `top_unknown` is null, or says why the ranking is not known, and `top` is then empty. `include=sessions` adds the session rows in `sessions`.
+- `cost`: the model cost in USD and the model calls. `others`: the sessions of the project's other issues on the same hosts, each counted once, in the same window. Time they share with an issue that is not proved to be in the project is not counted, and `sessions_unknown`, `usd_unknown` and `tools_unknown` then say so beside the known numbers.
+- `proofs`: the grader's two counts from the experiment's record in MLflow, each as a change over the window. The server never counts proofs itself. `points` is the point theorems (the record's `checked.points`). `functions` is the proved functions: `functions.proved` plus `functions.linked` at a reading whose `functions.judged` is 1, with the `end` reading's `linked` and `unmeasured` beside it. The function verdicts are judged against the team's contracts, which CI's checked counts do not include. Each reading of the record is one push: the recorder writes a push's counts and its revision at the push's time, and its not-graded mark where CI did not grade the push, beside the counts of the zero that a submission's fault scores, and where two pushes share one push time. A push whose grading saved no result, or that CI is still grading, has no reading. Each count gives `start`; `end`; `added`, which is `end` minus `start` and can be negative; `from` and `through`, their times; `covers_window`, true when it starts before the window; `total`; and `reason`. The counts take the pushes that the CI grades take (`grades`, below): `start` at the newest push in the 7 days before the window, or else, with no push in those 7 days, at the window's oldest graded push while the window holds two or more graded pushes; `end` at the window's newest push. A count is null with the reason, and no other push stands in, when an endpoint push's grade failed, CI is still grading it, its grading saved no result, the record holds no reading of it, or its reading does not hold the count. Each listed push is found in the record by its revision and its push time, so a commit pushed twice is two pushes. With two or more measures in `grades`, the count takes their pushes only while every measure names the same ones, and its reason says that the one count gives the change of at most one measure. While the CI grades cannot name the window's pushes (they are not read, the window's listing is refused or not complete, or the measures' listings name different pushes), the record's own readings give them: its newest reading in the 7 days before the window, or else the window's oldest reading while the window holds two or more, and the window's newest reading. A reading with the not-graded mark then gives no count, and the reason beside a known count says that failed grades and pushes still grading are not checked. Report a null count as unknown, never as 0 and never as merges. `per_proof`: for `points` and for `functions`, `total.parts.work` and `cost.usd`, each divided by that count's `added`, and null with the reason while `added` is not known or not positive, or while that total is not known. The reason beside a known `per_proof` number is the count's own reason, such as a window that runs past the record's last read.
+- `merged_pulls`: the merges of the experiment's repositories, by day, with each merged pull request in `pulls`. A merge is not a proof.
+- `grades`: the experiment's CI grades, with one entry in `grades.measures` for each measure. A measure's `runs` are the pushes in the window, each with its grade; `before` is the newest push in the 7 days before the window, and null with the reason when those days hold no push or when that push supplies no counts; `added` is the change in `build_functions` and `points` from `before` to the window's newest push, and `covers_window` is true when it starts at `before`. Only when those 7 days hold no push does `added` start at the window's oldest graded push; when they hold a push that supplies no counts, `added` is null and no other push stands in; `reason` says what the measure does not know. `runs` is null while the read cannot prove that the window's listing is complete, and an empty `runs` is a window with no push. `added` is null when the window's newest push has no grade or no graded push gives a start. `grades.reason` is the reason that holds for every measure; with no measure, it says why none was read. The scoped grade read follows these rules:
+  - A push's grade is the saved result of its run's current grading attempt alone. A grading retry replaces it. A retry that only publishes keeps the original attempt's result.
+  - An earlier attempt is history, never a fallback. When the current attempt saved no usable result, its `state` is unknown and its `reason` says why, such as `result_missing` or `grading_failed`: report that, not an earlier attempt's score and not 0.
+  - When the read cannot prove which attempt saved a result, or one attempt gives two different results, that grade is unknown.
+  - A push is in the window by the time of that exact push, not the launch, load or grading time. Missing or conflicting evidence makes the coverage incomplete, never zero runs.
+
+  Until the scoped grade read `events.experiment_grade_facts_scoped` is deployed, every grade on the live store is unknown, and `grades.reason` and `sources.grades.reason` give that read's own reason. Report an unknown grade with its reason: not as 0, and not as a grade from another read.
+- `record`: the run that the experiment records of itself in MLflow, as recorded: its `run_id`, its `run_name` (null when the run has no name), its `repository`, and each reading in the window. With no reading in the window, `readings` is empty and `reason` says why; report that as unknown, not as 0. Beside readings, `readings_unknown` says what they may miss, such as a window that runs past the record's last read. The answer reads the record from the server's last MLflow read, never from MLflow during your request. `record` is null, with the reason in `sources.record.reason`, only where the server reads no record.
+- `sources`: for each source, when it was read and the publication it read. Report a source's age from its `published_at`. The prototype's publication is its read-model generation, so `sources.sessions` and `sources.calls` give that generation's `published_at` when the read used a published session hour of the window, and null with a reason when it did not.
+
+Until the store shows its records of which sessions belong to the experiment complete through the window's end, each number that sums, counts or ranks the experiment's sessions is null with that reason: the counts, hours, time open, time split and tool time of `total` and of each role, `top` (with `top_unknown`), `cost`, `others` (except `hosts`), and the `work_ms` and `usd` of `per_proof`, whose reason is the membership reason followed by the count's own reason where the count has one. The reason names each host of the read's sessions whose transcripts are not loaded to the window's end; a host that holds only sessions the store does not show cannot be named. The session rows, `merged_pulls`, `proofs` and `grades` stand. In a comparison, each tool class of the session rows keeps its `tool_share` measure, with null numbers and that reason.
+
+While the refresh could not read the store's session invalidations, `notes` holds "events.session_invalidations. Replica status unavailable. Results may be incomplete.". A missed invalidation means a session's rows may have changed after the read, so the hours, time open and time split of `total`, of each role and of each session row are null with that reason, and so are the comparison's part shares; each `per_proof` count's `work_ms`, which divides the time split's work, is null too. The session counts and `unmeasured` stand: they come from ties, which that source does not feed. While the store does not show its session invalidations ready, it cannot verify the saved tool time, so the tool time and model cost are null with "Tool time and model cost are unknown because the store could not verify the saved tool observation."
+
+### The comparison
+
+`GET /api/v2/activity/experiment-comparison` compares two selections, each an experiment over a window:
+
+- `experiment` (required): the baseline, as `<KEY>/experiment:<id>` for a project's label (`ACME/experiment:exp-a`) or as an experiment ID (`exp-a`).
+- `from` and `to` (required): the baseline's window.
+- `compare_experiment`: the compared experiment, in the same form. It is the baseline's when absent.
+- `compare_from` and `compare_to` (required): the compared window, of the same length as the baseline's.
+- `change_at`: the time of a change. The baseline ends at or before it and the compared selection starts at or after it. With it, `form` is `before_after` and `compare_experiment` must be absent or the baseline's experiment. Without it, `form` is `two_selections`.
+
+A `change_at` that breaks this order is not refused: the answer is 200 and every measure is `not_verifiable`, with the reason.
+
+`selections` holds the baseline and the compared selection, each with its numbers and its 4 equal `periods`. `measures` has one entry for each measure: the proof rates `points_per_agent_hour`, `points_per_dollar`, `functions_per_agent_hour` and `functions_per_dollar`, the merge rate `merged_pulls_per_agent_hour` (merged pull requests per agent hour; a merged pull request is not a proof), `part_share:<part>` for each part, and `tool_share:<class>` and `role_share:<role>` for each tool class and role that a selection or period lists. Each entry gives `baseline`, `compared`, `difference` (compared minus baseline), `spread` and a `verdict`:
+
+- `real`: for a share, the difference in issue-assigned shares, `issue_difference`, has an absolute value larger than `issue_threshold`; for the merge rate, `difference` has an absolute value larger than `spread_threshold`, the calibrated multiplier times `spread`. Report it with `false_alarm_rate` and `detection_rate`, the rates it was decided under. They are fractions, not percentages. Also report each entry of `unjudged_experiments`, a calibration experiment with its `judged_pairs` that the calibration could not judge: those rates do not cover it.
+- `too_small_to_tell`: report that the comparison cannot tell, not that nothing changed.
+- `not_verifiable`: report its `reason`. Each proof rate is always `not_verifiable`: no minimum sample of a grader count is measured, so its `reason` is "There is no measured minimum for grader counts.", or the reason of a change time that breaks the order. A measure whose calibration does not qualify is `not_verifiable` with the calibration's reason, and its `baseline`, `compared` and `difference` are still given.
+
+`method` gives the rule and the smallest open hours that a time-split verdict needs. Do not use `method.margin`: each measure's `issue_threshold` or `spread_threshold` is the threshold in force.
+
+### The window
+
+Every experiment route takes the window `[from, to)`, and the comparison also `[compare_from, compare_to)`. A window includes its start, excludes its end, and is 7 days or less. Send each bound once, as an RFC 3339 time with seconds and an offset, such as `2026-12-26T19:30:00Z`. Write a `+` in an offset as `%2B`, as in `2026-12-26T21:30:00%2B02:00`, because a query string reads `+` as a space.
+
+The collection and the item routes read a bound to the nanosecond. The comparison needs whole milliseconds in its four bounds and in `change_at`, because it cuts each selection into 4 exact periods. A bound that breaks a rule returns 400 `INVALID_QUERY`, and `detail` names the rule: a time without seconds or an offset, a nonzero fraction digit after the ninth, a leap second, a date that does not exist, a bound sent twice, a start that is not before the end, a window longer than 7 days, and on the comparison, a bound inside a millisecond or two windows of different lengths.
+
+The `window` of a collection or item answer is the part of your window that the snapshot covers: report it, not the window you sent. When the snapshot covers none of it, `window` is the window you sent, the collection answers 200 with `window_not_covered`, and an item of a known experiment answers 200 with each count null and the snapshot's coverage as the reason. `proofs` and `record` are the exceptions: they come from the experiment's record in MLflow, not from the snapshot, so they stand, over the window you sent when the snapshot covers none of it and over the answer's `window` otherwise.
+
+Each duration is the exact decimal of its whole nanoseconds, so `0.000001` is one nanosecond. A JSON reader holds it as a double, so a duration above about 99 days, such as a total over many sessions, can lose a nanosecond. The stored session spans, work and tool times are whole milliseconds, so a duration has a fraction only where a bound of its window or period falls inside a millisecond. Each `per_proof` count's `work_ms` is rounded down to a whole millisecond, and each USD value is rounded to 6 decimal places.
+
+### Unknown numbers
+
+A number that these routes do not know is null, never 0 and never left out, and a member beside it says why. Show that text where the number would be. The reason is in:
+
+- a `*_unknown` member: `sessions_unknown`, `hours_unknown`, `open_ms_unknown`, `calls_unknown` for the call counts, `usd_unknown`, `tools_work_unknown` for each `work_ms` in `tools`, and `total_unknown`. `total_unknown` and a role's `sessions_unknown` are objects: show `detail`, and read `reason` as a code.
+- a `*_reason` member: `work_ms_reason` and `usd_reason`; in a comparison selection or period, `points_reason`, `functions_reason` and `merges_reason`; and in a measure, `baseline_reason`, `compared_reason`, `spread_reason`, `false_alarm_rate_reason` and `detection_rate_reason`. A null `difference` has the reasons of the null `baseline` or `compared`.
+- `parts_unknown`, which gives each null part of `parts` with its reason.
+- `reason`, for an object whose numbers share one cause: `merged_pulls`, each count in `proofs`, `grades` and each source in `sources`.
+
+A `not_verifiable` measure's `reason` says why it has no verdict, and its `issue_difference`, `issue_threshold` and `spread_threshold` can then be null.
+
+A reason can also stand beside a known number, so report both. `tools_unknown` says that the tool list misses some or all sessions' calls, so a class that the list leaves out is not known to be 0. `parts_may_include` names a known part that may hold time the server could not place, with the reason. In a comparison selection or period, a `*_reason` beside a known number names a source read only up to a time before the window's end. Some nulls are not unknown numbers: the ID route's `label` does not apply, and a pull request's `number` is null when two pull requests share the merge commit. In a comparison measure, `spread_threshold` does not apply to a share or a proof rate, and `issue_difference` and `issue_threshold` do not apply to the merge rate, so they are always null there and have no reason.
+
+### Refusals
+
+A refusal is an RFC 9457 problem with `code` and `detail`, and for some refusals `key`, the query key at fault. Each operation in `GET /api/v2/openapi` lists every code it answers in `x-refusal-codes`, with the codes that every `/api/v2` route answers. Every 503 has `Retry-After`: wait that many seconds and send the request again. The codes particular to the experiment routes:
+
+- 400 `INVALID_QUERY`: a query or path value breaks its rule, and `detail` names it. Change the request before you send it again. This includes the window rules above, a query string with a `;` or a `%` that starts no escape, a `{label}` that is not `experiment:<id>`, an ID that does not match `^[a-z][a-z0-9-]{1,29}$`, an `include` member other than `sessions`, a missing `experiment`, an `experiment`, `compare_experiment` or `change_at` sent twice, an `experiment` or `compare_experiment` of the wrong form, project key included, and a `change_at` with another experiment in `compare_experiment`.
+- 400 `INVALID_LIMIT` or `INVALID_OFFSET`, from the collection: `limit` or `offset` is not one integer in its range.
+- 400 `INVALID_PROJECT`, from the collection and the label route: `{key}` is not a project key, which is upper-case letters and digits, such as `ACME`.
+- 404 `PROJECT_NOT_FOUND`, from the collection, the label route and the comparison: no issue in the current snapshot has that project. Check the key.
+- 404 `NOT_FOUND`, from both item routes and the comparison: no session in the snapshot has the experiment ID, or the project's label, in any window. An experiment whose sessions are all outside your window answers 200. Its `total.sessions`, `total.unmeasured` and `total.hours` are 0 once the store shows its membership records complete, and null with the reason until then.
+- 503 `MODEL_BUILDING`: Activity is preparing its first snapshot. 503 `MODEL_UNAVAILABLE`: a refresh failed before any snapshot was ready, and `detail` gives the reason. Both come before `PROJECT_NOT_FOUND` and `NOT_FOUND`, so neither means that the project or the experiment is missing.
 
 ## Ask a question
 

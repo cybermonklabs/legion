@@ -1,7 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { replicaStatusUnavailable } from "../../shared/contract";
 import { activityIndexMigrationSql } from "./activity-index";
-import { experimentMembershipColumns, experimentMembershipMigrationSql } from "./experiments";
+import {
+  experimentLabelTieColumns,
+  experimentMembershipColumns,
+  experimentMembershipMigrationSql,
+} from "./experiments";
 import { uncheckedSurfaceHistory } from "./replica-recovery";
 import { membershipClaimColumns, sessionSpansMigrationSql } from "./session-spans";
 import { workComparisonMigrationSql } from "./work-comparison";
@@ -46,6 +50,7 @@ export const tables = {
   markers: tablesAtCore001.markers,
   coverage: tablesAtCore001.coverage,
   experiment_memberships: experimentMembershipColumns,
+  experiment_label_ties: experimentLabelTieColumns,
   experiment_cut_notes: `host TEXT NOT NULL, session_id TEXT NOT NULL, reason TEXT NOT NULL,
     PRIMARY KEY (host, session_id)`,
   session_work_coverage: `host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
@@ -81,6 +86,12 @@ export const tables = {
    */
   visible_projects: `project TEXT PRIMARY KEY, issue_key TEXT NOT NULL`,
   /**
+   * Each host whose transcript coverage the store gave with a load that has not committed, and that
+   * load's start (`CoverageRecord.heldSince`). The coverage row keeps only the words, and a reason
+   * that names the host's missing sessions needs the time.
+   */
+  transcript_holds: `host TEXT PRIMARY KEY, held_since INTEGER NOT NULL`,
+  /**
    * Each issue in the read model with the parent its own newest snapshot names. `parent` is null
    * for an issue with no parent; `parent_known` is 0 when the issue has no snapshot, so its parent
    * is unknown. The walk that writes `issue_ancestors` takes each issue's parent from
@@ -111,6 +122,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   memberships: "issue_key, host, session_id, title, role, started_at, ended_at, evidence",
   experiment_memberships:
     "experiment_id, host, session_id, title, role, started_at, ended_at, evidence",
+  experiment_label_ties: "experiment_id, issue_key, host, session_id, role, started_at, ended_at",
   experiment_cut_notes: "host, session_id, reason",
   activity: "host, session_id, at, count",
   interval_revisions: "host, session_id, revision",
@@ -125,6 +137,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
     "issue_key, host, session_id, started_at, ended_at, invalid_key, no_host, unreadable",
   transcript_ends: "host, session_id, transcript_to",
   visible_projects: "project, issue_key",
+  transcript_holds: "host, held_since",
   issue_tree_nodes: "issue_key, project, title, status, parent, parent_known",
   issue_parents:
     "issue_key, parent, parent_known, event, owner, known_parent, known_event, known_owner",
@@ -440,6 +453,14 @@ const experimentReadRefusals: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+// A generation whose writer kept no label ties has no stamp; its label rows keep their own bounds.
+const experimentLabelTies: Migration = {
+  id: "experiment-label-ties.001",
+  sql: `CREATE TABLE experiment_label_ties (${experimentLabelTieColumns}) STRICT;
+    CREATE TABLE waiting_experiment_label_ties (${experimentLabelTieColumns}) STRICT;
+    ALTER TABLE generation ADD COLUMN experiment_label_ties_generation_id TEXT;`,
+};
+
 const issueTimeline: Migration = {
   id: "core.034",
   sql: `CREATE TABLE issue_timeline_checkpoint (
@@ -514,6 +535,11 @@ const issueTimelineWithdrawalScope: Migration = {
     WHERE h.active = 1;
   INSERT INTO issue_timeline_withdrawal_scope
     SELECT issue_key, mark_id, project, withdrawal, 1 FROM issue_timeline_held_scope;`,
+};
+
+const transcriptHolds: Migration = {
+  id: "transcript-holds.001",
+  sql: `CREATE TABLE transcript_holds (${tables.transcript_holds}) STRICT;`,
 };
 
 const replicaCoverageNotices: Migration = {
@@ -593,6 +619,13 @@ const surfaceHistoryReplicaProof: Migration = {
     WHERE g.replica_recovery_generation_id = g.id AND p.surface IN ('pulls', 'experiment');`,
 };
 
+// The writer's commits within one generation also change answers: history parts, refusals and
+// visibility holds commit between publications. A shared answer cache keys on this count.
+const commitStamp: Migration = {
+  id: "core.040",
+  sql: "ALTER TABLE generation ADD COLUMN commit_stamp INTEGER NOT NULL DEFAULT 0",
+};
+
 // The issue tree: each issue's parent from its own snapshot. A writer from before this table, or
 // an older writer after it, leaves the stamp behind, so the next refresh reads every issue again.
 const issueTree: Migration = {
@@ -664,14 +697,17 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaReadCheckpoint,
     experimentCutNotes,
     experimentReadRefusals,
+    experimentLabelTies,
     issueTimeline,
     issueTimelineVisibility,
     issueTimelineProjectHolds,
     issueTimelineWithdrawalScope,
+    transcriptHolds,
     replicaCoverageNotices,
     replicaRecovery,
     replicaRecoveryOwnership,
     surfaceHistoryReplicaProof,
+    commitStamp,
     issueTree,
     issueParents,
     issueKnownParents,

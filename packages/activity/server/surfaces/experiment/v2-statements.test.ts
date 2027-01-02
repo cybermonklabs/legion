@@ -1,0 +1,99 @@
+import type { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { createHandler } from "../../http";
+import type { Model } from "../../model";
+import { sessionSpans } from "../../model/session-spans";
+import { routes } from "./index";
+import { day, experimentModel, hour, workHour } from "./read.fixture";
+
+const caller = { "Tailscale-User-Login": "operator@example.com" };
+const item = "/api/v2/activity/experiments/forest-exp-a";
+const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-26T04:00:00Z", include: "sessions" };
+
+/**
+ * `forest-exp-a` with `count` members on one host, each with an hour of work in each of the
+ * window's hours, and a cut note on every other one: the rows the item read takes for each session.
+ */
+function membersModel(count: number) {
+  const model = experimentModel();
+  const spans = sessionSpans(model.db, "g");
+  model.db.run("DELETE FROM experiment_memberships");
+  for (let index = 0; index < count; index += 1) {
+    const key = ["box-1", `s-${index}`] as const;
+    model.db.run(
+      "INSERT INTO experiment_memberships VALUES ('forest-exp-a', ?, ?, NULL, 'prover', ?, NULL, '[\"experiment_path\"]')",
+      [...key, day.from]
+    );
+    model.db.run(`INSERT INTO ${spans} VALUES (?, ?, ?, ?)`, [...key, day.from, day.to]);
+    model.db.run("INSERT INTO session_work_coverage VALUES (?, ?, ?)", [...key, day.to]);
+    for (let start = day.from; start < day.from + 4 * hour; start += hour)
+      workHour(model, key, start);
+    if (index % 2 === 1)
+      model.db.run("INSERT INTO session_cut_notes VALUES (?, ?, 'g', 'unknown', 'rowless', NULL)", [
+        ...key,
+      ]);
+  }
+  return model;
+}
+
+/** The statements `db` runs while `read` runs: each run of a prepared statement, and each `run`. */
+async function statementsDuring(db: Database, read: () => Promise<unknown>) {
+  let statements = 0;
+  const wrapped = new WeakSet<object>();
+  const original = { query: db.query, prepare: db.prepare, run: db.run, exec: db.exec };
+  const counted = <S extends object>(statement: S): S => {
+    if (wrapped.has(statement)) return statement;
+    wrapped.add(statement);
+    const methods = statement as Record<string, unknown>;
+    for (const name of ["all", "get", "run", "values", "iterate"]) {
+      const method = methods[name];
+      if (typeof method !== "function") continue;
+      methods[name] = (...args: unknown[]) => {
+        statements += 1;
+        return method.apply(statement, args);
+      };
+    }
+    return statement;
+  };
+  const target = db as unknown as Record<string, unknown>;
+  target.query = (...args: Parameters<Database["query"]>) =>
+    counted(original.query.apply(db, args));
+  target.prepare = (...args: Parameters<Database["prepare"]>) =>
+    counted(original.prepare.apply(db, args));
+  for (const name of ["run", "exec"] as const)
+    target[name] = (...args: Parameters<Database["run"]>) => {
+      statements += 1;
+      return original[name].apply(db, args);
+    };
+  try {
+    await read();
+  } finally {
+    Object.assign(target, original);
+  }
+  return statements;
+}
+
+async function itemStatements(model: Model) {
+  const handle = createHandler(routes({ model }));
+  const url = new URL(item, "http://activity.test");
+  for (const [key, value] of Object.entries(window)) url.searchParams.append(key, value);
+  let status = 0;
+  const statements = await statementsDuring(model.db, async () => {
+    status = (await handle(new Request(url, { headers: caller }))).status;
+  });
+  return { status, statements };
+}
+
+test("an item read sends the same statements for 20 sessions as for 2", async () => {
+  using two = membersModel(2);
+  using twenty = membersModel(20);
+  // The comparison reads ten items, so a statement per session would make it grow with the
+  // experiment until it misses the route's deadline. The read of the experiment's MLflow record
+  // takes 4 of the 37 for the one selected experiment, whatever its sessions: the record step's
+  // preparation, the experiment's record status, its run, and the label proof that names the
+  // record it keeps.
+  expect([await itemStatements(two), await itemStatements(twenty)]).toEqual([
+    { status: 200, statements: 37 },
+    { status: 200, statements: 37 },
+  ]);
+});

@@ -3,7 +3,7 @@ import { type Timeline, workTimeClassification } from "../shared/timeline";
 import { intervalMs } from "./fixture";
 import type { Fixture } from "./support";
 
-export const largeQuery = "project=LINUX&hours=168";
+export const largeQuery = "project=PERF&hours=168";
 export const missingQuery = "root=DEMO-999999&hours=24";
 const hosts = ["fixture-east", "fixture-west"];
 const hour = 3_600_000;
@@ -71,27 +71,27 @@ function verifyReceipt(data: Timeline, fixture: Fixture, hours: number, scopeHos
 
 export function verifyLarge(data: Timeline, fixture: Fixture) {
   verifyReceipt(data, fixture, 168, hosts);
-  assert.deepEqual(data.receipt.scope, { kind: "project", project: "LINUX" });
-  assert.equal(data.receipt.label, "LINUX");
+  assert.deepEqual(data.receipt.scope, { kind: "project", project: "PERF" });
+  assert.equal(data.receipt.label, "PERF");
   assert.deepEqual(data.totals, {
-    issues: 169,
-    sessions: 25_583,
-    ...work(25_583),
+    issues: 157,
+    sessions: 24_317,
+    ...work(24_317),
     partialWorkSessions: 0,
     activityThrough: new Date(fixture.to).toISOString(),
   });
   assert.equal(data.bucketMs, hour);
-  assert.deepEqual(data.density, [...Array<number>(47).fill(153), ...Array<number>(121).fill(152)]);
+  assert.deepEqual(data.density, [...Array<number>(125).fill(145), ...Array<number>(43).fill(144)]);
   // Issues come by active effort, then by key. Each session holds one second of model work:
-  // LINUX-1001 holds 153 sessions (session 0 also belongs to it), and LINUX-1000 and the next
-  // issues hold 152 each, so they follow by key.
+  // PERF-1001 holds one session more than PERF-1000 (session 0 also belongs to it), and
+  // PERF-1000 and the next issues hold as many as each other, so they follow by key.
   assert.deepEqual(
     data.issues.rows.map(({ key }) => key),
-    ["LINUX-1001", "LINUX-1000", ...Array.from({ length: 48 }, (_, n) => `LINUX-${1002 + n}`)]
+    ["PERF-1001", "PERF-1000", ...Array.from({ length: 48 }, (_, n) => `PERF-${1002 + n}`)]
   );
   for (const [key, sessions] of [
-    ["LINUX-1000", 152],
-    ["LINUX-1001", 153],
+    ["PERF-1000", 155],
+    ["PERF-1001", 156],
   ] as const) {
     const row = data.issues.rows.find((issue) => issue.key === key);
     assert.ok(row, `${key} is not on the first page`);
@@ -101,7 +101,7 @@ export function verifyLarge(data: Timeline, fixture: Fixture) {
       key
     );
   }
-  assert.ok(data.issues.next, "The 169 issues must not fit in one 50-issue page");
+  assert.ok(data.issues.next, "The project's issues must not fit in one 50-issue page");
 }
 
 export function verifyMissing(data: Timeline, fixture: Fixture) {

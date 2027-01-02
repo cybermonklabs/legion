@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import {
+  experimentLabelKey,
   type Receipt,
   type Scope,
   type Selection,
@@ -8,6 +9,7 @@ import {
   workNotMeasuredSource,
   workRemeasurementSource,
 } from "../shared/contract";
+import { nanosPerMs, utcNanos } from "../shared/experiment-window";
 import { issueSnapshotsSource } from "../shared/issue-coverage";
 import { workTimeParts } from "../shared/timeline";
 import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation";
@@ -499,8 +501,9 @@ export function scopeFilter(
       bindings: { roots: JSON.stringify(scope.roots) },
     };
   }
-  // An issue-only read must not widen an experiment selection to all issues.
-  if (scope.kind === "experiments") return { sql: "0", bindings: {} };
+  // An issue-only read must not widen an experiment selection to all issues. A label's issues are
+  // not in the read model; its sessions are its experiment membership rows.
+  if (scope.kind === "experiments" || scope.kind === "label") return { sql: "0", bindings: {} };
   return { sql: "1", bindings: {} };
 }
 
@@ -552,22 +555,40 @@ export function windowedExperimentMembers(db: Database, generation: string, memb
   return `SELECT * FROM (${periods}) WHERE from_at < $to AND to_at > $from`;
 }
 
-/** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
- * experiments whose sessions belong to them in the window, with their `from_at` and `to_at`. */
+/**
+ * Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
+ * experiments, or the selected label's rows (`experimentLabelKey`), whose sessions belong to them in
+ * the window, with their `from_at` and `to_at`. With `launched`, an experiment ID selects only the
+ * rows the launch itself names: the launcher's transcript path, or the `experiment:<id>` tag of a
+ * pod's span, which names the same launch for a session that no transcript holds. A row kept from
+ * another rule, such as a repository's working folder, selects nothing.
+ */
 export function experimentScopeSql(
   db: Database,
   generation: string,
-  scope: Extract<Scope, { kind: "experiments" }>,
+  scope: Extract<Scope, { kind: "experiments" | "label" }>,
   from: number,
-  to: number
+  to: number,
+  { launched = false }: { launched?: boolean } = {}
 ): { members: string; bindings: Bindings } {
+  const evidence =
+    launched && scope.kind === "experiments"
+      ? ` AND EXISTS (SELECT 1 FROM json_each(evidence)
+          WHERE value IN ('experiment_path', 'experiment_tag'))`
+      : "";
   return {
     members: `scoped_experiment_members AS (${windowedExperimentMembers(
       db,
       generation,
-      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))"
+      `SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))${evidence}`
     )})`,
-    bindings: { experiments: JSON.stringify(scope.ids), from, to },
+    bindings: {
+      experiments: JSON.stringify(
+        scope.kind === "label" ? [experimentLabelKey(scope.project, scope.label)] : scope.ids
+      ),
+      from,
+      to,
+    },
   };
 }
 
@@ -622,6 +643,22 @@ export function withSelection<T>(
   }
 }
 
+/**
+ * A bound of an exact window in epoch milliseconds, read by `utcNanos`, the routes' one parser, so
+ * that the selection reads each bound as the route that took it did. The read model counts whole
+ * milliseconds, and each caller gives a whole millisecond: `selectionFrom` rounds a page's bounds,
+ * and `withExperimentSelection` widens a finer window to them. A bound that is not such a time is
+ * the caller's fault, and truncating it would read another window.
+ */
+function boundMs(text: string): number {
+  const ns = utcNanos(text);
+  if (typeof ns === "string")
+    throw new TypeError(`The selection bound ${JSON.stringify(text)} is not a time: ${ns}`);
+  if (ns % nanosPerMs !== 0n)
+    throw new TypeError(`The selection bound ${text} falls inside a millisecond.`);
+  return Number(ns / nanosPerMs);
+}
+
 function resolveSelection(
   model: ReadModel,
   { scope, window }: Selection,
@@ -637,8 +674,8 @@ function resolveSelection(
   if (expectedGeneration !== undefined && expectedGeneration !== generation.id)
     throw staleGeneration();
   const rolling = "hours" in window;
-  const requestedTo = rolling ? generation.to : Date.parse(window.to);
-  const requestedFrom = rolling ? requestedTo - window.hours * 3_600_000 : Date.parse(window.from);
+  const requestedTo = rolling ? generation.to : boundMs(window.to);
+  const requestedFrom = rolling ? requestedTo - window.hours * 3_600_000 : boundMs(window.from);
   const from = Math.max(requestedFrom, generation.from);
   const to = Math.min(requestedTo, generation.to);
   if (from >= to) {
@@ -660,23 +697,25 @@ function resolveSelection(
     END
     ORDER BY source, host
   `)
-    .all(scope.kind === "experiments" ? 1 : 0);
+    .all(scope.kind === "experiments" || scope.kind === "label" ? 1 : 0);
   // The issue-snapshot receipt proves the parents. An issue tree's count also needs the walk over
   // those parents to place every issue (the refresh's `issue tree` receipt) and the read model's
   // ancestor links to agree with the parents, which this read checks. A project or all projects
   // picks its issues by project, so its counts depend on neither, but the agent hours of each
   // issue's tree, and Ask's answer about a named issue, read the walk's ancestor links, so the read
   // keeps the walk's reason for them, and the issues below an issue with an unknown parent, which
-  // any tree may hold (`unknownPlaces`). An experiment selection reads no `issue tree` row. An
+  // any tree may hold (`unknownPlaces`). An experiment or label selection reads no `issue tree` row. An
   // issue tree checks the links against the parents itself (`issueTreeGap`), but a project or all
   // projects without the row (a read model no refresh has written since the walk's receipt came
   // in) cannot say whether the walk placed every issue, so its tree hours take that reason.
   const walk = rows.find((row) => row.source === issueTreeSource && row.host === null);
   const walkDetail = (walk?.state === "complete" ? null : walk?.detail) || undefined;
   const unknown =
-    scope.kind === "experiments" || scope.kind === "roots" ? 0 : unknownPlaces(model.db, null);
+    scope.kind === "experiments" || scope.kind === "label" || scope.kind === "roots"
+      ? 0
+      : unknownPlaces(model.db, null);
   const walkGap =
-    scope.kind === "experiments"
+    scope.kind === "experiments" || scope.kind === "label"
       ? undefined
       : walk === undefined
         ? noWalkDetail
@@ -711,7 +750,9 @@ function resolveSelection(
             ? scope.project
             : scope.kind === "experiments"
               ? `Experiments: ${scope.ids.join(" + ")}`
-              : "All projects",
+              : scope.kind === "label"
+                ? experimentLabelKey(scope.project, scope.label)
+                : "All projects",
       generation: generation.id,
       publishedAt: iso(generation.publishedAt),
       refreshError: generation.refreshError,

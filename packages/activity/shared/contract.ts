@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { experimentIdRule } from "./experiment-label";
 
 export const projectKeySchema = z.string().regex(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/);
 export const issueKeySchema = z.string().regex(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9]\d*$/);
@@ -9,6 +10,12 @@ export const scopeSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("project"), project: projectKeySchema }),
   z.strictObject({ kind: z.literal("all") }),
   z.strictObject({ kind: z.literal("experiments"), ids: z.array(experimentIdSchema).min(1) }),
+  // A project's experiment label: its sessions are the ties of the project's issues that carry it.
+  z.strictObject({
+    kind: z.literal("label"),
+    project: projectKeySchema,
+    label: z.string().regex(new RegExp(`^experiment:${experimentIdRule.source.slice(1)}`)),
+  }),
 ]);
 export const windowSchema = z
   .strictObject({ from: timestampSchema, to: timestampSchema })
@@ -29,7 +36,7 @@ export const sessionsBeingAddedSource = "sessions being added";
  */
 export const spanMembershipSource = "experiment membership from spans";
 
-const sessionInvalidationTable = "events.session_invalidations";
+export const sessionInvalidationTable = "events.session_invalidations";
 
 export const eventReplicaStatusSources: readonly string[] = [
   "events.dispatch_events",
@@ -46,6 +53,13 @@ export const eventReplicaStatusSources: readonly string[] = [
 ];
 
 export const replicaStatusUnavailable = "Replica status unavailable. Results may be incomplete.";
+
+/**
+ * Why the time of an experiment's sessions is not known while the refresh could not read the
+ * store's session invalidations (`sessionInvalidationTable`): the read may have missed one.
+ */
+export const sessionInvalidationsUnavailable =
+  "the store's session invalidations were unavailable, and a missed invalidation means a session's rows may have changed after the read";
 
 export const issueTimelineVisibilitySource = "issue timeline visibility";
 export const observationUtcCoverageSource = "observation UTC";
@@ -184,7 +198,7 @@ export const selectionParameters = [
   {
     name: "experiment",
     description:
-      "An experiment ID. Repeat for a set. Do not combine with issue or project selectors.",
+      "An experiment ID, repeated for a set, or one project label as <KEY>/experiment:<id>. Do not combine with issue or project selectors.",
   },
   {
     name: "hours",
@@ -203,8 +217,7 @@ function single(search: URLSearchParams, field: string) {
 
 export function selectionFrom(
   search: URLSearchParams,
-  additionalParameters?: readonly { name: string }[],
-  fixedWindow?: (from: string, to: string) => Window
+  additionalParameters?: readonly { name: string }[]
 ): Selection {
   for (const field of search.keys()) {
     if (
@@ -239,7 +252,7 @@ export function selectionFrom(
       : project !== undefined
         ? { kind: "project", project }
         : experiments.length > 0
-          ? { kind: "experiments", ids: [...new Set(experiments)] }
+          ? experimentScopeOf(experiments)
           : { kind: "all" }
   );
   if (!scope.success) throw new SelectionError("Use valid scope identifiers.");
@@ -255,8 +268,6 @@ export function selectionFrom(
   }
   if (from === undefined)
     return { scope: scope.data, window: { hours: hours === "168" ? 168 : 24 } };
-  if (fixedWindow !== undefined && to !== undefined)
-    return { scope: scope.data, window: fixedWindow(from, to) };
   const result = windowSchema.safeParse({ from, to });
   if (!result.success)
     throw new SelectionError("Use a start time before the end time. Set both times in UTC.");
@@ -281,6 +292,28 @@ export function selectionParams({ scope, window }: Selection): URLSearchParams {
       throw new SelectionError("Supply at least one experiment identifier.");
     for (const id of new Set(scope.ids)) params.append("experiment", id);
   } else if (scope.kind === "project") params.set("project", scope.project);
+  else if (scope.kind === "label")
+    params.set("experiment", experimentLabelKey(scope.project, scope.label));
   else params.set("scope", "all");
   return params;
+}
+
+/**
+ * The key of a project's experiment label, `<KEY>/experiment:<id>`: the selection's `experiment`
+ * value and the experiment membership rows' ID of that label. No experiment ID has this form.
+ */
+export function experimentLabelKey(project: string, label: string): string {
+  return `${project}/${label}`;
+}
+
+/**
+ * The scope that `experiment` values select: one `<KEY>/experiment:<id>` value is that project's
+ * label (`experimentLabelKey`), any other values are experiment IDs. A slash in one of several
+ * values fails the experiment ID rule, so a set never names a label. The scope is not validated.
+ */
+export function experimentScopeOf(values: readonly string[]): Scope {
+  const [, project, label] = (values.length === 1 && values[0]?.match(/^([^/]*)\/(.*)$/s)) || [];
+  return project !== undefined && label !== undefined
+    ? { kind: "label", project, label }
+    : { kind: "experiments", ids: [...new Set(values)] };
 }

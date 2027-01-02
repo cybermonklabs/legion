@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 import {
   experimentIdSchema,
+  experimentScopeOf,
   receiptSchema,
   type Scope,
   SelectionError,
@@ -123,6 +124,66 @@ test.each(["", "%2e%2e%2ftrial", "a%5cb", "a%252Fb", "a%2Cb"])(
     );
   }
 );
+
+test("one experiment value of the form <KEY>/experiment:<id> selects that project's label, and round-trips", () => {
+  const selection = select(`experiment=ACME%2Fexperiment%3Aexp-a&${new URLSearchParams(window)}`);
+  expect(selection).toEqual({
+    scope: { kind: "label", project: "ACME", label: "experiment:exp-a" },
+    window,
+  });
+  const params = selectionParams(selection);
+  expect([...params]).toEqual([
+    ["from", window.from],
+    ["to", window.to],
+    ["experiment", "ACME/experiment:exp-a"],
+  ]);
+  expect(selectionFrom(params)).toEqual(selection);
+  expect(experimentScopeOf(["ACME/experiment:exp-a"])).toEqual(selection.scope);
+  expect(experimentScopeOf(["exp-a"])).toEqual({ kind: "experiments", ids: ["exp-a"] });
+});
+
+test.each(["root=ACME-1", "related=ACME-2", "project=ACME", "scope=all"])(
+  "refuses to combine a label with %s",
+  (selector) => {
+    expect(() => select(`experiment=ACME%2Fexperiment%3Aexp-a&${selector}`)).toThrow(
+      SelectionError
+    );
+  }
+);
+
+test.each([
+  "acme/experiment:exp-a",
+  "ACME/experiment:Exp-A",
+  "ACME/experiment:e",
+  "ACME/type:proof",
+  "ACME/experiment:exp-a/b",
+  "/experiment:exp-a",
+  "ACME/",
+])("refuses the malformed label %j with the scope identifier error", (value) => {
+  expect(() => select(`experiment=${encodeURIComponent(value)}`)).toThrow(
+    /^Use valid scope identifiers\.$/
+  );
+});
+
+test("a label among several experiment values is not a label: the set fails the ID rule", () => {
+  expect(() =>
+    select(`experiment=exp-b&experiment=${encodeURIComponent("ACME/experiment:exp-a")}`)
+  ).toThrow(/^Use valid scope identifiers\.$/);
+});
+
+test("validates the strict label scope wire shape", () => {
+  const scope: Scope = { kind: "label", project: "ACME", label: "experiment:exp-a" };
+  expect(scopeSchema.parse(scope)).toEqual(scope);
+  for (const invalid of [
+    { kind: "label", project: "ACME" },
+    { kind: "label", label: "experiment:exp-a" },
+    { ...scope, ids: ["exp-a"] },
+    { ...scope, label: "experiment:exp-a\n" },
+    { ...scope, project: "acme" },
+  ]) {
+    expect(scopeSchema.safeParse(invalid).success).toBe(false);
+  }
+});
 
 test("refuses a misspelled scope mode", () => {
   expect(() => select("scope=experiments")).toThrow(expect.objectContaining({ field: "scope" }));

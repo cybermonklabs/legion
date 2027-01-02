@@ -1,13 +1,20 @@
 import { z } from "zod";
-import { SelectionError, type Window } from "./contract";
+import type { Window } from "./contract";
 
 export const nanosPerMs = 1_000_000n;
 
 const timestampSyntax = "Use an RFC 3339 timestamp with seconds and an offset.";
 
-function utcNanos(value: string): bigint | string {
+/**
+ * The instant `value` names, in epoch nanoseconds, or the reason it names none. `/api/v2` reads
+ * every time here, so it refuses a time with the same words as Dispatch's own `/api/v2`, which a
+ * conformance driver compares it against.
+ */
+export function utcNanos(value: string): bigint | string {
+  // RFC 3339's year is four digits, so an extended year (`+010000-01-01T00:00:00Z`) is not one of
+  // its timestamps and is refused here rather than in each caller.
   const match =
-    /^((?:\d{4}|[+-]\d{6})-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60))(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(
+    /^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60))(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(
       value
     );
   if (match === null) return timestampSyntax;
@@ -24,9 +31,9 @@ function utcNanos(value: string): bigint | string {
 
 function readBounds(from: string, to: string) {
   const lower = utcNanos(from);
-  if (typeof lower === "string") return { message: lower, field: "from" };
+  if (typeof lower === "string") return { message: lower };
   const upper = utcNanos(to);
-  if (typeof upper === "string") return { message: upper, field: "to" };
+  if (typeof upper === "string") return { message: upper };
   return lower < upper
     ? { from: lower, to: upper }
     : { message: "Use a start time before the end time." };
@@ -50,13 +57,38 @@ export function formatExperimentTime(ns: bigint): string {
     : `${iso.slice(0, -1)}${String(tail).padStart(6, "0").replace(/0+$/, "")}Z`;
 }
 
+// Bun has `JSON.rawJSON` (TC39's JSON.parse source text access); TypeScript's library does not
+// declare it yet.
+declare global {
+  interface JSON {
+    rawJSON(text: string): unknown;
+  }
+}
+
+/**
+ * A duration as the routes send it: a whole number of nanoseconds, sent as milliseconds in the
+ * decimal formed from that count (API design, "Duration numbers"). From 2^33 ms a double cannot
+ * hold every such decimal, so the count is kept to the wire, where JSON gets the decimal's text.
+ */
+export class ExactMs {
+  constructor(readonly ns: bigint) {}
+
+  get token(): string {
+    const size = this.ns < 0n ? -this.ns : this.ns;
+    const fraction = (size % nanosPerMs).toString().padStart(6, "0").replace(/0+$/, "");
+    return `${this.ns < 0n ? "-" : ""}${size / nanosPerMs}${fraction === "" ? "" : `.${fraction}`}`;
+  }
+
+  /** The double a JSON reader makes of the token. */
+  get ms(): number {
+    return Number(this.token);
+  }
+
+  toJSON(): unknown {
+    return JSON.rawJSON(this.token);
+  }
+}
+
 export const experimentWindowSchema = z
   .strictObject({ from: z.iso.datetime(), to: z.iso.datetime() })
   .refine((window) => experimentBounds(window) !== null);
-
-export function parseExperimentWindow(from: string, to: string): Window {
-  if (/^[+-]/.test(from) || /^[+-]/.test(to)) throw new SelectionError(timestampSyntax);
-  const bounds = readBounds(from, to);
-  if (bounds.message !== undefined) throw new SelectionError(bounds.message, bounds.field);
-  return { from: formatExperimentTime(bounds.from), to: formatExperimentTime(bounds.to) };
-}

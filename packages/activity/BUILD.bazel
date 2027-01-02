@@ -1,4 +1,5 @@
 load("@rules_itest//:itest.bzl", "named_port")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":preview.bzl", "activity_preview_targets")
@@ -26,6 +27,15 @@ _WARMING_TESTS = [
 ]
 
 _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
+
+# The model's refresh rows (surface history, surface steps, and the model's file, locks and
+# publication), which open a migrated model in each row, run apart from the other model rows, so
+# each run stays under half its time limit on a loaded machine.
+_MODEL_REFRESH_TESTS = [
+    "server/model/model.test.ts",
+    "server/model/surface-history.test.ts",
+    "server/model/surface-steps.test.ts",
+]
 
 # The store test that checks that the reads naming sessions take events.session_batches through
 # the store's projection. It runs on both ClickHouse releases: 26.8.34.13, which the store runs,
@@ -87,6 +97,73 @@ _SURFACE_TEST_TARGETS = {
     if paths
 }
 
+# Surfaces whose tests took more than half of the 60 s small timeout as one run. Each group listed
+# here, of the surface's slowest test files, runs as a further target of the surface,
+# bun_test_<surface>_2, _3 and on, so each run stays under half of the timeout at a load of 50.
+_SURFACE_MORE_RUNS = {
+    "experiment": [
+        [
+            "server/surfaces/experiment/graded.test.ts",
+            "server/surfaces/experiment/v2-grades.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/v2.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/comparison-answers.test.ts",
+            "server/surfaces/experiment/v2-issues.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/first-generation.test.ts",
+            "server/surfaces/experiment/routes.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/merge-facts.test.ts",
+            "server/surfaces/experiment/v2-lane.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/merges.test.ts",
+            "server/surfaces/experiment/record.test.ts",
+            "server/surfaces/experiment/record-read.test.ts",
+            "server/surfaces/experiment/record-replica.test.ts",
+            "server/surfaces/experiment/scope.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/comparison-warm.test.ts",
+            "server/surfaces/experiment/v2-item.test.ts",
+            "server/surfaces/experiment/v2-membership.test.ts",
+            "server/surfaces/experiment/v2-message-guard.test.ts",
+            "server/surfaces/experiment/v2-statements.test.ts",
+            "server/surfaces/experiment/v2-time-split.test.ts",
+            "server/surfaces/experiment/v2-uncertified-work.test.ts",
+        ],
+    ],
+}
+
+# Each further run's target, with its surface and files.
+_MORE_RUN_TARGETS = {
+    "bun_test_" + name.replace("-", "_") + "_" + str(index + 2): (name, paths)
+    for name, runs in _SURFACE_MORE_RUNS.items()
+    for index, paths in enumerate(runs)
+}
+
+# The files of each surface that its further runs take from its first run.
+_MORE_RUN_FILES = {
+    name: [path for paths in runs for path in paths]
+    for name, runs in _SURFACE_MORE_RUNS.items()
+}
+
+# The tests in no list above and in no surface run by folder, so each run stays under half its
+# 60 s limit under load and a new file joins the run of its folder: each folder's in
+# bun_test_<lane>, and the rest in bun_test.
+_FOLDER_LANES = {
+    "compare": "server/compare/",
+    "model": "server/model/",
+    "scripts": "scripts/",
+    "sources": "server/sources/",
+    "web": "web/",
+}
+
 _COLLIDING_SURFACE_LANES = [
     name
     for name, target in _SURFACE_TEST_TARGETS.items()
@@ -95,25 +172,38 @@ _COLLIDING_SURFACE_LANES = [
         "bun_test_store",
         "bun_test_service",
         "bun_test_warming",
-    ] or any([
+        "bun_test_model_refresh",
+    ] + ["bun_test_" + lane for lane in _FOLDER_LANES] or target in _MORE_RUN_TARGETS or any([
         other < name and other_target == target
         for other, other_target in _SURFACE_TEST_TARGETS.items()
     ])
 ]
 
-_TESTS = glob(
+_UNLISTED_TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _CLICKHOUSE_TESTS + _PROJECTION_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _MODEL_REFRESH_TESTS + _CLICKHOUSE_TESTS + _PROJECTION_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
     path
-    for path in _TESTS
+    for path in _UNLISTED_TESTS
     if any([path.startswith(folder + "/") for folder in _SURFACE_FOLDERS])
 ]
 
+_FOLDER_TESTS = {
+    lane: [path for path in _UNLISTED_TESTS if path.startswith(folder)]
+    for lane, folder in _FOLDER_LANES.items()
+}
+
+_TESTS = [
+    path
+    for path in _UNLISTED_TESTS
+    if not any([path.startswith(folder) for folder in _FOLDER_LANES.values()])
+]
+
 _SOURCES = [
+    "conformance/**",
     "server/**",
     "shared/**",
     "web/src/**",
@@ -160,6 +250,20 @@ bun_test(
         "scripts/prepare-comparison-calibration.ts",
     ],
 )
+
+[
+    bun_test(
+        name = "bun_test_" + lane,
+        size = "small",
+        srcs = paths,
+        data = _TEST_DATA + ([
+            "scripts/clickhouse-cases-check.py",
+            "scripts/prepare-comparison-calibration.ts",
+        ] if lane == "scripts" else []),
+    )
+    for lane, paths in _FOLDER_TESTS.items()
+    if paths
+]
 
 bun_test(
     name = "bun_test_pool",
@@ -224,6 +328,13 @@ bun_test(
 ]
 
 bun_test(
+    name = "bun_test_model_refresh",
+    size = "small",
+    srcs = _MODEL_REFRESH_TESTS,
+    data = _TEST_DATA,
+)
+
+bun_test(
     name = "bun_test_source_names",
     size = "small",
     srcs = _SOURCE_NAMES_TESTS,
@@ -237,11 +348,31 @@ bun_test(
     bun_test(
         name = "bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target,
         size = "small",
-        srcs = _SURFACE_TESTS[name],
+        srcs = [path for path in _SURFACE_TESTS[name] if path not in _MORE_RUN_FILES.get(name, [])],
         bun_args = ["--isolate"] if name == "timeline" else [],
         data = _TEST_DATA,
     )
     for name, target in _SURFACE_TEST_TARGETS.items()
+]
+
+[
+    bun_test(
+        name = target,
+        size = "small",
+        srcs = run[1] if all([
+            path in _SURFACE_TESTS.get(
+                run[0],
+                [],
+            )
+            for path in run[1]
+        ]) and len(_MORE_RUN_FILES[run[0]]) == len({path: None for path in _MORE_RUN_FILES[run[0]]}) else fail(
+            "A surface's further runs list only that surface's test files, each once. " + run[0] +
+            " lists " + ", ".join(_MORE_RUN_FILES[run[0]]),
+        ),
+        bun_args = ["--isolate"] if run[0] == "timeline" else [],
+        data = _TEST_DATA,
+    )
+    for target, run in _MORE_RUN_TARGETS.items()
 ]
 
 bun_script_test(
@@ -257,6 +388,16 @@ bun_script_test(
     size = "small",
     data = _APP,
     tools = ["node"],
+)
+
+sh_test(
+    name = "test_clickhouse_script_test",
+    size = "small",
+    srcs = ["scripts/test-clickhouse.test.sh"],
+    data = [
+        "scripts/test-clickhouse.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
 )
 
 activity_preview_targets()

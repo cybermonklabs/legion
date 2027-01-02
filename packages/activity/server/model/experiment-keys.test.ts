@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { type ExperimentMembership, experimentKeyedSessions } from "../sources/experiments";
+import {
+  type ExperimentMembership,
+  experimentKeyedSessions,
+  type LabelTie,
+} from "../sources/experiments";
 import type { ReadCut, Sources } from "../sources/types";
 import { type Model, openModel } from "./index";
 
@@ -121,6 +125,67 @@ test("a refresh after a full one reads only the experiment members that changed 
       ),
     ].sort();
     expect(asked).toEqual(["every member", changed]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a refresh that reads only changed members reads every label row again, with its ties", async () => {
+  const model = openModel(":memory:");
+  const { sources } = store();
+  const pathRows = sources.experiments;
+  let ties: LabelTie[] = [
+    { issueKey: "ACME-1", role: "worker", startedAt: 30, endedAt: 50 },
+    { issueKey: "ACME-2", role: "builder", startedAt: 70, endedAt: 90 },
+  ];
+  // As the store's label read does, the label rows come whole whichever sessions are asked for.
+  sources.experiments = async function* (cut, readSignal, onSessionRow) {
+    if (pathRows) yield* pathRows(cut, readSignal, onSessionRow);
+    if (ties.length > 0)
+      yield {
+        experimentId: "ACME/experiment:exp-a",
+        host,
+        sessionId: "kept",
+        title: null,
+        role: "builder",
+        startedAt: Math.min(...ties.map(({ startedAt }) => startedAt)),
+        endedAt: Math.max(...ties.map(({ endedAt }) => endedAt ?? 0)),
+        evidence: "issue_label",
+        ties,
+      };
+  };
+  const labelled = () => ({
+    rows: model.db
+      .query(
+        "SELECT experiment_id, session_id, started_at, ended_at FROM experiment_memberships WHERE instr(experiment_id, '/') > 0"
+      )
+      .values(),
+    ties: model.db
+      .query(
+        "SELECT issue_key, role, started_at, ended_at FROM experiment_label_ties ORDER BY issue_key"
+      )
+      .values(),
+  });
+  try {
+    await model.refresh(sources, c0, signal());
+    await model.refresh(sources, c1, signal());
+    expect(labelled()).toEqual({
+      rows: [["ACME/experiment:exp-a", "kept", 30, 90]],
+      ties: [
+        ["ACME-1", "worker", 30, 50],
+        ["ACME-2", "builder", 70, 90],
+      ],
+    });
+    // ACME-2 loses the label, and no session changes.
+    ties = ties.slice(0, 1);
+    await model.refresh(sources, { ...c1, observedAt: c1.observedAt + 1 }, signal());
+    expect(labelled()).toEqual({
+      rows: [["ACME/experiment:exp-a", "kept", 30, 50]],
+      ties: [["ACME-1", "worker", 30, 50]],
+    });
+    expect(
+      model.db.query("SELECT experiment_label_ties_generation_id = id FROM generation").values()
+    ).toEqual([[1]]);
   } finally {
     model.close();
   }

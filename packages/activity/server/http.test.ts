@@ -361,3 +361,92 @@ test("while the read model loads, data requests wait with a reason and readiness
   const answer = await ready(new Request("http://localhost/healthz"));
   expect([answer.status, await answer.json()]).toEqual([200, { state: "ready" }]);
 });
+
+const labelRoute = defineRoute({
+  path: "/api/things/{key}/labels/{label}",
+  usesSelection: false,
+  schema: z.strictObject({ key: z.string(), label: z.string() }),
+  handle: ({ params }) => ({ key: params.key ?? "", label: params.label ?? "" }),
+});
+const get = (handle: (request: Request) => Promise<Response>, pathname: string) =>
+  handle(new Request(new URL(pathname, "http://localhost"), { headers: caller }));
+
+test("a templated route serves its path and gets each segment percent-decoded as params", async () => {
+  const handle = createHandler([labelRoute]);
+  for (const label of ["experiment%3Aexp-a", "experiment:exp-a"]) {
+    const response = await get(handle, `/api/things/ACME/labels/${label}`);
+    expect([response.status, await response.json()]).toEqual([
+      200,
+      { key: "ACME", label: "experiment:exp-a" },
+    ]);
+  }
+});
+
+test.each([
+  ["a segment that does not decode", "/api/things/ACME/labels/experiment%E0%A4%A"],
+  ["an empty segment", "/api/things//labels/experiment:exp-a"],
+  ["one segment too many", "/api/things/ACME/labels/experiment:exp-a/more"],
+])(
+  "a template does not match %s, and the same route serves a matching path",
+  async (_, pathname) => {
+    const handle = createHandler([labelRoute]);
+    const missed = await get(handle, pathname);
+    expect([missed.status, await missed.json()]).toEqual([
+      404,
+      { error: { code: "not_found", message: "This request path does not exist." } },
+    ]);
+    expect((await get(handle, "/api/things/ACME/labels/experiment:exp-a")).status).toBe(200);
+  }
+);
+
+test("a literal path wins over a template that also matches it, whichever is declared first", async () => {
+  const routes = [
+    defineRoute({
+      path: "/api/things/{key}",
+      usesSelection: false,
+      schema: z.string(),
+      handle: ({ params }) => `template ${params.key}`,
+    }),
+    defineRoute({
+      path: "/api/things/all",
+      usesSelection: false,
+      schema: z.string(),
+      handle: () => "literal",
+    }),
+  ];
+  for (const handle of [createHandler(routes), createHandler(routes.toReversed())]) {
+    expect(await (await get(handle, "/api/things/all")).json()).toBe("literal");
+    expect(await (await get(handle, "/api/things/ACME")).json()).toBe("template ACME");
+  }
+});
+
+test("among templates, a literal segment wins at the first segment where two differ, whatever else is declared", async () => {
+  const template = (path: string, method: "GET" | "POST" = "GET") =>
+    defineRoute({ path, method, usesSelection: false, schema: z.string(), handle: () => path });
+  const [late, early] = ["/api/x/{a}/{b}/c", "/api/x/{a}/c/{b}"];
+  // Shorter templates, and one of another method, sit between the two that match the path.
+  const others = [
+    template("/api/x/{a}"),
+    template("/api/x/{a}/c"),
+    template("/api/x/{a}/{b}/{c}", "POST"),
+  ];
+  for (const routes of [
+    [template(late), ...others, template(early)],
+    [template(early), ...others, template(late)],
+    [...others, template(late), template(early)],
+  ])
+    expect(await (await get(createHandler(routes), "/api/x/v/c/c")).json()).toBe(early);
+});
+
+test("createHandler refuses two routes with one method and one template, whatever their parameters are named", () => {
+  const route = (path: string, method: "GET" | "POST" = "GET") =>
+    defineRoute({ path, method, usesSelection: false, schema: z.null(), handle: () => null });
+  expect(() => createHandler([route("/api/things/{a}"), route("/api/things/{b}")])).toThrow(
+    "Invalid or duplicate activity route: GET /api/things/{b}"
+  );
+  // Another method or another literal segment is another route.
+  expect(() =>
+    createHandler([route("/api/things/{a}"), route("/api/things/{b}", "POST")])
+  ).not.toThrow();
+  expect(() => createHandler([route("/api/things/{a}"), route("/api/other/{a}")])).not.toThrow();
+});

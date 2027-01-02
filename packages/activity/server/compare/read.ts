@@ -1,7 +1,9 @@
 import { canonicalCost } from "../../shared/canonical-cost";
+import { ExactMs, nanosPerMs, utcNanos } from "../../shared/experiment-window";
 import type { IssueSamples } from "./issues";
 import {
   type Comparison,
+  type ComparisonDurationsNs,
   type ComparisonRequest,
   checkRequest,
   compare,
@@ -14,6 +16,7 @@ import {
   quartersOf,
   type RouteNumber,
   reasonOf,
+  reasonText,
   requiredParts,
   rfc3339,
   type Selection,
@@ -35,7 +38,8 @@ export interface ItemSource {
 
 /**
  * The item answer's sources: the five of its contract, and any other it sends. The comparison reads
- * the session records, the model calls and the merge facts, and passes each source on as it came.
+ * the session records, the model calls and the experiment's record, and passes each source on as
+ * it came.
  */
 export interface ItemSources {
   sessions: ItemSource;
@@ -58,19 +62,21 @@ export interface PartReason {
  * that the route gives.
  */
 export interface ItemParts {
-  work: number | null;
-  [part: string]: number | null;
+  work: number | ExactMs | null;
+  [part: string]: number | ExactMs | null;
 }
 
 /**
  * One tool class as the item route gives it: `ms` is the open time of its calls; `work_ms` is its
- * share of the tool work, null with `tools_work_unknown` when the session hours do not give it.
+ * share of the tool work, null with `tools_work_unknown` when the session hours do not give it. A
+ * null `ms` or `starts` has its reason in `tools_unknown`: the class is listed so that its share
+ * measure stays, while its numbers are not known.
  */
 export interface ToolTime {
   class: string;
-  ms: number;
-  work_ms: number | null;
-  starts: number;
+  ms: number | ExactMs | null;
+  work_ms: number | ExactMs | null;
+  starts: number | null;
 }
 
 /**
@@ -80,8 +86,8 @@ export interface ToolTime {
  */
 export interface ToolAnswer {
   class: string;
-  ms: number | null;
-  work_ms: number | null;
+  ms: number | ExactMs | null;
+  work_ms: number | ExactMs | null;
   starts: number | null;
 }
 
@@ -90,9 +96,15 @@ export interface ToolAnswer {
  * experiment routes: the agreed contract" and "The comparison").
  */
 export interface ItemNumbers {
-  delivered: { proofs: number | null; reason: string | null };
+  /** The grader's counts over the window: each its `added` and the reason it is null. */
+  proofs: {
+    points: { added: number | null; reason: string | null };
+    functions: { added: number | null; reason: string | null };
+  };
+  /** The merged pull requests of the experiment's repositories over the window, and why unknown. */
+  merged_pulls: { merges: number | null; reason: string | null };
   total: {
-    open_ms: number | null;
+    open_ms: number | ExactMs | null;
     open_ms_unknown: string | null;
     parts: ItemParts;
     parts_unknown: PartReason[];
@@ -116,7 +128,14 @@ export interface ItemNumbers {
     canonical?: NativeCost;
   };
   sources: ItemSources;
+  /**
+   * The window the item route read, as its answer's `window` gives it: the requested window, less
+   * any part the read model does not hold.
+   */
+  window?: { from: string; to: string };
   issues?: IssueSamples;
+  /** Internal durations from a reader in this process. The item answer shows milliseconds. */
+  durationsNs?: ComparisonDurationsNs;
 }
 
 /** Reads the item route for one experiment value (`<KEY>/experiment:<id>` or `<id>`) and window. */
@@ -129,7 +148,7 @@ export type ReadItem = (ref: string, from: number, to: number) => Promise<ItemNu
  */
 export interface RoleAnswer {
   role: string;
-  work_ms: number | null;
+  work_ms: number | ExactMs | null;
   work_ms_reason: string | null;
 }
 
@@ -151,13 +170,17 @@ export interface RoleAnswer {
 export interface WindowAnswer {
   from: string;
   to: string;
-  proofs: number | null;
-  proofs_reason: string | null;
-  work_ms: number | null;
+  points: number | null;
+  points_reason: string | null;
+  functions: number | null;
+  functions_reason: string | null;
+  merges: number | null;
+  merges_reason: string | null;
+  work_ms: number | ExactMs | null;
   work_ms_reason: string | null;
   usd: number | null;
   usd_reason: string | null;
-  open_ms: number | null;
+  open_ms: number | ExactMs | null;
   open_ms_unknown: string | null;
   open_ms_reason: string | null;
   parts: ItemParts;
@@ -195,54 +218,26 @@ export interface ComparisonAnswer {
 const given = (reason: unknown): string | null =>
   typeof reason === "string" && reason.trim() !== "" ? reason : null;
 
-/** An RFC 3339 time (section 5.6): a date, `T`, a time with any fraction, then `Z` or an offset. */
-const rfc3339Form =
-  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
-
-/**
- * The RFC 3339 time `at` as an exact count of `1 / scale` seconds from 1970-01-01T00:00:00Z; null
- * when it is not such a time. Lowercase `t` and `z` are accepted, and the offset -00:00 is UTC. A
- * date or a time that the calendar does not have, such as 30 February or 24:00, is not a time;
- * neither is a leap second, which a Date cannot hold. No digit of the fraction is lost.
- */
-function instantOf(at: string): { units: bigint; scale: bigint } | null {
-  const fields = rfc3339Form.exec(at);
-  if (fields === null) return null;
-  const field = (i: number) => Number(fields[i] ?? 0);
-  // The fields must come back unchanged from a Date: a field past its range moves another.
-  const date = new Date(0);
-  date.setUTCFullYear(field(1), field(2) - 1, field(3));
-  date.setUTCHours(field(4), field(5), field(6));
-  const kept =
-    date.getUTCFullYear() === field(1) &&
-    date.getUTCMonth() === field(2) - 1 &&
-    date.getUTCDate() === field(3) &&
-    date.getUTCHours() === field(4) &&
-    date.getUTCMinutes() === field(5) &&
-    date.getUTCSeconds() === field(6);
-  if (!kept || field(9) > 23 || field(10) > 59) return null;
-  const offset = (fields[8] === "-" ? -1 : 1) * (field(9) * 60 + field(10)) * 60;
-  const fraction = fields[7] ?? "0";
-  const scale = 10n ** BigInt(fraction.length);
-  return { units: BigInt(date.getTime() / 1000 - offset) * scale + BigInt(fraction), scale };
-}
+/** A quarter of a millisecond in nanoseconds: each bound of a selection or a period is a multiple. */
+const quarterMsNs = nanosPerMs / 4n;
 
 /**
  * Why a source does not cover a window: it was never read, its time of reading is missing or is not
- * an RFC 3339 time (`instantOf`), or it was read before the window's end. A source read at or after
- * the window's end covers it, however old. The end can fall inside a millisecond, so the two times
- * are compared exactly: `4 * to` is a whole number.
+ * a time, or it was read before the window's end. A source read at or after the window's end covers
+ * it, however old. The time is read by `utcNanos`, the routes' one parser, so that the comparison
+ * accepts exactly the times that the routes accept. The end can fall inside a millisecond, so the
+ * two instants are compared in nanoseconds.
  */
 function behind(source: ItemSource | undefined, to: number, what: string): string | null {
   const at = source?.observed_at;
-  const read = typeof at === "string" ? instantOf(at) : null;
-  if (read !== null && read.units * 4000n >= BigInt(4 * to) * read.scale) return null;
+  const read = typeof at === "string" ? utcNanos(at) : null;
+  if (typeof read === "bigint" && read >= BigInt(4 * to) * quarterMsNs) return null;
   const state =
     at === null
       ? "are never read"
       : at === undefined
         ? "come with no time of reading"
-        : read === null
+        : typeof read !== "bigint"
           ? `come with a time of reading that is not a time, ${JSON.stringify(at)}`
           : `are read only through ${at}`;
   const note = given(source?.reason);
@@ -250,13 +245,14 @@ function behind(source: ItemSource | undefined, to: number, what: string): strin
 }
 
 /**
- * A number as the item route gives it, for `what`: known when it is a finite number; else null.
- * Given as null or left out, its reason is the route's reason, or a fixed text when the route gives
- * none; given as any other value, such as Infinity, a text or true, its reason is `notFinite`
- * (framework, "The verdict").
+ * A number as the item route gives it, for `what`: known when it is a finite number or an exact
+ * duration from a reader in this process; else null. Given as null or left out, its reason is the
+ * route's reason, or a fixed text when the route gives none; given as any other value, such as
+ * Infinity, a text or true, its reason is `notFinite` (framework, "The verdict").
  */
 function routeNumber(n: unknown, reason: string | null | undefined, what: string): RouteNumber {
   if (typeof n === "number" && Number.isFinite(n)) return { value: n, unknown: null };
+  if (n instanceof ExactMs) return { value: n.ms, unknown: null };
   if (n !== null && n !== undefined)
     return {
       value: null,
@@ -268,6 +264,13 @@ function routeNumber(n: unknown, reason: string | null | undefined, what: string
   };
 }
 
+/**
+ * A known duration as the answer shows it: the item's exact duration where it gave one, so the
+ * comparison sends the same decimal as the item route (API design, "Duration numbers").
+ */
+const shownMs = (sent: unknown, n: RouteNumber) =>
+  n.value !== null && sent instanceof ExactMs ? sent : n.value;
+
 /** A tool flag of the item route: null, its reason, or `fixed` when it is set with no reason. */
 const flag = (reason: string | null | undefined, fixed: string) =>
   reason === null || reason === undefined ? null : (given(reason) ?? fixed);
@@ -275,7 +278,7 @@ const flag = (reason: string | null | undefined, fixed: string) =>
 /** The texts of `reasons` that are not null, each once, in order, as one text; null if none. */
 function joined(reasons: (string | null)[]): string | null {
   const texts = [...new Set(reasons.filter((r): r is string => r !== null))];
-  return texts.length === 0 ? null : texts.join(" ");
+  return texts.length === 0 ? null : reasonText(texts);
 }
 
 /**
@@ -285,19 +288,30 @@ function joined(reasons: (string | null)[]): string | null {
  * that cost as the item route gives it. Other finite numbers stay as read. An unknown number is
  * null with the item's reason, or a fixed explanation when the item gives no reason.
  * The comparison also gives a reason when a source was read short. Session records give agent
- * time open, the parts, the tools and each role's work. Model calls give the cost. Merge facts
- * give the delivered proofs. Each part of `requiredParts` is there, and each other part that the
- * route gives as its own member. A note of the item route beside a known number is
- * not its reason; the answer still shows the agent time's note in `open_ms_unknown`, as the route
- * sends it. Each tool number that is not a finite number is null, never 0: a null `ms` or `starts`
- * makes the tool list unknown, and a class's unknown tool work leaves the classes' sum unknown, so
- * no tool share is known. A tool flag that the route sets with an empty reason gets a fixed text.
+ * time open, the parts, the tools and each role's work. Model calls give the cost. The
+ * experiment's record gives the grader's counts. Each part of `requiredParts` is there, and each
+ * other part that the route gives as its own member. A note of the item route beside a known
+ * number is not its reason; the answer still shows the agent time's note in `open_ms_unknown`, as
+ * the route sends it. Each tool number that is not a finite number is null, never 0: a null `ms`
+ * or `starts` makes the tool list unknown, and a class's unknown tool work leaves the classes' sum
+ * unknown, so no tool share is known. A tool flag that the route sets with an empty reason gets a
+ * fixed text.
  */
 function windowOf(answer: ItemNumbers, from: number, to: number) {
-  const { delivered, total, cost, sources } = answer;
+  const { proofs, total, cost, sources } = answer;
+  // API design, "The comparison": "Each number of a selection or a period is the item route's
+  // number for the same experiment and window", so a window the item route read only in part is
+  // labelled with the bounds it read, not the requested ones.
+  const bound = (read: string | undefined, ms: number) => {
+    const ns = read === undefined ? null : utcNanos(read);
+    return typeof ns === "bigint" && ns !== BigInt(4 * ms) * quarterMsNs
+      ? rfc3339(Number(ns / quarterMsNs) / 4)
+      : rfc3339(ms);
+  };
   const sessions = behind(sources.sessions, to, "session records");
   const calls = behind(sources.calls, to, "model calls");
-  const merges = behind(sources.merges, to, "merge facts");
+  const record = behind(sources.record, to, "record readings");
+  const mergeFacts = behind(sources.merges, to, "merge facts");
   const partReason = (part: string) => total.parts_unknown.find((u) => u.part === part)?.reason;
   const partOf = (part: string) =>
     Object.hasOwn(total.parts, part) ? total.parts[part] : undefined;
@@ -319,8 +333,12 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
   ]);
   const tools = total.tools.map((sent) => ({
     sent,
-    ms: routeNumber(sent.ms, null, `tool ms for the class ${sent.class}`),
-    starts: routeNumber(sent.starts, null, `tool starts for the class ${sent.class}`),
+    ms: routeNumber(sent.ms, total.tools_unknown, `tool ms for the class ${sent.class}`),
+    starts: routeNumber(
+      sent.starts,
+      total.tools_unknown,
+      `tool starts for the class ${sent.class}`
+    ),
     work: routeNumber(sent.work_ms, null, `tool work for the class ${sent.class}`),
   }));
   const toolsUnknown = joined([
@@ -350,9 +368,25 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
   const measured: WindowNumbers = {
     from,
     to,
-    proofs: {
-      ...routeNumber(delivered.proofs, delivered.reason, "delivered proofs"),
-      short: merges,
+    points: {
+      ...routeNumber(proofs.points.added, proofs.points.reason, "the grader's point theorems"),
+      short: record,
+    },
+    functions: {
+      ...routeNumber(
+        proofs.functions.added,
+        proofs.functions.reason,
+        "the grader's proved functions"
+      ),
+      short: record,
+    },
+    merges: {
+      ...routeNumber(
+        answer.merged_pulls.merges,
+        answer.merged_pulls.reason,
+        "merged pull requests"
+      ),
+      short: mergeFacts,
     },
     usd: {
       ...measuredUsd,
@@ -370,21 +404,29 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
       short: sessions,
     },
     roleWork: { ms: new Map(roles), short: sessions },
+    durationsNs: answer.durationsNs,
   };
   const shown: WindowAnswer = {
-    from: rfc3339(from),
-    to: rfc3339(to),
-    proofs: measured.proofs.value,
-    proofs_reason: reasonOf(measured.proofs, "delivered proofs"),
-    work_ms: work.value,
+    from: bound(answer.window?.from, from),
+    to: bound(answer.window?.to, to),
+    points: measured.points.value,
+    points_reason: reasonOf(measured.points, "the grader's point theorems"),
+    functions: measured.functions.value,
+    functions_reason: reasonOf(measured.functions, "the grader's proved functions"),
+    merges: measured.merges.value,
+    merges_reason: reasonOf(measured.merges, "merged pull requests"),
+    work_ms: shownMs(partOf("work"), work),
     work_ms_reason: reasonOf({ ...work, short: sessions }, "agent work"),
     usd: rounded?.displayed ?? usd.value,
     usd_reason: reasonOf(measured.usd, "model cost"),
-    open_ms: measured.openMs.value,
+    open_ms: shownMs(total.open_ms, measured.openMs),
     open_ms_unknown:
       measured.openMs.value === null ? measured.openMs.unknown : given(total.open_ms_unknown),
     open_ms_reason: sessions,
-    parts: { work: work.value, ...Object.fromEntries(parts.map(([part, n]) => [part, n.value])) },
+    parts: {
+      work: shownMs(partOf("work"), work),
+      ...Object.fromEntries(parts.map(([part, n]) => [part, shownMs(partOf(part), n)])),
+    },
     parts_unknown: parts.flatMap(([part, n]) =>
       n.unknown === null ? [] : [{ part, reason: n.unknown }]
     ),
@@ -394,16 +436,16 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
     ),
     tools: tools.map(({ sent, ms, work, starts }) => ({
       ...sent,
-      ms: ms.value,
-      work_ms: work.value,
+      ms: shownMs(sent.ms, ms),
+      work_ms: shownMs(sent.work_ms, work),
       starts: starts.value,
     })),
     tools_unknown: toolsUnknown,
     tools_work_unknown: toolWorkUnknown,
     tools_reason: sessions,
-    roles: roles.map(([role, n]) => ({
+    roles: roles.map(([role, n], i) => ({
       role,
-      work_ms: n.value,
+      work_ms: shownMs(answer.roles[i]?.parts.work, n),
       work_ms_reason: reasonOf({ ...n, short: sessions }, `work for the role ${role}`),
     })),
     sources,

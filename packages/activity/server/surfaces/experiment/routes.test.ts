@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  experimentScopeOf,
   replicaStatusUnavailable,
-  type Scope,
-  selectionParams,
   sessionsBeingAddedSource,
+  type Window,
   workRemeasurementSource,
 } from "../../../shared/contract";
+import { formatExperimentTime, utcNanos } from "../../../shared/experiment-window";
 import { workTimeClassification } from "../../../shared/timeline";
-import { callerHeader, createHandler, routeRunner } from "../../http";
+import { HttpError } from "../../http";
 import type { Model } from "../../model";
 import { workHours } from "../../model/work-sums";
 import { experimentScopeSql, iso } from "../../selection";
@@ -17,226 +18,107 @@ import {
   modelCostUnverified,
   noToolHistory,
 } from "./contract";
-import { routes } from "./index";
 import * as experimentRead from "./read";
+import { readExperiment, readExperimentList } from "./read";
 import {
+  certify,
   day,
   experimentModel,
   fixtureProject,
   hour,
   measured,
   mergesRead,
-  proofMerged,
+  noCoverage,
+  pullMerged,
   roleOf,
   sessionOf,
   standalone,
   uncounted,
+  unmeasured,
   workHour,
 } from "./read.fixture";
-import { withSettings } from "./settings.fixture";
+import { withExperimentSelection } from "./window";
+
+/*
+ * The experiment readers that the version 2 routes map, read in process over one selection: the
+ * item reader (`readExperiment`) for an experiment value and an exact window, and the list reader
+ * (`readExperimentList`) for a page of the experiments of the window.
+ */
 
 type Answered<T> = {
   status: number;
-  body: T & { error?: { code: string; message: string; field?: string } };
+  body: T & { error?: { code: string; message: string } };
 };
 
-async function answer<T>(
-  model: Model,
-  path: string,
-  query: Record<string, string>
-): Promise<Answered<T>> {
-  const runner = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
-    routeRunner(routes({ model }))
-  );
-  const result = await runner.run(
-    new Request(`http://activity.test${path}?${new URLSearchParams(query)}`),
-    "tester",
-    new AbortController().signal
-  );
-  return { status: result.status, body: JSON.parse(result.body) };
+/** 200 and the reader's answer, or the status and code of the `HttpError` the reader throws. */
+function answered<T>(read: () => T): Answered<T> {
+  try {
+    return { status: 200, body: read() as Answered<T>["body"] };
+  } catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+    return {
+      status: error.status,
+      body: { error: { code: error.code, message: error.message } } as Answered<T>["body"],
+    };
+  }
+}
+
+/** The window as the selection carries it: each bound's instant, written to the nanosecond. */
+function exact({ from, to }: { from: string; to: string }): Window {
+  const [lower, upper] = [utcNanos(from), utcNanos(to)];
+  if (typeof lower === "string" || typeof upper === "string")
+    throw new Error(`${from} to ${to} is not a window: ${lower} ${upper}`);
+  return { from: formatExperimentTime(lower), to: formatExperimentTime(upper) };
 }
 
 type ListAnswer = ExperimentList;
-const item = (model: Model, query: Record<string, string>, experiment = "forest-exp-a") =>
-  answer<Experiment>(model, "/api/experiment", { experiment, ...query });
-const list = (model: Model, query: Record<string, string>) =>
-  answer<ListAnswer>(model, "/api/experiment/list", query);
-const refusal = ({ status, body }: Answered<unknown>) => ({
-  status,
-  code: body.error?.code,
-  field: body.error?.field,
-});
+const item = async (
+  model: Model,
+  window: { from: string; to: string },
+  experiment = "forest-exp-a"
+): Promise<Answered<Experiment>> =>
+  answered(() =>
+    withExperimentSelection(
+      model,
+      { scope: experimentScopeOf([experiment]), window: exact(window) },
+      (read) => readExperiment(model.db, read, { project: fixtureProject })
+    )
+  );
+const list = async (
+  model: Model,
+  query: { from: string; to: string; limit?: string; offset?: string; project?: string }
+): Promise<Answered<ListAnswer>> =>
+  answered(() =>
+    withExperimentSelection(
+      model,
+      {
+        scope:
+          query.project === undefined
+            ? { kind: "all" }
+            : { kind: "project", project: query.project },
+        window: exact(query),
+      },
+      (read) =>
+        readExperimentList(model.db, read, {
+          limit: Number(query.limit ?? "50"),
+          offset: Number(query.offset ?? "0"),
+        })
+    )
+  );
 const windowOf = (path: "item" | "list", answered: Answered<unknown>) =>
   path === "item"
     ? (answered.body as Experiment).receipt?.window
     : (answered.body as ListAnswer).window;
-
-describe("the Experiment routes' windows", () => {
+describe("the Experiment readers' windows", () => {
   const eightDays = { from: day.to - 192 * hour, to: day.to };
-  const routesByName = { item, list } as const;
+  const readersByName = { item, list } as const;
 
-  test("both routes return the exact fixed window, including fractional seconds", async () => {
+  test("both readers return the exact fixed window, including fractional seconds", async () => {
     const window = { from: "2026-12-26T19:09:00.123Z", to: "2026-12-27T00:09:00.456Z" };
     using overnight = experimentModel({ ...eightDays, to: Date.parse("2026-12-27T02:00:00Z") });
     for (const name of ["item", "list"] as const) {
-      const read = await routesByName[name](overnight, window);
+      const read = await readersByName[name](overnight, window);
       expect([name, read.status, windowOf(name, read)]).toEqual([name, 200, window]);
-    }
-  });
-
-  test("both routes give the same result for RFC 3339 offsets and lowercase separators", async () => {
-    using model = experimentModel();
-    const { db } = model;
-    db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
-    mergesRead(model);
-    proofMerged(model, 7, day.from + 1_000);
-
-    const from = "2026-12-26T00:00:00.999750001Z";
-    const to = "2026-12-26T00:00:01.000250001Z";
-    for (const name of ["item", "list"] as const) {
-      const read = routesByName[name];
-      const utc = await read(model, { from, to });
-      expect([utc.status, windowOf(name, utc)]).toEqual([200, { from, to }]);
-      for (const offset of [
-        { from: from.replace("Z", "+00:00"), to: to.replace("Z", "-00:00") },
-        { from: from.replace("T", "t"), to: to.replace("Z", "z") },
-        { from: from.toLowerCase(), to: to.toLowerCase() },
-        {
-          from: "2026-12-26T05:30:00.999750001+05:30",
-          to: "2026-12-26T05:30:01.000250001+05:30",
-        },
-        {
-          from: "2026-12-26T05:30:00.999750001+05:30",
-          to: "2026-12-25T16:00:01.000250001-08:00",
-        },
-      ]) {
-        expect(await read(model, offset)).toEqual(utc);
-      }
-    }
-  });
-
-  test.each([
-    ["from", { from: "2026-02-30T00:00:00+05:30", to: "2026-03-02T00:00:00Z" }],
-    ["to", { from: "2026-04-29T00:00:00Z", to: "2026-04-31T00:00:00-08:00" }],
-  ] as const)("both routes identify an invalid calendar bound in %s", async (field, bounds) => {
-    using model = experimentModel();
-    for (const name of ["item", "list"] as const) {
-      expect(refusal(await routesByName[name](model, bounds))).toEqual({
-        status: 400,
-        code: "invalid_selection",
-        field,
-      });
-    }
-  });
-
-  test("both routes check the calendar before leap seconds and fractional precision", async () => {
-    using model = experimentModel();
-    const bounds = { from: "2026-11-16T09:00:00Z", to: "2026-11-18T09:00:00Z" };
-    for (const read of Object.values(routesByName)) {
-      for (const field of ["from", "to"] as const) {
-        const invalid = await read(model, {
-          ...bounds,
-          [field]: "2026-02-30T23:59:60.1234567891Z",
-        });
-        expect({ ...refusal(invalid), message: invalid.body.error?.message }).toEqual({
-          status: 400,
-          code: "invalid_selection",
-          field,
-          message: "The date 2026-02-30 has an invalid day 30.",
-        });
-      }
-    }
-  });
-
-  test.each([
-    "2026-11-17T09:00:00+24:00",
-    "2026-11-17T09:00:00+00:60",
-    "2026-11-17T9:00:00Z",
-    "2026-11-17 09:00:00Z",
-    "2026-11-17T24:00:60Z",
-    "2026-11-17T23:60:60.1234567891Z",
-    "2026-11-17T23:59:60.1234567891+24:00",
-    "2026-11-17T23:59:60+00:60",
-  ])("both routes reject the malformed RFC 3339 bound %s", async (value) => {
-    const bounds = { from: "2026-11-16T09:00:00.000Z", to: "2026-11-18T09:00:00.000Z" };
-    using model = experimentModel({
-      from: Date.parse("2026-11-15T00:00:00Z"),
-      to: Date.parse("2026-11-19T00:00:00Z"),
-    });
-    for (const name of ["item", "list"] as const) {
-      const read = routesByName[name];
-      const valid = await read(model, bounds);
-      expect([valid.status, windowOf(name, valid)]).toEqual([200, bounds]);
-      for (const field of ["from", "to"] as const) {
-        const invalid = await read(model, { ...bounds, [field]: value });
-        expect(refusal(invalid)).toEqual({ status: 400, code: "invalid_selection", field });
-        expect(invalid.body.error?.message).toBe(
-          "Use an RFC 3339 timestamp with seconds and an offset."
-        );
-      }
-    }
-  });
-
-  test.each(["2016-12-31T23:59:60Z", "2026-11-17T09:13:60Z", "2026-11-17t09:00:60.125+05:30"])(
-    "both routes explain why they refuse the leap second in %s",
-    async (value) => {
-      using model = experimentModel();
-      const bounds = { from: "2026-11-16T09:00:00Z", to: "2026-11-18T09:00:00Z" };
-      for (const read of Object.values(routesByName)) {
-        for (const field of ["from", "to"] as const) {
-          const invalid = await read(model, { ...bounds, [field]: value });
-          expect({ ...refusal(invalid), message: invalid.body.error?.message }).toEqual({
-            status: 400,
-            code: "invalid_selection",
-            field,
-            message: "leap seconds are not supported",
-          });
-        }
-      }
-    }
-  );
-
-  describe("fractional seconds beyond nine digits", () => {
-    const bounds = { from: "2026-11-16T09:00:00.000Z", to: "2026-11-18T09:00:00.000Z" };
-    for (const name of ["item", "list"] as const) {
-      const read = routesByName[name];
-      for (const field of ["from", "to"] as const) {
-        test.each(["2026-11-17T09:00:00.0000000010Z", "2026-11-17t09:00:00.000000001000000z"])(
-          `${name} normalizes zero padding at ${field} in %s`,
-          async (value) => {
-            using model = experimentModel({
-              from: Date.parse(bounds.from),
-              to: Date.parse(bounds.to),
-            });
-            const expected = { ...bounds, [field]: "2026-11-17T09:00:00.000000001Z" };
-            const canonical = await read(model, expected);
-            expect([canonical.status, windowOf(name, canonical)]).toEqual([200, expected]);
-            expect(await read(model, { ...bounds, [field]: value })).toEqual(canonical);
-          }
-        );
-
-        test.each([
-          ["2016-12-31T23:59:60.1234567890Z", "leap seconds are not supported"],
-          ["2016-12-31T23:59:60.1234567891Z", "leap seconds are not supported"],
-          ["2026-11-17T09:00:00.0000000001Z", "fractional seconds must be exact to a nanosecond"],
-          ["2026-11-17T09:00:00.00000000101Z", "fractional seconds must be exact to a nanosecond"],
-        ] as const)(
-          `${name} gives the timestamp error at ${field} in %s`,
-          async (value, message) => {
-            using model = experimentModel({
-              from: Date.parse(bounds.from),
-              to: Date.parse(bounds.to),
-            });
-            const invalid = await read(model, { ...bounds, [field]: value });
-            expect({ ...refusal(invalid), message: invalid.body.error?.message }).toEqual({
-              status: 400,
-              code: "invalid_selection",
-              field,
-              message,
-            });
-          }
-        );
-      }
     }
   });
 
@@ -245,7 +127,7 @@ describe("the Experiment routes' windows", () => {
     model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
     mergesRead(model);
     const milliseconds = [999, 1000, 1001];
-    for (const millisecond of milliseconds) proofMerged(model, millisecond, day.from + millisecond);
+    for (const millisecond of milliseconds) pullMerged(model, millisecond, day.from + millisecond);
     const fromNs = 999_750_000n;
     const toNs = 1_000_250_000n;
     const included = milliseconds.filter((millisecond) => {
@@ -257,7 +139,7 @@ describe("the Experiment routes' windows", () => {
       to: "2026-12-26T00:00:01.00025Z",
     });
     expect(result.status).toBe(200);
-    expect(result.body.delivered.pulls.map(({ number }) => number)).toEqual(included);
+    expect(result.body.mergedPulls.pulls.map(({ number }) => number)).toEqual(included);
   });
 
   test.each([
@@ -367,22 +249,22 @@ describe("the Experiment routes' windows", () => {
         from: "2026-12-26T00:00:01.000000001Z",
         to: "2026-12-26T00:00:01.000000002Z",
       };
-      const read = await routesByName[name](model, window);
+      const read = await readersByName[name](model, window);
       expect([read.status, windowOf(name, read)]).toEqual([200, window]);
     }
   );
 
-  test("both routes refuse a fixed window longer than 168 hours with 400 INVALID_QUERY, and read exactly 168 whole hours as asked", async () => {
+  test("both readers refuse a fixed window longer than 168 hours with 400 INVALID_QUERY, and read exactly 168 whole hours as asked", async () => {
     using model = experimentModel(eightDays);
     const weekStart = day.to - 168 * hour;
     const week = { from: iso(weekStart), to: iso(day.to) };
     const longer = { ...week, from: iso(weekStart - hour) };
     const overByOneNanosecond = { ...week, to: `${week.to.slice(0, -1)}000001Z` };
     for (const name of ["item", "list"] as const) {
-      const refused = await routesByName[name](model, longer);
-      const exactRefusal = await routesByName[name](model, overByOneNanosecond);
+      const refused = await readersByName[name](model, longer);
+      const exactRefusal = await readersByName[name](model, overByOneNanosecond);
       expect([exactRefusal.status, exactRefusal.body.error?.code]).toEqual([400, "INVALID_QUERY"]);
-      const read = await routesByName[name](model, week);
+      const read = await readersByName[name](model, week);
       expect({ name, refused: [refused.status, refused.body.error?.code] }).toEqual({
         name,
         refused: [400, "INVALID_QUERY"],
@@ -395,34 +277,17 @@ describe("the Experiment routes' windows", () => {
     }
   });
 
-  test("its control: both routes read a fixed window of whole hours as it is", async () => {
+  test("its control: both readers read a fixed window of whole hours as it is", async () => {
     using model = experimentModel(eightDays);
     const window = { from: "2026-12-26T01:00:00.000Z", to: "2026-12-26T06:00:00.000Z" };
     for (const name of ["item", "list"] as const) {
-      const read = await routesByName[name](model, window);
+      const read = await readersByName[name](model, window);
       expect({ name, status: read.status, window: windowOf(name, read) }).toEqual({
         name,
         status: 200,
         window,
       });
     }
-  });
-
-  test("both routes measure a rolling window back from the exact data cut", async () => {
-    using model = experimentModel({ from: day.from - 7 * 24 * hour, to: day.to + 37 * 60_000 });
-    for (const name of ["item", "list"] as const)
-      for (const [hours, from] of [
-        ["24", "2026-12-26T00:37:00.000Z"],
-        ["168", "2026-12-20T00:37:00.000Z"],
-      ] as const) {
-        const read = await routesByName[name](model, { hours });
-        expect({ name, hours, status: read.status, window: windowOf(name, read) }).toEqual({
-          name,
-          hours,
-          status: 200,
-          window: { from, to: "2026-12-27T00:37:00.000Z" },
-        });
-      }
   });
 
   test("the receipt preserves the exact read-model limit when a request crosses it", async () => {
@@ -437,41 +302,37 @@ describe("the Experiment routes' windows", () => {
     });
   });
 
-  test("repository membership answers session figures but cannot supply a merge scope", async () => {
+  test("an ID selects only its launcher's sessions: a row kept from a repository's working folder selects none", async () => {
     using model = experimentModel();
     mergesRead(model);
     const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-26T06:00:00Z" };
-    const id = "linux-exp-b";
-    const historical = await item(model, window, id);
-    const { total, roles, delivered, sources } = historical.body;
-    expect(historical.status).toBe(200);
-    expect(total.sessions).toBe(1);
-    expect(roles.map((role) => [role.role, role.sessions])).toEqual([["prover", 1]]);
-    expect(delivered.merges).toBeNull();
-    expect(delivered.repositories).toEqual([]);
-    expect(delivered.reason ?? "").toContain(id);
-    expect(sources.merges.reason ?? "").toContain(id);
+    const id = "exp-b";
+    const kept = await item(model, window, id);
+    expect([kept.status, kept.body.total.sessions]).toEqual([200, 0]);
 
     model.db.run("UPDATE experiment_memberships SET evidence = ? WHERE experiment_id = ?", [
       '["experiment_path"]',
       id,
     ]);
-    const bound = await item(model, window, id);
-    expect(bound.status).toBe(200);
-    expect(bound.body.total.sessions).toBe(1);
-    expect(bound.body.delivered.merges).toBeNull();
-    expect(bound.body.delivered.reason ?? "").toContain(id);
-    expect(bound.body.delivered.reason).not.toBe(delivered.reason);
+    const launched = await item(model, window, id);
+    const { total, roles, mergedPulls, sources } = launched.body;
+    expect(launched.status).toBe(200);
+    expect(total.sessions).toBe(1);
+    expect(roles.map((role) => [role.role, role.sessions])).toEqual([["prover", 1]]);
+    expect(mergedPulls.merges).toBeNull();
+    expect(mergedPulls.repositories).toEqual([]);
+    expect(mergedPulls.reason ?? "").toContain(id);
+    expect(sources.merges.reason ?? "").toContain(id);
   });
 
-  test("both routes read the available part of an hour", async () => {
+  test("both readers read the available part of an hour", async () => {
     using model = experimentModel({
       from: Date.parse("2026-12-26T00:20:00Z"),
       to: Date.parse("2026-12-26T00:50:00Z"),
     });
     const fixed = { from: "2026-12-26T00:22:00.001Z", to: "2026-12-26T00:22:00.003Z" };
     for (const name of ["item", "list"] as const) {
-      const read = await routesByName[name](model, fixed);
+      const read = await readersByName[name](model, fixed);
       expect([name, read.status, windowOf(name, read)]).toEqual([name, 200, fixed]);
     }
   });
@@ -482,6 +343,7 @@ const fullWindow = { from: iso(day.from), to: iso(day.to) };
 test("the item distinguishes an older work-sums generation from genuinely absent work", async () => {
   using model = experimentModel();
   model.db.run("DELETE FROM uncounted_work");
+  for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
   const absent = (await item(model, fullWindow)).body;
   workHour(model, measured, day.from + hour);
   const current = (await item(model, fullWindow)).body;
@@ -522,7 +384,7 @@ test("the item shows retained work of a session being measured again", async () 
 test("the Experiment item reports incomplete work when a host has no committed transcript cutoff", async () => {
   using model = experimentModel();
   mergesRead(model);
-  proofMerged(model, 1, day.from + 3 * hour);
+  pullMerged(model, 1, day.from + 3 * hour);
   model.db.run("DELETE FROM uncounted_work");
   model.db.run(
     "DELETE FROM experiment_memberships WHERE session_id IN ('no-coverage', 'unmeasured')"
@@ -561,8 +423,8 @@ test("the Experiment item reports incomplete work when a host has no committed t
     const { status, body } = await item(model, window);
     expect(status).toBe(200);
     expect(body.total).toMatchObject({ sessions: 2, unmeasured: 0 });
-    expect(body.delivered).toMatchObject({ merges: 1, proofs: 1 });
-    expect(body.perProof).toMatchObject({ usd: null, usdReason: modelCostUnverified, proofs: 1 });
+    expect(body.mergedPulls).toMatchObject({ merges: 1 });
+    expect(body.cost).toMatchObject({ usd: null, usdReason: modelCostUnverified });
     expect(sessionOf(body, "measured")).toMatchObject({ host: "box-1" });
     expect(roleOf(body, "reviewer")).toMatchObject({ parts: { work: hour }, workMsReason: null });
     expect(sessionOf(body, "uncounted")).toMatchObject({
@@ -612,7 +474,6 @@ test("the Experiment item reports incomplete work when a host has no committed t
       workMsReason: null,
     });
     expect(sessionOf(known, "measured")).toMatchObject({ workMs: 3 * hour, workMsReason: null });
-    expect(known.perProof).toMatchObject({ workMs: 4 * hour, workMsReason: null });
   }
   expect(roleOf(restored, "prover")?.states).toEqual({ model: 3 * hour });
   expect(roleOf(held, "reviewer")?.states).toEqual({ model: hour });
@@ -624,17 +485,14 @@ test("the Experiment item reports incomplete work when a host has no committed t
     states: prover?.states,
     session: session?.workMs,
     sessionParts: session?.parts,
-    perProof: held.perProof.workMs,
   }).toEqual({
     total: null,
     prover: null,
     states: null,
     session: null,
     sessionParts: null,
-    perProof: null,
   });
 
-  expect(held.perProof.workMsReason).toBe<string | null | undefined>(held.total.workMsReason);
   const contexts = (body: Experiment) => [
     body.total.workMsReason,
     roleOf(body, "prover")?.workMsReason,
@@ -671,7 +529,7 @@ function measuredPair() {
   );
   for (const member of [measured, uncounted]) workHour(model, member, day.from + hour);
   mergesRead(model);
-  proofMerged(model, 1, day.from + 3 * hour);
+  pullMerged(model, 1, day.from + 3 * hour);
   return model;
 }
 
@@ -764,7 +622,7 @@ test.each([
     1,
   ],
   [
-    "unknown proof count",
+    "unknown merges",
     (model: Model) => model.db.run("DELETE FROM experiment_merge_reads"),
     knownWork,
     0,
@@ -790,7 +648,7 @@ test.each([
   ],
 ] as const)(
   "each cause reaches exactly the figures of its scope: %s",
-  async (cause, change, work, unmeasured, proofs) => {
+  async (cause, change, work, unmeasured, merges) => {
     using model = measuredPair();
     const before = await item(model, fullWindow);
     expect(before.status).toBe(200);
@@ -810,8 +668,7 @@ test.each([
     ]).toEqual([...work]);
     expect(prover?.states).toEqual({ model: hour });
     expect(reviewer?.states).toEqual(work[1] === null ? null : { model: hour });
-    expect(body.delivered.proofs).toBe(proofs);
-    expect(body.perProof.workMs).toBe(proofs === null ? null : work[0]);
+    expect(body.mergedPulls.merges).toBe(merges);
     expect(body.total.unmeasured).toBe(unmeasured);
     expect(reviewer?.unmeasured).toBe(unmeasured);
     expect(body.tools).toEqual({ state: "notRead", hosts: [], reason: noToolHistory });
@@ -830,14 +687,6 @@ test.each([
       (entry) => entry !== undefined
     ))
       expect(figure).toMatchObject({ usd: null, usdReason: modelCostUnverified });
-    expect(body.perProof.usd).toBeNull();
-    expect(body.perProof.usdReason).toBe<string | null | undefined>(
-      proofs === null ? body.delivered.reason : modelCostUnverified
-    );
-    if (proofs === null || work[0] === null) expect(body.perProof.workMsReason).toMatch(/\S/);
-    expect(body.perProof.workMsReason).toBe<string | null | undefined>(
-      proofs === null ? body.delivered.reason : body.total.workMsReason
-    );
     expect(body.sources.sessions).toEqual(before.body.sources.sessions);
     const cutoff = cause === "lagged cutoff" ? "2026-12-26T20:00:00.000Z" : null;
     expect([
@@ -868,88 +717,10 @@ test.each([
 describe("the experiment list", () => {
   const whole = { from: iso(day.from), to: iso(day.to) };
 
-  test.each([
-    ["root", "FOREST-1"],
-    ["related", "FOREST-2"],
-    ["project", "FOREST"],
-    ["experiment", "forest-exp-a"],
-  ])("refuses the experiment list with a %s selector", async (field, value) => {
-    using model = experimentModel();
-    const unscoped = await list(model, { ...whole, scope: "all" });
-    expect(unscoped.status).toBe(200);
-    expect(unscoped.body.items.length).toBeGreaterThan(0);
-    expect(refusal(await list(model, { ...whole, [field]: value }))).toEqual({
-      status: 400,
-      code: "invalid_selection",
-      field,
-    });
-  });
-
-  test("the chooser's OpenAPI parameters agree with requests to the real routes", async () => {
-    using model = experimentModel();
-    const handle = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
-      createHandler(routes({ model }))
-    );
-    const get = (path: string, query = new URLSearchParams()) =>
-      handle(
-        new Request(`http://activity.test${path}?${query}`, {
-          headers: { [callerHeader]: "tester" },
-        })
-      );
-    const response = await get("/api/openapi.json");
-    expect(response.status).toBe(200);
-    const { paths } = await response.json();
-    const advertised = (path: string): string[] =>
-      paths[path].get.parameters.map(({ name }: { name: string }) => name);
-    const listPath = "/api/experiment/list";
-    const detailPath = "/api/experiment";
-    const all = { kind: "all" } as const;
-    const fixed = selectionParams({ scope: all, window: whole });
-    fixed.set("limit", "1");
-    fixed.set("offset", "0");
-    const accepted = new Set<string>();
-    for (const query of [selectionParams({ scope: all, window: { hours: 24 } }), fixed]) {
-      const result = await get(listPath, query);
-      expect(result.status).toBe(200);
-      expect((await result.json()).items.length).toBeGreaterThan(0);
-      for (const name of query.keys()) accepted.add(name);
-    }
-    const documented = advertised(listPath);
-    expect(documented.sort()).toEqual([...accepted].sort());
-
-    const experiment: Scope = { kind: "experiments", ids: ["forest-exp-a"] };
-    const narrower: Scope[] = [
-      { kind: "roots", roots: ["FOREST-1", "FOREST-2"] },
-      { kind: "project", project: "FOREST" },
-      experiment,
-    ];
-    for (const scope of narrower) {
-      const fields = [...selectionParams({ scope, window: whole })].filter(
-        ([name]) => !accepted.has(name)
-      );
-      expect(fields.length).toBeGreaterThan(0);
-      for (const [name, value] of fields) {
-        const probe = new URLSearchParams(whole);
-        probe.set(name, value);
-        const refused = await get(listPath, probe);
-        expect(refusal({ status: refused.status, body: await refused.json() })).toEqual({
-          status: 400,
-          code: "invalid_selection",
-          field: name,
-        });
-        expect(documented).not.toContain(name);
-      }
-    }
-
-    const detail = selectionParams({ scope: experiment, window: whole });
-    expect((await get(detailPath, detail)).status).toBe(200);
-    for (const name of detail.keys()) expect(advertised(detailPath)).toContain(name);
-  });
-
   const manyExperiments = (model: Model) => {
     const counts = new Map<string, number>([
       ["forest-exp-a", 4],
-      ["linux-exp-b", 1],
+      ["exp-b", 1],
     ]);
     for (let index = 0; index < 205; index++) {
       const id = `trial-${String(index).padStart(3, "0")}`;
@@ -1006,34 +777,18 @@ describe("the experiment list", () => {
       ])
     );
     expect(pages.flatMap(({ body }) => body.items ?? [])).toEqual(expected);
-    expect((await list(model, whole)).body).toEqual(pages[0]?.body as ListAnswer);
     const widest = await list(model, { ...whole, limit: "200" });
     expect([widest.body.limit, widest.body.items]).toEqual([200, expected.slice(0, 200)]);
   });
 
-  test("a limit above 200, below 1 or not whole, or an offset below 0 or not whole, is refused with 400 INVALID_QUERY naming the key", async () => {
-    using model = experimentModel();
-    const cases = [
-      ["limit", "201"],
-      ["limit", "0"],
-      ["limit", "2.5"],
-      ["limit", "ten"],
-      ["offset", "-1"],
-      ["offset", "2.5"],
-    ] as const;
-    const refused: ReturnType<typeof refusal>[] = [];
-    for (const [key, value] of cases)
-      refused.push(refusal(await list(model, { ...whole, [key]: value })));
-    expect(refused).toEqual(
-      cases.map(([key]) => ({ status: 400, code: "INVALID_QUERY", field: key }))
-    );
-  });
-
-  test("each experiment's count is the item route's session count for the same window", async () => {
+  test("each experiment's count is the item reader's session count for the same window", async () => {
     using model = experimentModel();
     const window = { from: iso(day.from + 6 * hour), to: iso(day.from + 12 * hour) };
     model.db.run(
-      `INSERT INTO experiment_memberships VALUES ('linux-exp-b', 'box-3', 'ended', NULL, 'prover', ?, ?, '["experiment_path"]')`,
+      `UPDATE experiment_memberships SET evidence = '["experiment_path"]' WHERE session_id = 'elsewhere'`
+    );
+    model.db.run(
+      `INSERT INTO experiment_memberships VALUES ('exp-b', 'box-3', 'ended', NULL, 'prover', ?, ?, '["experiment_path"]')`,
       [day.from, day.from + 6 * hour]
     );
     model.db.run("INSERT INTO session_spans VALUES ('box-3', 'ended', ?, ?)", [
@@ -1042,10 +797,10 @@ describe("the experiment list", () => {
     ]);
     const earlier = { from: iso(day.from), to: window.from };
     const earlierList = await list(model, earlier);
-    const earlierItem = await item(model, earlier, "linux-exp-b");
-    expect(
-      earlierList.body.items.find(({ experiment }) => experiment === "linux-exp-b")?.sessions
-    ).toBe(2);
+    const earlierItem = await item(model, earlier, "exp-b");
+    expect(earlierList.body.items.find(({ experiment }) => experiment === "exp-b")?.sessions).toBe(
+      2
+    );
     expect(earlierItem.body.total.sessions).toBe(2);
     const listed = await list(model, window);
     const counts: [string, number | null][] = [];
@@ -1059,7 +814,7 @@ describe("the experiment list", () => {
     );
     expect(counts).toEqual([
       ["forest-exp-a", 4],
-      ["linux-exp-b", 1],
+      ["exp-b", 1],
     ]);
   });
 
@@ -1083,8 +838,8 @@ describe("the experiment list", () => {
             sessions_unknown: null,
           },
           {
-            label: "experiment:linux-exp-b",
-            experiment: "linux-exp-b",
+            label: "experiment:exp-b",
+            experiment: "exp-b",
             sessions: 1,
             sessions_unknown: null,
           },
@@ -1100,8 +855,8 @@ describe("the experiment list", () => {
             sessions_unknown: detail,
           },
           {
-            label: "experiment:linux-exp-b",
-            experiment: "linux-exp-b",
+            label: "experiment:exp-b",
+            experiment: "exp-b",
             sessions: null,
             sessions_unknown: detail,
           },
@@ -1190,7 +945,7 @@ describe("the experiment list", () => {
     expect(after).toMatchObject({ status: 200, body: { total: 0, items: [] } });
   });
 
-  test("offset paging reads the current generation and refuses a generation parameter", async () => {
+  test("offset paging reads the current generation", async () => {
     using model = experimentModel();
     const first = await list(model, { ...whole, limit: "1" });
     expect(first).toEqual({
@@ -1214,16 +969,11 @@ describe("the experiment list", () => {
     });
     const continuation = { ...whole, limit: "1", offset: "1" };
     const same = await list(model, continuation);
-    expect(same.body.items.map(({ experiment }) => experiment)).toEqual(["linux-exp-b"]);
+    expect(same.body.items.map(({ experiment }) => experiment)).toEqual(["exp-b"]);
     model.db.run("UPDATE generation SET id = 'f', session_spans_generation_id = 'f'");
-    model.db.run("DELETE FROM experiment_memberships WHERE experiment_id = 'linux-exp-b'");
+    model.db.run("DELETE FROM experiment_memberships WHERE experiment_id = 'exp-b'");
     const refreshed = await list(model, continuation);
     expect([refreshed.status, refreshed.body.total, refreshed.body.items]).toEqual([200, 1, []]);
-    expect(refusal(await list(model, { ...continuation, generation: "g" }))).toEqual({
-      status: 400,
-      code: "invalid_selection",
-      field: "generation",
-    });
   });
 
   test("list entries identify the counted experiments and disclose no repository or owner", async () => {
@@ -1232,9 +982,59 @@ describe("the experiment list", () => {
     expect(status).toBe(200);
     expect(body.items.map(({ experiment, sessions }) => [experiment, sessions])).toEqual([
       ["forest-exp-a", 4],
-      ["linux-exp-b", 1],
+      ["exp-b", 1],
     ]);
     for (const entry of body.items ?? [])
       expect(Object.keys(entry).filter((key) => /repo|owner/i.test(key))).toEqual([]);
+  });
+
+  // A launch of grove-run and another project's label of grove-run share the label's ID; neither is one
+  // of GROVE's experiments. Fails if the list names a key the item reader cannot select back, or
+  // one whose sessions are not the listed count.
+  test("a project's list holds each of its labels once, under the value the item reader selects it by", async () => {
+    using model = experimentModel();
+    model.db.run(
+      "INSERT INTO issues (issue_key, project, title, status) VALUES ('GROVE-1', 'GROVE', 'An issue', 'todo')"
+    );
+    for (const [experiment, session, evidence] of [
+      ["GROVE/experiment:grove-run", "a-root", '["issue_label"]'],
+      ["GROVE/experiment:grove-run", "a-sub", '["issue_label"]'],
+      ["GROVE/experiment:grove-walk", "b-root", '["issue_label"]'],
+      ["OTHER/experiment:grove-run", "other-a", '["issue_label"]'],
+      ["grove-run", "launched-a", '["experiment_path"]'],
+    ] as const) {
+      model.db.run(
+        "INSERT INTO experiment_memberships VALUES (?, 'box-1', ?, 'grove/proofs', 'prover', ?, NULL, ?)",
+        [experiment, session, day.from, evidence]
+      );
+      model.db.run("INSERT INTO session_spans VALUES ('box-1', ?, ?, ?)", [
+        session,
+        day.from,
+        day.to,
+      ]);
+    }
+    const listed = await list(model, { ...whole, project: "GROVE" });
+    const selected: [string, number, number | null][] = [];
+    for (const { experiment } of listed.body.items ?? []) {
+      const { status, body } = await item(model, whole, experiment);
+      selected.push([experiment, status, body.total?.sessions ?? null]);
+    }
+    expect({
+      status: listed.status,
+      total: listed.body.total,
+      items: listed.body.items?.map(({ experiment, sessions }) => [experiment, sessions]),
+      selected,
+    }).toEqual({
+      status: 200,
+      total: 2,
+      items: [
+        ["GROVE/experiment:grove-run", 2],
+        ["GROVE/experiment:grove-walk", 1],
+      ],
+      selected: [
+        ["GROVE/experiment:grove-run", 200, 2],
+        ["GROVE/experiment:grove-walk", 200, 1],
+      ],
+    });
   });
 });

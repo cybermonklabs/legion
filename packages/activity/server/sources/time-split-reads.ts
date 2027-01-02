@@ -254,21 +254,36 @@ FROM events.legion_state_events_public
 WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(window.toNs))}`;
   },
 
-  /** The admission snapshots since the earliest transcript start and the preceding snapshot. */
+  /**
+   * The admission snapshots since the earliest transcript start and the preceding snapshot, and
+   * (`prior` 2) each snapshot that names an issue among the rows the read would take without its
+   * issue bound: `issuedAdmission` refuses an answer that holds one.
+   */
   admission(project: string, since: number, window: ExactWindow) {
     const fields = `toUnixTimestamp64Milli(at) AS at_ms, seq,
   JSONExtract(event, 'admission', 'waiting', 'Array(String)') AS waiting`;
-    const scope = `project = ${literal(project)} AND kind = 'admission'`;
+    // Legion writes an admission snapshot without an issue, and the table's key starts (project,
+    // issue_key): naming the empty issue reads that key range alone, not every row of the project,
+    // which grows with the project's other events. Legion's contract types the event with no issue
+    // but does not refuse one, so the last branch returns any snapshot that names one, in the
+    // window or not older than the predecessor, rather than leave it out unseen.
+    const scope = `project = ${literal(project)} AND issue_key = '' AND kind = 'admission'`;
+    const until = time(ceilMs(window.toNs));
     return `SELECT ${fields}, toUInt8(0) AS prior
 FROM events.legion_state_events_public
-WHERE ${scope} AND at >= ${time(since)} AND at < ${time(ceilMs(window.toNs))}
+WHERE ${scope} AND at >= ${time(since)} AND at < ${until}
 UNION ALL
 SELECT * FROM (
   SELECT ${fields}, toUInt8(1) AS prior
   FROM events.legion_state_events_public
   WHERE ${scope} AND at < ${time(since)}
   ORDER BY at DESC, seq DESC LIMIT 1
-)`;
+)
+UNION ALL
+SELECT ${fields}, toUInt8(2) AS prior
+FROM events.legion_state_events_public
+WHERE project = ${literal(project)} AND issue_key != '' AND kind = 'admission' AND at < ${until}
+  AND at >= (SELECT max(at) FROM events.legion_state_events_public WHERE ${scope} AND at < ${time(since)})`;
   },
 
   /** Observed PR state bounds and independent lifecycle evidence at the source cutoff. */
@@ -893,4 +908,17 @@ export function askSpans(openings: readonly AskOpeningRow[], closes: readonly As
     asks.set(opening.session_id, entries);
   }
   return asks;
+}
+
+/**
+ * The words that refuse an admission answer holding a snapshot that names an issue (`prior` 2), or
+ * null: the time split cannot tell where such a snapshot falls in the project's admission sequence.
+ */
+export function issuedAdmission(
+  project: string,
+  rows: readonly { prior?: number | boolean }[]
+): string | null {
+  return rows.some(({ prior }) => prior === 2)
+    ? `A Legion admission snapshot of project ${project} names an issue. The time split reads only admission snapshots with no issue, so this project's admission is unknown.`
+    : null;
 }

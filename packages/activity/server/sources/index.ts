@@ -17,6 +17,7 @@ import {
   experimentSourceDefinition,
   parseLegacyExperimentConfig,
   readExperimentMemberships,
+  readLabelMemberships,
 } from "./experiments";
 import { queries, revisionFloorRuns } from "./queries";
 import { parseSpanView, readSpanExperimentMembers } from "./spans";
@@ -744,7 +745,10 @@ export function createSources(
       if (!named) lastLinks = { ...links, hosts: [...links.hosts] };
     },
     // The transcript rules first; then the pod members that only the span view names. A session
-    // the transcript read names, as a member or as a note, keeps the transcript's answer.
+    // the transcript read names, as a member or as a note, keeps the transcript's answer. The
+    // labels' members come last: a label's experiment is its label's key, which no span names, so
+    // the writer's check that keeps a span member out of a session another row names never sees a
+    // label's row.
     async *experiments(cut, signal, onSessionRow, onSpanCoverage) {
       const held = new Set<string>();
       const note = (row: Parameters<NonNullable<typeof onSessionRow>>[0]) => {
@@ -764,6 +768,7 @@ export function createSources(
         signal,
         onSpanCoverage
       );
+      yield* readLabelMemberships(read, cut, signal);
     },
     async *markers(cut, signal) {
       const decode = decoder("marker", marker);
@@ -1111,6 +1116,7 @@ export function createSources(
           host: row.host,
           through: row.loaded,
           ...(transcriptThrough === undefined ? {} : { completeThrough: transcriptThrough }),
+          ...(row.heldSince === null ? {} : { heldSince: row.heldSince }),
           state:
             row.loaded === null
               ? "unknown"

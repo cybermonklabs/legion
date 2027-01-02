@@ -1,5 +1,19 @@
-import type { ZodType } from "zod";
+import { type ZodType, z } from "zod";
 import { errorSchema, type Receipt, type Selection, selectionParams } from "../../shared/contract";
+
+// A refusal under `/api/v2` is an RFC 9457 problem whose upper-case `code` names the same
+// condition as the old routes' lower-case one, and whose `detail` is the server's words.
+const problemSchema = z.object({ code: z.string().min(1), detail: z.string().min(1) });
+
+/** The code and words of a refusal in either shape, or null when the body is neither. */
+function refusalOf(body: unknown): { code: string; message: string } | null {
+  const error = errorSchema.safeParse(body);
+  if (error.success) return error.data.error;
+  const problem = problemSchema.safeParse(body);
+  return problem.success
+    ? { code: problem.data.code.toLowerCase(), message: problem.data.detail }
+    : null;
+}
 
 const revisionHeader = "Activity-Revision";
 const unreadableBody = Symbol("unreadable Activity response body");
@@ -148,8 +162,8 @@ export async function untilWarm(
         .clone()
         .json()
         .catch(() => null);
-      const error = errorSchema.safeParse(body);
-      const code = error.success ? error.data.error.code : undefined;
+      const refusal = refusalOf(body);
+      const code = refusal?.code;
       const warming = warmingCodes.has(code ?? "");
       const delay = Number(response.headers.get("Retry-After"));
       if (
@@ -164,8 +178,8 @@ export async function untilWarm(
       // While warming, the server's own words say what it reads. A busy server has not started
       // this read, so the page must not say that it reads.
       report(
-        warming && error.success
-          ? error.data.error.message
+        warming && refusal
+          ? refusal.message
           : code === "busy"
             ? `The server is busy, so this read has not started. This page asks again in ${seconds} s.`
             : null
@@ -190,9 +204,8 @@ export async function readActivityResponse<T>(
       const result = schema.safeParse(body);
       if (result.success) return result.data;
     } else {
-      const error = errorSchema.safeParse(body);
-      if (error.success)
-        throw new ActivityReadError(error.data.error.message, error.data.error.code);
+      const refusal = refusalOf(body);
+      if (refusal) throw new ActivityReadError(refusal.message, refusal.code);
     }
     if (response.headers.has(revisionHeader))
       for (const observe of activityRevisions) observe(null);

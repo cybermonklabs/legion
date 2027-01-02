@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import guide from "./agent-guide.md" with { type: "text" };
+import { answerCachePath, openAnswerCache, resetAnswerCache } from "./answer-cache";
 import { serveAssets } from "./assets";
 import {
   firstGenerationGate,
@@ -16,7 +17,7 @@ import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import { issueTimelineReplayVisibility } from "./model/issue-timeline";
 import { surfaceHistoryReserveMs } from "./model/surface-history";
-import { serveReads, startReadPool } from "./read-pool";
+import { restartDelayMs, serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
 import { createReader, refreshRetryDelaysMs, surfaceRetryDelaysMs } from "./sources/store";
@@ -42,10 +43,31 @@ const config = z.object({
   ACTIVITY_READ_WORKERS: positiveInteger.default(2),
 });
 
+// Every process of one service opens the same answers file under the same revision.
+const answersOf = (settings: z.output<typeof config>) =>
+  openAnswerCache(
+    answerCachePath(resolve(settings.ACTIVITY_DB_PATH)),
+    settings.ACTIVITY_REVISION ?? "unversioned"
+  );
+
+// A background surface process that ran this long before it stopped starts again at once.
+const backgroundSteadyMs = 60_000;
+
 /** The file that the service's child processes run, and the surfaces that every process serves. */
 export type ServiceEntry = { path: string; surfaces: readonly SurfaceModule[] };
 
-export async function start(env: NodeJS.ProcessEnv = process.env, entry?: ServiceEntry) {
+/** What a test may change in a service it starts. */
+export type StartOptions = {
+  /** The wait before a background surface process that stopped starts again, after `failures`
+   * stops in a row. */
+  backgroundRestartMs?: (failures: number) => number;
+};
+
+export async function start(
+  env: NodeJS.ProcessEnv = process.env,
+  entry?: ServiceEntry,
+  { backgroundRestartMs = restartDelayMs }: StartOptions = {}
+) {
   checkSurfaceLauncher();
   const settings = config.parse(env);
   const web = resolve(settings.ACTIVITY_WEB_DIST);
@@ -64,6 +86,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     if (!(cause instanceof Error && "code" in cause && cause.code === "EEXIST")) throw cause;
   }
   registry.openWriter(dbPath).close();
+  resetAnswerCache(answerCachePath(dbPath));
   // Until the first generation is published, health and data reads say how its build goes: the
   // writer's last stage, or the refresh that failed and when the next try runs.
   const firstGeneration = firstGenerationWatch();
@@ -164,6 +187,21 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
         () => readFirstGeneration(dbPath)
       ),
     });
+    // Work that outlives requests, such as warming answers, starts once reads are served.
+    const runInBackground = (name: string, failures = 0) => {
+      if (lifetime.signal.aborted) return;
+      const startedAt = performance.now();
+      const child = spawnSurfaceChild(entryPath, env, name, () => undefined);
+      children.add(child);
+      void child.exited.then(() => {
+        children.delete(child);
+        if (lifetime.signal.aborted) return;
+        const inRow = performance.now() - startedAt < backgroundSteadyMs ? failures + 1 : 1;
+        console.error("An Activity background process stopped.", name);
+        setTimeout(() => runInBackground(name, inRow), backgroundRestartMs(inRow)).unref();
+      });
+    };
+    for (const { name } of registry.backgroundProcesses()) runInBackground(name);
     // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event
     // loop.
     writer = superviseWriter(
@@ -356,6 +394,7 @@ async function read(
       model,
       sources: createSources(env, store),
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
+      answers: answersOf(settings),
     })
   );
   // After a publish, the worker loads the new generation's points in slices while it serves.
@@ -386,6 +425,7 @@ async function surfaceChild(
       sources: createSources(env, store),
       store,
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
+      answers: answersOf(settings),
     },
     { send, receive: (handler) => process.on("message", handler) }
   );

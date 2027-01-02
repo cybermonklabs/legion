@@ -1,13 +1,14 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { statSync } from "node:fs";
+import { mkdtempSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { firstGenerationWatch } from "../first-generation";
 import type { Sources } from "../sources/types";
 import { loadActivityPointsSlice } from "./activity-index";
 import {
+  forgetMemoryImages,
   type Model,
   migrate,
   openModel,
@@ -503,9 +504,13 @@ test("rejects duplicate markers before fetching the heavy session rows", async (
 });
 
 // The row migrates and publishes a SQLite file, so a busy shared disk would set its time.
-const walDirectory = temporaryDirectories("activity-wal", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: a removal starts a process, and one after each row took much of this file's time.
+const walDirectoryRoot = temporaryDirectory("activity-wal", {
   root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
+const walDirectory = (suffix?: string) =>
+  mkdtempSync(join(walDirectoryRoot, `${suffix ?? "row"}-`));
 
 test("a read model that an earlier build migrated through core.015 gets the claims stamp and reads", async () => {
   const path = join(await walDirectory(), "core015.sqlite");
@@ -1375,5 +1380,73 @@ test("after an older writer's publish, the next publish rebuilds every observed 
     ]);
   } finally {
     model.close();
+  }
+});
+
+test("a model opened in memory starts from its own migrations, and not from another model's rows", () => {
+  const probe = "SELECT name FROM sqlite_schema WHERE name = 'memory_image_probe'";
+  const applied = (model: Model) =>
+    model.db.query<{ id: string }, []>("SELECT id FROM schema_migrations ORDER BY id").all();
+  const models: Model[] = [];
+  const open = (migrations?: Parameters<typeof openModel>[1]) => {
+    const model = openModel(":memory:", migrations);
+    models.push(model);
+    return model;
+  };
+  const withProbe = () =>
+    open([{ id: "test.memory-image", sql: "CREATE TABLE memory_image_probe (x INTEGER) STRICT" }]);
+  try {
+    // No copy is kept when the check starts, as for the first models of a process: a test before
+    // this one that opened a model in memory must not hide a copy kept under the wrong key.
+    forgetMemoryImages();
+    // A list with one more migration first: a model of the package's own list must not take its
+    // table, as it would from a copy kept for the path alone.
+    const probed = withProbe();
+    expect(probed.db.query(probe).get()).toEqual({ name: "memory_image_probe" });
+    probed.db.run("INSERT INTO memory_image_probe VALUES (1)");
+    expect(withProbe().db.query("SELECT count(*) AS n FROM memory_image_probe").get()).toEqual({
+      n: 0,
+    });
+    const first = open();
+    expect(first.db.query(probe).get()).toBeNull();
+    first.db.run("INSERT INTO issues VALUES ('DEMO-1', 'DEMO', NULL, NULL)");
+    const second = open();
+    expect(second.db.query("SELECT count(*) AS n FROM issues").get()).toEqual({ n: 0 });
+    expect(applied(second)).toEqual(applied(first));
+    // A list with the same migration IDs and other SQL must not take the probe list's copy, as it
+    // would from a copy kept for the IDs alone.
+    const other = open([
+      { id: "test.memory-image", sql: "CREATE TABLE memory_image_other (y INTEGER) STRICT" },
+    ]);
+    expect(
+      other.db
+        .query("SELECT name FROM sqlite_schema WHERE name LIKE 'memory_image_%' ORDER BY name")
+        .all()
+    ).toEqual([{ name: "memory_image_other" }]);
+    // A list with the probe's SQL under another ID must record its own ID, as it would not from a
+    // copy kept for the SQL alone.
+    const renamed = open([
+      {
+        id: "test.memory-image-renamed",
+        sql: "CREATE TABLE memory_image_probe (x INTEGER) STRICT",
+      },
+    ]);
+    const renamedIds = applied(renamed).map(({ id }) => id);
+    expect([
+      renamedIds.includes("test.memory-image-renamed"),
+      renamedIds.includes("test.memory-image"),
+    ]).toEqual([true, false]);
+    // The probe's ID and SQL with a presentWhen that holds: the migration counts as applied and its
+    // SQL does not run, as it would run in a copy kept without the presentWhen.
+    const present = open([
+      {
+        id: "test.memory-image",
+        sql: "CREATE TABLE memory_image_probe (x INTEGER) STRICT",
+        presentWhen: "SELECT 1",
+      },
+    ]);
+    expect(present.db.query(probe).get()).toBeNull();
+  } finally {
+    for (const model of models) model.close();
   }
 });

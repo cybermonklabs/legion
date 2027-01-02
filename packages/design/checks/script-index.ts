@@ -58,7 +58,8 @@ export class ScriptIndex {
       target: ts.ScriptTarget.ES2022,
       types: [],
     };
-    const host = ts.createCompilerHost(options, true);
+    const host = ts.createCompilerHost(options);
+    host.jsDocParsingMode = ts.JSDocParsingMode.ParseForTypeErrors;
     const { getSourceFile } = host;
     host.getCurrentDirectory = () => root;
     host.fileExists = (path) => texts.has(path) || ts.sys.fileExists(path);

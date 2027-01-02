@@ -54,6 +54,8 @@ function scopeLabel(scope: Scope): string {
       return `Project: ${scope.project}`;
     case "experiments":
       return `${scope.ids.length === 1 ? "Experiment" : "Experiments"}: ${scope.ids.join(" + ")}`;
+    case "label":
+      return `Experiment: ${scope.project}/${scope.label}`;
     case "all":
       return "All projects";
   }

@@ -1,4 +1,5 @@
 import { workTimeClassification } from "../../../shared/timeline";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { type Model, openModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
 import { iso, withSelection } from "../../selection";
@@ -6,7 +7,7 @@ import caseFile from "../../sources/mlflow-record-cases.json";
 import { type Experiment, experimentSchema } from "./contract";
 import { migrations } from "./index";
 import { mergeFactsSurface } from "./merges";
-import { merge, modified } from "./merges.fixture";
+import { merge } from "./merges.fixture";
 import { type ExperimentConfiguration, readExperiment } from "./read";
 import { withExperimentSelection } from "./window";
 
@@ -18,13 +19,17 @@ const configured: ExperimentConfiguration = { project: fixtureProject };
 export const day = { from: at("2026-12-26T00:00:00Z"), to: at("2026-12-27T00:00:00Z") };
 
 /**
- * The record's six metrics, from the shared cases' expected record, not from this package's
+ * The record's eleven metrics, from the shared cases' expected record, not from this package's
  * code. The parse refuses a name the answer would refuse.
  */
 export const caseMetrics = experimentSchema.shape.record.shape.metrics.parse(
   caseFile.cases[0]?.record.metrics
 );
 
+/**
+ * An in-memory read model of one generation `g` over `span`, with four members of `forest-exp-a`
+ * on two hosts and one of `exp-b`: their roles, spans, work coverage and uncounted work.
+ */
 export function experimentModel(span: { from: number; to: number } = day) {
   const model = openModel(":memory:", migrations);
   model.db.run(
@@ -39,7 +44,7 @@ export function experimentModel(span: { from: number; to: number } = day) {
     ["forest-exp-a", "box-1", "no-coverage", "prover", '["experiment_path"]'],
     ["forest-exp-a", "box-2", "unmeasured", "prover", '["experiment_path"]'],
     ["forest-exp-a", "box-2", "uncounted", "reviewer", '["experiment_path"]'],
-    ["linux-exp-b", "box-3", "elsewhere", "prover", '["experiment_repository"]'],
+    ["exp-b", "box-3", "elsewhere", "prover", '["experiment_repository"]'],
   ] as const) {
     model.db.run("INSERT INTO experiment_memberships VALUES (?, ?, ?, NULL, ?, ?, NULL, ?)", [
       experiment,
@@ -67,6 +72,17 @@ export function experimentModel(span: { from: number; to: number } = day) {
     "INSERT INTO uncounted_work VALUES ('box-2', 'uncounted', 'recovery_unavailable'), ('box-2', 'unmeasured', 'recovery_unavailable')"
   );
   return Object.assign(model, { [Symbol.dispose]: () => model.close() });
+}
+
+/**
+ * `experimentModel` whose membership records the store shows complete through the span's end
+ * (`proveMembership`), for a test of the sums, counts and rankings that are null while they are
+ * not. Production has no such proof yet.
+ */
+export function provedExperimentModel(span: { from: number; to: number } = day) {
+  const model = experimentModel(span);
+  proveMembership(model);
+  return model;
 }
 
 export const prepared = (
@@ -166,8 +182,9 @@ export function recordStored(model: Model, record: StoredRecord = {}) {
   );
 }
 
-export function proofMerged(model: Model, number: number, mergedAt: number) {
-  merge(model.db, number, mergedAt, [modified("F/Proof.lean", 1, 0)], {
+/** A merged pull request of `forest-exp-a`, in the merge facts read `mergesRead` keeps. */
+export function pullMerged(model: Model, number: number, mergedAt: number) {
+  merge(model.db, number, mergedAt, {
     experiment: "forest-exp-a",
     since: readSince,
     factRepo: repo,
@@ -185,6 +202,20 @@ export const read = (
     {
       scope: { kind: "experiments", ids },
       window: { from: iso(window.from), to: iso(window.to) },
+    },
+    (selected) => readExperiment(model.db, selected, configured)
+  );
+
+/**
+ * The Experiment item read of `project`'s label over the day, through the selection as the route
+ * reads it, configured for another project, so the label's own project must be the one asked.
+ */
+export const readLabel = (model: Model, label: string, project = "ACME") =>
+  withSelection(
+    model,
+    {
+      scope: { kind: "label", project, label },
+      window: { from: iso(day.from), to: iso(day.to) },
     },
     (selected) => readExperiment(model.db, selected, configured)
   );
@@ -214,6 +245,20 @@ export const workHour = (
     start,
     workTimeClassification.classifierVersion,
     ms,
+  ]);
+/**
+ * Certifies the member's work through `through`. A member with neither a certification nor a census
+ * row may hold work no read took, so a test that sums a member's work certifies it.
+ */
+export const certify = (
+  model: Model,
+  [host, session]: readonly [string, string],
+  through: number
+) =>
+  model.db.run("INSERT OR REPLACE INTO session_work_coverage VALUES (?, ?, ?)", [
+    host,
+    session,
+    through,
   ]);
 export const measured = ["box-1", "measured"] as const;
 export const noCoverage = ["box-1", "no-coverage"] as const;

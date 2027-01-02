@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { replicaStatusUnavailable, spanMembershipSource } from "../../../shared/contract";
+import { spanMembershipSource } from "../../../shared/contract";
+import { experimentItemSchema } from "../../../shared/experiment-api";
 import { callerHeader, createHandler } from "../../http";
 import { openModel } from "../../model";
 import { withSelection } from "../../selection";
@@ -10,7 +11,7 @@ import { createReader, type StoreReader } from "../../sources/store";
 import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { migrations as pullsMigrations } from "../pulls/schema";
-import { experimentSchema, modelCostUnverified, noToolHistory } from "./contract";
+import { modelCostUnverified, noToolHistory } from "./contract";
 import { gradeBaselineMs, gradesRefresh } from "./grades";
 import { migrations as experimentMigrations, routes as experimentRoutes } from "./index";
 import { readExperiment, readExperimentList } from "./read";
@@ -60,6 +61,24 @@ function sourcesFor(
       return [];
     },
   };
+}
+
+// The top-level item takes the launch's own ID, so it holds this file's launcher rows.
+async function readItem(handle: (request: Request) => Promise<Response>, experiment: string) {
+  const window = new URLSearchParams({
+    from: new Date(cut.from).toISOString(),
+    to: new Date(cut.to).toISOString(),
+  });
+  const reply = await withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
+    handle(
+      new Request(
+        `http://localhost/api/v2/activity/experiments/${encodeURIComponent(experiment)}?${window}`,
+        { headers: { [callerHeader]: "fixture@example.test" } }
+      )
+    )
+  );
+  expect(reply.status).toBe(200);
+  return experimentItemSchema.parse(await reply.json());
 }
 
 async function firstGeneration(
@@ -169,18 +188,20 @@ test("the first Experiment page keeps its new member and sends tool time and mod
   );
 });
 
+const replicaUnchecked =
+  "the grade read for exp-a may be incomplete: replica status is unavailable for events.graded_runs";
 test.each([
-  [true, true],
-  [false, true],
-  [true, false],
-  [false, false],
+  [true, true, replicaUnchecked],
+  [false, true, null],
+  [true, false, `the scoped grade read lists no measure for exp-a. ${replicaUnchecked}`],
+  [false, false, "the scoped grade read lists no measure for exp-a"],
 ])(
   "the Experiment API explains missing grades (replica unchecked: %s, saved grade: %s)",
-  async (statusMissing, hasEarlierGrade) => {
-    const experiment = "linux-exp-fixture";
+  async (statusMissing, hasEarlierGrade, reason) => {
+    const experiment = "exp-a";
     const scopedReads: { project: string; experiment: string; since: number; until: number }[] = [];
     const gradeReplicaProbes: string[] = [];
-    let refuseGrades = false;
+    let failGrades: number | undefined;
     const pushedAt = cut.from - 3_600_000;
     const upstream = Bun.serve({
       hostname: "127.0.0.1",
@@ -204,8 +225,9 @@ test.each([
           until: Number(form.get("param_until")),
         };
         scopedReads.push(scope);
-        if (scope.project !== fixtureProject || scope.experiment !== experiment || refuseGrades)
+        if (scope.project !== fixtureProject || scope.experiment !== experiment)
           return new Response(null, { status: 403 });
+        if (failGrades !== undefined) return new Response(null, { status: failGrades });
         const attribution = {
           project: scope.project,
           experiment_id: scope.experiment,
@@ -234,8 +256,9 @@ test.each([
               commit: "earlier",
               release_slug: null,
               release_commit: null,
-              run_id: "grade-1",
+              run_id: "1",
               run_attempt: 1,
+              result_count: 1,
               pushed_at: pushedAt,
               graded_at: pushedAt + 1,
               loaded_at: pushedAt + 2,
@@ -274,54 +297,42 @@ test.each([
       const handle = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
         createHandler(experimentRoutes({ model }))
       );
-      const selection = new URLSearchParams({
-        experiment,
-        from: new Date(cut.from).toISOString(),
-        to: new Date(cut.to).toISOString(),
-      });
-      const readPage = async () => {
-        const reply = await handle(
-          new Request(`http://localhost/api/experiment?${selection}`, {
-            headers: { [callerHeader]: "fixture@example.test" },
-          })
-        );
-        expect(reply.status).toBe(200);
-        return experimentSchema.parse(await reply.json());
-      };
+      const readPage = () => readItem(handle, experiment);
       const page = await readPage();
-      expect(page.graded.functionsAdded).toBeNull();
-      expect(page.graded.repositories.map(({ before }) => before?.commit)).toEqual(
+      expect(page.grades.measures.map(({ before }) => before?.commit)).toEqual(
         hasEarlierGrade ? ["earlier"] : []
       );
-      const replica = page.receipt.coverage.find(({ source }) => source === gradeSource);
-      if (statusMissing) {
-        expect(replica).toMatchObject({ state: "unknown", detail: replicaStatusUnavailable });
-        expect(page.graded.reason).toContain(gradeSource);
-      } else expect(replica?.state).not.toBe("unknown");
-      expect(page.graded.reason).toEqual(expect.any(String));
-      if (!hasEarlierGrade) expect(page.graded.reason).toContain(experiment);
+      expect(page.grades.reason).toBe(reason);
       if (hasEarlierGrade) {
-        expect(page.graded.measures?.[0]).toMatchObject({
+        expect(page.grades.measures[0]).toMatchObject({
           measure: "fixtures",
-          before: { commit: "earlier", functions: 3, proofs: 3, links: 3 },
+          before: { commit: "earlier", build_functions: 3, build_proofs: 3, build_links: 3 },
           runs: statusMissing ? null : [],
           added: null,
         });
-        refuseGrades = true;
-        await model.refresh(
-          { ...sources, proveReplica: store.proveReplica },
-          { ...cut, observedAt: cut.observedAt + 2 },
-          signal,
-          [gradesRefresh(store, fixtureProject)]
-        );
-        const held = await readPage();
-        expect(held.graded.measures).toEqual(page.graded.measures);
-        expect(held.graded.repositories).toEqual(page.graded.repositories);
+        const failedRefresh = async (status: number, observedAt: number) => {
+          failGrades = status;
+          await model.refresh(
+            { ...sources, proveReplica: store.proveReplica },
+            { ...cut, observedAt },
+            signal,
+            [gradesRefresh(store, fixtureProject)]
+          );
+          return readPage();
+        };
+        const held = await failedRefresh(504, cut.observedAt + 2);
+        expect(held.grades.measures).toEqual(page.grades.measures);
         expect(held.sources.grades).toMatchObject({
-          observedAt: page.sources.grades.observedAt,
+          observed_at: page.sources.grades.observed_at,
           version: "2026-12-27T07:15:00.000Z",
-          failure: { kind: "refused", httpStatus: 403 },
         });
+        const timedOut = "the scoped grade read timed out (HTTP 504)";
+        expect(held.grades.reason).toBe(reason === null ? timedOut : `${timedOut}. ${reason}`);
+        // A refusal may mean the caller lost access, so nothing kept is served.
+        const refused = await failedRefresh(403, cut.observedAt + 3);
+        const refusal = "the store refused the scoped grade read (HTTP 403)";
+        expect(refused.grades).toEqual({ measures: [], reason: refusal });
+        expect(refused.sources.grades).toMatchObject({ observed_at: null, reason: refusal });
       }
     } finally {
       model.close();
@@ -352,9 +363,10 @@ test("the first Experiment response names the host when its member's committed r
 
 test("a first-generation candidate without committed membership gives unknown coverage, tools and cost", async () => {
   const { page, list, members } = await firstGeneration([], {
-    async *experimentStore(sql, _params, decode) {
-      // The span read names no member here.
-      if (sql.includes(defaultSpanView)) return;
+    async *experimentStore(sql, params, decode) {
+      // The experiment source also reads issue labels, which binds the issue keys, and the span
+      // view; this fixture answers the membership read alone, and the span read names no member.
+      if ("issueKeys" in params || sql.includes(defaultSpanView)) return;
       yield decode({
         host: member.host,
         sessionId: member.sessionId,
@@ -386,6 +398,9 @@ test("a first-generation candidate without committed membership gives unknown co
 test("the Experiment page and list count a member that only the span view names, and mark the counts partial", async () => {
   const { page, list, members } = await firstGeneration([member], {
     async *experimentStore(sql, _params, decode) {
+      // The project's label ties are read on their own; this fixture answers the transcript and
+      // span reads, and no row of the label read.
+      if (sql.includes("'issue_label' AS evidence")) return;
       if (sql.includes(defaultSpanView)) {
         yield decode({
           sessionId: "one-call-run",
@@ -422,8 +437,8 @@ test.each([undefined, "before migration", "rolled-back writer"] as const)(
     const { page, list, members } = await firstGeneration([], {
       catalogState,
       linkedIssueHost: member.host,
-      async *experimentStore(sql, _params, decode) {
-        if (sql.includes(defaultSpanView)) return;
+      async *experimentStore(sql, params, decode) {
+        if ("issueKeys" in params || sql.includes(defaultSpanView)) return;
         yield decode({
           host: member.host,
           sessionId: "linked-session",

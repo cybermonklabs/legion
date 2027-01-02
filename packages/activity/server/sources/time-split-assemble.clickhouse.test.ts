@@ -14,6 +14,7 @@ import {
   type AdmissionRow,
   type CiRunRow,
   type IntervalRow,
+  issuedAdmission,
   type PullRequestSpanRow,
   type ToolCallRow,
   timeSplitSql,
@@ -404,11 +405,11 @@ storeTest(
 storeTest("admission carries the last pre-session snapshot into a later read", async () => {
   const since = 10 * hours;
   const snapshots = inline(
-    "project String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String",
+    "project String, issue_key String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String",
     [
-      `('EXA','admission',${ts(7 * hours)},1,'{"admission":{"waiting":[]}}')`,
-      `('EXA','admission',${ts(8 * hours)},2,'{"admission":{"waiting":["EXA-1"]}}')`,
-      `('EXA','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
+      `('EXA','','admission',${ts(7 * hours)},1,'{"admission":{"waiting":[]}}')`,
+      `('EXA','','admission',${ts(8 * hours)},2,'{"admission":{"waiting":["EXA-1"]}}')`,
+      `('EXA','','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
     ]
   );
   const bounds = window(since, 15 * hours);
@@ -502,6 +503,50 @@ storeTest("admission carries the last pre-session snapshot into a later read", a
     sources: missingAdmission,
   });
 });
+
+storeTest(
+  "an admission snapshot that names an issue in the read's scope refuses the answer, and none is dropped unseen",
+  async () => {
+    const since = 10 * hours;
+    const bounds = window(since, 15 * hours);
+    const snapshot = (issue: string, at: number, seq: number) =>
+      `('EXA',${quote(issue)},'admission',${ts(at)},${seq},'{"admission":{"waiting":[]}}')`;
+    const columns =
+      "project String, issue_key String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String";
+    const read = async (rows: string[]) => {
+      const answer = (await runOn(timeSplitSql.admission("EXA", since, bounds), {
+        "events.legion_state_events_public": inline(columns, rows),
+      })) as AdmissionRow[];
+      return {
+        issued: answer.filter(({ prior }) => prior === 2).map(({ seq }) => seq),
+        refused: issuedAdmission("EXA", answer) !== null,
+      };
+    };
+    const kept = [
+      snapshot("", 7 * hours, 1),
+      snapshot("", 8 * hours, 2),
+      snapshot("", 13 * hours, 4),
+    ];
+    // In the window, and newer than the predecessor at 8 h: both are rows the answer would take.
+    expect(await read([...kept, snapshot("EXA-1", 12 * hours, 3)])).toEqual({
+      issued: [3],
+      refused: true,
+    });
+    expect(await read([...kept, snapshot("EXA-1", 9 * hours, 3)])).toEqual({
+      issued: [3],
+      refused: true,
+    });
+    // Its control: one older than the predecessor, or after the window, is outside the answer.
+    expect(await read([...kept, snapshot("EXA-1", 7.5 * hours, 3)])).toEqual({
+      issued: [],
+      refused: false,
+    });
+    expect(await read([...kept, snapshot("EXA-1", 15 * hours, 3)])).toEqual({
+      issued: [],
+      refused: false,
+    });
+  }
+);
 
 function states(ranges: readonly [string, number, number][]) {
   const rows = ranges.map(

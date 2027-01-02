@@ -1,316 +1,327 @@
 import caseFile from "../../../../server/sources/mlflow-record-cases.json";
-import { type Experiment, experimentSchema } from "../../../../server/surfaces/experiment/contract";
+import { experimentItemSchema } from "../../../../shared/experiment-api";
+import type { ExperimentItem } from "./index";
+
+/*
+ * One experiment as the `/api/v2` item route answers it, with every name made up. Each answer goes
+ * through `experimentItemSchema`, the schema the server enforces, so a test renders only an answer
+ * a server may send.
+ */
+
+type Item = ExperimentItem;
+type Split = Pick<Item["total"], "parts" | "parts_unknown" | "parts_may_include">;
+type Part = keyof Split["parts"];
+type Session = Item["roles"][number]["top"][number];
 
 export const reasons = {
   sessions: "the sessions read did not finish",
   calls: "the calls read did not finish",
   merges: "the merges read did not finish",
   grades: "the grades read did not finish",
-  record: "the record read did not finish",
 } as const;
 export type SourceName = keyof typeof reasons;
 export const sourceNames = Object.keys(reasons) as SourceName[];
 export const hour = 3_600_000;
 export const mergesNotRead = "the merge facts were never read";
-export const coverageDetail = "the classifier has not read some sessions of box-1";
-export const repo = "acme/linux-exp-wren-one";
-export const repositoryId = 731104;
-export const runKey = "wren-one";
+/** The reason of each grader count while the fixture's answer holds none. */
+export const proofsUnknown = "no reading of the fixture's record in the window holds the count";
+/** The reason of each figure per grader count while the count added none. */
+export const noneAdded = "the grader counts none added in the window";
+/** The reason of each figure per grader count while the count fell. */
+export const countFell = "the grader counts fewer at the window's end than at its start";
+export const causesUnread = "the time split's causes are not read by this fixture";
+export const toolWorkUnread = "the fixture gives no tool work by class";
+export const repo = "fixture-org/linux-exp-wren-one";
+export const project = "WREN";
+export const label = "experiment:wren-one";
+export const experimentId = "wren-one";
+export const window = { from: "2026-12-20T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
 export const recordRunId = "5e0b7c3d9a1f42d8b6c0e7a9d3f15b84";
 export const recordRunName = "Wren one";
 export const recordRepository = "fixture-orchard/pear-lab";
 export const recordNoReading = "the fixture's run holds no reading in this window";
-/** The record's six metrics, from the shared cases' expected record, not from the page's code. */
-export const recordMetricKeys = experimentSchema.shape.record.shape.metrics.parse(
-  caseFile.cases[0]?.record.metrics
-);
+/** What the fixture run's readings may miss: the window runs past the record's last read. */
+export const recordPastRead =
+  "its record was last read at 2026-12-21T13:00:00.000Z, so the window after that read is not read yet";
+/** The record source's reason while the answer sends no record, as this fixture gives it. */
+export const recordNotSent = "this fixture reads no record";
+/** The record's eleven metrics, from the shared cases' expected record, not the page's code. */
+export const recordMetricKeys = experimentItemSchema.shape.record
+  .unwrap()
+  .shape.metrics.parse(caseFile.cases[0]?.record.metrics);
+/** The time of the fixture record's newest reading, which is its version and publication. */
+export const recordNewest = "2026-12-21T12:00:00.000Z";
 
 export const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 export const sha = (digit: string) => digit.repeat(40);
-const window = { from: "2026-12-20T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
-export const gradesUnavailable = "the scoped grade read is not available to this fixture";
-export const callsNotRead = "the call archive has no window answer for fixture batch 61";
-export const callsPartial = "the call archive covers 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC";
+
+const partNames = Object.keys(experimentItemSchema.shape.total.shape.parts.shape) as Part[];
+
+/** A time split whose given parts are known and every other part is null with `unknownReason`. */
+export function split(known: Partial<Record<Part, number>>, unknownReason = causesUnread): Split {
+  const parts = Object.fromEntries(partNames.map((part) => [part, known[part] ?? null]));
+  return {
+    parts: parts as Split["parts"],
+    parts_unknown: partNames
+      .filter((part) => known[part] === undefined)
+      .map((part) => ({ part, reason: unknownReason })),
+    parts_may_include: [],
+  };
+}
+
+const openParts = (work: number, waiting: number) => ({
+  work,
+  waiting,
+  stalled: 0,
+  interrupted: 0,
+  outside_classifier: 0,
+  residual_gap: 0,
+  unknown: 0,
+});
+
+export function session(sessionId: string, work: number, usd: number): Session {
+  return {
+    host: "box-1",
+    session_id: sessionId,
+    role: "prover",
+    issue_key: "WREN-1",
+    started_at: "2026-12-21T01:00:00.000Z",
+    ended_at: "2026-12-21T06:00:00.000Z",
+    hours: 5,
+    hours_unknown: null,
+    open_ms: work + 600_000,
+    open_ms_unknown: null,
+    ...split(openParts(work, 600_000)),
+    states: { model: work / 2, tool_work: work / 2 },
+    tools: [{ class: "bash", ms: 600_000, work_ms: null, starts: 30 }],
+    tools_unknown: null,
+    tools_work_unknown: toolWorkUnread,
+    model_calls: 40,
+    calls_unknown: null,
+    usd,
+    usd_unknown: null,
+    unpriced: 0,
+  };
+}
+
+const known = (observedAt: string, publishedAt: string) => ({
+  observed_at: observedAt,
+  version: publishedAt,
+  published_at: publishedAt,
+  reason: null,
+});
 
 export function fixture({
   old = null,
   neverRead = null,
-  kindsUnknown = false,
   mergesUnknown = false,
-  noRepository = false,
-  noProofs = false,
+  proofs = "known",
   unmeasured = 0,
-  perProof = null,
-  toolsState = "costed",
-  unreadHosts = [],
-  commits = [],
-  recordUnknown = false,
+  record = "none",
 }: {
+  /** A source whose newest publication is 185 minutes old, with its reason. */
   old?: SourceName | null;
+  /** A source the server never read, with its reason. */
   neverRead?: SourceName | null;
-  kindsUnknown?: boolean;
   mergesUnknown?: boolean;
-  noRepository?: boolean;
-  noProofs?: boolean;
-  unmeasured?: number | null;
-  perProof?: Partial<Experiment["perProof"]> | null;
-  toolsState?: Experiment["tools"]["state"];
-  unreadHosts?: string[];
-  commits?: Experiment["delivered"]["commits"];
-  recordUnknown?: boolean;
-} = {}) {
-  const proofs = noProofs ? 0 : 9;
-  const countsKnown = !kindsUnknown && !mergesUnknown;
-  const costed = toolsState === "costed";
-  const callsReason = costed
-    ? null
-    : toolsState === "partial"
-      ? callsPartial
-      : unreadHosts.length > 0
-        ? `the calls archive is missing an import for ${unreadHosts.join(", ")}`
-        : callsNotRead;
-  const kindsReason = "the store holds no changed files of these merges";
-  const changedPaths = (path: string) =>
-    kindsUnknown
-      ? { changedPaths: null, changedPathsReason: "comparison_unavailable" as const }
-      : { changedPaths: [{ path, reason: null }] };
-  const experiment: Experiment = {
-    receipt: {
-      scope: { kind: "experiments", ids: ["wren-one"] },
-      window,
-      label: "wren-one experiment",
-      generation: "7",
-      publishedAt: ago(2),
-      dataThrough: ago(2),
-      ageLimitSeconds: 600,
-      coverage: [
-        { source: "transcripts", host: "box-1", through: null, state: "complete", detail: null },
-        {
-          source: "intervals",
-          host: "box-1",
-          through: null,
-          state: "partial",
-          detail: coverageDetail,
-        },
-      ],
-      refreshError: null,
-    },
-    graded: {
-      repositories: [],
-      functionsAdded: null,
-      pointsAdded: null,
-      coversWindow: false,
-      reason: gradesUnavailable,
-    },
-    record: {
-      metrics: recordMetricKeys,
-      runs: [
-        {
-          experiment: "wren-one",
-          runId: recordRunId,
-          runName: recordRunName,
-          repository: recordRepository,
-          readings: recordUnknown
-            ? []
-            : [
-                {
-                  at: "2026-12-21T09:00:00.000Z",
-                  step: 11,
-                  values: { "checked.points": 0, "total.points": 12 },
-                },
-                {
-                  at: "2026-12-21T12:00:00.000Z",
-                  step: 17,
-                  values: { "checked.built.proofs": 31, "total.functions": 480 },
-                },
-              ],
-          reason: recordUnknown ? recordNoReading : null,
-          version: recordUnknown ? null : "2026-12-21T12:00:00.000Z",
-        },
-      ],
-      reason: recordUnknown ? recordNoReading : null,
-    },
-    delivered: mergesUnknown
+  /**
+   * The grader's counts over the window: 9 point theorems and 45 proved functions added, none
+   * added, a point count that fell by 2, or none read, each unknown with its reason. They are given
+   * apart from `record`: the page shows each as the answer sends it.
+   */
+  proofs?: "known" | "none" | "fell" | "unknown";
+  unmeasured?: number;
+  /**
+   * The record the answer sends: none (null, as a server with no record read sends it), one run
+   * with readings, the same readings that may miss the window past the record's last read, or one
+   * run with no reading in the window, unknown with its reason.
+   */
+  record?: "none" | "readings" | "partial" | "unknown";
+} = {}): Item {
+  const totalWork = 22.5 * hour;
+  const totalUsd = 54;
+  const graded = (start: number, end: number, total: number) =>
+    proofs === "unknown"
       ? {
-          rule: "A merge adds a proof when it raises the number of proved functions.",
-          repositories: noRepository ? [] : [{ repo, repositoryId, runKey }],
-          merges: null,
-          proofs: null,
-          proofChanges: null,
-          unknown: null,
-          reason: mergesNotRead,
-          days: [],
-          pulls: [],
-          commits: [],
+          start: null,
+          end: null,
+          added: null,
+          from: null,
+          through: null,
+          covers_window: null,
+          total: null,
+          reason: proofsUnknown,
         }
       : {
-          rule: "A merge adds a proof when it raises the number of proved functions.",
-          repositories: [{ repo, repositoryId, runKey }],
-          merges: 53,
-          proofs: kindsUnknown ? null : proofs,
-          proofChanges: kindsUnknown ? null : 4,
-          unknown: kindsUnknown ? 53 : 0,
-          reason: kindsUnknown ? kindsReason : null,
-          days: [
-            {
-              day: "2026-12-21T00:00:00.000Z",
-              merges: 5,
-              proofs: kindsUnknown ? null : noProofs ? 0 : 2,
-              proofChanges: kindsUnknown ? null : 1,
-            },
-          ],
-          pulls: [
-            {
-              repo,
-              repositoryId,
-              runKey,
-              number: 41,
-              sha: sha("a"),
-              mergedAt: "2026-12-21T09:00:00.000Z",
-              kind: kindsUnknown ? "unknown" : noProofs ? "other" : "proof",
-              ...changedPaths("Wren/Read/Proof.lean"),
-            },
-            {
-              repo,
-              repositoryId,
-              runKey,
-              number: 42,
-              sha: sha("b"),
-              mergedAt: "2026-12-21T12:00:00.000Z",
-              kind: kindsUnknown ? "unknown" : "proofChange",
-              ...changedPaths("Wren/Write/Proof.lean"),
-            },
-            {
-              repo,
-              repositoryId,
-              runKey,
-              number: 43,
-              sha: sha("d"),
-              mergedAt: "2026-12-21T15:00:00.000Z",
-              kind: kindsUnknown ? "unknown" : "other",
-              ...changedPaths("flake.lock"),
-            },
-          ],
-          commits,
-        },
+          start,
+          end,
+          added: end - start,
+          from: "2026-12-18T10:00:00.000Z",
+          through: "2026-12-21T09:00:00.000Z",
+          covers_window: true,
+          total,
+          reason: null,
+        };
+  const points = graded(
+    proofs === "known" ? 3 : 12,
+    proofs === "known" ? 12 : proofs === "fell" ? 10 : 12,
+    41
+  );
+  const functions = {
+    ...graded(100, proofs === "known" ? 145 : 100, 480),
+    linked: proofs === "unknown" ? null : 5,
+    unmeasured: proofs === "unknown" ? null : 20,
+  };
+  const perCount = (added: number | null) => {
+    if (added !== null && added > 0)
+      return {
+        work_ms: Math.floor(totalWork / added),
+        work_ms_reason: null,
+        usd: totalUsd / added,
+        usd_reason: null,
+        added,
+      };
+    const reason = added === null ? proofsUnknown : added === 0 ? noneAdded : countFell;
+    return { work_ms: null, work_ms_reason: reason, usd: null, usd_reason: reason, added };
+  };
+  const mergedPulls: Item["merged_pulls"] = mergesUnknown
+    ? { repositories: [repo], merges: null, reason: mergesNotRead, days: [], pulls: [] }
+    : {
+        repositories: [repo],
+        merges: 53,
+        reason: null,
+        days: [{ day: "2026-12-21T00:00:00.000Z", merges: 5 }],
+        pulls: [
+          { repo, number: 41, sha: sha("a"), merged_at: "2026-12-21T09:00:00.000Z" },
+          { repo, number: 42, sha: sha("b"), merged_at: "2026-12-21T12:00:00.000Z" },
+          { repo, number: 43, sha: sha("d"), merged_at: "2026-12-21T15:00:00.000Z" },
+        ],
+      };
+  const tools = [{ class: "bash", ms: 600_000, work_ms: null, starts: 120 }];
+  const published = ago(2);
+  const item: Item = {
+    experiment: experimentId,
+    label,
+    window,
+    total: {
+      sessions: 4,
+      sessions_unknown: null,
+      hours: 20,
+      hours_unknown: null,
+      open_ms: totalWork + 1_800_000,
+      open_ms_unknown: null,
+      ...split(openParts(totalWork, 1_800_000)),
+      unmeasured,
+      tools,
+      tools_unknown: null,
+      tools_work_unknown: toolWorkUnread,
+    },
     roles: [
       {
         role: "prover",
         sessions: 4,
-        parts: {
-          work: 22.5 * hour,
-          waiting: 1_800_000,
-          stalled: 0,
-          interrupted: 0,
-          outsideClassifier: 0,
-          residualGap: 0,
-          unknown: 0,
-        },
-        states: { model: 3_600_000, tool_work: 3_600_000 },
-        top: [
-          {
-            host: "box-1",
-            sessionId: "s-1",
-            role: "prover",
-            issueKey: "FIXTURE-1",
-            title: "Prove wren_read",
-            workMs: 3_600_000,
-            parts: null,
-            usd: 12.5,
-            usdReason: null,
-            workMsReason: null,
-            tools: [{ class: "bash", ms: 600_000 }],
-          },
-        ],
+        sessions_unknown: null,
+        hours: 20,
+        hours_unknown: null,
+        ...split(openParts(totalWork, 1_800_000)),
+        states: { model: totalWork / 2, tool_work: totalWork / 2 },
+        tools,
+        tools_unknown: null,
+        tools_work_unknown: toolWorkUnread,
+        model_calls: 160,
+        calls_unknown: null,
         usd: 48,
-        usdReason: null,
-        workMsReason: null,
+        usd_unknown: null,
+        unpriced: 0,
         unmeasured,
+        top: [session("s-1", hour, 12.5)],
+        top_unknown: null,
       },
     ],
-    total: {
-      sessions: 4,
-      parts: {
-        work: 22.5 * hour,
-        waiting: 1_800_000,
-        stalled: 0,
-        interrupted: 0,
-        outsideClassifier: 0,
-        residualGap: 0,
-        unknown: 0,
-      },
-      unmeasured,
-      workMsReason: null,
+    cost: {
+      usd: totalUsd,
+      usd_unknown: null,
+      model_calls: 180,
+      unpriced: 0,
+      uncosted: 0,
+      calls_unknown: null,
     },
-    perProof: {
-      ...(countsKnown
-        ? noProofs
-          ? {
-              workMs: null,
-              workMsReason: "no delivered proof in the window",
-              usd: null,
-              usdReason: "no delivered proof in the window",
-              proofs: 0,
-            }
-          : {
-              workMs: 2.5 * hour,
-              workMsReason: null,
-              usd: costed ? 6 : null,
-              usdReason: callsReason,
-              proofs: 9,
-            }
+    others: {
+      hosts: ["box-1"],
+      sessions: 2,
+      sessions_unknown: null,
+      usd: 6,
+      usd_unknown: null,
+      tools: [{ class: "bash", ms: 60_000, work_ms: null, starts: 4 }],
+      tools_unknown: null,
+      tools_work_unknown: toolWorkUnread,
+    },
+    merged_pulls: mergedPulls,
+    proofs: { points, functions },
+    per_proof: { points: perCount(points.added), functions: perCount(functions.added) },
+    grades: { measures: [], reason: "the scoped grade read is not available to this fixture" },
+    record:
+      record === "none"
+        ? null
         : {
-            workMs: null,
-            workMsReason: mergesUnknown ? mergesNotRead : kindsReason,
-            usd: null,
-            usdReason: mergesUnknown ? mergesNotRead : kindsReason,
-            proofs: null,
-          }),
-      ...perProof,
-    },
-    tools:
-      toolsState === "costed"
-        ? {
-            state: "costed",
-            from: window.from,
-            through: window.to,
-            classes: [{ class: "bash", ms: 600_000, calls: 120, byRole: { prover: 600_000 } }],
-          }
-        : toolsState === "partial"
-          ? {
-              state: "partial",
-              from: "2026-12-23T03:00:00.000Z",
-              through: "2026-12-25T18:00:00.000Z",
-              reason: callsPartial,
-            }
-          : { state: "notRead", hosts: unreadHosts, reason: callsReason ?? callsNotRead },
-    cost: costed
-      ? { usd: 54, usdReason: null, unpriced: 0, uncosted: 0 }
-      : { usd: null, usdReason: callsReason ?? callsNotRead, unpriced: null, uncosted: null },
-    others: costed
-      ? {
-          hosts: ["box-1"],
-          sessions: 2,
-          usd: 6,
-          usdReason: null,
-          tools: [{ class: "bash", ms: 60_000 }],
-        }
-      : null,
+            metrics: recordMetricKeys,
+            run_id: recordRunId,
+            run_name: recordRunName,
+            repository: recordRepository,
+            readings:
+              record === "unknown"
+                ? []
+                : [
+                    {
+                      at: "2026-12-21T09:00:00.000Z",
+                      step: 11,
+                      values: { "checked.points": 0, "total.points": 12 },
+                    },
+                    {
+                      at: recordNewest,
+                      step: 17,
+                      values: { "checked.built.proofs": 31, "total.functions": 480 },
+                    },
+                  ],
+            reason: record === "unknown" ? recordNoReading : null,
+            readings_unknown: record === "partial" ? recordPastRead : null,
+          },
     sources: {
-      sessions: { observedAt: ago(2), reason: reasons.sessions },
-      calls: { observedAt: ago(2), reason: reasons.calls },
-      merges: { observedAt: ago(2), reason: reasons.merges },
-      grades: { observedAt: ago(2), reason: reasons.grades },
-      // The record's reason shows whenever it is set, so a fresh record here has none.
-      record: {
-        observedAt: ago(2),
-        version: recordUnknown ? null : "2026-12-21T12:00:00.000Z",
-        reason: old === "record" || neverRead === "record" ? reasons.record : null,
+      sessions: known(published, published),
+      calls: known(published, published),
+      merges: {
+        observed_at: published,
+        version: "merge-publication-7",
+        published_at: published,
+        reason: null,
       },
+      grades: known(published, published),
+      record:
+        record === "readings" || record === "partial"
+          ? known(published, recordNewest)
+          : {
+              observed_at: published,
+              version: null,
+              published_at: null,
+              reason: record === "unknown" ? recordNoReading : recordNotSent,
+            },
     },
     notes: ["The grades of this experiment are unknown: its grader did not run."],
   };
-  if (old) experiment.sources[old].observedAt = ago(190);
-  if (neverRead) experiment.sources[neverRead].observedAt = null;
-  return experimentSchema.parse(experiment);
+  for (const name of sourceNames) {
+    const source = item.sources[name];
+    if (name === old) {
+      source.published_at = ago(185);
+      if (name !== "merges") source.version = source.published_at;
+      source.reason = reasons[name];
+    }
+    if (name === neverRead)
+      item.sources[name] = {
+        observed_at: null,
+        version: null,
+        published_at: null,
+        reason: reasons[name],
+      };
+  }
+  return experimentItemSchema.parse(item);
 }

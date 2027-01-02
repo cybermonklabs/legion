@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cutGuard, cutHostsSql, type OpenLoadWait, refuseCut } from "./cut-guard";
+import { cutGuard, cutHostsSql, cutSessionsSql, type OpenLoadWait, refuseCut } from "./cut-guard";
 import { createSources } from "./index";
 import { queries } from "./queries";
 import {
@@ -467,4 +467,20 @@ test("the points read waits for an open load at its after-check and gives each p
   );
   expect(points.map(({ sessionId }) => sessionId)).toEqual(["s1", "s2"]);
   expect(store.order).toEqual(["hosts", "activity", "hosts", "hosts", "sessions"]);
+});
+
+test("the session check reads each table once and a host's loads only at the batches its rows name", () => {
+  for (const toolCalls of [false, true])
+    for (const sessionsLatest of [false, true]) {
+      const sql = cutSessionsSql({ toolCalls, sessionsLatest });
+      const reads = [...sql.matchAll(/FROM ([\w.]+)/g)].map(([, relation]) => relation);
+      expect(reads).toEqual([
+        "transcripts.resets",
+        ...(toolCalls ? ["transcripts.tool_calls"] : []),
+        ...(sessionsLatest ? ["transcripts.sessions"] : []),
+        "transcripts.loads",
+      ]);
+      expect(sql).toMatch(/FROM transcripts\.loads FINAL\s+WHERE \(host, batch\) IN \(SELECT /);
+      expect(sql).not.toContain("host IN {hosts:Array(String)}");
+    }
 });

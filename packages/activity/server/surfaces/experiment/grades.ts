@@ -8,16 +8,24 @@ import {
   StoreResponseError,
   StoreUnavailableError,
 } from "../../sources/store";
-import { type GradeFailure, gradeFailureSchema } from "./contract";
-import { experimentIdOf, generationMembers } from "./merges";
+import { experimentIdsOf, generationMembers } from "./merges";
 import { scopedHourPieces } from "./scoped-hours";
 import { hourMs } from "./storage";
 
 const gradesView = "events.experiment_grade_facts_scoped";
+// The projection's times are `DateTime64(3, 'UTC')` (the grade read's plan); reading each
+// as epoch milliseconds keeps them exact, and a column of another type fails the read rather than
+// being decoded as a time. `ci_run` is not read: it is the projection's own check that the result
+// came from the grading job ("If a result exists, its `ci_run` must agree", in the same plan), and Activity
+// has no form of it to verify.
 const gradesSql = `SELECT kind, project, measure, experiment_id, run_key, state, reason,
-  covered_from, covered_until, listed_at, repository_id, repo, branch, \`commit\`, release_slug,
-  release_commit, run_id, run_attempt, pushed_at, graded_at, loaded_at, decision_url,
-  grade_failed, checked, totals, evidence
+  toUnixTimestamp64Milli(covered_from) AS covered_from,
+  toUnixTimestamp64Milli(covered_until) AS covered_until,
+  toUnixTimestamp64Milli(listed_at) AS listed_at, repository_id, repo, branch, \`commit\`,
+  release_slug, release_commit, run_id, run_attempt,
+  toUnixTimestamp64Milli(pushed_at) AS pushed_at, toUnixTimestamp64Milli(graded_at) AS graded_at,
+  toUnixTimestamp64Milli(loaded_at) AS loaded_at, result_count, decision_url, grade_failed,
+  checked, totals, evidence
 FROM ${gradesView}
   (project = {project:String}, experiment_id = {experiment_id:String},
     since = {since:Int64}, until = {until:Int64})`;
@@ -88,14 +96,19 @@ const integer = z.preprocess(
   (value) => (typeof value === "string" && /^-?\d+$/.test(value) ? Number(value) : value),
   z.int()
 );
+// No repository ID, workflow run ID or attempt number is 0 or below.
+const positive = integer.refine((value) => value > 0).nullable();
 const instant = integer.refine((value) => Number.isFinite(new Date(value).getTime())).nullable();
 const text = z.string().nullable();
+// The projection sends null where a field does not apply or cannot be verified, so an empty name
+// is a malformed answer, not an unknown one.
+const word = z.string().min(1).nullable();
 const attribution = z.object({
   project: z.string(),
   experiment_id: z.string(),
   measure: z.string().min(1),
   run_key: z.string().min(1),
-  state: text,
+  state: word,
   reason: text,
 });
 const rows = z.discriminatedUnion("kind", [
@@ -107,18 +120,19 @@ const rows = z.discriminatedUnion("kind", [
   }),
   attribution.extend({
     kind: z.literal("grade"),
-    repository_id: z.union([z.int().positive(), z.string().regex(/^[1-9]\d*$/)]).nullable(),
-    repo: text,
-    branch: text.optional(),
-    commit: text,
-    release_slug: text.optional(),
-    release_commit: text.optional(),
-    run_id: text,
-    run_attempt: integer.nullable(),
+    repository_id: positive,
+    repo: word,
+    branch: word.optional(),
+    commit: word,
+    release_slug: word.optional(),
+    release_commit: word.optional(),
+    run_id: positive,
+    run_attempt: positive,
     pushed_at: instant,
     graded_at: instant,
     loaded_at: instant.optional(),
-    decision_url: text.optional(),
+    result_count: integer.refine((value) => value >= 0).nullable(),
+    decision_url: word.optional(),
     grade_failed: z.union([z.boolean(), z.literal(0), z.literal(1)]).nullable(),
     checked: z.record(z.string(), z.union([z.number(), z.string(), z.null()])),
     totals: z.record(z.string(), z.union([z.number(), z.string(), z.null()])).optional(),
@@ -162,6 +176,13 @@ function decode(raw: unknown, project: string, piece: Piece): GradeFact {
 }
 
 const receiptPrefix = "grade-failure/v1:";
+/** The cause of a failed scoped grade read, with the provider's numeric facts when available. */
+const gradeFailureSchema = z.strictObject({
+  kind: z.enum(["missing_function", "refused", "timeout", "corrupt_answer"]),
+  httpStatus: z.int().min(100).max(599).optional(),
+  clickHouseCode: z.int().nonnegative().optional(),
+});
+type GradeFailure = z.infer<typeof gradeFailureSchema>;
 const receiptSchema = z.strictObject({ reason: z.string().min(1), failure: gradeFailureSchema });
 
 function gradeFailure(reason: string, failure: GradeFailure): SurfacePreparationError {
@@ -171,19 +192,28 @@ function gradeFailure(reason: string, failure: GradeFailure): SurfacePreparation
   );
 }
 
-/** Reads the scoped grade failure receipt, including the plain reasons kept by older writers. */
-export function gradeRefreshFailure(saved: string | null | undefined): {
-  reason: string | null;
-  failure?: GradeFailure;
-} {
-  if (!saved?.startsWith(receiptPrefix)) return { reason: saved ?? null };
+/**
+ * The reason in a scoped grade failure receipt, or the plain reason a failure with no receipt kept,
+ * and whether the earlier read may still be served. A refusal leaves it unknown ("A piece that is
+ * missing, refused or not covered makes that read unknown", INFRA-9398's API design), since the
+ * caller may no longer be allowed what was kept ("Recheck revocation for both paths", the grade
+ * read's plan). So does a receipt that does not parse, which cannot show it was not a
+ * refusal and gives no text of its own, since that may be a provider's payload.
+ */
+export function gradeRefresh(
+  saved: string | null | undefined
+): { reason: string | null; keepsRead: true } | { reason: string; keepsRead: false } {
+  if (!saved?.startsWith(receiptPrefix)) return { reason: saved ?? null, keepsRead: true };
   try {
     const parsed = receiptSchema.safeParse(JSON.parse(saved.slice(receiptPrefix.length)));
-    if (parsed.success) return parsed.data;
-  } catch {
-    return { reason: "the saved scoped grade failure could not be read" };
-  }
-  return { reason: "the saved scoped grade failure could not be read" };
+    if (parsed.success) {
+      const { reason, failure } = parsed.data;
+      return failure.kind === "refused"
+        ? { reason, keepsRead: false }
+        : { reason, keepsRead: true };
+    }
+  } catch {}
+  return { reason: "the saved scoped grade failure could not be read", keepsRead: false };
 }
 
 function safeGradeError(error: unknown): SurfacePreparationError {
@@ -260,8 +290,9 @@ async function readPiece(store: StoreReader, project: string, piece: Piece, sign
 }
 
 /**
- * Prepare only the configured project's launcher labels. Whole-hour pieces cover the refresh
- * cut and the seven days that may supply a baseline. Any failed piece keeps the prior write.
+ * Prepare only the configured project's experiments (`experimentIdsOf`). Whole-hour pieces cover
+ * the refresh cut and the seven days that may supply a baseline. Any failed piece keeps the prior
+ * write.
  */
 export function gradesRefresh(store: StoreReader, project: string): RefreshStep {
   return {
@@ -269,13 +300,7 @@ export function gradesRefresh(store: StoreReader, project: string): RefreshStep 
     timeoutReceipt: (reason) =>
       gradeFailure(`the scoped grade refresh timed out: ${reason}`, { kind: "timeout" }),
     async prepare(cut, signal, { db, generation }) {
-      const members = generationMembers(generation);
-      const ids = db
-        .query<{ id: string }, []>(
-          `SELECT DISTINCT experiment_id AS id FROM (${members}) ORDER BY id`
-        )
-        .all()
-        .flatMap(({ id }) => experimentIdOf(db, id, members).experimentId ?? []);
+      const ids = experimentIdsOf(db, project, generationMembers(generation));
       const startHour = Math.floor(cut.from / hourMs) * hourMs;
       const pieces = [
         ...scopedHourPieces(startHour - gradeBaselineMs, startHour),

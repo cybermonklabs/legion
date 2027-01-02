@@ -1,0 +1,220 @@
+import { expect, spyOn, test } from "bun:test";
+import { workTimeClassification } from "../../../shared/timeline";
+import { type SurfaceStepContext, surfaceStepBudgetMs } from "../../model";
+import { surfaceGenerationRead } from "../../model/surface-steps";
+import { partsUnknownOf, type SessionInput, splitSession } from "../../model/time-split";
+import { nullPairSessions, nullPairs } from "../../model/unlisted.fixture";
+import { cutHostsSql } from "../../sources/cut-guard";
+import type { StoreReader } from "../../sources/store";
+import * as assembly from "../../sources/time-split-assemble";
+import { day, experimentModel, hour } from "./read.fixture";
+import {
+  changedTimeSplitSessionsSql,
+  dropStaleReadsSql,
+  experimentTimeSplitRefresh,
+} from "./time-split-refresh";
+
+const legionReason = "no Legion launch event for this worker session";
+
+test("a session the experiment's issue ties found by a Legion title is a worker, and with no launch event its waits take the time split's Legion reason", async () => {
+  using model = experimentModel();
+  const { db } = model;
+  db.run("DELETE FROM experiment_memberships WHERE session_id NOT IN ('measured', 'no-coverage')");
+  // `measured` is tied to an issue by its Legion title and has no launch event; `no-coverage`
+  // has a launch event and no tie.
+  db.run(
+    `INSERT INTO memberships VALUES ('ACME-1', 'box-1', 'measured', NULL, 'worker', ?, NULL, '["title"]')`,
+    [day.from]
+  );
+  const sessions = ["measured", "no-coverage"];
+  const store: StoreReader = async function* <T>(
+    sql: string,
+    _params: unknown,
+    decode: (row: unknown) => T
+  ) {
+    if (sql === cutHostsSql)
+      yield decode({
+        host: "box-1",
+        state: "committed",
+        loads: 1,
+        batch: 1,
+        at: 1,
+        block: 1,
+        hash: "1",
+      });
+    if (sql.includes("system.columns")) yield decode({ n: "0" });
+    for (const session_id of sessions) {
+      if (sql.includes("transcripts.sessions_latest"))
+        yield decode({
+          host: "box-1",
+          session_id,
+          span_from: String(day.from),
+          span_to: String(day.from + hour),
+          parent_session: null,
+          title: null,
+        });
+      if (sql.includes("events.session_state_sets"))
+        yield decode({
+          host: "box-1",
+          session_id,
+          set_version: "1",
+          classifier_version: workTimeClassification.classifierVersion,
+          classified_from: String(day.from),
+          classified_to: String(day.from + hour),
+          in_window: [["message_wait", day.from, day.from + hour, "unknown", []]],
+        });
+    }
+    if (sql.includes("events.legion_worker_events_public"))
+      yield decode({
+        session: "no-coverage",
+        event_kind: "launch",
+        at_ms: String(day.from),
+        issue_key: "ACME-2",
+        worker_role: "worker",
+      });
+  };
+  const context: SurfaceStepContext = {
+    db,
+    generation: surfaceGenerationRead(db, "experiment_memberships"),
+    last: null,
+    budgetEndsAt: Date.now() + surfaceStepBudgetMs,
+  };
+  const assembled = spyOn(assembly, "assembleSessions");
+  try {
+    const cut = {
+      from: day.from,
+      to: day.from + hour,
+      observedAt: day.from + hour,
+      previous: null,
+    };
+    await experimentTimeSplitRefresh(store).prepare(cut, new AbortController().signal, context);
+    const inputs = new Map(
+      assembled.mock.results.flatMap(({ value }) => [...(value as Map<string, SessionInput>)])
+    );
+    const window = {
+      fromNs: BigInt(day.from) * 1_000_000n,
+      toNs: BigInt(day.from + hour) * 1_000_000n,
+    };
+    const verdict = (session: string) => {
+      const input = inputs.get(JSON.stringify(["box-1", session]));
+      if (input === undefined) throw new Error(`the refresh assembled no input for ${session}`);
+      const idle = partsUnknownOf(splitSession(input, window)).find(({ part }) => part === "idle");
+      return { kind: input.kind, idle: idle?.reason ?? null };
+    };
+    expect(verdict("measured")).toEqual({ kind: "worker", idle: legionReason });
+    // A launch event alone does not make a worker: the ties decide.
+    expect(verdict("no-coverage")).toEqual({ kind: "other", idle: null });
+  } finally {
+    assembled.mockRestore();
+  }
+});
+
+test("the change read reads the loads once with no FINAL, counts a batch by its newest load, and reads the other tables only at the loaded batches", () => {
+  const reads = [...changedTimeSplitSessionsSql.matchAll(/FROM ([\w.]+)( FINAL)?/g)].map(
+    ([, relation, final]) => `${relation}${final ?? ""}`
+  );
+  expect(reads).toEqual([
+    "transcripts.loads",
+    "events.session_batches",
+    "transcripts.resets FINAL",
+  ]);
+  expect(changedTimeSplitSessionsSql).toContain(
+    "HAVING max(loaded_at) < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')"
+  );
+  expect(
+    changedTimeSplitSessionsSql.match(/WHERE \(host, batch\) IN \(SELECT arrayJoin\(loaded\)\)/g)
+  ).toHaveLength(2);
+});
+
+test("an admission snapshot that names an issue refuses the project's admission answer, and one without does not", async () => {
+  const admissionOf = async (issued: boolean) => {
+    using model = experimentModel();
+    const { db } = model;
+    db.run("DELETE FROM experiment_memberships WHERE session_id != 'no-coverage'");
+    const store: StoreReader = async function* <T>(
+      sql: string,
+      _params: unknown,
+      decode: (row: unknown) => T
+    ) {
+      if (sql === cutHostsSql)
+        yield decode({
+          host: "box-1",
+          state: "committed",
+          loads: 1,
+          batch: 1,
+          at: 1,
+          block: 1,
+          hash: "1",
+        });
+      if (sql.includes("system.columns")) yield decode({ n: "0" });
+      if (sql.includes("transcripts.sessions_latest"))
+        yield decode({
+          host: "box-1",
+          session_id: "no-coverage",
+          span_from: String(day.from),
+          span_to: String(day.from + hour),
+          parent_session: null,
+          title: null,
+        });
+      if (sql.includes("events.legion_worker_events_public"))
+        yield decode({
+          session: "no-coverage",
+          event_kind: "launch",
+          at_ms: String(day.from),
+          issue_key: "ACME-2",
+          worker_role: "worker",
+        });
+      if (sql.includes("kind = 'admission'")) {
+        yield decode({ at_ms: String(day.from), seq: "1", waiting: [], prior: 0 });
+        if (issued) yield decode({ at_ms: String(day.from + 1), seq: "2", waiting: [], prior: 2 });
+      }
+    };
+    const context: SurfaceStepContext = {
+      db,
+      generation: surfaceGenerationRead(db, "experiment_memberships"),
+      last: null,
+      budgetEndsAt: Date.now() + surfaceStepBudgetMs,
+    };
+    const assembled = spyOn(assembly, "assembleSessions");
+    try {
+      const cut = {
+        from: day.from,
+        to: day.from + hour,
+        observedAt: day.from + hour,
+        previous: null,
+      };
+      await experimentTimeSplitRefresh(store).prepare(cut, new AbortController().signal, context);
+      return assembled.mock.calls.map(([answers]) => answers.admission);
+    } finally {
+      assembled.mockRestore();
+    }
+  };
+  expect(await admissionOf(true)).toEqual([
+    {
+      asked: ["ACME"],
+      refused:
+        "A Legion admission snapshot of project ACME names an issue. The time split reads only admission snapshots with no issue, so this project's admission is unknown.",
+    },
+  ]);
+  expect(
+    (await admissionOf(false)).map((answer) => "rows" in answer && answer.rows.length)
+  ).toEqual([1]);
+});
+
+test("the stale-read delete keeps each read a member pair with a null could name, as NOT IN does", () => {
+  using model = experimentModel();
+  const add = model.db.query(
+    "INSERT INTO experiment_time_split_reads VALUES (?, ?, 0, 10, NULL, NULL, NULL, 0)"
+  );
+  for (const [host, session] of nullPairSessions) add.run(host, session);
+  model.db.run(dropStaleReadsSql, [0, nullPairs, "[]"]);
+  expect(
+    model.db
+      .query("SELECT host, session_id FROM experiment_time_split_reads ORDER BY host, session_id")
+      .values()
+  ).toEqual([
+    ["box-1", "listed"],
+    ["box-1", "named-by-null"],
+    ["box-9", "any"],
+  ]);
+});

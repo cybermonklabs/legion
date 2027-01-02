@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { replicaStatusUnavailable } from "../../shared/contract";
 import { replicaProofStampPrefix } from "../sources/replica";
 import type { ReadCut } from "../sources/types";
+import { stampCommit } from "./commit-stamp";
 import { type Generation, openReadModel, type ReadModel } from "./index";
 import { uncheckedSurfaceHistory } from "./replica-recovery";
 import {
@@ -64,6 +65,7 @@ function publishHistory(
         throw new Error("A history checkpoint must move earlier or complete.");
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) return false;
+      stampCommit(model.db);
       const unavailable = typeof proof === "object" ? proof.unavailable : [];
       if (unavailable.length > 0) {
         keepUnknownReplicaCoverage(model.db, surface, unavailable);
@@ -257,7 +259,8 @@ export async function fillSurfaceHistory(
                 progressed && !refused ? null : reason,
                 fullTurn && !progressed
               );
-            }
+            } else return;
+            stampCommit(model.db);
           })
           .immediate();
       }

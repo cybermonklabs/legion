@@ -288,14 +288,10 @@ function checkTypedScripts(
   }
 }
 
-export async function designViolations(
-  files: readonly SourceFile[],
-  theme: ThemeTokens,
-  stylesheet: string,
-  themeFiles: readonly string[] = [],
-  sourceRoot = dirname(resolve(stylesheet))
-): Promise<DesignViolation[]> {
-  const loaded = await rules();
+function collector(loaded: ReadonlyMap<string, DesignRule>): {
+  found: Map<string, DesignViolation>;
+  push: Push;
+} {
   const found = new Map<string, DesignViolation>();
   const push: Push = (violation) => {
     const text = violation.text.replace(/\s+/g, " ").trim();
@@ -303,15 +299,15 @@ export async function designViolations(
     const says = loaded.get(violation.rule)?.says ?? MARK_SAYS;
     if (!found.has(key)) found.set(key, { ...violation, text, says });
   };
-  const scripts = files.filter((file) => /\.[cm]?[jt]sx?$/.test(file.path));
-  const index = new ScriptIndex(scripts);
-  await checkClasses(scripts, index, stylesheet, theme, loaded, push);
-  for (const file of files.filter((each) => each.path.endsWith(".css"))) {
-    checkStylesheet(file, themeFiles.includes(file.path), theme, loaded, push);
-  }
-  for (const file of scripts) checkScript(file, index, loaded, push);
-  checkTypedScripts(scripts, index, resolve(sourceRoot), loaded, push);
+  return { found, push };
+}
 
+const scriptsOf = (files: readonly SourceFile[]) =>
+  files.filter((file) => /\.[cm]?[jt]sx?$/.test(file.path));
+
+type Marks = ReadonlyMap<string, Map<number, { rule: string | undefined; reasoned: boolean }>>;
+
+function unreasonedMarks(files: readonly SourceFile[], push: Push): Marks {
   const marks = new Map(files.map((file) => [file.path, marksOf(file.text)]));
   for (const [file, byLine] of marks) {
     for (const [line, mark] of byLine) {
@@ -319,6 +315,10 @@ export async function designViolations(
         push({ file, line, text: `${MARK} ${mark.rule ?? ""}`.trim(), rule: MARK });
     }
   }
+  return marks;
+}
+
+function judged(found: ReadonlyMap<string, DesignViolation>, marks: Marks): DesignViolation[] {
   const spent = new Set<string>();
   return [...found.values()].sort(byPlace).filter(({ file, line, rule }) => {
     const mark = marks.get(file)?.get(line - 1);
@@ -327,6 +327,81 @@ export async function designViolations(
     spent.add(key);
     return false;
   });
+}
+
+async function checkUntyped(
+  files: readonly SourceFile[],
+  scripts: readonly SourceFile[],
+  index: ScriptIndex,
+  theme: ThemeTokens,
+  stylesheet: string,
+  themeFiles: readonly string[],
+  loaded: ReadonlyMap<string, DesignRule>,
+  push: Push
+): Promise<void> {
+  await checkClasses(scripts, index, stylesheet, theme, loaded, push);
+  for (const file of files.filter((each) => each.path.endsWith(".css"))) {
+    checkStylesheet(file, themeFiles.includes(file.path), theme, loaded, push);
+  }
+  for (const file of scripts) checkScript(file, index, loaded, push);
+}
+
+/** Every rule: the classes, the stylesheets, the scripts and the rules that read types. */
+export async function designViolations(
+  files: readonly SourceFile[],
+  theme: ThemeTokens,
+  stylesheet: string,
+  themeFiles: readonly string[] = [],
+  sourceRoot = dirname(resolve(stylesheet))
+): Promise<DesignViolation[]> {
+  const loaded = await rules();
+  const { found, push } = collector(loaded);
+  const scripts = scriptsOf(files);
+  const index = new ScriptIndex(scripts);
+  await checkUntyped(files, scripts, index, theme, stylesheet, themeFiles, loaded, push);
+  checkTypedScripts(scripts, index, resolve(sourceRoot), loaded, push);
+  return judged(found, unreasonedMarks(files, push));
+}
+
+/**
+ * The rules that read no type: the classes, the stylesheets and the script rules, and the marks.
+ * A surface checks its own files with this; `typedViolations` checks a whole package.
+ */
+export async function untypedViolations(
+  files: readonly SourceFile[],
+  theme: ThemeTokens,
+  stylesheet: string,
+  themeFiles: readonly string[] = []
+): Promise<DesignViolation[]> {
+  const loaded = await rules();
+  const { found, push } = collector(loaded);
+  const scripts = scriptsOf(files);
+  await checkUntyped(
+    files,
+    scripts,
+    new ScriptIndex(scripts),
+    theme,
+    stylesheet,
+    themeFiles,
+    loaded,
+    push
+  );
+  return judged(found, unreasonedMarks(files, push));
+}
+
+/**
+ * The rules that read types, over the scripts of a whole package, which needs one TypeScript
+ * program for every file it reads. A reasoned `design-allow` mark silences a finding here too.
+ */
+export async function typedViolations(
+  files: readonly SourceFile[],
+  sourceRoot: string
+): Promise<DesignViolation[]> {
+  const loaded = await rules();
+  const { found, push } = collector(loaded);
+  const scripts = scriptsOf(files);
+  checkTypedScripts(scripts, new ScriptIndex(scripts), resolve(sourceRoot), loaded, push);
+  return judged(found, new Map(files.map((file) => [file.path, marksOf(file.text)])));
 }
 
 function byPlace(a: DesignViolation, b: DesignViolation): number {
