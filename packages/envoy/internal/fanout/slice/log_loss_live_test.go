@@ -4,7 +4,6 @@ package slice
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -281,25 +280,26 @@ func TestNewMailboxesAloneCompareEachNumberByItself(t *testing.T) {
 	}
 	copied := func(n named) { n.rig.namedAs(n.rig.name(0), n.lost, n.at) }
 	for _, c := range []struct {
-		name  string
-		names func(named)
+		name    string
+		byPlace bool
+		names   func(named)
 	}{
-		{"a_place_below_a_copy_of_the_message_that_took_its_number", func(n named) {
+		{"a_place_below_a_copy_of_the_message_that_took_its_number", true, func(n named) {
 			n.rig.namedAs(n.rig.foreign(), n.took, n.rig.storedAt(bus.Stream, n.took))
 		}},
-		{"a_place_below_a_copy_of_a_later_message", func(n named) {
+		{"a_place_below_a_copy_of_a_later_message", true, func(n named) {
 			later := n.rig.mail(n.rig.foreign(), "one more")
 			n.rig.namedAs(n.rig.foreign(), later, n.rig.storedAt(bus.Stream, later))
 		}},
-		{"a_copy_below_a_gap", func(n named) {
+		{"a_copy_below_a_gap", false, func(n named) {
 			copied(n)
 			n.rig.storedGap(n.rig.foreign(), 0, native.FanoutGap{Reason: native.FanoutGapStoodStill, LastLostLogSeq: n.kept, Since: 1})
 		}},
-		{"a_copy_below_a_word", func(n named) {
+		{"a_copy_below_a_word", false, func(n named) {
 			copied(n)
 			n.rig.storedKind(native.SessionMailCopyKindProjectRemoved, n.rig.foreign(), 0, n.kept, fmt.Sprintf("%064x", 7))
 		}},
-		{"a_copy_below_one_of_an_earlier_message", func(n named) {
+		{"a_copy_below_one_of_an_earlier_message", false, func(n named) {
 			copied(n)
 			n.rig.namedAs(n.rig.foreign(), n.kept, n.rig.storedAt(bus.Stream, n.kept))
 		}},
@@ -315,7 +315,7 @@ func TestNewMailboxesAloneCompareEachNumberByItself(t *testing.T) {
 			}
 			n.lost = rig.mail(rig.foreign(), "the lost one")
 			n.at = rig.storedAt(bus.Stream, n.lost)
-			if strings.HasPrefix(c.name, "a_place") {
+			if c.byPlace {
 				place = rig.placeAt(n.lost)
 			}
 			rig.putPlace(place)

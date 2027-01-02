@@ -350,6 +350,7 @@ This value is a hash of the value before it and of the mailboxes' identity, so e
 `Take` writes it before the mailboxes' value and reads the two keys in the other order, so nobody sees the mailboxes' new value without it.
 Before that, `Take` looks whether the log lost messages too.
 It did where a note of it stands, and where the log no longer holds the same message at `loss.log.through`, at a number of one of the eight places, or at one that the newest 100 copies name.
+Only a number under the log's present identity counts, and the copies are looked for among the newest 4,000 entries.
 Each of these numbers is compared by itself, and a message that has ended by its age is no sign.
 Then `Take` leaves a note and draws neither value until the log has its own new identity, since a new value would end the note.
 
@@ -359,7 +360,7 @@ After a recovery of both stores or of the mailboxes alone, both loss values are 
 A slice sees such a recovery in each look and in each round of a wait, also while a note stands, and ends with `ErrStoreChanged`, so that its service takes it again.
 The slice goes on from the lowest of its own place, the log's proven number and the last message before the mailboxes' proven time.
 If it was behind when the mailboxes lost their end, it goes back further, since the lost copies were of messages from long before that time.
-Its newest 100 copies in the mailboxes' proven part say so: where the one of the highest log number was stored more than `LossMargin` after its message, the slice starts with that message, since another session can have lost a copy of it.
+Its newest 100 copies among the last 4,000 entries of the mailboxes' proven part say so: where the one of the highest log number was stored more than `LossMargin` after its message, the slice starts with that message, since another session can have lost a copy of it.
 A copy of an unknown log counts there as one of the log's first message.
 A slice without a copy there, or with an up-to-date one, keeps the other three numbers, so one with little mail does not read a day of the log again.
 One place write stores that point under the new identities, before any copy.

@@ -9,8 +9,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
@@ -200,21 +203,49 @@ func TestOnlyASliceThatWasBehindGoesBackToItsOwnCopy(t *testing.T) {
 				MailboxID: r.mailboxID, LogSeq: 70, LogID: earlier, ListSeq: 1, MessageID: messageID, Kind: native.SessionMailCopyKindTooLarge, LogTime: old.UnixNano(), Change: 1,
 			})
 		}, 60},
+		{"these below more gaps in a row than the copies that are looked at", func() {
+			for range wholeCopies {
+				r.storedGap(r.name(0), 0, native.FanoutGap{Reason: native.FanoutGapStoodStill, LastLostLogSeq: 60, Since: 1})
+			}
+		}, 60},
 		{"a copy of a new message, and then one of a session that alone was behind", func() {
 			r.namedAs(r.name(0), 80, now)
 			r.namedAs(r.name(1), 45, old)
 		}, math.MaxUint64},
 	} {
 		tc.copies()
-		mailboxes := &lossOf{leader: look.NewStreamLeader(r.js, native.MailboxStream)}
-		if err := mailboxes.readInfo(r.ctx); err != nil {
-			t.Fatal(err)
-		}
-		stores.Mailboxes.LossThrough = mailboxes.info.Last
-		l := &losses{cfg: Config{Slice: r.slice, LossMargin: look.LossMargin}, d: r.takeover("reads"), mailboxes: mailboxes}
-		if behind, err := l.behindAt(r.ctx, stores); err != nil || behind != tc.want {
+		if behind, err := r.goesBackTo(stores, r.takeover("reads")); err != nil || behind != tc.want {
 			t.Errorf("%s: the slice goes back to %d, want %d (%v)", tc.what, behind, tc.want, err)
 		}
+	}
+}
+
+func (r *rig) goesBackTo(stores Stores, d Takeover) (uint64, error) {
+	r.t.Helper()
+	mailboxes := &lossOf{leader: look.NewStreamLeader(r.js, native.MailboxStream)}
+	if err := mailboxes.readInfo(r.ctx); err != nil {
+		r.t.Fatal(err)
+	}
+	stores.Mailboxes.LossThrough = mailboxes.info.Last
+	return (&losses{cfg: Config{Slice: r.slice, LossMargin: look.LossMargin}, d: d, mailboxes: mailboxes}).behindAt(r.ctx, stores)
+}
+
+func TestACopyThatTheLeaderGivesOutOnlyLaterStillSaysThatTheSliceWasBehind(t *testing.T) {
+	r := newRig(t)
+	r.namedAs(r.name(0), 50, time.Now().Add(-time.Hour))
+	stores := r.stores
+	stores.Log.LossThrough = 60
+	d := r.takeover("reads")
+	var refused atomic.Int64
+	d.Mailboxes = r.intercepted("later", func(target string, req *nats.Msg) bool {
+		if target != "$JS.API.STREAM.MSG.GET."+native.MailboxStream || refused.Add(1) > 3 {
+			return false
+		}
+		_ = req.Respond([]byte(`{"error":{"code":404,"err_code":10037,"description":"no message found"}}`))
+		return true
+	})
+	if behind, err := r.goesBackTo(stores, d); err != nil || behind != 49 || refused.Load() < 3 {
+		t.Errorf("the slice goes back to %d after %d reads of its copy, want 49 and a read after the third (%v)", behind, refused.Load(), err)
 	}
 }
 
