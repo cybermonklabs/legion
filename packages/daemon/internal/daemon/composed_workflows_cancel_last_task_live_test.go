@@ -288,6 +288,10 @@ func planDeliveryCancelLastTask(t *testing.T, name string) {
 			replayStatus, replayBody, tagReads.Load())
 	}
 	requireRemoteTag("after replay")
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "Dispatch to record the end of the cancelled task's launch", func() bool {
+		ended, found := taskAttemptOf(read("cancelled-launch-ended").WorkflowSnapshot, original.start.Attempt)
+		return found && len(ended.Launches) == 1 && ended.Launches[0].EndedAt != nil
+	})
 	cancelled := read("cancelled-last")
 	historical, found := taskAttemptOf(cancelled.WorkflowSnapshot, original.start.Attempt)
 	got := cancelled.original
