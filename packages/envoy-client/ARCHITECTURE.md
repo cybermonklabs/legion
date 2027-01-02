@@ -643,7 +643,9 @@ Each host supplies the session identity, working directory and shell environment
   A registration picks its topics from a list that it has read before, and by the save the agent can have read that the session does not follow the topic.
   The rule rests on what the process knew at the pick (`sync` gives it back), and not on the list at the save, since the removal can be saved between the two, and a tool of the agent can read the list again there.
   Where such a read has ended the topic before the save, the registration does not make it known again, so an ask from after that read is a new wish.
-  In Oh My Pi, Legion's ask for a topic of a role therefore reads the list first, as an ask of the agent does.
+  In Oh My Pi, an ask of the agent or of a task subagent, and Legion's ask for a topic of a role, therefore read the list before they begin.
+  An ask of the agent or of a subagent reads it once more when it begins: a removal that the first read finds is older than the ask, and one that only the second finds is told as a refusal.
+  A start of Oh My Pi reads it before it takes its saved topics, since it can then wait for the holder of its role, and a removal from that time needs a list to be compared with.
   In Claude Code an ask of the agent can wait for an earlier registration or for the stop, so its time decides: one from before the removal ends with it, and a later one is a new wish.
   An ask from before the native path ends with the removal where the session's records had it already (`savedHere`).
   At a stop nothing looks again between the read and the append, so a removal that is saved between them loses to an ask that waits.

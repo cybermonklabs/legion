@@ -5,7 +5,7 @@ import { type FollowPayload, hostRecord } from "@legion/envoy-client/host/record
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { systemClock } from "@legion/envoy-client/native/clock";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
-import { subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
+import { RoleNotHeldError, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -1007,6 +1007,106 @@ describe("a person's unsubscribe on the native path", () => {
         isListed: JSON.stringify(await host.callTool("envoy_list", {})).includes(TEAM),
         isRefused: JSON.stringify(answer).includes("no longer holds it"),
       }).toEqual({ asks: [], saved: [], isListed: false, isRefused: true });
+    })
+  );
+
+  const listsTeam = async ({ library }: StandInEnvoy) => {
+    const answered = library.changes.splice(0).map(({ id }) => id);
+    await library.save({ answered, list: { topics: [TEAM], leavesOut: [], at: AT } });
+  };
+  const followsTeam = async (label: string) => {
+    const { host, envoy } = await start(label);
+    await host.follow(TEAM);
+    await listsTeam(envoy);
+    return { host, envoy };
+  };
+  const personRemovesTeam = async ({ library }: StandInEnvoy) => {
+    await library.save({ takenOff: [{ topic: TEAM, reason: "person" }] });
+    await settle();
+  };
+  const changesOf = ({ library }: StandInEnvoy) =>
+    library.changes.map(({ kind, topic }) => `${kind} ${topic}`);
+
+  test.each([
+    { when: "while the start waits for the holder of its role", isWaiting: true },
+    { when: "after the start", isWaiting: false },
+  ])("a topic that a person takes off $when stays away", ({ isWaiting }) =>
+    inRow(async () => {
+      const { host } = await followsTeam(`start-${isWaiting}`);
+      const kept = await killed(host);
+      process.env.ENVOY_SESSION_ROLE = "deployer";
+      process.env.ENVOY_SESSION_ROLE_SESSION = RECORDED_SESSION;
+      const asked = Promise.withResolvers<void>();
+      const holder = Promise.withResolvers<undefined>();
+      const envoy = new StandInEnvoy();
+      const meets = (path: string) => {
+        if (!path.startsWith("/v1/roles/") || path === "/v1/roles/set") return undefined;
+        asked.resolve();
+        return isWaiting ? holder.promise : undefined;
+      };
+      const starting = start(`start-again-${isWaiting}`, envoy, { meets }, kept);
+      await asked.promise;
+      if (!isWaiting) await starting;
+      await settle();
+      await personRemovesTeam(envoy);
+      holder.resolve(undefined);
+      const { host: started } = await starting;
+      await settle();
+      await started.beat();
+      await settle();
+      expect({
+        asks: changesOf(envoy),
+        saved: followsIn(started.journal().rows)?.topics,
+        isListed: JSON.stringify(await started.callTool("envoy_list", {})).includes(TEAM),
+      }).toEqual({ asks: [], saved: [], isListed: false });
+    })()
+  );
+
+  test.each([{ who: "the agent" }, { who: "a task subagent" }])(
+    "a topic that a person took off is followed again where $who asks for it afterwards, and the answer says so",
+    ({ who }) =>
+      inRow(async () => {
+        const isAgent = who === "the agent";
+        const label = isAgent ? "asked-after" : "asked-after-child";
+        const sessionDirectory = workDirectory();
+        await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+        const { host, envoy } = await start(label, new StandInEnvoy(), { sessionDirectory });
+        const child = isAgent ? undefined : await bootSubagent(label, sessionDirectory);
+        const asks = () =>
+          child === undefined
+            ? host.follow(TEAM)
+            : child.use("envoy_subscribe", { topics: [TEAM] });
+        await asks();
+        await listsTeam(envoy);
+        await personRemovesTeam(envoy);
+        const { details } = await asks();
+        await settle();
+        expect({ details, asks: changesOf(envoy) }).toEqual({
+          details: { added: [TEAM], already: [], refused: [], warnings: [] },
+          asks: [`follow ${TEAM}`],
+        });
+        expect(followsIn(host.journal().rows)?.topics).toEqual([TEAM]);
+      })()
+  );
+
+  test(
+    "Legion's ask for a topic of a role that the session does not hold is refused while its records do not answer",
+    inRow(async () => {
+      const { host, envoy } = await start("no-role");
+      const journal = host.journal();
+      journal.failReads(() => true);
+      let refusal: unknown;
+      const ask = () => subscribeLegionNotice(RECORDED_SESSION, TEAM, undefined, "deployer");
+      const asking = ask().catch((error: unknown) => {
+        refusal = error;
+      });
+      await settle();
+      const refusedAtOnce = refusal;
+      journal.failReads(undefined);
+      await host.beat();
+      await asking;
+      expect(refusedAtOnce).toBeInstanceOf(RoleNotHeldError);
+      expect(changesOf(envoy)).toEqual([]);
     })
   );
 

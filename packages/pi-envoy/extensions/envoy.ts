@@ -10424,6 +10424,7 @@ function installReconcile(
     }
     const savedNow = async () =>
       native === undefined ? ledger?.state() : await nativeState(context, native);
+    await native?.registry.sync();
     const state = await savedNow();
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
@@ -11556,12 +11557,16 @@ function installRoleClaimBridge(
         throw error;
       }
     }
+    const refuseWithoutRole = (): void => {
+      refuseClaimWhileStopping(whileHolding);
+      if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
+        throw new RoleNotHeldError(targetSessionID, whileHolding);
+      }
+    };
     await registrationState.roleMoves.settled();
+    refuseWithoutRole();
     await nativeOf(vars)?.registry.sync();
-    refuseClaimWhileStopping(whileHolding);
-    if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
-      throw new RoleNotHeldError(targetSessionID, whileHolding);
-    }
+    refuseWithoutRole();
     const marked = registrationState.markRoleBoundSubjects(
       expandSubscriptionTopics([topic]),
       whileHolding,
@@ -11923,7 +11928,10 @@ function installSubagentRelays(
       };
       return inTopicTurns(
         topics,
-        () => refusedFollows.during(subscribe),
+        async () => {
+          await nativeOf(vars)?.registry.sync();
+          return await refusedFollows.during(subscribe);
+        },
         sharedInterestTurns,
         saves
       );
@@ -13547,7 +13555,10 @@ function installEnvoyToolExecute(
           };
           return await inTopicTurns(
             requested,
-            () => refusedFollows.during(subscribe),
+            async () => {
+              await nativeOf(vars)?.registry.sync();
+              return await refusedFollows.during(subscribe);
+            },
             undefined,
             saves
           ).finally(() => {
