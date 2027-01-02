@@ -2660,6 +2660,7 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
     shard_count = 19,
+    skip = sorted(_FORWARD_REPAIR_APART.values()),
     tag = "twobuild",
     tags = [
         "cpu:2",

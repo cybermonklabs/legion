@@ -63,7 +63,14 @@ case $1 in
       [[ $part == envoy-listener && -n "${STUB_NO_LISTENER:-}" ]] || printf 'crane %s\n' "$part" >"$root/usr/local/bin/$part"
     done
     printf '<html>crane</html>\n' >"$root/srv/dispatch-web/index.html"
-    tar -cf - -C "$root" usr srv
+    if [[ -n "${STUB_TRUNCATED:-}" ]]; then
+      head -c 102400 /dev/zero | tr '\0' 'j' >"$root/srv/dispatch-web/dispatch.js"
+      tar -cf "$root.tar" -C "$root" usr srv/dispatch-web/index.html srv/dispatch-web/dispatch.js
+      head -c "$(($(stat -c %s "$root.tar") - 60000))" "$root.tar"
+      rm -f -- "$root.tar"
+    else
+      tar -cf - -C "$root" usr srv
+    fi
     rm -rf -- "$root"
     ;;
   *) exit 64 ;;
@@ -94,7 +101,7 @@ extract_crane() {
   : >"$work/calls"
   set +e
   out=$(PATH="$work/bin:$PATH" EXTRACT_TOOL=crane DOCKER_CALLS="$work/calls" STUB_COMMIT="$commit" \
-    STUB_NO_LISTENER="${STUB_NO_LISTENER:-}" STUB_EXPORT_FAILS="${STUB_EXPORT_FAILS:-}" \
+    STUB_NO_LISTENER="${STUB_NO_LISTENER:-}" STUB_EXPORT_FAILS="${STUB_EXPORT_FAILS:-}" STUB_TRUNCATED="${STUB_TRUNCATED:-}" \
     bash "$script" --image "$image" "$@" 2>&1)
   status=$?
   set -e
@@ -221,5 +228,13 @@ STUB_EXPORT_FAILS=1 extract_crane --platform linux/amd64 --out "$work/crane-refu
 check "it fails" "$(is "$status" 1)"
 check "it names crane's export" "$(contains "$out" 'crane could not export')"
 check "it names no missing part" "$(is "$(contains "$out" 'The image lacks')" false)"
+
+echo "case: an export that holds every checked path but ends inside a web asset publishes nothing"
+STUB_TRUNCATED=1 extract_crane --platform linux/amd64 --out "$work/crane-truncated"
+check "it fails" "$(is "$status" 1)"
+check "it names tar's read of the export" "$(contains "$out" 'tar could not read the export')"
+check "it names no missing part" "$(is "$(contains "$out" 'The image lacks')" false)"
+check "it publishes no DIGEST" "$(is "$(read_file "$work/crane-truncated/DIGEST")" missing)"
+check "it publishes no web app" "$(is "$(read_file "$work/crane-truncated/web/index.html")" missing)"
 
 summary "extract-envoy-image.sh keys a reused extraction on its digest and platform"

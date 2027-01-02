@@ -160,6 +160,7 @@ def dispatch_build_test(
         tags = [],
         tools = [],
         apart = {},
+        skip = [],
         **kwargs):
     """A two-build scenario.
 
@@ -197,12 +198,15 @@ def dispatch_build_test(
         `-test.skip ^(A|B)$` of the tests apart at the head of this scenario's args, so that only
         their targets run them, and fails where args hold a skip of their own, in any spelling Go
         reads (`-test.skip`, `--test.skip`, either with `=`), or `--`.
+      skip: for a scenario with a tag, the tag's tests that this scenario runs nowhere, neither in
+        its shards nor apart, as a test whose inputs only another scenario gives. The macro adds
+        them to the `-test.skip` it writes at the head of args, as it adds the tests apart.
       **kwargs: passed to sh_test (timeout, size and env among them). A scenario with a tag and a
         shard_count above 1 gets its small `<name less _test>_groups_test` too; a scenario whose env
         sets DISPATCH_TWOBUILD_DEDICATED_TESTS gives both, and a nonempty value.
     """
-    if apart and tag == None:
-        fail("%s: only a scenario with a tag runs a test apart" % name)
+    if (apart or skip) and tag == None:
+        fail("%s: only a scenario with a tag runs a test apart or skips one" % name)
     for target, given in apart.items():
         unknown = [key for key in given if key not in ["case_caps", "deadline", "reads", "size", "tags", "test"]]
         if unknown or "test" not in given or "reads" not in given:
@@ -210,10 +214,14 @@ def dispatch_build_test(
         unread = [variable for variable in given["reads"] if variable not in builds and variable not in declare]
         if unread:
             fail("%s: %s reads %s, which this scenario's builds and declare do not give" % (name, target, ", ".join(unread)))
+    skipped = [given["test"] for given in apart.values()] + list(skip)
+    twice = [test_name for test_name in skip if skipped.count(test_name) > 1]
+    if twice:
+        fail("%s: skip names %s twice, or also runs it apart" % (name, ", ".join(twice)))
     refused = [arg for arg in args if arg in ["-test.skip", "--test.skip", "--"] or arg.startswith("-test.skip=") or arg.startswith("--test.skip=")]
-    if apart and refused:
-        fail("%s: it runs tests apart, so the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
-    own_args = (["-test.skip", anchored([given["test"] for given in apart.values()])] if apart else []) + list(args)
+    if skipped and refused:
+        fail("%s: it runs tests apart or skips tests, so the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
+    own_args = (["-test.skip", anchored(skipped)] if skipped else []) + list(args)
     _scenario(
         name = name,
         inner = inner,

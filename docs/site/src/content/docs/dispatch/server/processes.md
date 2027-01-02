@@ -593,7 +593,7 @@ The failed build must write a project after the repair build migrated.
 A migration that then renames `projects.name` must fail that build's next project write, and the failed build must log the missing column as the cause.
 Each of these three tests runs in a target of its own, with no shards, so a run fails when its test runs no case:
 `dispatch_twobuild_forward_repair_transition_test`, `dispatch_twobuild_forward_repair_beside_failed_test` and `dispatch_twobuild_forward_repair_listener_grant_test`.
-`dispatch_twobuild_previous_test` skips them.
+The shards of `dispatch_twobuild_previous_test` and of `dispatch_twobuild_same_test` skip them.
 To run them against released builds, give the targets the commits of published `legion-envoy-v*` releases:
 `--repo_env=TWO_BUILDS_PREVIOUS=<commit>` for the earlier build, `--repo_env=TWO_BUILDS_BROKER=<commit>` for the broker and `--repo_env=TWO_BUILDS_FAILED=<commit>` for the failed build.
 The last two pull the release's image, `ghcr.io/cybermonklabs/legion/envoy:<commit>`, for linux/amd64 (`dispatch_release_image`), and without them the tests take this tree's broker, listener and server.

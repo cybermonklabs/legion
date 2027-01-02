@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -151,6 +153,28 @@ type forwardRepairCallout struct {
 	issuer       *oidctest.Issuer
 	signer       *oidctest.Key
 	observerSeed string
+	users        map[string]string
+	plantedMu    sync.Mutex
+	planted      []forwardRepairPlant
+}
+
+type forwardRepairPlant struct {
+	name, user, subject string
+}
+
+func (p forwardRepairPlant) explains(line string) bool {
+	return strings.Contains(line, `:`+p.name+`" - "$G/user:`+p.user+`" - Publish Violation - Subject "`+p.subject+`"`)
+}
+
+func forwardRepairUsers(services string) map[string]string {
+	users := map[string]string{}
+	for _, service := range strings.Fields(services) {
+		pattern, account, found := strings.Cut(service, "=")
+		if found {
+			users[account] = strings.TrimSuffix(pattern, "/*")
+		}
+	}
+	return users
 }
 
 func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRepairCallout {
@@ -204,7 +228,13 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	}
 	broker := cmdtest.Start(t, "forward-repair broker", cmd)
 	broker.WaitForOutput(t, "broker: the NATS auth service is answering")
-	return &forwardRepairCallout{server: server, hub: hub, broker: broker, issuer: issuer, signer: signer, observerSeed: observerSeed}
+	rig := &forwardRepairCallout{server: server, hub: hub, broker: broker, issuer: issuer, signer: signer, observerSeed: observerSeed, users: forwardRepairUsers(services)}
+	t.Cleanup(func() {
+		if line, found := rig.unexpectedViolation(); found {
+			t.Errorf("NATS logged a permissions violation that no planted publish explains, during the run or its shutdown:\n%s", line)
+		}
+	})
+	return rig
 }
 
 func (c *forwardRepairCallout) token(t *testing.T, account string) string {
@@ -227,13 +257,18 @@ func (c *forwardRepairCallout) refuse(t *testing.T, name string, options ...nats
 
 type forwardRepairIdentity struct {
 	name string
+	user string
 	conn *nats.Conn
 	errs chan error
 }
 
 func (c *forwardRepairCallout) connect(t *testing.T, name, account string) *forwardRepairIdentity {
 	t.Helper()
-	identity := &forwardRepairIdentity{name: name, errs: make(chan error, 64)}
+	user, listed := c.users[account]
+	if !listed {
+		t.Fatalf("the broker's services list no user for %s", account)
+	}
+	identity := &forwardRepairIdentity{name: name, user: user, errs: make(chan error, 64)}
 	conn, err := testnats.AwaitConnectSeed(t, c.hub, "",
 		nats.Name(name),
 		nats.UserInfo(natscred.ServiceUser, c.token(t, account)),
@@ -265,28 +300,62 @@ func (c *forwardRepairCallout) violations() []string {
 	return found
 }
 
+func (c *forwardRepairCallout) plant(identity *forwardRepairIdentity, subject string) forwardRepairPlant {
+	plant := forwardRepairPlant{name: identity.name, user: identity.user, subject: subject}
+	c.plantedMu.Lock()
+	defer c.plantedMu.Unlock()
+	c.planted = append(c.planted, plant)
+	return plant
+}
+
+func (c *forwardRepairCallout) unexpectedViolation() (string, bool) {
+	c.plantedMu.Lock()
+	planted := slices.Clone(c.planted)
+	c.plantedMu.Unlock()
+	for _, line := range c.violations() {
+		if !slices.ContainsFunc(planted, func(p forwardRepairPlant) bool { return p.explains(line) }) {
+			return line, true
+		}
+	}
+	return "", false
+}
+
 func (c *forwardRepairCallout) requireNoViolations(t *testing.T, phase string) {
 	t.Helper()
-	if found := c.violations(); len(found) > 0 {
-		t.Fatalf("NATS logged a permissions violation %s:\n%s", phase, strings.Join(found, "\n"))
+	if line, found := c.unexpectedViolation(); found {
+		t.Fatalf("NATS logged a permissions violation that no planted publish explains, seen %s:\n%s", phase, line)
 	}
+}
+
+func (c *forwardRepairCallout) receive(t *testing.T, what string, errs <-chan error) error {
+	t.Helper()
+	return testwait.Until(t, what, func() (error, bool) {
+		c.requireNoViolations(t, "while waiting for "+what)
+		select {
+		case err := <-errs:
+			return err, true
+		default:
+			return nil, false
+		}
+	})
 }
 
 func (i *forwardRepairIdentity) refusePublish(t *testing.T, c *forwardRepairCallout, subject string) {
 	t.Helper()
+	plant := c.plant(i, subject)
 	if err := i.conn.Publish(subject, nil); err != nil {
 		t.Fatalf("send %s's publish on %s: %v", i.name, subject, err)
 	}
 	if err := i.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s's publish on %s: %v", i.name, subject, err)
 	}
-	refusal := testwait.Receive(t, i.name+"'s grant to refuse its publish on "+subject, i.errs)
+	refusal := c.receive(t, i.name+"'s grant to refuse its publish on "+subject, i.errs)
 	if !errors.Is(refusal, nats.ErrPermissionViolation) || !strings.Contains(refusal.Error(), `Publish to "`+subject+`"`) {
 		t.Fatalf("%s's publish on %s = %v, want a permissions violation for that subject", i.name, subject, refusal)
 	}
-	testwait.Until(t, "NATS to log the violation of "+i.name+" on "+subject, func() (string, bool) {
-		log := c.server.Log()
-		return log, strings.Contains(log, `Publish Violation - Subject "`+subject+`"`)
+	testwait.Until(t, "NATS to log the violation of "+i.name+" ("+i.user+") on "+subject, func() (string, bool) {
+		c.requireNoViolations(t, "while NATS logged the planted publish of "+i.name)
+		return c.server.Log(), slices.ContainsFunc(c.violations(), plant.explains)
 	})
 }
 
@@ -437,8 +506,29 @@ func (c *forwardRepairCallout) startDispatch(t *testing.T, databaseURL, tokenFil
 		Env:                map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile, machineIDSetting: forwardRepairMachine},
 		ListedSettingsOnly: true,
 	})
+	ctx := testwait.ReadingContext(t)
+	testwait.Until(t, "Dispatch to answer its health check", func() (withOutput[string], bool) {
+		c.requireNoViolations(t, "while Dispatch started")
+		select {
+		case <-process.Exited:
+			t.Fatalf("Dispatch exited before it became healthy. %s\n%s\n%s", process.exitCause(ctx), dispatchOutputHeading, process.Output.String())
+		default:
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, process.url("/healthz"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := dispatchTestClient.Do(request)
+		if err != nil {
+			return readWith("GET /healthz: "+err.Error(), process.Output), false
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		return readWith("/healthz answered "+response.Status, process.Output), response.StatusCode == http.StatusOK
+	})
 	waitTwoBuildHealthy(t, process)
 	testwait.Until(t, "Dispatch to connect through the broker's callout", func() (withOutput[healthBody], bool) {
+		c.requireNoViolations(t, "while Dispatch connected through the broker's callout")
 		status, health := process.health(t)
 		return readWith(health, process.Output), status == http.StatusOK && health.NATS != nil && *health.NATS
 	})
@@ -587,9 +677,10 @@ func waitForForwardRepairPublications(t *testing.T, rig *forwardRepairCallout, c
 	})
 }
 
-func forwardRepairInstances(t *testing.T, conn *pgx.Conn, count int) []string {
+func forwardRepairInstances(t *testing.T, rig *forwardRepairCallout, conn *pgx.Conn, count int) []string {
 	t.Helper()
 	return testwait.Until(t, "the live builds to register their server processes", func() ([]string, bool) {
+		rig.requireNoViolations(t, "while the live builds registered their server processes")
 		rows, err := conn.Query(context.Background(), "select instance::text from server_processes order by instance")
 		if err != nil {
 			t.Fatal(err)
@@ -673,7 +764,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 
 	procR := start(served)
 	conn := connectForwardRepairDatabase(t, databaseURL)
-	servedInstances := forwardRepairInstances(t, conn, 1)
+	servedInstances := forwardRepairInstances(t, rig, conn, 1)
 	beforeServedWrites := readForwardRepairPublications(t, conn).Published
 	procR.createProject(t, "FR", "Forward repair")
 	issueR, specR := procR.createIssueIn(t, "FR", "R-1", "The served build's specification.")
@@ -684,7 +775,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	servedDelivery := listener.receiveIssue(t, issueR)
 
 	procF := start(failed)
-	failedInstances := forwardRepairInstances(t, conn, 2)
+	failedInstances := forwardRepairInstances(t, rig, conn, 2)
 	var failedInstance string
 	for _, instance := range failedInstances {
 		if instance != servedInstances[0] {
@@ -819,44 +910,18 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 		binary = forwardRepairBrokerBinary(t)
 	}
 	rig := startForwardRepairCallout(t, binary, "listener/example-hub/*="+forwardRepairAccount)
-	errs := make(chan error, 4)
-	conn, err := testnats.AwaitConnectSeed(t, rig.hub, "",
-		nats.UserInfo(natscred.ServiceUser, rig.token(t, forwardRepairAccount)),
-		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { errs <- err }),
-	)
-	if err != nil {
-		t.Fatalf("connect the listed service with its listener grant: %v\n%s", err, rig.broker.Output.String())
-	}
-	t.Cleanup(conn.Close)
-
-	if err := conn.Publish(envoybustest.SessionResumeSubject("ses_forward_repair"), nil); err != nil {
+	dispatch := rig.connect(t, "Dispatch under the listener grant", forwardRepairAccount)
+	if err := dispatch.conn.Publish(envoybustest.SessionResumeSubject("ses_forward_repair"), nil); err != nil {
 		t.Fatalf("publish on the listener's resume lane: %v", err)
 	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := dispatch.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the listener publish: %v", err)
 	}
-	if err := conn.LastError(); err != nil {
+	if err := dispatch.conn.LastError(); err != nil {
 		t.Fatalf("the listed listener service could not publish on its resume lane: %v", err)
 	}
-
-	subject := contracts.DispatchIssueSubject("FR", "FR-1", "issue.created")
-	if err := conn.Publish(subject, nil); err != nil {
-		t.Fatalf("send the Dispatch publish under the listener grant: %v", err)
-	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the Dispatch publish: %v", err)
-	}
-	if err := conn.LastError(); !errors.Is(err, nats.ErrPermissionViolation) {
-		t.Fatalf("Dispatch publish under the listener grant = %v, want a permissions violation", err)
-	}
-	refusal := testwait.Receive(t, "the listener grant to refuse the Dispatch publish", errs)
-	if !errors.Is(refusal, nats.ErrPermissionViolation) || !strings.Contains(refusal.Error(), `Publish to "`+subject+`"`) {
-		t.Fatalf("Dispatch publish refusal = %v, want a permissions violation for %s", refusal, subject)
-	}
-	testwait.Until(t, "the server to log the Dispatch publish violation", func() (string, bool) {
-		log := rig.server.Log()
-		return log, strings.Contains(log, `Publish Violation - Subject "`+subject+`"`)
-	})
+	rig.requireNoViolations(t, "after the publish on the listener's resume lane")
+	dispatch.refusePublish(t, rig, contracts.DispatchIssueSubject("FR", "FR-1", "issue.created"))
 }
 
 func TestForwardRepairBesideAFailedBuildThatKeepsServing(t *testing.T) {
@@ -903,6 +968,7 @@ func TestForwardRepairBesideAFailedBuildThatKeepsServing(t *testing.T) {
 
 	plant := candidateWithLaneMigration(t, "unreadable", `alter table projects rename column name to lane_project_name;`)
 	finishLaneMigrate(t, startLaneMigrate(t, plant, databaseURL, lanePage(t), nil), 0)
+	rig.requireNoViolations(t, "after the planted migration")
 	before := procF.Output.String()
 	if faults := forwardRepairProjectColumnFaults(before); len(faults) > 0 {
 		t.Fatalf("the failed build logged a missing column of projects before the planted write:\n%s", strings.Join(faults, ""))
@@ -912,6 +978,7 @@ func TestForwardRepairBesideAFailedBuildThatKeepsServing(t *testing.T) {
 		t.Fatalf("the failed build's project write after a repair migration renamed projects.name = %v, %v; want HTTP 500 INTERNAL", answer, err)
 	}
 	testwait.Until(t, "the failed build to log a missing column of projects as the cause of its refused project write", func() (string, bool) {
+		rig.requireNoViolations(t, "while the failed build refused its project write after the planted migration")
 		since := procF.Output.String()[len(before):]
 		return since, len(forwardRepairProjectColumnFaults(since)) > 0
 	})

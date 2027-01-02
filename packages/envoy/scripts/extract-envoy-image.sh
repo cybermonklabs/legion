@@ -108,9 +108,12 @@ case "$tool" in
     ((exported[0] == 0)) || fail "crane could not export $image (exit ${exported[0]})."
     for part in envoy-dispatch envoy-broker envoy-listener; do
       [[ -f "$scratch/rootfs/usr/local/bin/$part" ]] || fail "The image lacks /usr/local/bin/$part."
-      mv -- "$scratch/rootfs/usr/local/bin/$part" "$stage/"
     done
     [[ -d "$scratch/rootfs/srv/dispatch-web" ]] || fail 'The image lacks /srv/dispatch-web.'
+    ((exported[1] == 0)) || fail "tar could not read the export of $image (exit ${exported[1]})."
+    for part in envoy-dispatch envoy-broker envoy-listener; do
+      mv -- "$scratch/rootfs/usr/local/bin/$part" "$stage/"
+    done
     mv -- "$scratch/rootfs/srv/dispatch-web" "$stage/web"
     ;;
   docker)
