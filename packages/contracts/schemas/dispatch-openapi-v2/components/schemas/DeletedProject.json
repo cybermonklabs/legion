@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "key": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "owner": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "name",
+    "deleted_by",
+    "deleted_at"
+  ],
+  "type": "object"
+}
