@@ -12,6 +12,9 @@ import (
 // ContentStore reads the store's content views, which stand in a migration of their own; nil
 // means the deployment is not granted them, and a figure that needs message or argument text is
 // null beside the reason not_granted.
+// ActivityHours reads the store's hour rows of the span sessions of issues for view=hours; nil
+// means the deployment sets no telemetry reader, and every agent figure of that view is null
+// beside the reason not_configured.
 // ActivityExperiments serves by=experiment, with ActivityExperimentReader as its reader. False,
 // the default, leaves that reader unregistered: the route answers 404 for by=experiment and reads
 // nothing. The experiment reads stay off until the store's access proof is finished.
@@ -24,4 +27,5 @@ type ActivityDeps struct {
 	ActivityExperiments      bool
 	ActivityExperimentReader activity.IssueReader
 	ActivitySpans            activitytimeline.SpanSource
+	ActivityHours            activity.HoursStore
 }
