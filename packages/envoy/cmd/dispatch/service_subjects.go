@@ -2,14 +2,19 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
+const (
+	privacyStoresSetting     = "DISPATCH_PRIVACY_STORES"
+	switchConfirmedBySetting = "DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY"
+)
 
 func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (core.PrivacyStores, error) {
 	var names, entries []string
@@ -52,6 +57,17 @@ func assignedStores(names, entries []string, issuers []oidc.NamedIssuer) (core.P
 		stores[subject] = name
 	}
 	return stores, nil
+}
+
+func switchWaitsForSessionDatabases(confirmedBy string, stores core.PrivacyStores) (bool, error) {
+	switch strings.TrimSpace(confirmedBy) {
+	case privateprojects.SessionDatabases:
+		return true, nil
+	case "":
+		return slices.Contains(slices.Collect(maps.Values(stores)), privateprojects.SessionDatabases), nil
+	default:
+		return false, fmt.Errorf("invalid %s: a switch to private can wait for the store %s alone, and the setting names another", switchConfirmedBySetting, privateprojects.SessionDatabases)
+	}
 }
 
 func judgedServiceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer, issuersJudged bool) ([]core.ServiceSubject, error) {

@@ -362,6 +362,31 @@ func TestASwitchToPrivateWaitsForTheSessionDatabase(t *testing.T) {
 	})
 }
 
+func TestASwitchToPrivateWaitsForASessionDatabaseThatNobodyMayConfirm(t *testing.T) {
+	t.Parallel()
+	const limit = 20 * time.Second
+	restored := newRestoredStart(t)
+	restored.env = maps.Clone(switchOfOne)
+	restored.addSwitchable(t, true, "SILENT")
+	unlisted := restored.listSessionDatabases(t)
+	delete(restored.env, "DISPATCH_PRIVACY_STORES")
+	restored.env["DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY"] = privateprojects.SessionDatabases
+	process, first := restored.start(t, restored.nats)
+	first.require(t, process, http.StatusOK)
+	answer := process.pressAsThePage(t, "SILENT")
+	if answer.status != http.StatusConflict || answer.code() != "PRIVATE_STORE_BEHIND" || answer.took < limit || answer.took > limit+5*time.Second {
+		t.Errorf("the switch that nobody may confirm answers %d %s after %s, want 409 PRIVATE_STORE_BEHIND after %s", answer.status, answer.body, answer.took, limit)
+	}
+	process.requireReadsAsMissing(t, "SILENT")
+	path := "/api/v2/projects/SILENT/privacy-state"
+	if read := process.send(t, http.MethodGet, path, "", unlisted); read.status != http.StatusUnauthorized {
+		t.Errorf("the store's service account reads the privacy state with its account in no setting: %d %s, want 401", read.status, read.body)
+	}
+	if confirmed := process.send(t, http.MethodPut, path+"/acks/"+privateprojects.SessionDatabases, `{"revision":1,"held":"held"}`, unlisted); confirmed.status != http.StatusUnauthorized {
+		t.Errorf("the store's service account confirms with its account in no setting: %d %s, want 401", confirmed.status, confirmed.body)
+	}
+}
+
 func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 	t.Parallel()
 	switchTo := func(t *testing.T, process *dispatchProcess) (httpAnswer, time.Duration) {

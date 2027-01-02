@@ -134,6 +134,30 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		resolveWith(t, map[string]string{"DISPATCH_NATS_DISABLED": "", "NATS_NKEY_SEED": "seed", "DISPATCH_PRIVATE_SWITCH": "ACME"})
 	},
+	"DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY": func(t *testing.T) {
+		const account = "/system:serviceaccount:stores:one"
+		for _, row := range []struct {
+			confirmedBy, stores string
+			waits               bool
+		}{
+			{"", "", false},
+			{" ", "archive" + account, false},
+			{" session-databases ", "", true},
+			{"session-databases", "archive" + account, true},
+			{"", "session-databases" + account, true},
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY": row.confirmedBy, "DISPATCH_PRIVACY_STORES": row.stores})
+			if boot.SwitchWaitsForSessionDatabases != row.waits {
+				t.Errorf("confirmed by %q beside the stores %q: a switch to private waits for the session databases: %t, want %t", row.confirmedBy, row.stores, boot.SwitchWaitsForSessionDatabases, row.waits)
+			}
+			if row.stores == "" && len(boot.PrivacyStores) != 0 {
+				t.Errorf("confirmed by %q alone lets %v speak for a store, want nobody", row.confirmedBy, boot.PrivacyStores)
+			}
+		}
+		for _, value := range []string{"archive", "session-databases" + account} {
+			refusedWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY": value}, "invalid DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY")
+		}
+	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {
 			t.Errorf("ProjectOwnerFallback = %q", boot.ProjectOwnerFallback)

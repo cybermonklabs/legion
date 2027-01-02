@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"visibility public shows the project to every full member. visibility private hides it at once from everyone its list does not name, " +
 			"and answers once Envoy holds the project as private too, some seconds later. When Envoy's list of private projects does not hold it " +
 			"within 10 seconds, the project is private and the answer is 409 PRIVATE_LIST_BEHIND; the same request with a new Idempotency-Key waits again. " +
-			"Where DISPATCH_PRIVACY_STORES lists the store session-databases and the project's Legion daemon has signed in, the answer also waits until that store " +
+			"Where DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY or DISPATCH_PRIVACY_STORES names the store session-databases and the project's Legion daemon has signed in, the answer also waits until that store " +
 			"has acknowledged the project's newest switch to private. Without it 20 seconds after the request, the project is private and the answer is 409 " +
 			"PRIVATE_STORE_BEHIND, or PRIVATE_LIST_BEHIND with session_database_unconfirmed true where Envoy's list does not hold the project either. " +
 			"Two refusals of visibility private change nothing. 409 PRIVATE_SWITCH_UNAVAILABLE: DISPATCH_PRIVATE_SWITCH does not name the project, or this Dispatch " +

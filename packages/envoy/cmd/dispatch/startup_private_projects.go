@@ -50,14 +50,12 @@ func (state *startupState) awaitPrivateListed(ctx context.Context, project strin
 }
 
 func (state *startupState) awaitPrivateHeld() func(ctx context.Context, project string, until time.Time) (visibility string, err error) {
-	for _, listed := range state.boot.PrivacyStores {
-		if listed == privateprojects.SessionDatabases {
-			return func(ctx context.Context, project string, until time.Time) (string, error) {
-				return privateprojects.AwaitHeld(ctx, state.database.Pool, project, until)
-			}
-		}
+	if !state.boot.SwitchWaitsForSessionDatabases {
+		return nil
 	}
-	return nil
+	return func(ctx context.Context, project string, until time.Time) (string, error) {
+		return privateprojects.AwaitHeld(ctx, state.database.Pool, project, until)
+	}
 }
 
 func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, error) {

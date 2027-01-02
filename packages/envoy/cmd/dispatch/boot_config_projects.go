@@ -13,15 +13,16 @@ import (
 )
 
 type projectsBootConfig struct {
-	ProjectOwnerFallback     string
-	Admins                   []string
-	AccessAccounts           []core.ServiceSubject
-	PrivacyStores            core.PrivacyStores
-	PrivateSwitch            []string
-	ProjectRepositoryReaders []core.ServiceSubject
-	SessionMoveConsumers     []core.ServiceSubject
-	SessionMoveLegacy        core.SessionMoveLegacy
-	ExclusionRosterReaders   map[string]string
+	ProjectOwnerFallback           string
+	Admins                         []string
+	AccessAccounts                 []core.ServiceSubject
+	PrivacyStores                  core.PrivacyStores
+	PrivateSwitch                  []string
+	SwitchWaitsForSessionDatabases bool
+	ProjectRepositoryReaders       []core.ServiceSubject
+	SessionMoveConsumers           []core.ServiceSubject
+	SessionMoveLegacy              core.SessionMoveLegacy
+	ExclusionRosterReaders         map[string]string
 }
 
 func collectBootProjectsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -75,6 +76,8 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudg
 	boot.SessionMoveLegacy = sessionMoveLegacySettings(env, boot, issuersJudged, problems)
 	boot.PrivateSwitch, err = projectKeyList(env, "DISPATCH_PRIVATE_SWITCH")
 	problems.invalid("DISPATCH_PRIVATE_SWITCH", err)
+	boot.SwitchWaitsForSessionDatabases, err = switchWaitsForSessionDatabases(env.get(switchConfirmedBySetting), boot.PrivacyStores)
+	problems.invalid(switchConfirmedBySetting, err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
 	return boot
