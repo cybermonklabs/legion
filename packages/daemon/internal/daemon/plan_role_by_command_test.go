@@ -245,6 +245,39 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 	}
 }
 
+// TestAnAgentOfAPlansRoleGetsItsNextTaskOfABuiltInRoleByCommand gives a planner's task to a worker whose last task ran in a
+// role of the plan. The text of a task is for the role that the task starts in.
+func TestAnAgentOfAPlansRoleGetsItsNextTaskOfABuiltInRoleByCommand(t *testing.T) {
+	t.Parallel()
+	const agent = "same-worker"
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", BlockID: "build", Role: string(claim.RolePlanner), Agent: agent,
+		Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, func(s *dispatch.WorkflowSnapshot) {
+		s.PullRequests = openPullAt(pacedLaunchHead)
+		grantOwnTeamPlan(s)
+	})
+	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
+	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RolePlanner})
+	p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == claim.RolePlanner }, onClaudeCode)
+	stored := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.Role(agent)), Project: p.project, Tree: custodyTestIssue,
+		Issue: custodyTestIssue, Role: "prober", State: supervise.StateQueued, Generation: 1}
+	if _, err := p.st.PutClaim(p.ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.sup.restore(p.ctx, []supervise.Claim{stored}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.deliver(); err != nil {
+		t.Fatalf("start a planner's task on a worker whose last task ran as %s: %v", stored.Role, err)
+	}
+	spawns := p.rt.CallsOf("Spawn")
+	if len(spawns) != 1 || spawns[0].Spec.Role != claim.RolePlanner || spawns[0].Spec.AgentProgram != shimwire.AgentProgramClaudeCode {
+		t.Fatalf("the task started %+v, want one planner by command\n%s", spawns, p.logs.String())
+	}
+	if texts := board.texts(); len(texts) != 1 {
+		t.Fatalf("the start saved %d texts of its task, want one", len(texts))
+	}
+}
+
 func TestAnAcceptanceByAnArchitectByCommandSavesItsText(t *testing.T) {
 	t.Parallel()
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "acceptance", BlockID: "acceptance", Role: "acceptance", Agent: "owner",
