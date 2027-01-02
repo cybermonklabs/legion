@@ -7,21 +7,25 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
+import { keptTab } from "../../__tests__/kept-sends-harness";
 import { lateEndings } from "../../__tests__/late-endings";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError } from "../../api/client";
+import { ApiError, agentMessageRequest, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { ShellSearch } from "../shell/ShellDialogs";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
+import { resetWriteStorage, writeStorage } from "../writes/write-storage";
 import { SEND_TO_AGENT_OPTION_ID } from "./SendToAgentOffer";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
@@ -111,6 +115,7 @@ interface Stubs {
   readonly createMessage: Mock<typeof api.createMessage>;
   readonly queryClient: QueryClient;
   readonly restore: () => void;
+  readonly setOpen: (open: boolean) => void;
   readonly search: Mock<typeof api.search>;
 }
 
@@ -149,15 +154,16 @@ function openBar(
   if (issueCached) {
     queryClient.setQueryData(issueQuery(issueKey).queryKey, issueDetails(claim, holderState));
   }
-  const view = render(
+  const palette = (open: boolean) => (
     <MemoryRouter initialEntries={[`/issues/${issueKey}`]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <ShellSearch onClose={() => {}} open />
+          <ShellSearch onClose={() => {}} open={open} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(palette(true));
   return {
     createAgentMessage,
     createMessage,
@@ -177,6 +183,7 @@ function openBar(
       queryClient.clear();
       if (answerCard !== undefined) window.localStorage.removeItem(ANSWER_CARD_KEY);
     },
+    setOpen: (open) => view.rerender(palette(open)),
     search,
   };
 }
@@ -483,6 +490,730 @@ test.each(lateEndings)(
     } finally {
       realClock();
       bar.restore();
+    }
+  }
+);
+
+test("a Search Send refused by a retired build restores its text after reload for another press", async () => {
+  const user = userEvent.setup();
+  const draft = `  ${words}  `;
+  const before = openBar(sessionClaim, "live", { answerCard: "off" });
+  act(() => unsentDraftsOf(before.queryClient).signedIn("alice"));
+  try {
+    before.createAgentMessage.mockImplementationOnce(async (recipient, body, bounds) => {
+      bounds?.sent?.(agentMessageRequest(recipient, body));
+      throw new ApiError(410, { code: "BUILD_RETIRED", error: "Reload this page" });
+    });
+    await user.click(screen.getByRole("combobox", { name: "Search" }));
+    await user.paste(draft);
+    await user.click(await screen.findByRole("option", { name: offerLabel }));
+    await screen.findByText(
+      /Could not send it to the agent on CORE-7|Reload to check whether|Copy your text before reloading/
+    );
+  } finally {
+    before.restore();
+  }
+
+  const after = openBar(sessionClaim, "live", { answerCard: "off" });
+  const replay = spyOn(api, "send").mockResolvedValue(null as never);
+  try {
+    act(() => writesOf(after.queryClient).resume("alice"));
+    act(() => unsentDraftsOf(after.queryClient).signedIn("alice"));
+    expect(screen.getByRole("combobox", { name: "Search" })).toHaveValue(draft);
+    expect(after.createAgentMessage).not.toHaveBeenCalled();
+    expect(replay).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("option", { name: offerLabel }));
+    await waitFor(() =>
+      expect(screen.getByTestId("search-send-to-agent-said").textContent).toMatch(/^Sent to /)
+    );
+    expect(after.createAgentMessage.mock.calls).toHaveLength(1);
+    expect(after.createAgentMessage.mock.calls[0]?.slice(0, 2)).toEqual([
+      session,
+      { body: `${issueKey}: ${words}`, delivery: "aside" },
+    ]);
+    expect(writesOf(after.queryClient).rows()).toEqual([]);
+  } finally {
+    replay.mockRestore();
+    writesOf(after.queryClient).clear();
+    unsentDraftsOf(after.queryClient).signedOut("alice");
+    after.restore();
+  }
+});
+
+test.each([
+  { name: "a full Search Send replays only once if every refusal save fails", retry: "none" },
+  {
+    name: "a Search Retry reuses the original key after a refusal before key claim",
+    retry: "same",
+  },
+  { name: "a Search Retry waits to save a new key before it sends", retry: "new" },
+  { name: "a Search Retry keeps the replacement if checking the old row fails", retry: "read" },
+  { name: "a Search Retry exposes one request when both row deletions fail", retry: "delete" },
+] as const)("$name", async ({ retry }) => {
+  const user = userEvent.setup();
+  const draft = `  ${words}  `;
+  const tab = keptTab();
+  const own = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  resetWriteStorage();
+  Object.defineProperty(window, "sessionStorage", { configurable: true, value: tab.storage });
+  const keep = tab.storage.setItem;
+  let full = false;
+  const quota = spyOn(tab.storage, "setItem").mockImplementation((name, value) => {
+    const recordsRefusal =
+      retry === "delete" &&
+      name.startsWith("dispatch.write:") &&
+      JSON.parse(value).state?.status === "refused";
+    if (full && !recordsRefusal) throw new DOMException("Storage is full", "QuotaExceededError");
+    keep(name, value);
+    if (name.startsWith("dispatch.write:") && JSON.parse(value).request?.body !== undefined) {
+      full = true;
+    }
+  });
+  let restoreDeletes: (() => void) | undefined;
+  let stageName = "";
+  try {
+    const before = openBar(sessionClaim, "live", { answerCard: "off" });
+    let key = "";
+    try {
+      act(() => unsentDraftsOf(before.queryClient).signedIn("alice"));
+      before.createAgentMessage.mockImplementationOnce(async (recipient, body, bounds) => {
+        key = bounds.key;
+        bounds.sent?.(agentMessageRequest(recipient, body));
+        if (retry === "delete") {
+          throw new ApiError(422, { error: "The request was refused" });
+        }
+        if (retry !== "none") {
+          throw new ApiError(
+            403,
+            { code: "RESTRICTED_MEMBER", error: "Access is restricted" },
+            undefined,
+            undefined,
+            retry === "same"
+          );
+        }
+        throw new ApiError(410, { code: "BUILD_RETIRED", error: "Reload this page" });
+      });
+      await user.click(screen.getByRole("combobox", { name: "Search" }));
+      await user.paste(draft);
+      await user.click(await screen.findByRole("option", { name: offerLabel }));
+      if (retry !== "none") await screen.findByText(/Could not send it to the agent/);
+      else await screen.findByText("Reload to check whether your message was sent.");
+      expect(full).toBe(true);
+      expect(writeStorage().holdsUnconfirmed()).toBe(retry !== "delete");
+      expect(key).not.toBe("");
+      expect(tab.kept(key)).toMatchObject({
+        label: `“${draft}” to the agent on ${issueKey}`,
+        request: { body: { body: `${issueKey}: ${words}` } },
+      });
+      if (retry !== "none") {
+        const writes = writesOf(before.queryClient);
+        const [refused] = writes.rows();
+        expect(refused).toMatchObject({ key, status: "refused" });
+        const reply = Promise.withResolvers<Message>();
+        before.createAgentMessage.mockImplementationOnce((recipient, body, bounds) => {
+          if (retry === "new") {
+            expect(tab.kept(bounds.key)).toMatchObject({ request: { body } });
+            expect(tab.kept(key)).toBeUndefined();
+          }
+          bounds.sent?.(agentMessageRequest(recipient, body));
+          return reply.promise;
+        });
+        if (retry === "new") {
+          await act(async () => writes.retry(refused?.id ?? 0));
+          expect(before.createAgentMessage).toHaveBeenCalledTimes(1);
+          expect(tab.kept(key)).toMatchObject({
+            request: { body: { body: `${issueKey}: ${words}`, delivery: "aside" } },
+          });
+          quota.mockRestore();
+        }
+        if (retry === "delete") {
+          quota.mockRestore();
+          const remove = tab.storage.removeItem;
+          const rowDeletes = new Set<string>();
+          const deletes = spyOn(tab.storage, "removeItem").mockImplementation((name) => {
+            if (name.startsWith("dispatch.write:") || name.startsWith("dispatch.write-retry:")) {
+              rowDeletes.add(name);
+              throw new DOMException("Cannot delete", "UnknownError");
+            }
+            remove(name);
+          });
+          restoreDeletes = () => deletes.mockRestore();
+          await act(async () => writes.retry(refused?.id ?? 0));
+          expect(before.createAgentMessage).toHaveBeenCalledTimes(1);
+          expect(rowDeletes.has(`dispatch.write:${key}`)).toBe(true);
+          expect(rowDeletes.size).toBe(2);
+          expect(writeStorage().holdsUnconfirmed()).toBe(false);
+          expect(
+            JSON.parse(tab.storage.getItem(`dispatch.write-retry:${key}`) ?? "null")
+          ).toBeNull();
+        } else if (retry === "read") {
+          quota.mockRestore();
+          const get = tab.storage.getItem;
+          const oldName = `dispatch.write:${key}`;
+          let failed = false;
+          const lookup = spyOn(tab.storage, "getItem").mockImplementation((name) => {
+            const found = get(name);
+            if (name === oldName && found === null && !failed) {
+              failed = true;
+              throw new DOMException("Storage read failed", "UnknownError");
+            }
+            return found;
+          });
+          try {
+            await act(async () => writes.retry(refused?.id ?? 0));
+          } finally {
+            lookup.mockRestore();
+          }
+          expect(failed).toBe(true);
+          expect(before.createAgentMessage).toHaveBeenCalledTimes(1);
+          expect(tab.storage.getItem(oldName)).toBeNull();
+          stageName = `dispatch.write-retry:${key}`;
+          const replacement = JSON.parse(tab.storage.getItem(stageName) ?? "null");
+          expect(typeof replacement.key).toBe("string");
+          expect(replacement).toMatchObject({
+            request: { body: { body: `${issueKey}: ${words}`, delivery: "aside" } },
+          });
+          key = replacement.key;
+        } else {
+          act(() => writes.retry(refused?.id ?? 0));
+          await waitFor(() => expect(before.createAgentMessage).toHaveBeenCalledTimes(2));
+          const [, body, bounds] = before.createAgentMessage.mock.calls[1] ?? [];
+          expect(bounds?.key).toEqual(expect.any(String));
+          if (retry === "same") expect(bounds?.key).toBe(key);
+          else expect(bounds?.key).not.toBe(key);
+          key = bounds?.key ?? "";
+          expect(body).toEqual({ body: `${issueKey}: ${words}`, delivery: "aside" });
+        }
+      }
+    } finally {
+      before.restore();
+    }
+
+    const automaticPosts = retry === "read" || retry === "delete" ? 0 : 1;
+    const pending = Promise.withResolvers<never>();
+    const send = spyOn(api, "send").mockReturnValue(pending.promise);
+    const after = openBar(sessionClaim, "live", { answerCard: "off" });
+    try {
+      const writes = writesOf(after.queryClient);
+      await act(async () => writes.resume("alice"));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(automaticPosts));
+      if (retry === "delete") {
+        expect(writesOf(after.queryClient).rows()).toEqual([
+          expect.objectContaining({ key, status: "refused" }),
+        ]);
+      }
+      if (retry === "read") {
+        const [row] = writes.rows();
+        expect(row).toMatchObject({ key, status: "refused" });
+        const saves = spyOn(tab.storage, "setItem").mockImplementation((name, value) => {
+          if (name === `dispatch.write:${key}`) {
+            throw new DOMException("Cannot promote the replacement", "QuotaExceededError");
+          }
+          keep(name, value);
+        });
+        try {
+          await act(async () => writes.retry(row?.id ?? 0));
+          expect(saves).toHaveBeenCalledWith(`dispatch.write:${key}`, expect.any(String));
+          expect(send).toHaveBeenCalledTimes(0);
+          expect(tab.kept(key)).toBeUndefined();
+          expect(tab.storage.getItem(stageName)).not.toBeNull();
+        } finally {
+          saves.mockRestore();
+        }
+        const remove = tab.storage.removeItem;
+        const deletes = spyOn(tab.storage, "removeItem").mockImplementation((name) => {
+          if (name === stageName) throw new DOMException("Cannot delete the stage", "UnknownError");
+          remove(name);
+        });
+        restoreDeletes = () => deletes.mockRestore();
+        await act(async () => writes.retry(row?.id ?? 0));
+        expect(deletes).toHaveBeenCalledWith(stageName);
+        expect(send).toHaveBeenCalledTimes(0);
+        expect(tab.storage.getItem(stageName)).not.toBeNull();
+        expect(tab.kept(key)).toMatchObject({
+          request: { body: { body: `${issueKey}: ${words}`, delivery: "aside" } },
+        });
+      }
+      if (automaticPosts > 0) {
+        expect(send.mock.calls[0]?.[0].body).toEqual({
+          body: `${issueKey}: ${words}`,
+          delivery: "aside",
+        });
+        expect(send.mock.calls[0]?.[1].key).toBe(key);
+      }
+    } finally {
+      after.restore();
+    }
+
+    const again = openBar(sessionClaim, "live", { answerCard: "off" });
+    try {
+      const writes = writesOf(again.queryClient);
+      await act(async () => writes.resume("alice"));
+      expect(send).toHaveBeenCalledTimes(automaticPosts);
+      expect(writes.rows()).toHaveLength(1);
+      const [row] = writes.rows();
+      expect(row).toMatchObject({
+        key,
+        label: `“${draft}” to the agent on ${issueKey}`,
+        status: "refused",
+      });
+      quota.mockRestore();
+      restoreDeletes?.();
+      send.mockResolvedValue(null as never);
+      act(() => writes.retry(row?.id ?? 0));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(automaticPosts + 1));
+      expect(send.mock.calls[automaticPosts]?.[0].body).toEqual({
+        body: `${issueKey}: ${words}`,
+        delivery: "aside",
+      });
+      if (retry === "delete") {
+        expect(send.mock.calls[automaticPosts]?.[1].key).not.toBe(key);
+      } else {
+        expect(send.mock.calls[automaticPosts]?.[1].key).toBe(key);
+      }
+      if (retry === "read") expect(tab.storage.getItem(stageName)).toBeNull();
+    } finally {
+      send.mockRestore();
+      writesOf(again.queryClient).clear();
+      again.restore();
+    }
+  } finally {
+    quota.mockRestore();
+    restoreDeletes?.();
+    resetWriteStorage();
+    if (own !== undefined) Object.defineProperty(window, "sessionStorage", own);
+    else Reflect.deleteProperty(window, "sessionStorage");
+    tab.close();
+  }
+});
+
+test("a partial Save restores the exact Search text without retrying the missing request", async () => {
+  const user = userEvent.setup();
+  const draft = `  ${words}  `;
+  const tab = keptTab();
+  const own = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  resetWriteStorage();
+  Object.defineProperty(window, "sessionStorage", { configurable: true, value: tab.storage });
+  const keep = tab.storage.setItem;
+  const quota = spyOn(tab.storage, "setItem").mockImplementation((name, value) => {
+    if (!name.startsWith("dispatch.write:") || JSON.parse(value).request !== null) {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    }
+    keep(name, value);
+  });
+  try {
+    const before = openBar(sessionClaim, "live", { answerCard: "off" });
+    let key: string | undefined;
+    try {
+      act(() => unsentDraftsOf(before.queryClient).signedIn("alice"));
+      before.createAgentMessage.mockImplementationOnce(async (recipient, body, bounds) => {
+        key = bounds?.key;
+        bounds?.sent?.(agentMessageRequest(recipient, body));
+        throw new ApiError(410, { code: "BUILD_RETIRED", error: "Reload this page" });
+      });
+      await user.click(screen.getByRole("combobox", { name: "Search" }));
+      await user.paste(draft);
+      await user.click(await screen.findByRole("option", { name: offerLabel }));
+      await screen.findByText(/Copy your text before reloading/);
+      expect(tab.kept(key ?? "")).toMatchObject({
+        label: `“${draft}” to the agent on ${issueKey}`,
+        request: null,
+      });
+    } finally {
+      before.restore();
+      quota.mockRestore();
+    }
+
+    const after = openBar(sessionClaim, "live", { answerCard: "off" });
+    try {
+      act(() => writesOf(after.queryClient).resume("alice"));
+      act(() => unsentDraftsOf(after.queryClient).signedIn("alice"));
+      expect(screen.getByRole("combobox", { name: "Search" })).toHaveValue(draft);
+      expect(after.createAgentMessage).not.toHaveBeenCalled();
+      await user.click(await screen.findByRole("option", { name: offerLabel }));
+      await screen.findByText(/^Sent to /);
+      expect(after.createAgentMessage.mock.calls).toHaveLength(1);
+      expect(tab.kept(key ?? "")).toBeUndefined();
+    } finally {
+      writesOf(after.queryClient).clear();
+      unsentDraftsOf(after.queryClient).signedOut("alice");
+      after.restore();
+    }
+  } finally {
+    resetWriteStorage();
+    if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
+    else Object.defineProperty(window, "sessionStorage", own);
+    tab.close();
+  }
+});
+
+test("an unsaved retired Search Send keeps its leave warning after the palette closes", async () => {
+  const user = userEvent.setup();
+  const tab = keptTab();
+  const path = `/api/v1/agents/${session}/messages`;
+  const name = `dispatch.draft:unsent:search-agent-send:${issueKey}`;
+  const own = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  resetWriteStorage();
+  Object.defineProperty(window, "sessionStorage", { configurable: true, value: tab.storage });
+  const setItem = tab.storage.setItem;
+  const storage = spyOn(tab.storage, "setItem").mockImplementation((entry, data) => {
+    if (entry === name || entry.startsWith("dispatch.write:")) {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    }
+    setItem(entry, data);
+  });
+  const bar = openBar(sessionClaim, "live", { answerCard: "off" });
+  act(() => unsentDraftsOf(bar.queryClient).signedIn("alice"));
+  bar.createAgentMessage.mockImplementation(async (_session, body, bounds) => {
+    bounds.sent?.({ method: "POST", path, body });
+    throw new ApiError(410, { code: "BUILD_RETIRED", error: "Reload this page" });
+  });
+  try {
+    await typeWords(user);
+    await user.click(await screen.findByRole("option", { name: offerLabel }));
+    await screen.findByText(/Reload to check whether|This tab could not save your message/);
+    act(() => bar.setOpen(false));
+    const key = bar.createAgentMessage.mock.calls[0]?.[2].key;
+    expect(sessionStorage.getItem(`dispatch.write:${key}`)).toBeNull();
+    expect(sessionStorage.getItem(name)).toBeNull();
+    expect(writeStorage().holdsUnconfirmed()).toBe(true);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    expect(writesOf(bar.queryClient).rows()[0]?.status).toBe("refused");
+    expect(writesOf(bar.queryClient).rows()[0]).toMatchObject({
+      claimed: false,
+      label: `“${words}” to the agent on ${issueKey}`,
+    });
+  } finally {
+    storage.mockRestore();
+    act(() => {
+      writesOf(bar.queryClient).clear();
+      unsentDraftsOf(bar.queryClient).signedOut("alice");
+    });
+    bar.restore();
+    resetWriteStorage();
+    if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
+    else Object.defineProperty(window, "sessionStorage", own);
+    tab.close();
+  }
+});
+
+test.each([
+  ["an ordinary refusal", new ApiError(422, { code: "MESSAGE_REFUSED", error: "Send refused" })],
+  ["Stop trying", new SendStoppedError()],
+] as const)("a restored Search draft survives %s with the palette closed", async (_, refusal) => {
+  const user = userEvent.setup();
+  const bar = openBar(sessionClaim, "live", { answerCard: "off" });
+  const draft = `  ${words}  `;
+  const name = `dispatch.draft:unsent:search-agent-send:${issueKey}`;
+  const answer = Promise.withResolvers<Message>();
+  const drafts = unsentDraftsOf(bar.queryClient);
+  act(() => {
+    drafts.signedIn("alice");
+    expect(drafts.keepSearchSend(issueKey, { key: "restored-draft", text: draft })).toBe(true);
+  });
+  bar.createAgentMessage.mockImplementation((_session, body, bounds) => {
+    bounds.sent?.({ method: "POST", path: `/api/v1/agents/${session}/messages`, body });
+    return answer.promise;
+  });
+  try {
+    expect(screen.getByRole("combobox", { name: "Search" })).toHaveValue(draft);
+    await user.click(await screen.findByRole("option", { name: offerLabel }));
+    await waitFor(() => expect(bar.createAgentMessage).toHaveBeenCalledTimes(1));
+    const key = bar.createAgentMessage.mock.calls[0]?.[2].key;
+    expect(sessionStorage.getItem(`dispatch.write:${key}`)).toContain(words);
+    expect(sessionStorage.getItem(name)).toBeNull();
+    act(() => bar.setOpen(false));
+    await act(async () => answer.reject(refusal));
+    if (refusal instanceof SendStoppedError) {
+      expect(JSON.parse(sessionStorage.getItem(`dispatch.write:${key}`) ?? "null")).toMatchObject({
+        request: { body: { body: `${issueKey}: ${words}` } },
+        state: { refusal: { kind: "stopped" }, status: "refused" },
+      });
+      return;
+    }
+    act(() => bar.setOpen(true));
+    expect(screen.getByRole("combobox", { name: "Search" })).toHaveValue(draft);
+    expect(bar.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(`dispatch.write:${key}`)).toBeNull();
+  } finally {
+    act(() => {
+      writesOf(bar.queryClient).clear();
+      drafts.signedOut("alice");
+    });
+    bar.restore();
+  }
+});
+
+test("a Search Send whose earlier attempt is unconfirmed waits for Retry under the original key after a 410", async () => {
+  const path = `/api/v1/agents/${session}/messages`;
+  const request = {
+    method: "POST" as const,
+    path,
+    body: { body: `${issueKey}: ${words}`, delivery: "aside" },
+  };
+  const user = userEvent.setup();
+  const before = openBar(sessionClaim, "live", { answerCard: "off" });
+  let key: string | undefined;
+  try {
+    before.createAgentMessage
+      .mockImplementationOnce(async (_session, _body, bounds) => {
+        bounds?.sent?.(request);
+        throw new NetworkError(path, new TypeError("The first response was lost"));
+      })
+      .mockImplementationOnce(async (_session, _body, bounds) => {
+        bounds?.sent?.(request);
+        throw new ApiError(
+          410,
+          { code: "BUILD_RETIRED", error: "Reload this page" },
+          undefined,
+          undefined,
+          true
+        );
+      });
+    await typeWords(user);
+    await user.click(await screen.findByRole("option", { name: offerLabel }));
+    await screen.findByText("Reload to check whether your message was sent.");
+    expect(screen.queryByRole("option", { name: offerLabel })).toBeNull();
+    key = before.createAgentMessage.mock.calls[0]?.[2]?.key;
+    expect(key).toBeDefined();
+    expect(before.createAgentMessage.mock.calls[1]?.[2]?.key).toBe(key);
+    expect(JSON.parse(sessionStorage.getItem(`dispatch.write:${key}`) ?? "null")).toMatchObject({
+      detail: null,
+      kind: "write",
+      request,
+      unseen: "under-key",
+    });
+  } finally {
+    before.restore();
+  }
+
+  const after = openBar(sessionClaim, "live", { answerCard: "off" });
+  const sent = spyOn(api, "send")
+    .mockRejectedValueOnce(
+      new ApiError(
+        410,
+        { code: "BUILD_RETIRED", error: "Still retired" },
+        undefined,
+        undefined,
+        true
+      )
+    )
+    .mockResolvedValue({} as never);
+  try {
+    act(() => writesOf(after.queryClient).resume("alice"));
+    expect(sent).not.toHaveBeenCalled();
+    const writes = writesOf(after.queryClient);
+    expect(writes.rows()[0]).toMatchObject({ key, status: "refused" });
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    expect(sent.mock.calls[0]?.[0]).toMatchObject(request);
+    expect(sent.mock.calls[0]?.[1]?.key).toBe(key);
+    await waitFor(() => expect(writes.rows()[0]?.status).toBe("refused"));
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+    expect(sent.mock.calls[1]?.[0]).toMatchObject(request);
+    expect(sent.mock.calls[1]?.[1]?.key).toBe(key);
+    expect(screen.getByRole("combobox", { name: "Search" })).toHaveValue("");
+  } finally {
+    sent.mockRestore();
+    writesOf(after.queryClient).clear();
+    after.restore();
+  }
+});
+
+test.each([
+  { recovery: "full request", cramped: false, replacing: false, separate: false },
+  { recovery: "compact label", cramped: true, replacing: false, separate: false },
+  { recovery: "compact replacement", cramped: true, replacing: true, separate: false },
+  { recovery: "separate replacement", cramped: true, replacing: true, separate: true },
+])(
+  "a definitive Search retirement waits for Send with only the $recovery",
+  async ({ cramped, replacing, separate }) => {
+    const user = userEvent.setup();
+    const draft = `  ${words}  `;
+    const tab = keptTab();
+    const own = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+    resetWriteStorage();
+    Object.defineProperty(window, "sessionStorage", { configurable: true, value: tab.storage });
+    const keep = tab.storage.setItem;
+    const draftName = `dispatch.draft:unsent:search-agent-send:${issueKey}`;
+    let denyDrafts = !replacing;
+    let rejectedFull = false;
+    const quota = spyOn(tab.storage, "setItem").mockImplementation((name, value) => {
+      if (denyDrafts && name.startsWith("dispatch.draft:")) {
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      }
+      const previous = tab.storage.getItem(name);
+      if (cramped && previous !== null && name.startsWith("dispatch.write:")) {
+        const next = JSON.parse(value);
+        if (replacing && next.request !== null && next.state.status !== "refused") {
+          throw new DOMException("The edited request cannot be saved", "QuotaExceededError");
+        }
+        if (
+          next.state.status === "refused" &&
+          value.length > previous.length &&
+          (!replacing || next.request !== null)
+        ) {
+          rejectedFull = next.request !== null;
+          throw new DOMException("The refusal made the request too large", "QuotaExceededError");
+        }
+      }
+      keep(name, value);
+    });
+    try {
+      const before = openBar(sessionClaim, "live", { answerCard: "off" });
+      let key: string | undefined;
+      try {
+        const drafts = unsentDraftsOf(before.queryClient);
+        act(() => {
+          drafts.signedIn("alice");
+          if (replacing) {
+            expect(
+              drafts.keepSearchSend(issueKey, {
+                key: "earlier-draft",
+                text: "Earlier Search draft",
+              })
+            ).toBe(true);
+          }
+        });
+        denyDrafts = !separate;
+        before.createAgentMessage.mockImplementationOnce(async (recipient, body, bounds) => {
+          key = bounds?.key;
+          bounds?.sent?.(agentMessageRequest(recipient, body));
+          throw new ApiError(410, { code: "BUILD_RETIRED", error: "Reload this page" });
+        });
+        await user.click(screen.getByRole("combobox", { name: "Search" }));
+        if (replacing) {
+          expect(screen.getByRole("combobox", { name: "Search" })).toHaveValue(
+            "Earlier Search draft"
+          );
+          await user.clear(screen.getByRole("combobox", { name: "Search" }));
+        }
+        await user.paste(draft);
+        await user.click(await screen.findByRole("option", { name: offerLabel }));
+        if (separate) {
+          expect(tab.kept(key ?? "")).toBeUndefined();
+          expect(tab.storage.getItem(draftName)).toContain(draft);
+        } else {
+          expect(tab.kept(key ?? "")).toMatchObject({
+            label: `“${draft}” to the agent on ${issueKey}`,
+          });
+          if (!cramped) expect(tab.kept(key ?? "")).toHaveProperty("carried", null);
+        }
+        expect(rejectedFull).toBe(cramped && !separate);
+      } finally {
+        quota.mockRestore();
+        before.restore();
+      }
+
+      const after = openBar(sessionClaim, "live", { answerCard: "off" });
+      const replay = spyOn(api, "send").mockResolvedValue({} as never);
+      try {
+        act(() => writesOf(after.queryClient).resume("alice"));
+        act(() => unsentDraftsOf(after.queryClient).signedIn("alice"));
+        expect(replay).not.toHaveBeenCalled();
+        if (cramped && !separate) {
+          expect(tab.kept(key ?? "")).toMatchObject({
+            request: null,
+            state: { status: "refused" },
+          });
+        }
+        expect(screen.getByRole("combobox", { name: "Search" })).toHaveValue(draft);
+        await user.click(await screen.findByRole("option", { name: offerLabel }));
+        await screen.findByText(/^Sent to /);
+        expect(after.createAgentMessage).toHaveBeenCalledTimes(1);
+        expect(tab.kept(key ?? "")).toBeUndefined();
+        if (replacing) expect(tab.storage.getItem(draftName)).toBeNull();
+      } finally {
+        replay.mockRestore();
+        act(() => {
+          writesOf(after.queryClient).clear();
+          unsentDraftsOf(after.queryClient).signedOut("alice");
+        });
+        after.restore();
+      }
+    } finally {
+      resetWriteStorage();
+      if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
+      else Object.defineProperty(window, "sessionStorage", own);
+      tab.close();
+    }
+  }
+);
+
+test.each([
+  { clock: "normal", clockStep: 0 },
+  { clock: "backward", clockStep: 60_000 },
+])(
+  "Search offers the newer refused Send after reload with a $clock clock",
+  async ({ clockStep }) => {
+    const user = userEvent.setup();
+    const bar = openBar(sessionClaim, "live", { answerCard: "off" });
+    const name = `dispatch.draft:unsent:search-agent-send:${issueKey}`;
+    const path = `/api/v1/agents/${session}/messages`;
+    const first = Promise.withResolvers<Message>();
+    const second = Promise.withResolvers<Message>();
+    const newest = `A second deliberate message${" ".repeat(65_536)}`;
+    let original: string | null;
+    let key: string | undefined;
+    act(() => unsentDraftsOf(bar.queryClient).signedIn("alice"));
+    try {
+      bar.createAgentMessage.mockImplementation((_session, body, bounds) => {
+        bounds?.sent?.({ method: "POST", path, body });
+        return body.body.includes(words) ? first.promise : second.promise;
+      });
+      await typeWords(user);
+      await user.click(await screen.findByRole("option", { name: offerLabel }));
+
+      await user.clear(screen.getByRole("combobox", { name: "Search" }));
+      await user.paste(newest);
+      const shiftedClock =
+        clockStep === 0 ? undefined : spyOn(Date, "now").mockReturnValue(Date.now() - clockStep);
+      try {
+        await user.click(await screen.findByRole("option", { name: offerLabel }));
+      } finally {
+        shiftedClock?.mockRestore();
+      }
+      await act(async () =>
+        first.reject(new ApiError(410, { code: "BUILD_RETIRED", error: "Reload this page" }))
+      );
+      original = sessionStorage.getItem(name);
+      expect(original).toContain(words);
+      await act(async () =>
+        second.reject(new ApiError(410, { code: "BUILD_RETIRED", error: "Reload this page" }))
+      );
+      await screen.findByText("Reload to check whether your message was sent.");
+      expect(sessionStorage.getItem(name) === original).toBe(true);
+      key = bar.createAgentMessage.mock.calls[1]?.[2]?.key;
+      expect(key).toBeDefined();
+      expect(JSON.parse(sessionStorage.getItem(`dispatch.write:${key}`) ?? "null")).toMatchObject({
+        request: { method: "POST", path, body: { body: "CORE-7: A second deliberate message" } },
+      });
+    } finally {
+      bar.restore();
+    }
+
+    const after = openBar(sessionClaim, "live", { answerCard: "off" });
+    const replay = spyOn(api, "send").mockResolvedValue({} as never);
+    try {
+      act(() => writesOf(after.queryClient).resume("alice"));
+      act(() => unsentDraftsOf(after.queryClient).signedIn("alice"));
+      expect(replay).not.toHaveBeenCalled();
+      expect(screen.getByRole("combobox", { name: "Search" })).toHaveValue(newest);
+      await user.click(await screen.findByRole("option", { name: offerLabel }));
+      await screen.findByText(/^Sent to /);
+      expect(after.createAgentMessage.mock.calls[0]?.[1]?.body).toBe(
+        `${issueKey}: A second deliberate message`
+      );
+      expect(sessionStorage.getItem(`dispatch.write:${key}`)).toBeNull();
+      expect(sessionStorage.getItem(name)).toBe(original);
+    } finally {
+      replay.mockRestore();
+      act(() => {
+        writesOf(after.queryClient).clear();
+        unsentDraftsOf(after.queryClient).signedOut("alice");
+      });
+      after.restore();
     }
   }
 );

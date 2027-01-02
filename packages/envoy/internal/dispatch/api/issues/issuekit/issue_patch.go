@@ -278,6 +278,31 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	return read, nil
 }
 
+func (s *Server) checkSearchRoute(ctx context.Context, tx pgx.Tx, session string) error {
+	if err := core.LockNewIssueSettings(ctx, tx); err != nil {
+		return err
+	}
+	set, err := s.ConfiguredNewIssueIn(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if set.Session != session {
+		return core.Errorf(apicode.PreconditionFailed, "the configured search route changed")
+	}
+	const unavailable = "The controller claim authority is unavailable for this Search route"
+	if !s.Deps.ControllerDeliveryGate {
+		return core.Errorf(apicode.EnvoyUnavailable, unavailable)
+	}
+	state, err := store.LockControllerDeliveryState(ctx, tx, session)
+	if err != nil {
+		return core.Errorf(apicode.EnvoyUnavailable, unavailable)
+	}
+	if state.Controller || state.Pending {
+		return core.Errorf(apicode.PreconditionFailed, "Dispatch does not automatically route a search issue to a controller or a session changing claims")
+	}
+	return nil
+}
+
 func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall) (_ IssueWriteResult, attemptErr error) {
 	requestCtx := ctx
 	if call.CloseRetry != nil && call.CloseRetry.Ctx != nil {
@@ -1504,6 +1529,11 @@ func (s *Server) PrepareIssueWrite(
 					}
 				}
 				return call.Admission.Bind(ctx, tx, point)
+			}
+		}
+		if input.SearchRoute != nil {
+			if err := s.checkSearchRoute(ctx, tx, *input.SearchRoute); err != nil {
+				return IssueWriteResult{}, err
 			}
 		}
 		if err := ledger.CommitReading(ctx, goingCommit); err != nil {

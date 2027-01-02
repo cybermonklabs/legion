@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import type { GraphReferences } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -50,6 +50,8 @@ import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { writesOf } from "./features/writes/write-store";
 import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/agent-view/AgentConversationPage";
+import "./features/agents/AgentsPage";
+import "./features/inbox/inbox-surface";
 import "./features/margin/Margin";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 
@@ -213,6 +215,49 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     await waitFor(() => expect(tab.told).toContainEqual(about("signedOut", "alice")));
   } finally {
     realClock();
+    tab.close();
+    app.teardown();
+  }
+});
+
+test("a sign-out finishes and tells the other tabs while storage refuses every listing", async () => {
+  const user = userEvent.setup();
+  let signedIn = true;
+  const app = renderApp({
+    logout: async () => {
+      signedIn = false;
+      return { ok: true };
+    },
+    whoAmI: async () => {
+      if (!signedIn) throw new ApiError(401, { error: "unauthorized" });
+      return { event_head: "0", kind: "user", login: "alice" };
+    },
+  });
+  const tab = otherTab("tab-2");
+  const storage = window.sessionStorage;
+  const original = storage.key;
+  const listing = mock((index: number) => original.call(storage, index));
+  Object.defineProperty(storage, "key", { configurable: true, value: listing, writable: true });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await waitFor(() => expect(tab.told).toContainEqual(expect.objectContaining({ here: true })));
+    const live = liveViewsOf(app.queryClient);
+    act(() => {
+      live.keepOpen(LIVE_SESSION);
+      live.setDraft(LIVE_SESSION, ALICE_LIVE_DRAFT);
+    });
+    expect(readEntry(window.sessionStorage, LIVE_DRAFT_KEY)).toMatchObject({ login: "alice" });
+    listing.mockClear();
+    listing.mockImplementation(() => {
+      throw new DOMException("Refused key", "UnknownError");
+    });
+    await user.click(await signOutItem(user));
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    await waitFor(() => expect(tab.told).toContainEqual(about("signedOut", "alice")));
+    expect(listing.mock.results.some((result) => result.type === "throw")).toBe(true);
+    expectNoLiveDraft(live);
+  } finally {
+    Object.defineProperty(storage, "key", { configurable: true, value: original, writable: true });
     tab.close();
     app.teardown();
   }
