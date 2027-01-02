@@ -115,8 +115,8 @@ const (
 	// ContinuationFirst is a request to one of the two issue lists of /api/v2 whose query holds no
 	// page_token and continuation=true: a first page that asks to keep its list.
 	ContinuationFirst = "first"
-	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds
-	// page_token: a later page of a kept list.
+	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds a
+	// page_token that is no place in an order (NotePlacePage): a later page of a kept list.
 	ContinuationLater = "later"
 )
 
@@ -141,6 +141,8 @@ type recorder struct {
 	envoyStoredAt          time.Time
 	pluginReceiptAcceptMS  float64
 	advancesForm           string
+	listQueryKeys          string
+	placePage              bool
 	searchKey              string
 	searchShape            string
 	searchFallback         string
@@ -170,6 +172,8 @@ type recorder struct {
 	commit                                           string
 	priorities                                       prioritiesLabels
 	prioritiesLastWrite                              time.Time
+	dryRun                                           bool
+	comparison                                       []slog.Attr
 	clock                                            clock.Clock
 	start                                            time.Time
 	stream                                           streamFacts
@@ -375,6 +379,8 @@ const (
 
 	fieldAdvancesForm = "advances_form"
 
+	fieldDryRun = "dry_run"
+
 	fieldStreamHoldStartMS = "stream_hold_start_ms"
 	fieldStreamHoldMS      = "stream_hold_ms"
 
@@ -444,6 +450,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
 	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
 	advancesForm := rec.advancesForm
+	listQueryKeys, placePage := rec.listQueryKeys, rec.placePage
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -496,10 +503,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		if aborted && !closedByClient {
 			observed = http.StatusInternalServerError
 		}
-		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
+		rec.observer.observe(rec.method, rec.observedRoute(), observed, observedEnd.Sub(rec.start))
 	}
 	if rec.observer != nil && overloadRefusal != "" {
-		rec.observer.refused(rec.method, rec.route, status, overloadRefusal)
+		rec.observer.refused(rec.method, rec.observedRoute(), status, overloadRefusal)
 	}
 	if rec.observer != nil && rec.priorities.api != 0 {
 		observed := status
@@ -590,12 +597,16 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
 		query = r.URL.Query()
 	}
-	if keys := queryKeys(query); keys != "" {
+	if keys := cmp.Or(queryKeys(query), listQueryKeys); keys != "" {
 		attrs = append(attrs, slog.String(fieldQueryKeys, keys))
 	}
 	if advancesForm != "" {
 		attrs = append(attrs, slog.String(fieldAdvancesForm, advancesForm))
 	}
+	if rec.dryRun {
+		attrs = append(attrs, slog.Bool(fieldDryRun, true))
+	}
+	attrs = append(attrs, rec.comparison...)
 	if rec.stream.streamed {
 		attrs = rec.streamAttrs(attrs, returned, aborted)
 	} else if rec.stream.end != "" {
@@ -642,7 +653,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if aborted && !closedByClient {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
-	if page := continuationPage(rec.route, query); page != "" {
+	if page := continuationPage(rec.route, query); page != "" && !placePage {
 		attrs = append(attrs, slog.String(fieldContinuation, page))
 	}
 	kind, id := caller.charged(address)
