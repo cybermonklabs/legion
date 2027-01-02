@@ -1,0 +1,9 @@
+Merge main into the size limit change (INFRA-7364)
+
+main keeps an edit that waits for another as one BrowserUpdate, with the
+name it gives its writer. The size record of a waiting message travels in
+the same value, and a waiting text that is stored in one row with the rest
+of its message names its writer as one in a row of its own does.
+
+Omp-Session: 01a2c09a-68b8-71e6-b718-24508eef5626
+Legion-Role: implementer
