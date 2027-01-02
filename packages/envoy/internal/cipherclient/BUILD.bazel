@@ -17,6 +17,7 @@ go_library(
         "enrolledkey.go",
         "environment.go",
         "filecredential.go",
+        "filecredential_snapshot.go",
         "github_actions.go",
         "github_repository_grant.go",
         "githubactions.go",
