@@ -55,7 +55,7 @@ var acceptedMigrations = []acceptedMigration{{
 	path:       daemon + "/internal/store/migrations/20270101220351_claim_boot_tokens.up.sql",
 	fileSHA256: "2ea718585de79217a2b1ace24c659105e66da2dcce67a04fb278373152e30c1a",
 	previous: []string{"cb63b8edc4037a45c270577834f0541ec3c795d9", "9e71d3661b588ca3ecb78eed556d68948f3106b9", "750766b914174612a2bb9614979a54d2dca9f76d", "7619cffb7ccfd258874ec5cdca616029a103a19e",
-		"7851704c5c791288552cd035d806041a24f0e6a2", "675c7b75e01d05903536ece0a3b0ff1798a47974", "1d79fcb85b0988bfa0a3a69488c5960b57178dd3", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc", "0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424", "399f783af661eb4ec9d5489793411b889cd3bcde"},
+		"7851704c5c791288552cd035d806041a24f0e6a2", "675c7b75e01d05903536ece0a3b0ff1798a47974", "1d79fcb85b0988bfa0a3a69488c5960b57178dd3", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc", "0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424", "399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d", "ec8be675345123d635aa355dff5c707293223d75", "eeefd052746c32c9687397d1ceb36dc48f53b2e0", "8cb167e785c52954d9a8638c13e8686293668d9c"},
 	findings: []string{
 		"CREATE TRIGGER claim_boot_tokens_tree_fence ON public.claim_boot_tokens",
 		"CREATE TRIGGER claim_boot_tokens_truncate_fence ON public.claim_boot_tokens",
@@ -64,7 +64,7 @@ var acceptedMigrations = []acceptedMigration{{
 		"FOREIGN KEY public.claim_boot_tokens REFERENCES public.claims (token)",
 	},
 	reason: "the migration makes the table claim_boot_tokens, and the trigger claims_archive_boot_token puts the old boot token hash of a claim into it when a write replaces the hash. " +
-		"The audit read 59.1.4 (cb63b8ed), 59.2.0 (9e71d366), 59.3.0 (750766b9), 59.4.0 (7619cffb), 59.4.1 (7851704c), 60.0.0 (675c7b75), 60.0.1 (1d79fcb8), 61.0.0 (3edb3707), 61.0.1 (4387d391), 61.1.0 (05d81a8b), 61.2.0 (0ac561cf), 61.2.1 (1fa43df4), 61.2.2 (ed1e51c4) and 61.3.0 (399f783a). None names the table, so after a rollback only that trigger writes to it, on the older daemon's writes of claims. " +
+		"The audit read 59.1.4 (cb63b8ed), 59.2.0 (9e71d366), 59.3.0 (750766b9), 59.4.0 (7619cffb), 59.4.1 (7851704c), 60.0.0 (675c7b75), 60.0.1 (1d79fcb8), 61.0.0 (3edb3707), 61.0.1 (4387d391), 61.1.0 (05d81a8b), 61.2.0 (0ac561cf), 61.2.1 (1fa43df4), 61.2.2 (ed1e51c4), 61.3.0 (399f783a), 61.3.1 (856ecea9), 61.3.2 (ec8be675), 61.4.0 (eeefd052) and 61.4.1 (8cb167e7). None names the table, so after a rollback only that trigger writes to it, on the older daemon's writes of claims. " +
 		"The older daemon's write still succeeds. In each release one statement changes boot_token_hash, the upsert at internal/store/claims.go:469 (line 482 in 61.2.0), and no code outside the tests changes the token of a claim, deletes a claim or truncates claims. " +
 		"61.2.0 refuses a write that is older than the claim's row, with this migration and without it: such a write changes no row, so the trigger does not fire. " +
 		"The trigger fires only for an old hash that is not null, and claims.token and claims.generation are NOT NULL, so each column of the new row has a value; a hash that the table already holds is left as it is. " +
