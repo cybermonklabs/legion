@@ -69,6 +69,7 @@ type BuildRead struct {
 	MissingTestOutput string
 	Replayed          bool
 	ReadAgainAt       time.Time
+	ServiceFull       bool
 	reportsRecorded   bool
 }
 
@@ -78,7 +79,7 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 			continue
 		}
 		read := BuildRead{Reason: e.Reason, Cause: e.Cause, MissingTestOutput: e.MissingTestOutput, Replayed: true,
-			reportsRecorded: e.TargetReportsDigest != ""}
+			ServiceFull: e.ServiceFull, reportsRecorded: e.TargetReportsDigest != ""}
 		switch e.Result {
 		case "passed":
 			read.State = BuildPassed
@@ -444,6 +445,9 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	lose := func(reason string) (bool, error) {
 		return true, t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: j.name, Reason: reason, At: now})
 	}
+	full := func(reason string) (bool, error) {
+		return true, t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: j.name, Reason: reason, ServiceFull: true, At: now})
+	}
 	refuse := func(cluster string) (bool, error) {
 		reason := fmt.Sprintf("the manager placed the Job on cluster %q, which is not one of the workers Dispatch reads (%s)",
 			cluster, strings.Join(slices.Sorted(maps.Keys(t.Workers)), ", "))
@@ -511,7 +515,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	} else {
 		if !found || !w.Admitted || w.Cluster == "" {
 			if now.Sub(j.createdAt) >= t.Settings.AdmitLimit {
-				return lose(fmt.Sprintf("the Job was not admitted within %s of its creation", t.Settings.AdmitLimit))
+				return full(fmt.Sprintf("the Job was not admitted within %s of its creation", t.Settings.AdmitLimit))
 			}
 			return false, nil
 		}
@@ -520,7 +524,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 			return lose("the manager Workload is admitted without an admission timestamp")
 		}
 		if at.Sub(j.createdAt) > t.Settings.AdmitLimit {
-			return lose(fmt.Sprintf("the Job was admitted %s after its creation, past the limit of %s", at.Sub(j.createdAt), t.Settings.AdmitLimit))
+			return full(fmt.Sprintf("the Job was admitted %s after its creation, past the limit of %s", at.Sub(j.createdAt), t.Settings.AdmitLimit))
 		}
 		if _, known := t.Workers[w.Cluster]; !known {
 			return refuse(w.Cluster)
@@ -564,6 +568,7 @@ func (t *BuildTester) lose(ctx context.Context, s Staging, push int, jobs []*bui
 func (t *BuildTester) cleanupLost(ctx context.Context, s Staging, push int, run buildRunState, now time.Time) (BuildRead, error) {
 	jobs := append([]*buildJobState{run.plan()}, run.parts()...)
 	read, err := t.abandon(ctx, s, push, jobs, run.lost)
+	read.ServiceFull = run.full
 	if err != nil && ctx.Err() == nil && !now.Before(run.lostAt.Add(t.Settings.EndGrace)) {
 		t.log().Warn("merge bot: advancing a lost build run after cleanup grace", "repo", s.Repo, "staging", s.ID, "push", push, "error", err)
 		return read, nil
@@ -628,7 +633,7 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 	if result == "" || read.Replayed {
 		return nil
 	}
-	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, MissingTestOutput: read.MissingTestOutput}
+	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, MissingTestOutput: read.MissingTestOutput, ServiceFull: read.ServiceFull}
 	if main {
 		e.MainCommit, e.MainBase, e.MainTree = s.SHA, s.BaseSHA, s.Tree
 		if read.State == BuildFailed {
@@ -745,10 +750,23 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		}
 		return b.endBuildFailure(ctx, s, push, cause, dbNow)
 	case BuildNoResult:
+		if read.ServiceFull {
+			return b.endFullBuildService(ctx, s, push, read.Reason)
+		}
 		t.log().Warn("dispatch: merge bot: build-service run has no result", "repo", s.Repo, "staging", s.ID, "push", push.N, "reason", read.Reason)
 		return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, []int{}, PushRunsAgain)
 	}
 	return read.Moved, nil
+}
+
+func (b *Bot) endFullBuildService(ctx context.Context, s Staging, push StagingPush, reason string) (bool, error) {
+	reason = "the build service is full: " + reason
+	ended, err := b.Stagings.EndFullStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s), b.departureIssueChanges(s))
+	b.retireBuild(s, ended, err)
+	if ended && err == nil {
+		b.log().Error(BuildServiceFullMessage, "repo", s.Repo, "staging", s.ID, "push", push.N, "reason", reason)
+	}
+	return stagingCAS(ended, err)
 }
 
 func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, dbNow time.Time, cache *causeCache) (Cause, error) {

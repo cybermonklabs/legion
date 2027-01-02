@@ -723,6 +723,16 @@ once for that push; the records survive new runs, attempts and process restarts.
 with no result, counted from the staging's pushes whichever jobs it names, ends
 `cancelled_three_times` and records the affected work names for all members. This does not create
 an own-failure exclusion, but it starts an infrastructure cooldown.
+A build Job that the build service does not admit within `admit_limit` (default 60 minutes) of its
+creation is the exception, and so is a Job that the service admits later than that: the service is
+full, and a second try meets the same queue. The tester journals that loss with `service_full`, and
+the push's result of none carries it, so a bot that reads that result again, after a restart or an
+end that did not commit, ends the staging the same way. The staging ends `stalled` at once, with no
+second push and no member blamed, and its members wait the infrastructure cooldown below. Its
+reason, which each member's comment gives, starts with `the build service is full: `. The bot
+logs ERROR `dispatch: merge bot: the build service is full` (`BuildServiceFullMessage`), which the
+merge bot's alert matches. The end checks the push and its run, as the verdict of a run does, and
+not the push's progress, which each good read of the build stamps (`EndFullStaging`).
 If no matching run appears more than **10 database-time minutes** after a sent push, that run has
 no result and is recorded for the work `start`. A selected run that a successfully read answer no
 longer holds on its ref takes the same path, retaining its selected run id, once that grace has
@@ -1334,7 +1344,7 @@ Each object read has a time limit of five minutes.
 While reads fail, the bot reads the run again at each step, until `end_grace` (default 15 minutes) after the last Job completed, or `end_grace` after a Job's `deadline` where the manager gives no completion time.
 A read that fails after that makes the run lost, with the bucket's error as its reason, unless the journal then holds a result or another number of part Jobs: another Dispatch process stepped the run while the read waited, and the bot reads the run again.
 A Job not admitted within `admit_limit` of its creation, admitted after it, or whose end comes more than `end_grace` after its deadline or is not known then, is lost too. As after each loss, the tester journals the loss first and then deletes each Job of the run that the manager still runs; where a delete fails, the bot tries it again at each step until `end_grace` after the loss, then goes on without it and leaves the Job to the cleanup of ended runs.
-After a lost run, the bot tests a staging again. It does not repeat a landed commit's full run, and goes on to the next one.
+After a lost run, the bot tests a staging again, but for a Job that the build service did not admit within `admit_limit`, whose staging ends at once (see the runs with no result above). It does not repeat a landed commit's full run, and goes on to the next one.
 A failed manager Job, a manager Job marked for deletion before it completed or removed before the watch saw it complete, or a worker's copy of the Job deleted before it completed while no pod it owns succeeded (its phase is `Succeeded`, or its `test` container exited 0 and its phase is not `Failed`) and the manager's Job is not complete, yields a lost run.
 Dispatch's identity needs to create, read, list, watch and delete Jobs and list Workloads in the namespace on the manager, and to list and watch Jobs and pods there on each worker.
 `remote_cache` in the build tester's settings is optional. When it names a Bazel cache URL, the
