@@ -26,25 +26,25 @@ import (
 func PriorityOperations(server func() *core.Server) []routing.Binding {
 	handle := priorityHandlers{server}
 	return []routing.Binding{
-		routing.Bind(priorities.List, handle.list, routing.Hooks{}),
-		routing.Bind(priorities.Create, handle.create, routing.Hooks{}),
-		routing.Bind(priorities.Change, handle.change, routing.Hooks{}),
-		routing.Bind(priorities.Delete, handle.delete, routing.Hooks{}),
+		routing.BindDecoded(priorities.List, handle.list, routing.Hooks{}),
+		routing.BindDecoded(priorities.Create, handle.create, routing.Hooks{}),
+		routing.BindDecoded(priorities.Change, handle.change, routing.Hooks{}),
+		routing.BindDecoded(priorities.Delete, handle.delete, routing.Hooks{}),
 	}
 }
 
 type priorityHandlers struct{ server func() *core.Server }
 
-func (h priorityHandlers) list(ctx context.Context, in *routing.In[priorities.PrioritiesQuery, struct{}]) (*resource.Answer[priorities.PrioritiesV2], error) {
-	s, query := &Server{Server: h.server()}, in.Query()
-	projects := make([]string, 0, len(query.Project))
-	for _, project := range query.Project {
+func (h priorityHandlers) list(ctx context.Context, in *priorities.PrioritiesInput) (*resource.Answer[priorities.PrioritiesV2], error) {
+	s := &Server{Server: h.server()}
+	projects := make([]string, 0, len(in.Project))
+	for _, project := range in.Project {
 		if named := strings.TrimSpace(project); named != "" {
 			projects = append(projects, named)
 		}
 	}
-	withIssues := slices.Contains(query.Include, "fault_issues")
-	summary := query.Limit == 0 && !withIssues
+	withIssues := slices.Contains(in.Include, "fault_issues")
+	summary := in.Limit == 0 && !withIssues
 	accesslog.NotePrioritiesForm(ctx, accesslog.PrioritiesV2, accesslog.PrioritiesForm(summary))
 	request, _ := routing.RequestOf(ctx)
 	if !summary {
@@ -55,15 +55,15 @@ func (h priorityHandlers) list(ctx context.Context, in *routing.In[priorities.Pr
 		return nil, err
 	}
 	answer := priorities.PrioritiesV2{
-		Page:                core.NewPage[displaymodel.PriorityRow](nil, live, query.PageQuery),
+		Page:                core.NewPage[displaymodel.PriorityRow](nil, live, in.PageQuery),
 		WorkUnderNoPriority: priorities.WorkUnderNoPriorityV2{Count: body.WorkUnderNoPriority.Count},
 		PriorityWorkParked:  priorities.PriorityWorkParkedV2{Count: body.PriorityWorkParked.Count},
 		Empty:               body.Empty,
 	}
-	if query.Limit > 0 {
-		answer.Page = core.PageOf(body.Priorities, query.PageQuery)
-		s.readPriorityTrees(ctx, wantsTrees(in), answer.Items)
-		s.readPriorityReferences(ctx, wantsTrees(in), func() (model.Actor, error) {
+	if in.Limit > 0 {
+		answer.Page = core.PageOf(body.Priorities, in.PageQuery)
+		s.readPriorityTrees(ctx, wantsTrees(ctx), answer.Items)
+		s.readPriorityReferences(ctx, wantsTrees(ctx), func() (model.Actor, error) {
 			caller, _, err := in.Callers().Admitted()
 			if err != nil {
 				return model.Actor{}, err
@@ -82,9 +82,9 @@ func (h priorityHandlers) list(ctx context.Context, in *routing.In[priorities.Pr
 	return &resource.Answer[priorities.PrioritiesV2]{Body: answer}, nil
 }
 
-func (h priorityHandlers) create(ctx context.Context, in *routing.In[struct{}, priorities.CreatePriorityInput]) (*resource.Answer[displaymodel.Priority], error) {
-	s, input := &Server{Server: h.server()}, in.Body()
-	actor, err := writerOf(in, input.Actor)
+func (h priorityHandlers) create(ctx context.Context, in *resource.New[priorities.CreatePriorityInput]) (*resource.Answer[displaymodel.Priority], error) {
+	s, input := &Server{Server: h.server()}, in.Body
+	actor, err := writerOf(in.Callers(), input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -138,31 +138,35 @@ func (h priorityHandlers) create(ctx context.Context, in *routing.In[struct{}, p
 		State:       prioritystore.StateLive,
 		MadeAt:      at,
 		MadeBy:      actor,
-	}, wantsTrees(in))}, nil
+	}, wantsTrees(ctx))}, nil
 }
 
-func (h priorityHandlers) change(ctx context.Context, in *routing.In[struct{}, priorities.PatchPriorityInput]) (*resource.Answer[displaymodel.Priority], error) {
-	s, id, input := &Server{Server: h.server()}, in.Path("id"), in.Body()
-	if err := s.priorityHeld(ctx, id); err != nil {
+func (h priorityHandlers) change(ctx context.Context, in *resource.Edit[priorities.PatchPriorityInput]) (*resource.Answer[displaymodel.Priority], error) {
+	s := &Server{Server: h.server()}
+	if err := s.priorityHeld(ctx, in.ID); err != nil {
 		return nil, err
 	}
-	actor, err := writerOf(in, input.Actor)
+	actor, err := writerOf(in.Callers(), in.Body.Actor)
 	if err != nil {
 		return nil, err
 	}
-	priority, err := s.changePriority(ctx, actor, id, input, wantsTrees(in))
+	priority, err := s.changePriority(ctx, actor, in.ID, in.Body, wantsTrees(ctx))
 	if err != nil {
 		return nil, err
 	}
 	return &resource.Answer[displaymodel.Priority]{Body: priority}, nil
 }
 
-func (h priorityHandlers) delete(ctx context.Context, in *routing.In[struct{}, resource.ActorInput]) (*struct{}, error) {
-	s, id := &Server{Server: h.server()}, in.Path("id")
-	if err := s.priorityHeld(ctx, id); err != nil {
+func (h priorityHandlers) delete(ctx context.Context, in *resource.One) (*struct{}, error) {
+	s := &Server{Server: h.server()}
+	if err := s.priorityHeld(ctx, in.ID); err != nil {
 		return nil, err
 	}
-	actor, err := writerOf(in, in.Body().Actor)
+	var supplied *model.Actor
+	if in.Body != nil {
+		supplied = in.Body.Actor
+	}
+	actor, err := writerOf(in.Callers(), supplied)
 	if err != nil {
 		return nil, err
 	}
@@ -171,10 +175,10 @@ func (h priorityHandlers) delete(ctx context.Context, in *routing.In[struct{}, r
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := prioritystore.SetState(ctx, tx, id, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
-		return nil, priorityWriteRefusal(id, err)
+	if err := prioritystore.SetState(ctx, tx, in.ID, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
+		return nil, priorityWriteRefusal(in.ID, err)
 	}
-	event, err := s.AppendEvent(ctx, tx, priorityEvent(actor, id, model.PriorityDeleted))
+	event, err := s.AppendEvent(ctx, tx, priorityEvent(actor, in.ID, model.PriorityDeleted))
 	if err != nil {
 		return nil, err
 	}
@@ -193,12 +197,15 @@ func (s *Server) priorityHeld(ctx context.Context, id string) error {
 	return err
 }
 
-func writerOf[Q, B any](in *routing.In[Q, B], supplied *model.Actor) (model.Actor, error) {
-	actor, err := in.Callers().From(supplied)
+func writerOf(callers routing.Callers, supplied *model.Actor) (model.Actor, error) {
+	actor, err := callers.From(supplied)
 	if err != nil {
 		return model.Actor{}, err
 	}
 	return actor.(model.Actor), nil
 }
 
-func wantsTrees[Q, B any](in *routing.In[Q, B]) bool { return in.Header(texttrees.Header) == "1" }
+func wantsTrees(ctx context.Context) bool {
+	request, _ := routing.RequestOf(ctx)
+	return request.Headers.Get(texttrees.Header) == "1"
+}
