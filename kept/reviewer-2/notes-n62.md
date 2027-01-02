@@ -27,3 +27,9 @@
 - `rv2_ninth.go.txt` (test W): a root that the controller parked at `verifying` on a release that recorded no stop, then a person's `todo`. 96 rows hold a person's `todo`.
 - `r-f9-base.txt` (`d98b87ef1923`): none stays parked. `r-f9-5156.txt` (`5156c804590c`): 29 stay parked, all where only listings show the `todo` (with a parent, also after a restart). `r-f9-try.txt` (the same with `record.VerificationParked(recorded)` added to the root's line of `listingReadmits`): none.
 - Verdict: changes, for that term and its row. On the next commit: run W, X, Y and Z again.
+
+## `3dbf24e6af255eafef840a8da41c8d090ca8ae98` (2 January, 11:22Z)
+
+- Read: the difference to `5156c804590c` is the term, its four rows, two texts and the shorter close step. No finding.
+- Running: `./after62.sh 3dbf24e6af255eafef840a8da41c8d090ca8ae98 f10` (W, X, Y, Z from `rv2_all62.go.txt`). Expected: no row differs from `r-f6-ab87.txt`, `r-f7-ab87.txt`, `r-f8-ab87.txt` and `r-f9-try.txt`. If it does not finish, start it again, then send the architect the verdict.
+- Decided by the architect: a bound root with the controller's park, `todo`, a person's `backlog` and `todo`, all late, resumes its old run. It goes to the third pull request.

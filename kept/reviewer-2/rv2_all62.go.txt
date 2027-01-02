@@ -1,0 +1,409 @@
+package daemon
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func (h *historyRig) rv2State() string {
+	got := readIssue(h.t, h.pool, xpRoot)
+	if got == nil {
+		return "no record"
+	}
+	return fmt.Sprintf("tree=%s stoppedBy=%q stopSeq=%d phase=%s status=%s gen=%d slot=%t cursor=%d readmitted=%d", got.Tree, got.StoppedBy, got.StopSeq, got.Phase, got.Status, got.Generation, h.slotted(), got.LastDispatchSeq, got.ReadmittedSeq)
+}
+
+func (h *historyRig) rv2List(times int) {
+	for range times {
+		h.list(false)
+		h.admit()
+		h.deliver()
+	}
+}
+
+func (h *historyRig) rv2End() string {
+	end := h.end()
+	return fmt.Sprintf("ENDS %s START %q phase=%s status=%s shown=%s stop=%s gen=%d slot=%t failing=%q", end.Ends, end.Start, end.Phase, end.Status, h.status, end.StoppedBy, end.Generation, end.Slotted, end.Failing)
+}
+
+func (h *historyRig) rv2Check() string {
+	h.t.Helper()
+	var open, closed, began, resumed int
+	if err := h.pool.QueryRow(h.t.Context(), `select count(*) filter (where closed_at is null), count(*) filter (where closed_at is not null) from production_checks where issue = $1`, xpRoot).Scan(&open, &closed); err != nil {
+		return err.Error()
+	}
+	if err := h.pool.QueryRow(h.t.Context(), `select count(*) filter (where ended_at is null), count(*) filter (where ended_at is null and began_by = 'resume') from flow_runs where issue = $1`, xpRoot).Scan(&began, &resumed); err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("checks open=%d closed=%d runs open=%d resumed=%d", open, closed, began, resumed)
+}
+
+// X: a root at verifying with an open production check.
+func TestRV2XVerifying(t *testing.T) {
+	t.Parallel()
+	edits := map[string]rootEdit{"no parent": renameOfAFreeRoot, "linked": {name: "a rename", field: "title", before: liveParent, after: liveParent}}
+	controlPark := rootStep{status: "backlog", session: "ses_controller", role: "controller"}
+	controlIce := rootStep{status: "icebox", session: "ses_controller", role: "controller"}
+	histories := map[string][]rootStep{
+		"Pc T":                    {controlPark, todoRoot},
+		"Pc(icebox) T":            {controlIce, todoRoot},
+		"Pc T Pc T":               {controlPark, todoRoot, controlPark, todoRoot},
+		"Pc I T":                  {controlPark, begunByPerson, todoRoot},
+		"Pc I":                    {controlPark, begunByPerson},
+		"Pc edit T":               {controlPark, editRoot, todoRoot},
+		"Pc T edit":               {controlPark, todoRoot, editRoot},
+		"Pc T(edit)":              {controlPark, todoRoot.withEdit()},
+		"Pc Tc":                   {controlPark, controlTodo},
+		"Pc Ts":                   {controlPark, sessionTodo},
+		"Pc Ts T":                 {controlPark, sessionTodo, todoRoot},
+		"Pc stop T":               {controlPark, stopFromAbove, todoRoot},
+		"stop Pc T":               {stopFromAbove, controlPark, todoRoot},
+		"Pc label off on T":       {controlPark, unlabelled, relabelled, todoRoot},
+		"Pc label off T label on": {controlPark, unlabelled, todoRoot, relabelled},
+		"Pc close T":              {controlPark, otherClose, todoRoot},
+		"Pc proven close T":       {controlPark, provenClose, todoRoot},
+		"Pc P T":                  {controlPark, parkRoot, todoRoot},
+		"P T":                     {parkRoot, todoRoot},
+		"P Pc T":                  {parkRoot, controlPark, todoRoot},
+		"close T":                 {otherClose, todoRoot},
+		"proven close T":          {provenClose, todoRoot},
+		"label off on T":          {unlabelled, relabelled, todoRoot},
+		"stop T":                  {stopFromAbove, todoRoot},
+		"T":                       {todoRoot},
+		"Pc T proven close T":     {controlPark, todoRoot, provenClose, todoRoot},
+		"Pc T close T":            {controlPark, todoRoot, otherClose, todoRoot},
+		"Pc T P T":                {controlPark, todoRoot, parkRoot, todoRoot},
+		"Pc T Pc":                 {controlPark, todoRoot, controlPark},
+		"Pc T stop":               {controlPark, todoRoot, stopFromAbove},
+		"Pc T label off":          {controlPark, todoRoot, unlabelled},
+	}
+	for shape, edit := range edits {
+		for history, steps := range histories {
+			for _, order := range []string{"live", "late in order", "newest first", "only a restart", "only listings", "the first fails once", "a listing after the first"} {
+				name := fmt.Sprintf("%s, %s, %s", shape, history, order)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					h := newHistoryRig(t, edit)
+					h.deliver(h.store(editRoot))
+					got := h.issue()
+					got.Phase = phase.Verifying
+					putOutboxIssue(h.t, h.pool, record.NewStore(), got)
+					h.exec(`delete from slots where issue = $1`, xpRoot)
+					if seeded := h.rv2State(); !strings.Contains(seeded, "phase=verifying status=in_progress gen=1 slot=false") {
+						t.Fatalf("the seed reads %s", seeded)
+					}
+					h.exec(`insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
+						values ($1, 'LEGION', $1, 'acme/widgets', 7, '8d393bec13e211a3d9c8d00b5ea2fa543897ebea', now() - interval '1 hour', now() + interval '5 hours')`, xpRoot)
+					h.exec(`insert into flow_runs (project, issue, began_at, began_by) values ('LEGION', $1, now() - interval '2 hours', 'admission')`, xpRoot)
+					var hints []intake.IssueHint
+					for i, step := range steps {
+						hint := h.store(step)
+						hints = append(hints, hint)
+						if order == "live" {
+							h.deliver(hint)
+							h.admit()
+						}
+						if order == "a listing after the first" && i == 0 {
+							h.rv2List(1)
+						}
+					}
+					switch order {
+					case "newest first":
+						for i, j := 0, len(hints)-1; i < j; i, j = i+1, j-1 {
+							hints[i], hints[j] = hints[j], hints[i]
+						}
+					case "the first fails once":
+						hints = append(append([]intake.IssueHint{}, hints[1:]...), hints[0])
+					case "only a restart":
+						h.restart()
+						h.admit()
+					}
+					if order != "live" && !strings.HasPrefix(order, "only") {
+						for _, hint := range hints {
+							h.deliver(hint)
+							h.admit()
+						}
+					}
+					h.rv2List(3)
+					fmt.Printf("RESULT X %s | %s | %s | %s | broken=%q failing=%q\n", name, h.rv2End(), h.rv2State(), h.rv2Check(), h.broken, h.failing)
+				})
+			}
+		}
+	}
+}
+
+// Y: which roots at verifying get a new run, and which an edit starts.
+func TestRV2YVerifyingRuns(t *testing.T) {
+	t.Parallel()
+	edits := map[string]rootEdit{"no parent": renameOfAFreeRoot, "linked": {name: "a rename", field: "title", before: liveParent, after: liveParent}}
+	controlPark := rootStep{status: "backlog", session: "ses_controller", role: "controller"}
+	sessionPark := rootStep{status: "backlog", session: "ses_other"}
+	iceP := rootStep{status: "icebox"}
+	iceS := rootStep{status: "icebox", session: "ses_other"}
+	sessionEdit := rootStep{edits: true, session: "ses_other"}
+	E, T, I := editRoot, todoRoot, begunByPerson
+	histories := map[string][]rootStep{
+		"T E":                         {T, E},
+		"T Es":                        {T, sessionEdit},
+		"T Es E":                      {T, sessionEdit, E},
+		"Ts":                          {sessionTodo},
+		"Ts E":                        {sessionTodo, E},
+		"Ts E E":                      {sessionTodo, E, E},
+		"Tc":                          {controlTodo},
+		"Tc E":                        {controlTodo, E},
+		"Ts I T":                      {sessionTodo, I, T},
+		"Tc I T":                      {controlTodo, I, T},
+		"Ps T":                        {sessionPark, T},
+		"Ps T E":                      {sessionPark, T, E},
+		"P T E":                       {parkRoot, T, E},
+		"close T E":                   {otherClose, T, E},
+		"proven close T E":            {provenClose, T, E},
+		"label off T label on":        {unlabelled, T, relabelled},
+		"label off T label on E":      {unlabelled, T, relabelled, E},
+		"label off on T E":            {unlabelled, relabelled, T, E},
+		"stop T E":                    {stopFromAbove, T, E},
+		"Pc T E":                      {controlPark, T, E},
+		"Pc T Es":                     {controlPark, T, sessionEdit},
+		"Pc T E E":                    {controlPark, T, E, E},
+		"Pc T I":                      {controlPark, T, I},
+		"Pc T I E":                    {controlPark, T, I, E},
+		"Pc T I T":                    {controlPark, T, I, T},
+		"Pc T I T E":                  {controlPark, T, I, T, E},
+		"Pc T I Ts":                   {controlPark, T, I, sessionTodo},
+		"Pc T Pc T E":                 {controlPark, T, controlPark, T, E},
+		"Pc iceP T":                   {controlPark, iceP, T},
+		"Pc iceS T":                   {controlPark, iceS, T},
+		"Pc Ts I T":                   {controlPark, sessionTodo, I, T},
+		"Pc Ts E":                     {controlPark, sessionTodo, E},
+		"Pc T label off on":           {controlPark, T, unlabelled, relabelled},
+		"Pc T label off on I T":       {controlPark, T, unlabelled, relabelled, I, T},
+		"Pc T proven close":           {controlPark, T, provenClose},
+		"Pc T E proven close":         {controlPark, T, E, provenClose},
+		"Pc T close":                  {controlPark, T, otherClose},
+		"Pc T E close T":              {controlPark, T, E, otherClose, T},
+		"Pc T Ps T":                   {controlPark, T, sessionPark, T},
+		"todo before the merge, E":    {E},
+		"todo before the merge, I T":  {I, T},
+		"todo before the merge, Pc T": {controlPark, T},
+		"todo before the merge, P T":  {parkRoot, T},
+	}
+	for shape, edit := range edits {
+		for history, steps := range histories {
+			for _, order := range []string{"live", "late in order", "newest first", "only a restart", "only listings", "the first fails once", "a listing after each", "listings alone after each"} {
+				name := fmt.Sprintf("%s, %s, %s", shape, strings.ReplaceAll(history, ", ", ": "), order)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					h := newHistoryRig(t, edit)
+					h.deliver(h.store(editRoot))
+					if strings.HasPrefix(history, "todo before") {
+						h.deliver(h.store(todoRoot))
+						h.admit()
+					}
+					got := h.issue()
+					got.Phase = phase.Verifying
+					putOutboxIssue(h.t, h.pool, record.NewStore(), got)
+					h.exec(`delete from slots where issue = $1`, xpRoot)
+					seeded := h.rv2State()
+					h.exec(`insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
+						values ($1, 'LEGION', $1, 'acme/widgets', 7, '8d393bec13e211a3d9c8d00b5ea2fa543897ebea', now() - interval '1 hour', now() + interval '5 hours')`, xpRoot)
+					h.exec(`insert into flow_runs (project, issue, began_at, began_by) values ('LEGION', $1, now() - interval '2 hours', 'admission')`, xpRoot)
+					var hints []intake.IssueHint
+					for _, step := range steps {
+						hint := h.store(step)
+						hints = append(hints, hint)
+						switch order {
+						case "live":
+							h.deliver(hint)
+							h.admit()
+						case "a listing after each":
+							h.deliver(hint)
+							h.rv2List(1)
+						case "listings alone after each":
+							h.rv2List(2)
+						}
+					}
+					switch order {
+					case "newest first":
+						for i, j := 0, len(hints)-1; i < j; i, j = i+1, j-1 {
+							hints[i], hints[j] = hints[j], hints[i]
+						}
+					case "the first fails once":
+						hints = append(append([]intake.IssueHint{}, hints[1:]...), hints[0])
+					case "only a restart":
+						h.restart()
+						h.admit()
+					}
+					if order == "late in order" || order == "newest first" || order == "the first fails once" {
+						for _, hint := range hints {
+							h.deliver(hint)
+							h.admit()
+						}
+					}
+					h.rv2List(3)
+					fmt.Printf("RESULT Y %s | %s | %s | %s | broken=%q failing=%q | seed %s\n", name, h.rv2End(), h.rv2State(), h.rv2Check(), h.broken, h.failing, seeded)
+				})
+			}
+		}
+	}
+}
+
+// Z: the daemon's own todo on a root at verifying.
+func TestRV2ZDaemonTodo(t *testing.T) {
+	t.Parallel()
+	edits := map[string]rootEdit{"no parent": renameOfAFreeRoot, "linked": {name: "a rename", field: "title", before: liveParent, after: liveParent}}
+	controlPark := rootStep{status: "backlog", session: "ses_controller", role: "controller"}
+	iceP := rootStep{status: "icebox"}
+	iceS := rootStep{status: "icebox", session: "ses_other"}
+	E, T, I := editRoot, todoRoot, begunByPerson
+	histories := map[string][]rootStep{
+		"Pc Ta":      {controlPark, askedTodo},
+		"Pc Ta E":    {controlPark, askedTodo, E},
+		"Pc E Ta":    {controlPark, E, askedTodo},
+		"Pc Tu":      {controlPark, unaskedTodo},
+		"Pc Tu E":    {controlPark, unaskedTodo, E},
+		"Pc Tu I T":  {controlPark, unaskedTodo, I, T},
+		"P Ta":       {parkRoot, askedTodo},
+		"P Ta E":     {parkRoot, askedTodo, E},
+		"Ta":         {askedTodo},
+		"Ta E":       {askedTodo, E},
+		"Tu":         {unaskedTodo},
+		"Tu E":       {unaskedTodo, E},
+		"Pc iceP Ta": {controlPark, iceP, askedTodo},
+		"Pc iceS Ta": {controlPark, iceS, askedTodo},
+	}
+	for shape, edit := range edits {
+		for history, steps := range histories {
+			for _, order := range []string{"live", "late in order", "newest first", "only a restart", "only listings", "the first fails once", "a listing after each", "listings alone after each"} {
+				name := fmt.Sprintf("%s, %s, %s", shape, strings.ReplaceAll(history, ", ", ": "), order)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					h := newHistoryRig(t, edit)
+					h.deliver(h.store(editRoot))
+					if strings.HasPrefix(history, "todo before") {
+						h.deliver(h.store(todoRoot))
+						h.admit()
+					}
+					got := h.issue()
+					got.Phase = phase.Verifying
+					putOutboxIssue(h.t, h.pool, record.NewStore(), got)
+					h.exec(`delete from slots where issue = $1`, xpRoot)
+					seeded := h.rv2State()
+					h.exec(`insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
+						values ($1, 'LEGION', $1, 'acme/widgets', 7, '8d393bec13e211a3d9c8d00b5ea2fa543897ebea', now() - interval '1 hour', now() + interval '5 hours')`, xpRoot)
+					h.exec(`insert into flow_runs (project, issue, began_at, began_by) values ('LEGION', $1, now() - interval '2 hours', 'admission')`, xpRoot)
+					var hints []intake.IssueHint
+					for _, step := range steps {
+						hint := h.store(step)
+						hints = append(hints, hint)
+						switch order {
+						case "live":
+							h.deliver(hint)
+							h.admit()
+						case "a listing after each":
+							h.deliver(hint)
+							h.rv2List(1)
+						case "listings alone after each":
+							h.rv2List(2)
+						}
+					}
+					switch order {
+					case "newest first":
+						for i, j := 0, len(hints)-1; i < j; i, j = i+1, j-1 {
+							hints[i], hints[j] = hints[j], hints[i]
+						}
+					case "the first fails once":
+						hints = append(append([]intake.IssueHint{}, hints[1:]...), hints[0])
+					case "only a restart":
+						h.restart()
+						h.admit()
+					}
+					if order == "late in order" || order == "newest first" || order == "the first fails once" {
+						for _, hint := range hints {
+							h.deliver(hint)
+							h.admit()
+						}
+					}
+					h.rv2List(3)
+					fmt.Printf("RESULT Z %s | %s | %s | %s | broken=%q failing=%q | seed %s\n", name, h.rv2End(), h.rv2State(), h.rv2Check(), h.broken, h.failing, seeded)
+				})
+			}
+		}
+	}
+}
+
+// W: a root whose controller's park an older release recorded with no stop.
+func TestRV2WOlderPark(t *testing.T) {
+	t.Parallel()
+	edits := map[string]rootEdit{"no parent": renameOfAFreeRoot, "linked": {name: "a rename", field: "title", before: liveParent, after: liveParent}}
+	controlPark := rootStep{status: "backlog", session: "ses_controller", role: "controller"}
+	E, T, I := editRoot, todoRoot, begunByPerson
+	histories := map[string][]rootStep{
+		"T":      {T},
+		"T E":    {T, E},
+		"E T":    {E, T},
+		"I T":    {I, T},
+		"T I T":  {T, I, T},
+		"Ts":     {sessionTodo},
+		"Ts I T": {sessionTodo, I, T},
+		"Tc":     {controlTodo},
+		"Ta":     {askedTodo},
+	}
+	for shape, edit := range edits {
+		for history, steps := range histories {
+			for _, order := range []string{"live", "late in order", "newest first", "only a restart", "only listings", "the first fails once", "a listing after each", "listings alone after each"} {
+				name := fmt.Sprintf("%s, %s, %s", shape, history, order)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					h := newHistoryRig(t, edit)
+					h.deliver(h.store(editRoot))
+					park := h.store(controlPark)
+					got := h.issue()
+					got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq = phase.Verifying, "backlog", "backlog", park.Revision
+					putOutboxIssue(h.t, h.pool, record.NewStore(), got)
+					h.exec(`delete from slots where issue = $1`, xpRoot)
+					h.exec(`insert into flow_runs (project, issue, began_at, began_by, ended_at, ended_by) values ('LEGION', $1, now() - interval '2 hours', 'admission', now(), 'backlog')`, xpRoot)
+					seeded := h.rv2State()
+					var hints []intake.IssueHint
+					for _, step := range steps {
+						hint := h.store(step)
+						hints = append(hints, hint)
+						switch order {
+						case "live":
+							h.deliver(hint)
+							h.admit()
+						case "a listing after each":
+							h.deliver(hint)
+							h.rv2List(1)
+						case "listings alone after each":
+							h.rv2List(2)
+						}
+					}
+					switch order {
+					case "newest first":
+						for i, j := 0, len(hints)-1; i < j; i, j = i+1, j-1 {
+							hints[i], hints[j] = hints[j], hints[i]
+						}
+					case "the first fails once":
+						hints = append(append([]intake.IssueHint{}, hints[1:]...), hints[0])
+					case "only a restart":
+						h.restart()
+						h.admit()
+					}
+					if order == "late in order" || order == "newest first" || order == "the first fails once" {
+						for _, hint := range hints {
+							h.deliver(hint)
+							h.admit()
+						}
+					}
+					h.rv2List(3)
+					fmt.Printf("RESULT W %s | %s | %s | %s | broken=%q failing=%q | seed %s\n", name, h.rv2End(), h.rv2State(), h.rv2Check(), h.broken, h.failing, seeded)
+				})
+			}
+		}
+	}
+}
