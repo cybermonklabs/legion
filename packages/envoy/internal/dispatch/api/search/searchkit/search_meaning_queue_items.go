@@ -126,6 +126,7 @@ func (q *meaningQueue) queueWhole(slice meaningSlice) {
 			q.causes = append(q.causes, SearchCauseGraphMissing)
 			return
 		}
+		q.unwalked = append(q.unwalked, SearchCauseGraphMissing)
 		item.kind = meaningExactItem
 	}
 	q.queue(item)

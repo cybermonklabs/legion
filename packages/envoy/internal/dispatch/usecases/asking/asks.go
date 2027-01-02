@@ -129,18 +129,23 @@ func (a *Asks) readingBack(read ReadBack, askID *string) func(context.Context, s
 }
 
 // Written is an ask that a use case wrote, with the events to publish and their commit's time.
-// People are those whom its words name and its writer may see.
 type Written struct {
 	Ask         asks.Ask
 	Events      []model.Event
 	CommittedAt time.Time
-	People      []string
-	// Advice is Server.Advise's, for an ask that a session opened on an issue.
-	Advice     *displaymodel.WriteAdvice
-	Under      string
-	Comparison *compare.Tied
-	// Sent is the actor that the request named, or nil.
-	Sent *model.Actor
+	Beside
+}
+
+// Beside is what the answer to a write of an ask holds beside the ask, kept whole for a repeat of the
+// request. People are those whom the ask's words name and its writer may see. Advice is
+// Server.Advise's, for an ask that a session opened on an issue. Sent is the actor that the request
+// named, or nil.
+type Beside struct {
+	Under      string                    `json:"under,omitempty"`
+	People     []string                  `json:"people,omitempty"`
+	Advice     *displaymodel.WriteAdvice `json:"advice,omitempty"`
+	Sent       *model.Actor              `json:"actor,omitempty"`
+	Comparison *compare.Tied             `json:"comparison,omitempty"`
 }
 
 func (a *Asks) withDocuments(

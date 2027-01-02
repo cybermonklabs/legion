@@ -50,6 +50,9 @@ type nearestWorld struct {
 	nearby         int
 	sought         compare.Sought
 	embedder       *apitest.FakeEmbedder
+	walks, stuck   bool
+	items          map[core.MeaningItemKind]int
+	read           string
 }
 
 func newNearestWorld(t *testing.T) *nearestWorld {
@@ -133,27 +136,36 @@ type nearestRow struct {
 
 func (w *nearestWorld) seed(t *testing.T, row nearestRow) string {
 	t.Helper()
-	id := uuid.NewString()
-	at := cmp.Or(row.at, w.before.Add(-time.Hour))
-	state := cmp.Or(row.state, "answered")
-	apitest.SeedExec(t, w.database, "a question", `
-		insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution)
-		values ($1::uuid, nullif($2, ''), nullif($3, '')::uuid, '{"kind":"session","id":"session-of-a-test"}', 'Which brush do we use?', $4,
-			case when $4 = 'answered' then jsonb_build_object('user', 'dana@example.com', 'selected', '[]'::jsonb, 'text', 'The wide one.', 'at', $5::text) end,
-			case when $4 = 'resolved' then jsonb_build_object('kind', 'resolved', 'reason', 'The shed is gone.', 'actor', '{"kind":"user","id":"alice"}'::jsonb, 'at', $5::text) end)`,
-		id, row.issue, row.document, state, at.Format(time.RFC3339Nano))
-	for number, window := range row.windows {
-		w.store(t, id, number+1, cmp.Or(row.identity, w.embedder.Identity()), window)
-	}
-	return id
+	return w.seedAll(t, row)[0]
 }
 
-func (w *nearestWorld) store(t *testing.T, ask string, number int, identity string, window []float32) {
+func (w *nearestWorld) seedAll(t *testing.T, rows ...nearestRow) []string {
 	t.Helper()
-	apitest.SeedExec(t, w.database, "a question's vector", `
+	var ids, issues, documents, states, times, parts, identities, vectors []string
+	var numbers []int
+	for _, row := range rows {
+		id := uuid.NewString()
+		ids, issues, documents = append(ids, id), append(issues, row.issue), append(documents, row.document)
+		states = append(states, cmp.Or(row.state, "answered"))
+		times = append(times, cmp.Or(row.at, w.before.Add(-time.Hour)).Format(time.RFC3339Nano))
+		for number, window := range row.windows {
+			parts, numbers = append(parts, id), append(numbers, number+1)
+			identities, vectors = append(identities, cmp.Or(row.identity, w.embedder.Identity())), append(vectors, embed.Literal(window))
+		}
+	}
+	apitest.SeedExec(t, w.database, "questions", `
+		insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution)
+		select id::uuid, nullif(issue, ''), nullif(document, '')::uuid, '{"kind":"session","id":"session-of-a-test"}', 'Which brush do we use?', state,
+			case when state = 'answered' then jsonb_build_object('user', 'dana@example.com', 'selected', '[]'::jsonb, 'text', 'The wide one.', 'at', at) end,
+			case when state = 'resolved' then jsonb_build_object('kind', 'resolved', 'reason', 'The shed is gone.', 'actor', '{"kind":"user","id":"alice"}'::jsonb, 'at', at) end
+		  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) row (id, issue, document, state, at)`,
+		ids, issues, documents, states, times)
+	apitest.SeedExec(t, w.database, "the questions' vectors", `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		values ('ask_part', 'ask/' || $1 || '#b' || $2::int, 'a window', 'a hash', 'a hash', $3, $4::vector, now(), array['b' || $2::int])`,
-		ask, number, identity, embed.Literal(window))
+		select 'ask_part', 'ask/' || ask || '#b' || number, 'a window', 'a hash', 'a hash', model, vector::vector, now(), array['b' || number]
+		  from unnest($1::text[], $2::int[], $3::text[], $4::text[]) row (ask, number, model, vector)`,
+		parts, numbers, identities, vectors)
+	return ids
 }
 
 func (w *nearestWorld) place(t *testing.T, ask string, window []float32) {
@@ -164,11 +176,19 @@ func (w *nearestWorld) place(t *testing.T, ask string, window []float32) {
 		 where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`, ask, embed.Literal(window), w.embedder.Identity())
 }
 
-func nearestTo(ctx context.Context, server *core.Server, sought compare.Sought) ([]string, error) {
+func (w *nearestWorld) reserve(t *testing.T, asks ...string) {
+	t.Helper()
+	apitest.SeedExec(t, w.database, "questions that only their author may read", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'ask', id, 'ask', $2, $3, now(), '{"kind":"session","id":"session-of-a-test"}', 0 from unnest($1::text[]) id
+		on conflict (kind, id) do update set visibility = excluded.visibility`, asks, graphstore.VisibilityAuthor, graphstore.StateLive)
+}
+
+func nearestTo(ctx context.Context, server *core.Server, sought compare.Sought) (found []string, read string, err error) {
 	finder := searchkit.NewNearestAsks(server)
 	vectors, err := finder.Vectors(ctx, sought)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	return finder.Nearest(ctx, sought, vectors)
 }
@@ -177,11 +197,66 @@ func (w *nearestWorld) nearest(t *testing.T, sought compare.Sought) []string {
 	t.Helper()
 	deps := w.deps
 	deps.Embedder = w.embedder
-	found, err := nearestTo(t.Context(), testserver.DirectServer(deps).Server, sought)
+	found, read, err := nearestTo(t.Context(), w.server(deps), sought)
 	if err != nil {
 		t.Fatalf("find the nearest questions: %v", err)
 	}
+	w.read = read
 	return found
+}
+
+func (w *nearestWorld) server(deps core.Deps) *core.Server {
+	served := testserver.DirectServer(deps)
+	w.items = map[core.MeaningItemKind]int{}
+	served.Hooks.ForceMeaningVectorWalk, served.MeaningColdBudget = w.walks, 50*time.Millisecond
+	served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeen) []string {
+		w.items[item.Kind]++
+		if w.stuck && item.Kind == searchkit.MeaningWalkItemForTest {
+			return []string{"select pg_sleep(30)"}
+		}
+		return nil
+	}
+	return served.Server
+}
+
+func (w *nearestWorld) fill(t *testing.T, done bool) {
+	t.Helper()
+	apitest.SeedExec(t, w.database, "whether the fill of meaning_vectors is done", `update meaning_vectors_fill set done = $1`, done)
+}
+
+func (w *nearestWorld) eachRead(t *testing.T, check func(t *testing.T)) {
+	t.Helper()
+	windows := len(w.windows)
+	for _, read := range []struct {
+		name         string
+		set          func()
+		read         string
+		walks, exact int
+	}{
+		{"before the fill is done", func() { w.fill(t, false) }, "fill_not_done", 0, 0},
+		{"compared one by one", func() { w.fill(t, true) }, "small", 0, windows},
+		{"before the project's index is built", func() { w.walks = true }, "graph_missing", 0, windows},
+		{"along the project's own index", func() { buildWalkTwinGraphs(t, w.database, "DEMO") }, "index", windows, 0},
+		{"after a walk that reached its time limit", func() {
+			apitest.SeedExec(t, w.database, "no index in memory", `delete from public.meaning_vectors_residency`)
+			w.stuck = true
+		}, "graph_cold", 1, 0},
+		{"with no record of what is in memory", func() { failTheReachRead(t, w.database) }, "reach_failed", 0, 0},
+		{"with no record of the fill", func() {
+			apitest.SeedExec(t, w.database, "take the fill's record away", `alter table public.meaning_vectors_fill rename to meaning_vectors_fill_away`)
+		}, "fill_unread", 0, 0},
+	} {
+		read.set()
+		t.Run(read.name, func(t *testing.T) {
+			check(t)
+			if w.read != read.read {
+				t.Errorf("the last read says that it read by %q, want %q", w.read, read.read)
+			}
+			if walks, exact := w.items[searchkit.MeaningWalkItemForTest], w.items[searchkit.MeaningExactItemForTest]; walks != read.walks || exact != read.exact {
+				t.Errorf("the last read walked %d times and compared the project's vectors one by one %d times, want %d and %d", walks, exact, read.walks, read.exact)
+			}
+		})
+	}
 }
 
 func cosineDistance(a, b []float32) float64 {
@@ -243,6 +318,17 @@ func TestTheNearestAnsweredQuestionsAreTheExactOnes(t *testing.T) {
 		w.place(t, ask, vector)
 		stored[ask] = [][]float32{vector}
 	}
+	late := apitest.CreateSearchAsk(t, w.handler, w.home, "Which rope holds the swing?", "Hemp", "Nylon")
+	stored[late] = [][]float32{w.beside()}
+	w.place(t, late, stored[late][0])
+	apitest.AnswerSearchAsk(t, w.handler, late, map[string]any{"text": "The hemp one."})
+	apitest.WindowOwedItems(t, w.database)
+	var waits bool
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		select exists (select from embedding_queue q join embeddings e using (kind, id)
+		 where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1 and q.content_hash <> e.embedded_hash)`, late).Scan(&waits); err != nil || !waits {
+		t.Fatalf("control: the text of %s with its answer waits for its vector: %t, %v", late, waits, err)
+	}
 
 	own := [][]float32{w.windows[0]}
 	open := apitest.CreateSearchAsk(t, w.handler, w.home, "Which bucket do we fill?", "Tin", "Zinc")
@@ -277,16 +363,6 @@ func TestTheNearestAnsweredQuestionsAreTheExactOnes(t *testing.T) {
 	if slices.Equal(firstAlone[:nearestLimit], want[:nearestLimit]) {
 		t.Fatal("the first window alone gives the same questions, so nothing shows that the second one counts")
 	}
-	got := w.nearest(t, w.sought)
-	for what, ask := range left {
-		if at := slices.Index(got, ask); at >= 0 {
-			t.Errorf("the question %s stands at place %d, want it left out", what, at+1)
-		}
-	}
-	if !slices.Equal(got, want[:nearestLimit]) {
-		t.Fatalf("the nearest questions are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want[:nearestLimit], "\n"))
-	}
-
 	alone := w.sought
 	alone.Issue, alone.Parent = nil, nil
 	inProject := maps.Clone(stored)
@@ -299,9 +375,20 @@ func TestTheNearestAnsweredQuestionsAreTheExactOnes(t *testing.T) {
 			delete(inProject, ask)
 		}
 	}
-	if got, want := w.nearest(t, alone), exactlyNearest(w.windows, inProject)[:nearestLimit]; !slices.Equal(got, want) {
-		t.Fatalf("for a question on no issue the nearest questions are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
+	w.eachRead(t, func(t *testing.T) {
+		got := w.nearest(t, w.sought)
+		for what, ask := range left {
+			if at := slices.Index(got, ask); at >= 0 {
+				t.Errorf("the question %s stands at place %d, want it left out", what, at+1)
+			}
+		}
+		if !slices.Equal(got, want[:nearestLimit]) {
+			t.Errorf("the nearest questions are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want[:nearestLimit], "\n"))
+		}
+		if got, want := w.nearest(t, alone), exactlyNearest(w.windows, inProject)[:nearestLimit]; !slices.Equal(got, want) {
+			t.Errorf("for a question on no issue the nearest questions are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
 }
 
 func TestAHiddenQuestionChangesNoNearestOne(t *testing.T) {
@@ -329,26 +416,68 @@ func TestAHiddenQuestionChangesNoNearestOne(t *testing.T) {
 		onParent = append(onParent, w.seed(t, nearestRow{issue: w.parent, windows: [][]float32{w.beside()}}))
 		w.seed(t, nearestRow{issue: w.cousin, windows: [][]float32{w.beside()}})
 	}
-	reserved := apitest.CreateSearchAsk(t, w.handler, w.home, "Which key opens the shed?", "Brass", "Iron")
-	apitest.AnswerSearchAsk(t, w.handler, reserved, map[string]any{"text": "The brass one."})
-	w.place(t, reserved, w.beside())
-	apitest.SeedExec(t, w.database, "a question reserved for its author",
-		`update graph_nodes set visibility = $2 where kind = 'ask' and id = $1`, reserved, graphstore.VisibilityAuthor)
+	var reserved []string
+	for range 2 * nearestLimit {
+		reserved = append(reserved, w.seed(t, nearestRow{issue: w.home, windows: [][]float32{w.beside()}}))
+	}
+	w.reserve(t, reserved...)
 
-	if got := w.nearest(t, reader); !slices.Equal(got, want) {
-		t.Errorf("beside the hidden questions the reader finds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	if got := w.nearest(t, every); !slices.Equal(got, wantEvery) {
-		t.Errorf("beside the hidden questions the reader finds %d questions, want the same %d", len(got), len(wantEvery))
-	}
+	w.eachRead(t, func(t *testing.T) {
+		seesBoth := w.nearest(t, w.sought)
+		if len(seesBoth) != nearestLimit {
+			t.Fatalf("a reader of both projects finds %d questions, want %d", len(seesBoth), nearestLimit)
+		}
+		for _, ask := range seesBoth {
+			if !slices.Contains(onParent, ask) {
+				t.Fatalf("a reader of both projects finds %s, want the parent's questions alone, or they are not nearer than the others", ask)
+			}
+		}
+		if got := w.nearest(t, reader); !slices.Equal(got, want) {
+			t.Errorf("beside the hidden questions the reader finds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		if got := w.nearest(t, every); !slices.Equal(got, wantEvery) {
+			t.Errorf("beside the hidden questions the reader finds %d questions, want the same %d", len(got), len(wantEvery))
+		}
+	})
+}
 
-	seesBoth := w.nearest(t, w.sought)
-	if len(seesBoth) != nearestLimit {
-		t.Fatalf("a reader of both projects finds %d questions, want %d", len(seesBoth), nearestLimit)
+// A question that is gone leaves a dead entry in the index until its next vacuum. The index holds half
+// of each number's precision, so two questions at almost one distance can change places.
+func TestQuestionsHiddenAfterTheIndexHeldThemTakeNoPlace(t *testing.T) {
+	t.Parallel()
+	w := newNearestWorld(t)
+	sought := w.sought
+	sought.Parent = nil
+	var far, beside []nearestRow
+	for range 450 {
+		far = append(far, nearestRow{issue: w.other, windows: [][]float32{w.vector()}})
 	}
-	for _, ask := range seesBoth {
-		if !slices.Contains(onParent, ask) {
-			t.Fatalf("a reader of both projects finds %s, want the parent's questions alone, or they are not nearer than the others", ask)
+	for range 250 {
+		beside = append(beside, nearestRow{issue: w.other, windows: [][]float32{w.beside()}})
+	}
+	stored := map[string][][]float32{}
+	for index, ask := range w.seedAll(t, far...) {
+		stored[ask] = far[index].windows
+	}
+	near := w.seedAll(t, beside...)
+	buildWalkTwinGraphs(t, w.database, "DEMO")
+	w.walks = true
+	if got := w.nearest(t, sought); w.read != "index" || slices.ContainsFunc(got, func(ask string) bool { return !slices.Contains(near, ask) }) {
+		t.Fatalf("control: before they are hidden the search reads by %q and finds %v, want a walk that finds the near questions alone", w.read, got)
+	}
+	want := slices.Sorted(slices.Values(exactlyNearest(w.windows, stored)[:nearestLimit]))
+	for _, step := range []struct {
+		name string
+		hide func()
+	}{
+		{"reserved for their author", func() { w.reserve(t, near...) }},
+		{"gone", func() {
+			apitest.SeedExec(t, w.database, "questions that are gone", `delete from asks where id = any($1::text[]::uuid[])`, near)
+		}},
+	} {
+		step.hide()
+		if got := slices.Sorted(slices.Values(w.nearest(t, sought))); !slices.Equal(got, want) || w.read != "index" {
+			t.Errorf("once the near questions are %s the search reads by %q and finds\n%s\nwant a walk that finds\n%s", step.name, w.read, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
 }
@@ -373,8 +502,11 @@ func TestAPrivateProjectGivesNoNearestQuestion(t *testing.T) {
 		}, nil},
 	} {
 		step.do()
-		if got := w.nearest(t, sought); !slices.Equal(got, step.want) {
-			t.Errorf("where %s the nearest questions are %v, want %v", step.name, got, step.want)
+		for _, filled := range []bool{true, false} {
+			w.fill(t, filled)
+			if got := w.nearest(t, sought); !slices.Equal(got, step.want) {
+				t.Errorf("where %s, and the fill is done: %t, the nearest questions are %v, want %v", step.name, filled, got, step.want)
+			}
 		}
 	}
 }
@@ -417,6 +549,51 @@ func TestTheNearestReadWalksNoSharedIndex(t *testing.T) {
 	}
 }
 
+func TestTheNearestReadWalksItsProjectsOwnIndex(t *testing.T) {
+	t.Parallel()
+	w := newNearestWorld(t)
+	for range nearestLimit + 4 {
+		w.seed(t, nearestRow{issue: w.other, windows: [][]float32{w.vector()}})
+		w.seed(t, nearestRow{issue: w.cousin, windows: [][]float32{w.vector()}})
+	}
+	buildWalkTwinGraphs(t, w.database, "DEMO")
+	w.walks = true
+	var partition string
+	if err := w.database.Pool.QueryRow(t.Context(), `select public.meaning_vectors_partition_name('DEMO')`).Scan(&partition); err != nil {
+		t.Fatalf("read the name of DEMO's partition: %v", err)
+	}
+	plans := &apitest.ReportedPlans{}
+	w.deps.Store = apitest.ExplainedStoreOf(t, w.database, 4, plans.Notice)
+	w.nearest(t, w.sought)
+	walked := 0
+	for _, plan := range plans.Take(t) {
+		for _, scan := range explaintest.IndexScans(t, plan) {
+			if strings.HasPrefix(scan.Index, "embeddings_cosine") {
+				t.Errorf("a statement walks the index %s, which all projects share:\n%s", scan.Index, explaintest.Outline(t, plan))
+			}
+			if scan.Index == store.MeaningGraphName(partition, "ask") {
+				walked++
+			}
+		}
+	}
+	if walked != len(w.windows) {
+		t.Errorf("the statements walk the index of DEMO's questions %d times, want once for each of the %d vectors", walked, len(w.windows))
+	}
+}
+
+func TestTheNearestReadKeepsTheVectorsOutOfItsSorts(t *testing.T) {
+	t.Parallel()
+	w := newNearestWorld(t)
+	for range 4 * nearestLimit {
+		w.seed(t, nearestRow{issue: w.other, windows: [][]float32{w.vector()}})
+	}
+	plan := explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, searchkit.NearestAsksSQLForTest, []string{"set work_mem = '64kB'"},
+		searchkit.NearestAsksArgumentsForTest(w.windows, w.embedder.Identity(), w.sought)...)
+	if written := explaintest.Nodes(t, plan)[0].TempWrittenBlocks; written > 0 {
+		t.Errorf("the statement writes %.0f blocks to temporary files, want none:\n%s", written, explaintest.Outline(t, plan))
+	}
+}
+
 func TestTheNearestReadSaysThatItFailed(t *testing.T) {
 	t.Parallel()
 	w := newNearestWorld(t)
@@ -433,7 +610,7 @@ func TestTheNearestReadSaysThatItFailed(t *testing.T) {
 	} {
 		deps := w.deps
 		deps.Embedder = read.embedder
-		if found, err := nearestTo(t.Context(), testserver.DirectServer(deps).Server, read.sought); err == nil {
+		if found, _, err := nearestTo(t.Context(), testserver.DirectServer(deps).Server, read.sought); err == nil {
 			t.Errorf("with %s the read gives %v, want an error", name, found)
 		}
 	}
@@ -456,7 +633,7 @@ func TestTheNearestReadsTakeTurns(t *testing.T) {
 	read := func() <-chan reading {
 		answer := make(chan reading, 1)
 		go func() {
-			found, err := nearestTo(t.Context(), server, w.sought)
+			found, _, err := nearestTo(t.Context(), server, w.sought)
 			answer <- reading{found, err}
 		}()
 		return answer

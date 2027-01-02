@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -143,6 +142,12 @@ func (s *Server) relatedMeaningSearch(
 	return response, viewer, err
 }
 
+type meaningSlicesLeftOutError struct{ causes []string }
+
+func (e *meaningSlicesLeftOutError) Error() string {
+	return "the meaning half left slices out: " + strings.Join(e.causes, ", ")
+}
+
 func (s *Server) runRelatedMeaningQueue(
 	ctx context.Context, tx pgx.Tx, fill core.FillState, parameters SearchParameters, arms []*meaningVectorArmKind, projects []string, vector []float32, identity string,
 ) (*meaningQueue, error) {
@@ -155,7 +160,7 @@ func (s *Server) runRelatedMeaningQueue(
 		return nil, err
 	}
 	if causes := queue.degraded(); len(causes) > 0 {
-		return nil, fmt.Errorf("the meaning half left slices out: %s", strings.Join(causes, ", "))
+		return nil, &meaningSlicesLeftOutError{causes: causes}
 	}
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(clock.Now()))); err != nil {
 		return nil, err

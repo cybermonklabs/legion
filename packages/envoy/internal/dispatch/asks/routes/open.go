@@ -61,9 +61,11 @@ type CreatedAsk struct {
 	Comparison *compare.Tied `json:"comparison,omitempty"`
 }
 
-// CreatedAskV2 is CreatedAsk on /api/v2.
+// CreatedAskV2 is the answer to a create on /api/v2: the ask as its writer reads it, and the node that
+// it was written under. Comparison is as in CreatedAsk.
 type CreatedAskV2 struct {
-	displaymodel.AskCreatedV2
+	displaymodel.AskWriteV2
+	Under      string        `json:"under,omitempty" description:"The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under."`
 	Comparison *compare.Tied `json:"comparison,omitempty"`
 }
 
@@ -157,7 +159,7 @@ func (h *Routes) answerCreatedV2(w http.ResponseWriter, r *http.Request, written
 		return
 	}
 	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(CreatedAskV2{
-		AskCreatedV2: displaymodel.AskCreatedV2{AskWriteV2: row, Under: opened.Under}, Comparison: opened.Comparison,
+		AskWriteV2: row, Under: opened.Under, Comparison: opened.Comparison,
 	}, opened.Advice, suggestions))
 }
 

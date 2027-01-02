@@ -36,6 +36,7 @@ type meaningVectorArmKind struct {
 	graph                  store.MeaningGraphKind
 	relations              []string
 	itemLive               string
+	changedTexts           bool
 }
 
 func meaningGraphKind(key string) store.MeaningGraphKind {
@@ -87,12 +88,23 @@ func meaningVectorTextUnchanged(kind, id, hash string) string {
 }
 
 func meaningVectorSourceRead(kind, model string) string {
+	return meaningVectorSourceReadWhere(kind, model, `
+                     and `+meaningVectorTestNeutral("e.embedded_hash = e.content_hash")+`
+                     and `+meaningVectorTextUnchanged(kind, "e.id", "e.embedded_hash"))
+}
+
+func meaningVectorSourceReadWhere(kind, model, unchanged string) string {
 	return `
     join lateral (select e.id, e.covers from embeddings e
-                   where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null and e.model = ` + model + `
-                     and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
-                     and ` + meaningVectorTextUnchanged(kind, "e.id", "e.embedded_hash") + `
+                   where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null and e.model = ` + model + unchanged + `
                    limit 1) e on true`
+}
+
+func (arm *meaningVectorArmKind) sourceRead(model string) string {
+	if arm.changedTexts {
+		return meaningVectorSourceReadWhere(arm.kind, model, "")
+	}
+	return meaningVectorSourceRead(arm.kind, model)
 }
 
 const meaningVectorLocksSQL = `select 1 from public.meaning_vectors where $1::text[] is null or project_key = any($1::text[]) limit 0`
@@ -226,7 +238,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	tests := `
      and ` + k.live(credential) + `
      and ` + k.readable + k.filters(a.window)
-	source := meaningVectorSourceRead(k.kind, "$11")
+	source := k.sourceRead("$11")
 	scope := ` and v.kind = '` + k.kind + `' and v.model = $11`
 	row := func(distance string) string {
 		return "v.id as meaning_id, v.owner_id as meaning_owner, v.project_key as meaning_project, " + distance + " as meaning_distance"

@@ -41,7 +41,7 @@ func NoteDryRun(ctx context.Context) {
 }
 
 // NoteComparison records on the request's line how long the comparison of a question waited for each
-// of its steps. What is left of elapsed_ms is the server's own work.
+// of its steps, and how its search read. What is left of elapsed_ms is the server's own work.
 func NoteComparison(ctx context.Context, waited []slog.Attr) {
 	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
 		rec.comparison = waited

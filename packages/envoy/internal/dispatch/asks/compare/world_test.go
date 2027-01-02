@@ -41,8 +41,9 @@ type finderFunc func(ctx context.Context, sought Sought) ([]string, error)
 
 func (f finderFunc) Vectors(context.Context, Sought) ([][]float32, error) { return nil, nil }
 
-func (f finderFunc) Nearest(ctx context.Context, sought Sought, _ [][]float32) ([]string, error) {
-	return f(ctx, sought)
+func (f finderFunc) Nearest(ctx context.Context, sought Sought, _ [][]float32) ([]string, string, error) {
+	ids, err := f(ctx, sought)
+	return ids, "as the finder reads", err
 }
 
 type embeddingFinder struct {
@@ -101,12 +102,12 @@ func (w *world) exec(statement string, args ...any) {
 	}
 }
 
-func (w *world) document() string {
+func (w *world) document(slug string) string {
 	w.Helper()
 	var id string
 	if err := w.database.Pool.QueryRow(context.Background(), `
-		insert into artifacts (project_key, slug, name, kind, created_by) values ('DEMO', 'plan', 'The plan', 'doc', '{"kind":"user","id":"dana@example.com"}')
-		returning id::text`).Scan(&id); err != nil {
+		insert into artifacts (project_key, slug, name, kind, created_by) values ('DEMO', $1, 'A document', 'doc', '{"kind":"user","id":"dana@example.com"}')
+		returning id::text`, slug).Scan(&id); err != nil {
 		w.Fatal(err)
 	}
 	return id
@@ -245,7 +246,10 @@ func (w *world) tie(tx store.Tx, tie Tie) *Tied {
 	if tie.Who.ID == "" {
 		tie.Who = asker
 	}
-	tie.Project, tie.IssueKey = inDemo, new("DEMO-41")
+	tie.Project = inDemo
+	if tie.IssueKey == nil && tie.ArtifactID == nil {
+		tie.IssueKey = new("DEMO-41")
+	}
 	tied, err := w.TieToAsk(context.Background(), tx, tie)
 	if err != nil {
 		w.Fatal(err)
