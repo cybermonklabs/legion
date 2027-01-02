@@ -38,9 +38,9 @@ func (s *Server) KeptRoleHolder(ctx context.Context, target string) (KeptRoleRep
 		return KeptRoleReplier{}, nil
 	}
 	if err != nil {
-		refusal := core.Errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
+		refusal := core.Errorf(apicode.EnvoyUnavailable, "Envoy did not say who holds %s", role)
 		return KeptRoleReplier{}, core.DependencyRefusal(ctx, err, refusal, func() {
-			s.Log().WarnContext(ctx, "dispatch: the Envoy listener did not say who holds a role",
+			s.Log().WarnContext(ctx, "dispatch: Envoy did not say who holds a role",
 				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
 		})
 	}

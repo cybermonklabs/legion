@@ -55,5 +55,5 @@ func earlierAttemptInProcess(err error) bool {
 }
 
 func leavesStoreUnsettled(err error) bool {
-	return mayHaveStored(err) || earlierAttemptInProcess(err)
+	return mayHaveStored(err) && !errors.Is(err, errKeyedLookupFailed) || earlierAttemptInProcess(err)
 }

@@ -194,7 +194,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	}
 	inProcess, lookupFailed := earlierAttemptInProcess(err), errors.Is(err, errKeyedLookupFailed)
 	stored, full := mayHaveStored(err) && !lookupFailed, errors.Is(err, bus.ErrStreamFull)
-	if errors.Is(err, bus.ErrPublishDenied) && !stored && !inProcess {
+	if errors.Is(err, bus.ErrPublishDenied) && !leavesStoreUnsettled(err) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
@@ -1915,9 +1915,9 @@ func listedInterests(ctx context.Context, registry *store.Registry, sessions *se
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]listenerwire.InterestRow, 0, len(items))
+	rows, records := make([]listenerwire.InterestRow, 0, len(items)), known.Look()
 	for _, item := range items {
-		hidden, err := hold.hidesSession(sessions, known, item.SessionID)
+		hidden, err := hold.hidesSessionIn(records, sessions, item.SessionID)
 		if errors.Is(err, errRecordUnread) {
 			continue
 		}

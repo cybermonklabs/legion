@@ -30,6 +30,8 @@ const (
 	roleHolder     = "s-role-holder"
 	keptEnvelope   = "kept-copy-envelope"
 	toTheLog       = "The details are in the server's log."
+	sendAgain      = "To deliver it, find the session that should hold this role, and send it the work again."
+	tellHolder     = "If the role needs to know of it, tell the session that should hold the role."
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
 )
 
@@ -268,10 +270,13 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		rig.Exec(t, `drop trigger refuse_the_record on delivery_intents`)
 		neverAnswered("75 hours", "73 hours")(t, rig, post)
 	}
-	const (
-		sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
-		lookFirst = rolesend.MayHaveArrivedAdvice
-	)
+	refusedUntilTheLimit := func(reason string) func(*testing.T, *postRig, listenerwire.DispatchPost) {
+		return func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+			pastTheLimit(3, rolesend.TellAnswer("", rolesend.Answer{Outcome: rolesend.Refused, Reason: reason}).Failure)(t, rig, post)
+			neverAnswered("75 hours", "73 hours")(t, rig, post)
+		}
+	}
+	const lookFirst = rolesend.MayHaveArrivedAdvice
 	for _, row := range []struct {
 		name    string
 		arrange func(*testing.T, *postRig, listenerwire.DispatchPost)
@@ -297,10 +302,16 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 				"no try was answered within 72 hours of its first try. " + lookFirst},
 		{"tried by a build that did not record when", pastTheLimit(3, "envoy listener: no answer"),
 			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED. " +
-				toTheLog + " " + sendAgain},
+				sendAgain + " " + toTheLog},
 		{"a try that may have arrived, then the limit", pastTheLimit(3, receiptTimeout),
 			"Dispatch does not know whether POST reached the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
+		{"refused as a caller until the limit", refusedUntilTheLimit("forbidden_caller"),
+			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"Envoy did not let Dispatch send to this role (`forbidden_caller`). " + sendAgain},
+		{"refused for its project until the limit", refusedUntilTheLimit("topic_not_in_project"),
+			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"Envoy did not let Dispatch send to this role's project (`topic_not_in_project`). " + sendAgain},
 	} {
 		for _, place := range []string{"comment", "message", "comment on a document"} {
 			t.Run(row.name+", "+place, func(t *testing.T) {
@@ -360,6 +371,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoRoleOfAnotherProject(t *testing.T) 
 			}
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+row.role).Post
+				rig.Exec(t, `update delivery_intents set first_tried_at = now() where post_id = $1`, post.ID)
 				about := "dispatch://" + rig.issue
 				if row.onDocument {
 					about = "dispatch://TEST/artifact/" + rig.onDocument(t, post).Slug
@@ -369,7 +381,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoRoleOfAnotherProject(t *testing.T) 
 					secrets = []string{row.role}
 				}
 				rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, Post: post, Attempts: []int{1}}, strings.NewReplacer(
-					"WHAT", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "BEGAN", "It was never tried",
+					"WHAT", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "BEGAN", "It was first tried at TIME", "ADVICE", sendAgain, "LOG", toTheLog,
 				).Replace(row.want), secrets...)
 			})
 		}

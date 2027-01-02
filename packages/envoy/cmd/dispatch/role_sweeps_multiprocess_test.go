@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,6 +38,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	if _, err := pair.database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
 		t.Fatalf("pause the key fill, whose batches read comment_deliveries too: %v", err)
 	}
+	recordClaimsOfHeldSideQuestions(t, pair.database)
 	listener := startFakeListener(t, resumeSession)
 	held := listener.hold(listenerSend)
 	type listenerArrival struct {
@@ -46,7 +48,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	var arrivalsMu sync.Mutex
 	var arrivals []listenerArrival
 	firstArrival := make(map[string]time.Time)
-	frames := make(map[string]int)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
 			at := time.Now()
@@ -66,7 +67,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 			if firstArrival[send.Key].IsZero() {
 				firstArrival[send.Key] = at
 			}
-			frames[send.Key]++
 			arrivals = append(arrivals, listenerArrival{key: send.Key, at: at})
 			arrivalsMu.Unlock()
 			r.Body = io.NopCloser(bytes.NewReader(body))
@@ -623,13 +623,43 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	arrivalsMu.Lock()
 	defer arrivalsMu.Unlock()
-	for _, id := range append(questions, lapsed) {
-		if n := frames["definition:"+id]; n > 1 {
-			t.Errorf("the listener took %d frames under side question %s's key, want at most one", n, id)
-		}
+	if at, sent := firstArrival["definition:"+lapsed]; sent {
+		t.Errorf("the side question whose wait had ended was first sent at %s, want no send of it", at.Format("15:04:05.000"))
 	}
-	if frames["definition:"+lapsed] != 0 {
-		t.Errorf("the side question whose wait had ended was sent %d times, want none", frames["definition:"+lapsed])
+	requireNoClaimOfAHeldSideQuestion(t, pair.database)
+}
+
+func recordClaimsOfHeldSideQuestions(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
+		create table claims_of_held_questions (id uuid, held timestamptz, taken timestamptz);
+		create function record_claim_of_held_question() returns trigger language plpgsql as $$
+		begin
+			insert into claims_of_held_questions values (new.id, old.side_question_claimed_at, new.side_question_claimed_at);
+			return new;
+		end $$;
+		create trigger claim_of_held_question after update of side_question_claimed_at on definitions for each row
+			when (new.side_question_claimed_at < old.side_question_claimed_at + interval '%d milliseconds')
+			execute function record_claim_of_held_question();
+	`, graphkit.SideQuestionClaimBound.Milliseconds())); err != nil {
+		t.Fatalf("record each claim of a side question whose last claim still held: %v", err)
+	}
+}
+
+func requireNoClaimOfAHeldSideQuestion(t *testing.T, database *store.Store) {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select format('%s at %s, while the claim of %s still held', id, taken::time, held::time) from claims_of_held_questions order by taken
+	`)
+	if err != nil {
+		t.Fatalf("read the claims of held side questions: %v", err)
+	}
+	claims, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the claims of held side questions: %v", err)
+	}
+	if len(claims) != 0 {
+		t.Errorf("two workers worked on one side question at once: %d times a worker claimed a question that another still held, the first %s", len(claims), claims[0])
 	}
 }
 

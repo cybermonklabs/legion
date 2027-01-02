@@ -539,12 +539,16 @@ Before it reads the session, `sends_resolve` refuses what `POST /v1/messages/sen
 That is a message in a project that is no key, one that names a project under another source than `dispatch`, one with a blank sender, one that is no valid send, one with a forged source or sender while the source check is on, one under another publisher's source, and one that leaves less than 8 KiB of the max payload free.
 It answers `bad_request` with the route's words.
 It also refuses each message from or to a task subagent's address, of which the route takes a plain message of an agent, and each message with a role mark, since a send for a role does not go through it.
+Once it has judged the session's projects, `sends_resolve` asks the stream for the message under the send's id, as the route does for a keyed send (`storedRepeat`).
+It answers a stored hand-off `handed_off`, and a stored copy with the state that the session has now, both with `stored: true`; beside such a copy it hands nothing off.
+Where that look gets no answer, or the stored copy cannot be read, the answer is `unavailable` with the reason `failed`, and nobody is woken.
+The route wakes a stopped session before its 503 for such a copy, since its callers may give up after it; Dispatch asks again, and the repeat wakes the session once the copy can be read.
 Where the hand-off to the session's Legion daemon went out and the stream's answer did not come back, or the call failed after it could hand off, `sends_resolve` answers `unavailable` with the reason `maybe_stored`, as the route answers its code `maybe_stored`: the stream may hold the hand-off, so a caller that sends the message another way can show it twice.
 A request with `read_only` never has that reason, since it hands nothing off.
 A read of a stopped move answers `still_registered` where the route answers its 409 `still_registered`, and `not_found` where the route answers a 404.
 A read of a session says `from_record` where the session has no registration and its known-session record answers for it, as the route does.
 `sessions_roles` also lists, in `unregistered`, each session that runs with no registration, which has no presence record: `GET /v1/sessions` lists the same ones as `unresponsive`.
-Where the bucket `envoy_known_sessions` is missing nobody knows these sessions, so `sessions_roles` answers `unavailable` with the reason `failed` and names the bucket.
+Where the bucket `envoy_known_sessions` is missing nobody knows these sessions, so `sessions_roles` answers `unavailable` with the reason `failed` and names the bucket, while `GET /v1/sessions` answers `200` without them.
 Its pods share the queue group `envoy-dispatch-endpoints`, and `dispatch_endpoints` in `/healthz` says whether a pod serves them.
 `envoy_dispatch_endpoint_requests_total` counts the requests by `endpoint` and `outcome`, and `envoy_dispatch_endpoint_duration_seconds` measures the time to each answer; `/metrics` serves both whatever the setting.
 At a stop the pod ends its subscriptions first, and answers `busy` to a request that it can no longer serve.
@@ -597,7 +601,7 @@ completes; every row that read removes for lack of evidence reports a lapse too,
 for its local deadline. That deadline bounds the cache, not a session's life: state is computed
 from the record's `UpdatedAt`, and an entry the cache no longer holds is read through to the bucket,
 where a record the bucket does not hold is `gone` and nothing else.
-A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter. A list from such a copy could be missing a live agent that a caller would take for absent. With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills. A caller from whom a project can be hidden gets the `503` for every such list, and one look at the copy decides it for the whole request, so no answer tells it of a session it may not see. A caller from the edge gets no unregistered session at any time, so its list is served. The `envoy_active_sessions` and `envoy_active_interests` gauges have no sample then; `0` is only ever a complete empty copy.
+A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter. A list from such a copy could be missing a live agent that a caller would take for absent. With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills. Where the bucket of the known sessions is missing or was never opened, the list answers `200` without the sessions that only a record names. A caller from whom a project can be hidden gets the `503` for every such list, and one look at the copy decides it for the whole request, so no answer tells it of a session it may not see. A caller from the edge gets no unregistered session at any time, so its list is served. The `envoy_active_sessions` and `envoy_active_interests` gauges have no sample then; `0` is only ever a complete empty copy.
 Every `/v1` request with a body must set `Content-Type: application/json` (parameters such as
 `charset=utf-8` are accepted). The listener returns a JSON 415 error otherwise. Webhook routes
 retain their signature and content handling. Every route that reads a body reads it to a limit,
@@ -847,7 +851,8 @@ The answer to a subscribe carries the row too and keeps the stored time: where a
 
 While the deployed stream captures the exception lane of the send's topic through every
 attempt of a key, a send that names its `idempotency_key` takes one message id for its copy and
-for a hand-off to a Legion daemon from the session route or the role route: the id that the copy
+for a hand-off to a Legion daemon from the session route, the role route or the endpoint
+`sends_resolve`: the id that the copy
 takes on the target's three-token agent subject, whichever subject it is stored on
 (`placeSessionCopy`). Every retry first asks the stream what that id stored
 (`bus.Client.StoredUnderID`), once the sender and the private rule are checked and before any
@@ -5381,7 +5386,7 @@ The sender's explanation says that the message was kept for the role until its t
 Where any notice carries `forward_unconfirmed`, or any try may have arrived, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
 The comment is on the event's issue, on the issue of the document the event is about, or on the project document.
 Its author is a system actor, so it wakes no route and reaches no role.
-The outbox stops the same way, with fewer keeps, when NATS refused the stand-in of a keep or a forward for good too, and the comment then points to the server's log, which has the refusal.
+The outbox stops the same way, with fewer keeps, when NATS refused the stand-in of a keep or a forward for good too, and the comment then says that Envoy refused it, while a line of the server's log has the refusal.
 Where the bound is reached or no other copy carries its delivery on, every expiry of the event still owed a keep is settled, and its one comment is written, so nothing keeps it again.
 A copy that cannot be kept again ends nothing while another copy of the event carries its delivery on, that is, while another expiry of it is still owed a keep or was kept, forwarded or skipped after this one was recorded; its row is settled `carried`, and nothing else is written.
 An event whose project document is deleted, an event of a project alone and an event whose row is gone have nowhere to take a comment: each ends with one Error line.
@@ -5459,6 +5464,7 @@ An expiry notice ends each attempt without a reply that holds the envelope of th
 There the role's holder was sent the post and gave the role up before it read it, and the listener moved the post to the role's kept lane.
 That session can have the post, and no read was recorded, so the comment says just that, also where the notice carries `forward_unconfirmed` (`rolesend.KeptEnd`).
 The relay does the same where it records the send only after the notice was read (`keptDeliveryExpired`).
+At `DISPATCH_ROLE_DELIVERY=listener` the listener gives no such notice for a post that was sent to a holder, because that send names the role and not the post: the attempt stays `sent`.
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was.
 So the intent of a role's post
@@ -5477,8 +5483,9 @@ The comment is stored once for everybody who reads its issue or document, so it 
 another project. A role whose name holds one is not named, nor is an event about an issue of one. The
 reason of any role stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since a
 text of Envoy, of the listener or of a failed try can name the agent that holds the role, or another
-role. Without one the comment points to the server's log, whose line for it has the role, the id of the
-event or the post, and the whole reason. While somebody who wrote what was sent, or who
+role. Without one the comment's last sentence points to the server's log, whose line for it has the role,
+the id of the event or the post, and the whole reason; for an event that sentence gives its id.
+While somebody who wrote what was sent, or who
 asked for an ended attempt of it, may not see a project of the role, no comment is written and the log
 alone tells of it (`roleHiddenFromASender`): the comment would tell them whether anybody holds the role.
 
@@ -5559,6 +5566,27 @@ No message of that send was stored.
 The role service keeps its own `too_large` under the message's id for a role that it serves itself, and answers a repeat under that id with it.
 So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
+
+At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the listener's `Client` stands at `listener`, and no other code of Dispatch asks for the setting but the outbox's question about a private copy and its read of a role's holder.
+`Direct` sends a message to a session in two steps: it asks the endpoint `sends_resolve`, which wakes the session or hands the message to its Legion daemon, and then stores the message itself.
+So a message that the endpoint handed off is not stored, and one whose ask may have acted is tried again under the same key.
+It stores the envelope that the listener's route would build, under the same publication id, so a message that is tried at each value has one copy for its session (`envoybus.SessionSendMsgID`).
+The endpoint's hand-off to a Legion daemon takes that id too, and the endpoint asks the stream for the id before it decides, so a message that an earlier try stored at either value is not handed off beside that copy.
+Where the answer says `stored`, `Direct` stores nothing and reports the message as sent and as a repeat, also for a session that has stopped since and after the send's own limit.
+A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
+A send for a role stays the listener's route's, since that route alone keeps it, or hands it on where the holder has changed.
+At `DISPATCH_ROLE_DELIVERY=service` beside it, `Direct` asks the role service who holds a role (`RoleReader.Holder`), and the outbox's own read of a holder asks it too (`RoleReader.RoleClaim`), so that the two name one holder under one claim epoch.
+Dispatch refuses no mode by that read.
+The role service refuses a mode that the holder lacks before it stores the message, and never for a message that it has stored, while a refusal of Dispatch's own could end a post as failed whose first try was stored and whose answer was lost.
+The read gives that refusal the name and the title of the holder, as the presence of the process that holds the lease has them, or the newest presence of the session where that process has none.
+Only the attempt keeps them, since its line hides them from a reader who may not see the session: the comment about the post names no session.
+
+The stream gives a session whatever lies on its subject, so an item of a private project is judged before it is stored.
+A direct message names its project to `sends_resolve`, which answers `outside_projects` for a session without it.
+The outbox's own copies to a claimant, an author and a follower need no wake, so the outbox asks about them alone, and only where the event's project is private when the batch reads it (`PrivateCopyRefusal`).
+It asks on a goroutine of its own for each copy, so a slow answer holds back that copy's chain and no other.
+A session that may not have the copy, or that Envoy does not know, stands in `refused_destinations`; an ask without an answer fails the copy, and the event is tried again.
+A private message to a session that Envoy does not know is the exception: it is queued on the stream, and the listener judges it when it hands it over.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
@@ -5929,6 +5957,7 @@ The report names the session and topic, not a role.
 The resumed session receives the original message through its own durable consumer.
 A stopped follower is judged by the last scope that was stored for it: the projects its token named, without those Dispatch refused then, whatever the age of that check.
 An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
+A scope is unreadable too where the stream's leader lists the session's known-session record and cannot read it, and such a wait holds back no other session's wake.
 The listener beside Dispatch raises no followed-topic wake, whether or not it reads a list; shared listeners see the stopped rows and judge them with their private lists.
 
 Each publish waits up to 2 s for JetStream to store its copy.

@@ -75,12 +75,12 @@ func TestLegacyRecipientEvidenceFollowsItsOwnDestination(t *testing.T) {
 			event := &batchEvent{
 				pendingEvent:   pendingEvent{marked: row.marked, destinations: row.recorded},
 				destinationsOf: []destination{dest},
-				outcome:        outcome{reached: append(slices.Clone(row.single), row.batch...), batched: row.batch},
+				outcome:        outcome{reached: append(slices.Clone(row.single), row.batch...), whileHeld: row.batch},
 			}
 			var want []eventRecipient
 			if row.want {
 				want = []eventRecipient{{
-					Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonFollower, Place: 1, Batched: row.batched,
+					Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonFollower, Place: 1, WhileHeld: row.batched,
 				}}
 			}
 			if got := (Deps{}).lookupPathRecipients(event); !slices.Equal(got, want) {

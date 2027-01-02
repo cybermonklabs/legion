@@ -587,12 +587,21 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 	})
 
 	for _, row := range []struct {
+		name      string
 		answer    rolesend.Answer
+		recorded  bool
 		published bool
-	}{{rolesend.Answer{Outcome: rolesend.Stored}, false}, {rolesend.Answer{Outcome: rolesend.Delivered, Holder: "s-holder"}, true}} {
-		t.Run("the publisher hold goes to another process before the record of a copy, answered "+string(row.answer.Outcome), func(t *testing.T) {
+	}{
+		{"answered stored", rolesend.Answer{Outcome: rolesend.Stored}, false, false},
+		{"answered stored, with its recipients written at the commit", rolesend.Answer{Outcome: rolesend.Stored}, true, false},
+		{"answered delivered", rolesend.Answer{Outcome: rolesend.Delivered, Holder: "s-holder"}, false, true},
+	} {
+		t.Run("the publisher hold goes to another process before the record of a copy, "+row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTriedRig(t, true)
+			if row.recorded {
+				rig.broker.RecordRecipients()
+			}
 			event := rig.event(t)
 			rig.told.tell(row.answer)
 			sender := rig.outbox.deps.RoleSender
@@ -1040,7 +1049,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 			rig.age(t, 73*time.Hour)
 			rig.pass(t)
 			rig.requireCause(t, event, rig.failureCause())
-		}, func(rig *triedRig) []string { return []string{notDelivered, rig.failureWords(), sendAgain} }},
+		}, func(rig *triedRig) []string { return []string{notDelivered, rig.failureWords(), tellHolder} }},
 		{"a keep's lost answer, then the limit", func(t *testing.T, rig *triedRig, event model.Event) {
 			rig.told.tell(rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored})
 			rig.bus.keep = fmt.Errorf("the answer was lost: %w", envoybustest.ErrNotAcknowledged)
@@ -1054,7 +1063,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 			if rig.service {
 				return doubt
 			}
-			return []string{notDelivered, inTheServersLog, sendAgain}
+			return []string{notDelivered, inTheServersLog, tellHolder}
 		}},
 		{"a process that stops between its first send and its record, then the third keep", func(t *testing.T, rig *triedRig, event model.Event) {
 			rig.keep(t)
@@ -1143,7 +1152,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 		})
 		rig.age(t, 73*time.Hour)
 		rig.keepAgain(t)
-		rig.requireEventTold(t, event, first, notDelivered, inTheServersLog, sendAgain)
+		rig.requireEventTold(t, event, first, notDelivered, inTheServersLog, tellHolder)
 		rig.requireCause(t, event, bus.ErrUnsent.Error())
 	})
 }

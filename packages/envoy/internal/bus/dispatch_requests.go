@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolecaller"
 )
 
 // ErrNobodyListens is the server's own answer to an EndpointRequester's request on a subject no client
@@ -33,13 +34,15 @@ const (
 var ErrNotRoleServiceEndpoint = errors.New("the allowed endpoints are " + roleSendEndpoint + "<caller> and " +
 	roleReadEndpoint + "<caller>, where <caller> is one subject token")
 
-func roleServiceEndpoint(subject string) bool {
+// RoleReadEndpoint takes one of the two endpoints that Dispatch may connect for, and gives the one on which
+// the same caller asks who holds a role. It refuses any other subject with ErrNotRoleServiceEndpoint.
+func RoleReadEndpoint(subject string) (string, error) {
 	for _, endpoint := range []string{roleSendEndpoint, roleReadEndpoint} {
-		if caller, found := strings.CutPrefix(subject, endpoint); found {
-			return native.ValidSubjectToken(caller)
+		if caller, found := strings.CutPrefix(subject, endpoint); found && native.ValidSubjectToken(caller) {
+			return rolecaller.QuestionSubject(native.RoleCallerDispatch, caller)
 		}
 	}
-	return false
+	return "", fmt.Errorf("role service subject %q refused: %w", subject, ErrNotRoleServiceEndpoint)
 }
 
 // ReplyState says whether the answers to an EndpointRequester's requests can arrive.
@@ -64,13 +67,19 @@ func (p roleReplies) settled() bool {
 	return p.state == RepliesConfirmed || p.state == RepliesRefused
 }
 
+// ErrRepliesRefused is ErrPublishDenied where the server refuses the subscription that the answer arrives
+// on, and not the send. ReplyState is then RepliesRefused.
+var ErrRepliesRefused = errors.New("NATS refuses the subscription that the answer arrives on")
+
 type repliesRefused struct{ refusal error }
 
 func (e *repliesRefused) Error() string {
 	return fmt.Sprintf("bus: not sent, since NATS refuses the subscription that the answer arrives on: %v", e.refusal)
 }
 
-func (e *repliesRefused) Is(target error) bool { return target == ErrPublishDenied }
+func (e *repliesRefused) Is(target error) bool {
+	return target == ErrPublishDenied || target == ErrRepliesRefused
+}
 
 func (e *repliesRefused) Unwrap() error { return e.refusal }
 
@@ -373,12 +382,17 @@ func (r *EndpointRequester) awaitNextConnection(ctx context.Context, watch connW
 // ErrRoomsClosed (made after Close). It may have taken it under ctx's own error and
 // ErrRequestLostWithConnection.
 func (r *EndpointRequester) Request(ctx context.Context, subject string, body []byte, limitPassed func() bool) (reply string, answer *nats.Msg, err error) {
+	return r.RequestWithHeader(ctx, subject, nil, body, limitPassed)
+}
+
+// RequestWithHeader is Request with header beside body, for a service that reads its caller there.
+func (r *EndpointRequester) RequestWithHeader(ctx context.Context, subject string, header map[string][]string, body []byte, limitPassed func() bool) (reply string, answer *nats.Msg, err error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
 		defer cancel()
 	}
-	request := &nats.Msg{Subject: subject, Reply: r.inboxPrefix + "." + nuid.Next(), Data: body}
+	request := &nats.Msg{Subject: subject, Reply: r.inboxPrefix + "." + nuid.Next(), Header: nats.Header(header), Data: body}
 	select {
 	case <-r.ended:
 		return request.Reply, nil, roleClientClosed{}
@@ -529,11 +543,4 @@ func (c EndpointConnection) Reopen(ctx context.Context) error {
 		}
 	})
 	return err
-}
-
-func ValidateRoleServiceEndpoint(subject string) error {
-	if !roleServiceEndpoint(subject) {
-		return fmt.Errorf("role service subject %q refused: %w", subject, ErrNotRoleServiceEndpoint)
-	}
-	return nil
 }

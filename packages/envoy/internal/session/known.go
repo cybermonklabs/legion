@@ -599,24 +599,23 @@ func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 }
 
 // KnownLook is one look at whether the store's copy can be served. A request that reads several sessions
-// takes one, so that each of them gets the same answer also where the copy turns under the request.
+// takes one and judges each of them by that state, also where the copy turns under the request.
 type KnownLook struct {
-	store  *KnownSessions
-	err    error
-	unread []string
+	store   *KnownSessions
+	watcher *kvwatch.Watcher
+	err     error
+	missing bool
 }
 
 // Look looks at the copy. A missing bucket holds no record, which can be served.
 func (s *KnownSessions) Look() KnownLook {
-	look := KnownLook{store: s}
-	if watcher := s.watch(); watcher == nil {
-		if !s.BucketMissing() {
+	look := KnownLook{store: s, watcher: s.watch()}
+	if look.watcher == nil {
+		if look.missing = s.BucketMissing(); !look.missing {
 			look.err = ErrKnownSessionsUnavailable
 		}
-	} else if err := watcher.Servable(); err != nil {
+	} else if err := look.watcher.Servable(); err != nil {
 		look.err = fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, err)
-	} else {
-		look.unread = watcher.Unread()
 	}
 	return look
 }
@@ -625,19 +624,38 @@ func (s *KnownSessions) Look() KnownLook {
 // where the copy of an opened bucket fills again.
 func (l KnownLook) Err() error { return l.err }
 
+// BucketMissing says that the store had found no bucket.
+func (l KnownLook) BucketMissing() bool { return l.missing }
+
 // Lookup answers a session's record, or that the store holds none, and Err where the copy could not be
-// served. A copy that fills again keeps its records until the new read has completed.
+// served. A copy that fills again keeps its records until the new read has completed. A look at a missing
+// bucket finds no record, also once the bucket has opened, since that copy can be half filled.
 func (l KnownLook) Lookup(sessionID string) (KnownSession, bool, error) {
-	if l.err != nil {
-		return KnownSession{}, false, l.err
-	}
-	row, held := l.store.cached(sessionID)
-	return row.session(), held, nil
+	read, err := l.LookupUnread(sessionID)
+	return read.Record, read.Held, err
 }
 
-// Unread says that the stream's leader lists the session's record and cannot read it, so a row that the copy
-// holds for the session may be older than that record.
-func (l KnownLook) Unread(sessionID string) bool { return slices.Contains(l.unread, sessionID) }
+// KnownRead is what a look finds of one session's record. Unread says that the stream's leader lists the
+// record and cannot read it, so that a Record that the copy holds may be older than that one.
+type KnownRead struct {
+	Record       KnownSession
+	Held, Unread bool
+}
+
+// LookupUnread is Lookup that says too whether the record is unread. It says so as of this call and not as of
+// the look, since the copy can find the damage between the two. It reads both under the copy's lock: the
+// watcher forgets an unread record only after the copy, under that lock, has replaced or dropped the row, so a
+// row that is older than such a record never passes for a whole one.
+func (l KnownLook) LookupUnread(sessionID string) (KnownRead, error) {
+	if l.err != nil || l.missing {
+		return KnownRead{}, l.err
+	}
+	cutoff := l.store.cutoff()
+	l.store.mu.RLock()
+	defer l.store.mu.RUnlock()
+	row, held := l.store.rowSinceLocked(sessionID, cutoff)
+	return KnownRead{Record: row.session(), Held: held, Unread: slices.Contains(l.watcher.Unread(), sessionID)}, nil
+}
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
 	row, _, _, ok := s.cachedAt(sessionID, 0)

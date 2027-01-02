@@ -96,6 +96,7 @@ type DepsInput struct {
 	PushPublicKey       string
 	PushEndpointOrigins []string
 	EnvoyURL            string
+	EnvoyDirectory      func(*envoy.Client) envoy.Directory
 	AgentRelay          acpview.Dial
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
@@ -241,7 +242,11 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
-		directory = envoy.New(envoyURL, options...)
+		client := envoy.New(envoyURL, options...)
+		directory = client
+		if input.EnvoyDirectory != nil {
+			directory = input.EnvoyDirectory(client)
+		}
 	}
 	agents := core.AgentsDeps(input.AgentsDepsInput)
 	if directory != nil && input.AgentRelay != nil {
