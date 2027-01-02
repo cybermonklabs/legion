@@ -20,6 +20,7 @@
         "model",
         "private",
         "off",
+        "day",
         "unrecorded"
       ],
       "type": "string"

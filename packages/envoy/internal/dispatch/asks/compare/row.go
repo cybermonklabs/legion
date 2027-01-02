@@ -24,11 +24,12 @@ const (
 	reasonModel      = "model"
 	reasonPrivate    = "private"
 	reasonOff        = "off"
+	reasonDay        = "day"
 	reasonUnrecorded = "unrecorded"
 )
 
 // Reasons are the reasons why a comparison is not made.
-var Reasons = []string{reasonTime, reasonUnread, reasonSearch, reasonModel, reasonPrivate, reasonOff, reasonUnrecorded}
+var Reasons = []string{reasonTime, reasonUnread, reasonSearch, reasonModel, reasonPrivate, reasonOff, reasonDay, reasonUnrecorded}
 
 type ending struct{ outcome, reason string }
 

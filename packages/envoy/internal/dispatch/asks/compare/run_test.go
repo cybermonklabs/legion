@@ -2,6 +2,7 @@ package compare
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestEachComparisonEndsWithTheOutcomeOfWhatItFound(t *testing.T) {
@@ -302,6 +304,95 @@ func TestAComparisonThatFindsNoTurnIsNotMade(t *testing.T) {
 	w.Judge = names()
 	if verdict := w.compare(w.question()); verdict.Outcome != "passed" {
 		t.Errorf("once the turn is free a comparison gave %+v, want passed", verdict)
+	}
+}
+
+func (w *world) seed(count int, at time.Time, project, outcome, reason, detail string) {
+	w.Helper()
+	w.exec(`
+		insert into near_copy_checks (created_at, kind, project_key, issue_key, actor_kind, actor_id, outcome, reason, force, detail, title, spec_sha256, refuse_score, nudge_score)
+		select $1, 'ask', $2, $2 || '-1', 'session', 'another-session', $3, nullif($4, ''), $3 = 'forced', $5, '', '', 0, 0 from generate_series(1, $6)`,
+		at, project, outcome, reason, json.RawMessage(detail), count)
+}
+
+func TestTheComparisonsOfADayEndAtTheirCeiling(t *testing.T) {
+	w := newWorld(t)
+	midnight := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	const asked = `{"model_ms": 1800}`
+	w.seed(5000, midnight.Add(-time.Microsecond), "DEMO", "passed", "", asked)
+	w.seed(2500, midnight, "DEMO", "passed", "", asked)
+	w.seed(2000, midnight.Add(time.Hour), "OTHER", "passed", "", asked)
+	w.seed(499, midnight.Add(time.Hour), "OTHER", "not_made", "time", asked)
+	w.seed(1, midnight, "OTHER", "passed", "", `{"search_ms": 40}`)
+	w.seed(1, midnight, "OTHER", "not_made", "off", `{}`)
+	w.seed(1, midnight, "OTHER", "forced", "", `{}`)
+	w.exec(`insert into near_copy_checks (created_at, project_key, issue_key, actor_kind, actor_id, outcome, force, title, spec_sha256, refuse_score, nudge_score)
+		values ($1, 'DEMO', 'DEMO-41', 'session', 'another-session', 'passed', false, '', '', 0, 0)`, midnight)
+	own := w.own()
+	w.Judge = names()
+	searches := 0
+	w.Finder = finderFunc(func(context.Context, Sought) ([]string, error) {
+		searches++
+		return []string{own}, nil
+	})
+	compare := func(what, outcome, reason string, searched int) {
+		t.Helper()
+		before, q := searches, w.question()
+		if verdict := w.compare(q); verdict.Outcome != outcome || verdict.Reason != reason || searches-before != searched {
+			t.Errorf("%s gave %+v after %d searches, want %s %s after %d", what, verdict, searches-before, outcome, reason, searched)
+		}
+		if row, said := w.row(q.ID), w.outcomes(q.ID); row.Outcome != outcome || row.Reason != reason || said != strings.TrimSpace(outcome+" "+reason) {
+			t.Errorf("%s left the row %+v and the line %q, want %s %s", what, row, said, outcome, reason)
+		}
+	}
+	compare("the 5,000th comparison of the day", "passed", "", 1)
+	compare("the one after it", "not_made", "day", 0)
+	w.clock.Set(midnight.Add(24*time.Hour - time.Microsecond))
+	compare("one in the last moment of the day", "not_made", "day", 0)
+	judge := w.Judge
+	w.Judge = nil
+	compare("one on a server without a model", "not_made", "off", 0)
+	w.Judge = judge
+	w.exec(`update projects set owner = 'dana@example.com', visibility = 'private' where key = 'DEMO'`)
+	compare("one in a private project", "not_made", "private", 0)
+	w.exec(`update projects set visibility = 'public' where key = 'DEMO'`)
+	w.clock.Set(midnight.Add(24 * time.Hour))
+	compare("the first one of the next day", "passed", "", 1)
+}
+
+func TestTheCountOfADayReadsNoEarlierRow(t *testing.T) {
+	w := newWorld(t)
+	w.Finder, w.Judge = finds(), names()
+	const today, comparisons = 4000, 10
+	w.exec(`
+		insert into near_copy_checks (created_at, kind, project_key, issue_key, actor_kind, actor_id, outcome, force, detail, title, spec_sha256, refuse_score, nudge_score)
+		select now() - ago, 'ask', 'DEMO', 'DEMO-41', 'session', 'another-session', 'passed', false, jsonb_build_object('model_ms', g, 'model', repeat('m', 800)), '', '', 0, 0
+		from (
+			select g, g * interval '1 minute' + interval '2 days' as ago from generate_series(1, 40000) g
+			union all select g, interval '0' from generate_series(1, $1) g
+		) earlier_first
+		order by ago desc`, today)
+	w.exec(`vacuum (analyze) near_copy_checks`)
+	w.clock.Set(time.Now())
+	one := storetest.Reopened(t, w.database, storetest.SentStoreWithMaxConns(1))
+	w.Pool = one.Pool
+	read := func() (rows int) {
+		t.Helper()
+		if _, err := one.Pool.Exec(t.Context(), `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := one.Pool.QueryRow(t.Context(), `
+			select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) from pg_stat_user_tables where relname = 'near_copy_checks'`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	before := read()
+	for range comparisons {
+		w.compare(w.question())
+	}
+	if rows := read() - before; rows < comparisons*today || rows > comparisons*(today+comparisons) {
+		t.Errorf("%d comparisons on one connection read %d rows of near_copy_checks, want the %d of the day at each and none of the 40,000 before it", comparisons, rows, today)
 	}
 }
 

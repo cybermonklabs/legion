@@ -125,6 +125,7 @@ const NOT_MADE_WORDS: Readonly<Record<string, string>> = {
   model: "the model that compares the questions failed",
   private: "the project is private",
   off: "the comparison is switched off on this Dispatch server",
+  day: "Dispatch has made the comparisons that it makes in one day",
   unrecorded: "the server could not keep a record of the comparison",
 } satisfies Record<AskComparisonReason, string>;
 

@@ -24,6 +24,7 @@ import (
 const JudgeLimit = 14 * time.Second
 
 const (
+	mostInADay  = 5000
 	mostEarlier = 20
 	mostShown   = 5
 	saveLimit   = time.Second
@@ -117,6 +118,9 @@ type Judgment struct {
 // Judge is nil on a server that has no model for it. Turns holds one turn for each comparison that may
 // be open at one time: one that finds none free is not made for its time. Build is the commit that the
 // server was built from, or "".
+//
+// The rows of the UTC day limit the comparisons that all servers of a database make in it. Each count of
+// them is planned anew (pgx.QueryExecModeExec): a plan that PostgreSQL keeps for every day reads every row.
 type Comparisons struct {
 	Pool   *store.Pool
 	Finder Finder

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/credentialtext"
@@ -74,16 +76,23 @@ type finding struct {
 	matches []Match
 }
 
+const mayCompare = `
+	select exists (select from projects where key = $1 and visibility = 'public'),
+		exists (select from near_copy_checks where kind = 'ask' and created_at >= $2 and detail ? 'model_ms' offset $3)`
+
 func (c *Comparisons) find(ctx context.Context, q New) (finding, error) {
-	var public bool
-	if err := c.Pool.QueryRow(ctx, `select exists (select from projects where key = $1 and visibility = 'public')`, q.Project).Scan(&public); err != nil {
-		return finding{}, fmt.Errorf("read whether the project of a new ask is public: %w", err)
+	var public, spent bool
+	day := c.Clock.Now().UTC().Truncate(24 * time.Hour)
+	if err := c.Pool.QueryRow(ctx, mayCompare, pgx.QueryExecModeExec, q.Project, day, mostInADay-1).Scan(&public, &spent); err != nil {
+		return finding{}, fmt.Errorf("read whether a new ask may be compared: %w", err)
 	}
 	switch {
 	case !public:
 		return finding{ending: notMade(reasonPrivate)}, nil
 	case c.Judge == nil:
 		return finding{ending: notMade(reasonOff)}, nil
+	case spent:
+		return finding{ending: notMade(reasonDay)}, nil
 	case !c.Turns.TryAcquire(1):
 		return finding{ending: notMade(reasonTime)}, nil
 	}
