@@ -60,8 +60,8 @@ func TestBazelBuiltSkipsOutsideBazelAndFailsAtOnceUnderBazelWithoutAUsableValue(
 	}
 	for _, row := range []struct {
 		name, srcdir, value, rel string
-		kind, path              string
-		reason                  []string
+		kind, path               string
+		reason                   []string
 	}{
 		{name: "outside Bazel", value: "_main/pkg/bundle", rel: "cli.js", kind: "skip", reason: []string{variable, "TEST_SRCDIR is unset", "--bazel"}},
 		{name: "outside Bazel with the variable unset", rel: "cli.js", kind: "skip", reason: []string{variable, "--bazel"}},
