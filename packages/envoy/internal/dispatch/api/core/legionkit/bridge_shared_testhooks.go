@@ -29,7 +29,7 @@ type IssueWorkflowSnapshotForTest = IssueWorkflowSnapshot
 var LegionRoleTokenOfForTest = LegionRoleTokenOf
 
 func NewTaskNoticeMessageForTest(f core.TaskNoticeMessageFieldsForTest) *TaskNoticeMessage {
-	return &TaskNoticeMessage{Body: f.Body, Session: f.Session}
+	return &TaskNoticeMessage{Body: f.Body, DedupeID: f.DedupeID, Session: f.Session, sourceID: f.SourceID, sourceSeq: f.SourceSeq}
 }
 
 type TaskNoticeMessageForTest = TaskNoticeMessage
