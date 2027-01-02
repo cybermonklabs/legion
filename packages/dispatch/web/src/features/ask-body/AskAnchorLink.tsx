@@ -1,7 +1,6 @@
+import type { Ask } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import type { Ask } from "../../api/types";
 import {
   calloutSuccessBodyText,
   pageWordsText,
