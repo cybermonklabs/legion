@@ -25,7 +25,7 @@ func NewControllerAPIRig(t *testing.T, options TestServerOptions, tokens ...func
 	t.Helper()
 	rig := &ControllerAPIRig{BrokerTokenRig: NewBrokerTokenRigOn(t, options, tokens...), Caller: NewBrokerCaller(t)}
 	for _, project := range []string{apitest.BrokerTestProject, apitest.OtherControllerProject} {
-		made := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
+		made := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project})
 		apitest.RequireTaken(t, "create project "+project, made, http.StatusCreated)
 		daemon := LiveDaemonToken(rig.Caller.Jkt)
 		daemon.Session, daemon.Projects = "legion-daemon:"+project, []string{project}

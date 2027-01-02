@@ -24,7 +24,7 @@ func ClaimHandlerOn(t *testing.T, live *apitest.LiveRegistry, options TestServer
 
 func ClaimIssueKey(t *testing.T, handler http.Handler, status string) string {
 	t.Helper()
-	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice")
 	if project.Code != http.StatusCreated && project.Code != http.StatusConflict {
@@ -47,7 +47,7 @@ func ClaimIssueKey(t *testing.T, handler http.Handler, status string) string {
 
 func LabelledIssueKey(t *testing.T, handler http.Handler, project, title string, labels []string, parent string) string {
 	t.Helper()
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": project, "name": project + " project",
 	}, "alice")
 	if created.Code != http.StatusCreated && created.Code != http.StatusConflict {

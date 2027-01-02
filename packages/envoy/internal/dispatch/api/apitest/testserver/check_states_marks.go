@@ -35,7 +35,7 @@ func NewMarksRig(t *testing.T, issues int) *MarksRig {
 
 func (r *MarksRig) Project(t *testing.T, key, repo string) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/projects",
+	if response := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": key, "name": key + " project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())
 	}

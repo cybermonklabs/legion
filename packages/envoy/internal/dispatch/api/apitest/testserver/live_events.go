@@ -120,7 +120,7 @@ func EventOfType(t *testing.T, client *SocketClient, sub, eventType string) (cor
 
 func CreatePlainIssue(t *testing.T, handler http.Handler, project string) string {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": project, "name": project + " project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

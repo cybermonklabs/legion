@@ -313,7 +313,7 @@ func DecodeStrict[T any](t *testing.T, response *httptest.ResponseRecorder) T {
 func CreateTestProject(t testing.TB, handler http.Handler, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
-		if response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": key, "name": key,
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())

@@ -349,7 +349,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	}
 
 	for _, key := range []string{project, related} {
-		w.As(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
+		w.As(t, alice, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
 	}
 	w.As(t, alice, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_repository": repo}, http.StatusOK)
 	w.As(t, alice, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_assignee": ada}, http.StatusOK)

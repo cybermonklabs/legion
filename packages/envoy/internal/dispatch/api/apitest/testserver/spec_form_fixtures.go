@@ -34,7 +34,7 @@ func NewSpecFormTree(t *testing.T, options TestServerOptions) SpecFormTree {
 func SeedSpecFormTree(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps) SpecFormTree {
 	t.Helper()
 	apitest.SeedPeople(t, database, "ada.lovelace@example.com")
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); response.Code != http.StatusCreated {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project ACME: status=%d body=%s", response.Code, response.Body.String())
 	}
 	root := apitest.CreateFormIssue(t, handler, "", "The root of the written account", "# The Spec\n\nThe design of the written account.\n")

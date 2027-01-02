@@ -179,7 +179,7 @@ func (p *CheckPair) Mint(t *testing.T, body map[string]any) (id, secret string) 
 
 func (p *CheckPair) CreateSpec(t *testing.T) string {
 	t.Helper()
-	if response := p.A.Serve(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}, p.Cookie); response.Code != http.StatusCreated {
+	if response := p.A.Serve(t, http.MethodPost, "/api/v2/projects", map[string]string{"key": "TEST", "name": "Test"}, p.Cookie); response.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
 	}
 	created := p.A.Serve(t, http.MethodPost, "/api/v2/issues", map[string]string{"project": "TEST", "title": "A document", "spec": "The spec."}, p.Cookie)

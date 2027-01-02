@@ -43,7 +43,7 @@ func WriteFixture(t *testing.T) storetest.Filled {
 			return response
 		}
 		for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
-			apitest.RequireTaken(t, "create project "+project, person(http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
+			apitest.RequireTaken(t, "create project "+project, person(http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
 		}
 		for _, issue := range []struct {
 			key, title string

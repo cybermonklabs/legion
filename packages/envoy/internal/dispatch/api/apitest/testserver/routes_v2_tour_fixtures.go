@@ -308,7 +308,7 @@ func (tour *RouteTour) requireRoute(t *testing.T, name string) core.ApiRouteForT
 func (tour *RouteTour) Project(t *testing.T) string {
 	t.Helper()
 	key := fmt.Sprintf("TOUR%d", tour.Keys.Add(1))
-	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": key, "name": key + " project",
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: %d %s", key, created.Code, created.Body.String())

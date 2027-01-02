@@ -112,7 +112,7 @@ func openCheckStatesCIProject(t *testing.T) *store.Store {
 
 func createCheckStatesProject(t *testing.T, handler http.Handler) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": apitest.CiJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", apitest.CiJobProject, response.Code, response.Body.String())
 	}

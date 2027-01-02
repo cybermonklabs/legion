@@ -139,7 +139,7 @@ func (rig *DocumentSocketTokenRig) CreateSpec(t *testing.T) {
 		rig.Api.ServeHTTP(response, request)
 		return response
 	}
-	if response := signedIn(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
+	if response := signedIn(http.MethodPost, "/api/v2/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
 	created := signedIn(http.MethodPost, "/api/v2/issues", map[string]string{"project": "TEST", "title": "Live document", "spec": "The spec."})

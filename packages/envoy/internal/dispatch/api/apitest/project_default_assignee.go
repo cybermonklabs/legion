@@ -14,7 +14,7 @@ type ProjectDefaultAssigneeRow struct {
 
 func CreateDefaultAssigneeProject(t *testing.T, handler http.Handler, key, name string) {
 	t.Helper()
-	if response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": key, "name": name,
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())

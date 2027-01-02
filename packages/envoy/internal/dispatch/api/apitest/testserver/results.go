@@ -69,7 +69,7 @@ func HoldRole(t *testing.T, handler http.Handler, issue, role, session string) {
 
 func IssueInRepository(t *testing.T, handler http.Handler, project, repo, title string) model.Issue {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": title}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
 	}

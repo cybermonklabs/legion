@@ -19,7 +19,7 @@ import (
 
 func (rig *DirectPostRig) PrivateProject(t *testing.T, key string) string {
 	t.Helper()
-	if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {
+	if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create %s: status=%d body=%s", key, created.Code, created.Body.String())
 	}
 	apitest.SeedExec(t, rig.Database, "the project that the sessions' tokens list",

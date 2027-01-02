@@ -23,7 +23,7 @@ func SeedProject(t *testing.T, rig *BrokerTokenRig, key, name string) apitest.Pr
 
 func SeedProjectWith(t *testing.T, rig *BrokerTokenRig, key, name string, plant func(word, what, where string) string) apitest.ProjectFixture {
 	t.Helper()
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": name + plant("planted39name", "the name of the project", "projects")})
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": name + plant("planted39name", "the name of the project", "projects")})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", key, created.Code, created.Body.String())
 	}

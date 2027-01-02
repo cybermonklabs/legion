@@ -80,7 +80,7 @@ func QmCreateIssue(t *testing.T, handler http.Handler, db *store.Store, project,
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 } {
 	t.Helper()
-	projRes := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	projRes := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": project, "name": project + " project",
 	}, "alice")
 	if projRes.Code != http.StatusCreated && projRes.Code != http.StatusConflict {
