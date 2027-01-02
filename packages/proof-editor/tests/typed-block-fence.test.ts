@@ -11,6 +11,9 @@ beforeAll(async () => {
 const callout = (fence: string, body: string, id = "b-1") =>
   `${fence}callout{#${id} kind="note" title}\n${body}\n${fence}`;
 
+const quoted = (text: string) => text.replace(/^/gm, "> ");
+const indented = (text: string) => text.replace(/^/gm, "  ");
+
 async function expectWrittenAsItStands(text: string): Promise<void> {
   expect(engine.serializeMarkdown(engine.parseMarkdown(text))).toBe(`${text}\n`);
   await withMarksEditor(text, ({ handle }) => expect(handle.getMarkdown()).toBe(`${text}\n`), {
@@ -23,6 +26,9 @@ test.each([
   ["of several lengths", callout("::::::", "```\n:::\n:::::\n::::\n```")],
   ["behind three spaces and before blanks", callout("::::", "```\n   ::: \t\n```")],
   ["in a list item's code block", callout("::::", "*\n  ```\n  :::\n  ```")],
+  ["behind a tab in a quote", quoted(callout("::::", "```\n\t:::\n```"))],
+  ["behind a space and a tab in a quote", quoted(callout("::::", "```\n \t:::\n```"))],
+  ["behind a tab in a list item", `*\n${indented(callout("::::", "```\n\t:::\n```"))}`],
   [
     "in a typed block inside another",
     callout(":::::", callout("::::", "```\n:::\n```", "b-2"), "b-1"),
@@ -34,6 +40,8 @@ test.each([
 test.each([
   ["four columns in", callout(":::", "```\n    :::\n```")],
   ["behind a tab", callout(":::", "```\n\t:::\n```")],
+  ["behind a tab in a list item's code", callout(":::", "*\n  ```\n  \t:::\n  ```")],
+  ["behind two tabs in a quote", quoted(callout(":::", "```\n\t\t:::\n```"))],
   ["in a quote", callout(":::", "> ```\n> :::\n> ```")],
   ["beside a word", callout(":::", "```\n::: a\n```")],
   ["of two colons", callout(":::", "```\n::\n```")],

@@ -45,7 +45,21 @@ test.each([
   ["a link", "a[ b ](u)c"],
   ["a link's escaped character", "[\\<b> ](u)"],
   ["bold inside a link", "[**a&#32;**](u)b"],
+  ["bold around a link that ends in it", "**x[w ](u)**&#110;ext"],
+  ["italic around a link that ends in it", "*x[w ](u)*&#110;ext"],
+  ["strikethrough around a link that ends in it", "~~x[w ](u)~~&#110;ext"],
+  ["bold around a link that ends in it, beside an emoji", "**x[w ](u)**&#128512;"],
+  ["bold around a link that ends in it, before italic", "**x[w ](u)***&#233;&#32;*"],
+  ["after a backslash and a letter", "a\\\\&#98;**&#32;z**"],
+  ["after a backslash inside the mark", "**a\\\\&#32;**&#98;"],
 ])("a space at a mark's edge is read back: %s", (_, text) => expectWritten(text, text));
+
+test.each([
+  ["a full stop in strikethrough", "~~x.~~&#116;wo"],
+  ["code in bold", "**`a`**&#98;"],
+])("a letter beside a mark that holds %s at its edge is read back beside it", (_, text) =>
+  expectWritten(text, text)
+);
 
 test.each([
   ["spaces beside marks", "a **b** c *d* ~~e~~ [f](u) g"],
@@ -53,6 +67,55 @@ test.each([
 ])("%s are written as they stand", (_, text) =>
   onThePage(text, ({ handle }) => expect(handle.getMarkdown()).toBe(`${text}\n`))
 );
+
+test.each([
+  ["after it", "a \u0001z", [1, 3, "strong"], "**a** \u0001z"],
+  ["before it", "z\u0001 a", [3, 5, "strong"], "z\u0001 **a**"],
+  ["that is no character, after it", "a \ufffez", [1, 3, "strong"], "**a** \ufffez"],
+  ["of two code units", "a \u{1fffe}z", [1, 3, "emphasis"], "*a* \u{1fffe}z"],
+  ["beside a space alone in it", "a \u0001z", [2, 3, "strong"], "a \u0001z"],
+  ["behind a letter of its own", "b a \u0001z", [3, 5, "strike_through"], "b ~~a~~ \u0001z"],
+  ["beside a link in it", "x[w ](u)\u0001z", [1, 4, "strong"], "**x[w](u)** \u0001z"],
+] as const)(
+  "a mark's space goes outside it where a character has no reference: %s",
+  (_, seed, [from, to, mark], written) =>
+    onThePage(seed, ({ view, handle }) => {
+      view.dispatch(view.state.tr.addMark(from, to, view.state.schema.marks[mark].create()));
+      expect(handle.getMarkdown()).toBe(`${written}\n`);
+      const held = engine.schema.nodeFromJSON(view.state.doc.toJSON());
+      expect(engine.serializeMarkdown(held)).toBe(`${written}\n`);
+    })
+);
+
+test.each([
+  ["www.a", "strong", "www\\.&#97;**&#32;z**"],
+  ["WWW.b", "strike_through", "WWW\\.&#98;~~&#32;z~~"],
+] as const)("a space marked after the typed address %s is read back", (address, mark, written) =>
+  onThePage("", ({ view, handle }) => {
+    const end = address.length + 1;
+    view.dispatch(view.state.tr.insertText(`${address} z`, 1));
+    view.dispatch(view.state.tr.addMark(end, end + 2, view.state.schema.marks[mark].create()));
+    expect(handle.getMarkdown()).toBe(`${written}\n`);
+    expect(engine.parseMarkdown(written).textContent).toBe(`${address} z`);
+  })
+);
+
+test("bold in an ask inside a comment stays bare beside a letter", async () => {
+  const comment = '<span data-proof="comment" data-id="c1" data-by="user:alice">';
+  const text = `${comment}a**b**</span>`;
+  await onThePage(text, ({ view, handle }) => {
+    const ask = view.state.schema.marks.dispatchAsk.create({ id: "q1", by: "user:alice" });
+    view.dispatch(view.state.tr.addMark(2, 3, ask));
+    expect(handle.getMarkdown()).toBe(`${text}\n`);
+  });
+});
+
+test("an emoji beside bold words that end in punctuation is written as it stands", async () => {
+  await onThePage("Done!😀", ({ view, handle }) => {
+    view.dispatch(view.state.tr.addMark(1, 6, view.state.schema.marks.strong.create()));
+    expect(handle.getMarkdown()).toBe("**Done!**😀\n");
+  });
+});
 
 test("a space made bold on the page between two letters is read back bold", async () => {
   await onThePage("a b", ({ view, handle }) => {

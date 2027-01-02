@@ -7,7 +7,7 @@ import {
 
 const CLOSE = "</span>";
 
-function endsInAnEscape(written: string): boolean {
+export function endsInAnEscape(written: string): boolean {
   let at = written.length;
   while (at > 0 && written.charCodeAt(at - 1) === 92) at--;
   return (written.length - at) % 2 === 1;

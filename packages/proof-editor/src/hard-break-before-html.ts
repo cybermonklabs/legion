@@ -2,7 +2,7 @@ import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { characterReferenceHandler, spellMarkEdges } from "./mark-edge-spaces.js";
+import { edgedTextHandler, spellMarkEdges } from "./mark-edge-spaces.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
@@ -234,5 +234,5 @@ export const hardBreakHandlers = {
   root: rootHandler,
   break: breakBeforeHtmlHandler,
   html: htmlAfterBreakHandler,
-  characterReference: characterReferenceHandler,
+  edgedText: edgedTextHandler,
 };
