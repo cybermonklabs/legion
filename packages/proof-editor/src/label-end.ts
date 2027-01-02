@@ -6,7 +6,7 @@
  */
 import { labelEnd } from "micromark-core-commonmark";
 import { markdownLineEndingOrSpace } from "micromark-util-character";
-import { codes } from "micromark-util-symbol";
+import { codes, types } from "micromark-util-symbol";
 import type {
   Code,
   Construct,
@@ -40,13 +40,18 @@ function tokenizeBracketsOfText(effects: Effects, ok: State, nok: State): State 
   let blank = true;
   return (code) => {
     if (code !== codes.leftSquareBracket) return nok(code);
+    effects.enter(types.data);
     effects.consume(code);
     return (first) => (first === codes.rightSquareBracket ? nok(first) : inside(first));
   };
 
   function inside(code: Code): State | undefined {
-    if (code === codes.eof || code === codes.leftSquareBracket) return ok(code);
-    if (code === codes.rightSquareBracket) return blank ? ok(code) : nok(code);
+    const closed = code === codes.rightSquareBracket;
+    if (closed && !blank) return nok(code);
+    if (closed || code === codes.eof || code === codes.leftSquareBracket) {
+      effects.exit(types.data);
+      return ok(code);
+    }
     blank &&= markdownLineEndingOrSpace(code);
     effects.consume(code);
     return code === codes.backslash ? escaped : inside;
