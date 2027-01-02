@@ -1,0 +1,25 @@
+name: Engine trial, before
+on:
+  push:
+    branches: [infra-8402/engine-trial-before]
+permissions:
+  contents: read
+jobs:
+  before:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    name: The image of main (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: |
+          docker buildx build --load --provenance=false -f packages/envoy/docker/Dockerfile --build-arg LEGION_COMMIT=${{ github.sha }} -t before .
+          docker image inspect before --format 'bytes {{.Size}}'
+          docker save before | gzip -6 | wc -c
+          docker run --rm --entrypoint sh before -c 'ls -l /usr/local/bin'
