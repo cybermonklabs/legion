@@ -409,7 +409,8 @@ func LockMeaningGraphBuilds() Take {
 	return take(&MeaningGraphBuilds, Shared, Session, "", MeaningGraphBuildsKey)
 }
 
-// LockGitHubSnippetCache takes the lock of the snippet cache's publication and prune.
+// LockGitHubSnippetCache takes the lock of the snippet cache's publication, of the deletion of a
+// name's files when the name passes to another repository, and of the cache's prune.
 func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
 
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
