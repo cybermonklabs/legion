@@ -421,8 +421,8 @@ func TestACancelledCallLeavesTheBearerCommandToTheNextCall(t *testing.T) {
 	if err != nil || token != "slow-token" {
 		t.Fatalf("the next call: token matched = %t, error = %v", token == "slow-token", err)
 	}
-	if ran, err := os.ReadFile(filepath.Join(filepath.Dir(path), "ran")); err != nil || string(ran) != "x" {
-		t.Fatalf("the command ran %d times (%v); want once, shared by both calls", len(ran), err)
+	if ran, err := os.ReadFile(filepath.Join(filepath.Dir(path), "ran")); err != nil || string(ran) != "xx" {
+		t.Fatalf("the command ran %d times (%v); want twice: the cancelled call stops its own run, and the next call runs the command again", len(ran), err)
 	}
 }
 

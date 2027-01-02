@@ -245,7 +245,6 @@ type secrets struct {
 	namedOrigin string
 	fileOrigin  string
 
-	mu      sync.Mutex
-	kept    *bearerRun
-	running *bearerRun
+	mu   sync.Mutex
+	kept *string
 }
