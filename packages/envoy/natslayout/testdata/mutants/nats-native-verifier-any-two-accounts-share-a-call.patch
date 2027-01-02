@@ -1,0 +1,18 @@
+# nats-native-verifier-any-two-accounts-share-a-call: any two accounts may offer the read service its calls and take its answers.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-third-account-asks-the-read-service
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-third-account-hears-the-read-service
+# must fail: TestTheVerifierRefusesEachHoleAtNative/role-calls-from-two-accounts
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/native/service-pair-from-a-third-account
+--- a/packages/envoy/natslayout/verify/native_rules.go
++++ b/packages/envoy/natslayout/verify/native_rules.go
+@@ -286,7 +286,7 @@
+ // keeps the callers of a call apart. So no message of such a pair arrives twice.
+ func SharedByCallers(subject, other, from, otherFrom string) bool {
+ 	return subject == other && from != otherFrom && slices.ContainsFunc(sessionServices, func(service sessionServiceRow) bool {
+-		return (subject == service.calls || subject == service.answers) && slices.Contains(service.callers, from) && slices.Contains(service.callers, otherFrom)
++		return (subject == service.calls || subject == service.answers)
+ 	})
+ }
+ 
