@@ -1029,14 +1029,14 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		}
 		return passed
 	}
-	tries := m.waiting.tries(line, msg.StreamSeq)
-	waits := func(delay time.Duration, why string, err error) roleFrameResult {
+	giveBack := func(why string, err error) roleFrameResult {
 		if termOver() {
 			return leave()
 		}
+		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)
 		nakErr := msg.NakWithDelay(delay)
 		until := m.clk().Now().Add(delay)
-		m.waiting.waits(line, msg.StreamSeq, until, tries)
+		m.waiting.waits(line, msg.StreamSeq, until, 0)
 		attrs := []slog.Attr{
 			slog.String("session_id", sessionID),
 			slog.String("role", role),
@@ -1049,19 +1049,11 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		m.logger.LogEvent(slog.LevelWarn, "listener session relay gave a role message back to the server: "+why, attrs...)
 		return roleFrameResult{handled: true, nakUntil: until}
 	}
-	giveBack := func(why string, err error) roleFrameResult {
-		if away, is := awayOf(err); is && away.moved() {
-			return waits(m.nakDelay, why, err)
-		}
-		tries++
-		return waits(relayNakDelayFor(m.nakDelay, tries), why, err)
-	}
-	now := m.clk().Now()
-	if earlier, behind := m.waiting.behind(line, msg.StreamSeq, now); behind {
+	if _, waits := m.waiting.behind(line, msg.StreamSeq, m.clk().Now()); waits {
 		if reserve != nil && !reserve() {
 			return roleFrameResult{}
 		}
-		return waits(max(m.nakDelay, earlier.Sub(now)), "an earlier message of its role to this session still waits", nil)
+		return giveBack("an earlier message of its role to this session still waits", nil)
 	}
 	gives := func() roleFrameResult {
 		m.waiting.left(line, msg.StreamSeq)
