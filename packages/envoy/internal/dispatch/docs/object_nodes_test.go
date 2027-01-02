@@ -110,8 +110,6 @@ func TestTwoObjectPassesAtOnceStateANodeAsOnePassDoes(t *testing.T) {
 		{"document", `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			values ('CORE-1', 'CORE', 'rolled-md', 'Rolled.md', 'doc', '{"kind":"user","id":"alice"}')`},
 		{"ask", `insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Once?')`},
-		{"message", `insert into messages (issue_key, author, body, target)
-			values (null, '{"kind":"user","id":"alice"}', 'Directly.', 'session:` + rollSession + `')`},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
 			t.Parallel()

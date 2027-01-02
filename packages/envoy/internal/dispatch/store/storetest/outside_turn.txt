@@ -28,6 +28,7 @@ internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*Service).SeedStoredVersionForTest
 internal/dispatch/docs.(*roomLockWaits).tryUnderLock
 internal/dispatch/docs.(*settlement).run
+internal/dispatch/docs.drainCopiedBatch
 internal/dispatch/graphcensus.markStaleBatch
 internal/dispatch/graphcensus.writeBlockBatch
 internal/dispatch/graphcensus.writeBlockRefBatch

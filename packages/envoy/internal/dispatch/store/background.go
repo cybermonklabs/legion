@@ -24,8 +24,8 @@ var BackgroundStepNames = []string{
 	"block-index", "check-states", "ci-head-records", "deleted-room", "delivery-sweep", "deploy-fan-out",
 	"deployed-event", "edit-notices", "event-cursor", "graph-repair", "graph-store-copy", "issue-ask-repair",
 	"item-blocks", "item-windows", "link-read-parking", "meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell",
-	"parent-pull-request-move", "parent-statuses", "project-order", "pull-request-close", "pull-request-heads",
-	"reference-excerpts", "references", "repository-branch", "role-copies", "search-windows", "settlement",
+	"moved-windows", "parent-pull-request-move", "parent-statuses", "project-order", "pull-request-close",
+	"pull-request-heads", "reference-excerpts", "references", "repository-branch", "role-copies", "search-windows", "settlement",
 	"staging-half-retirement", "stale-excerpts", "stored-attribution", "tester-wait-notices",
 }
 
