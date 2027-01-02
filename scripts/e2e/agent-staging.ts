@@ -523,7 +523,9 @@ function lookAt(item: PodItem) {
     ...{ name, uid, node, phase, ready, restarts },
     probe: probe ? { period: probe.periodSeconds, failures: probe.failureThreshold } : null,
     unready:
-      answers?.status === "False" ? Date.parse(answers.lastTransitionTime ?? "") / 1000 : null,
+      !ready && answers?.status === "False"
+        ? Date.parse(answers.lastTransitionTime ?? "") / 1000
+        : null,
     ending: gone === "" ? null : Date.parse(gone) / 1000 - grace,
   };
 }
