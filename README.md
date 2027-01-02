@@ -67,6 +67,7 @@ Each of these runs with `ENGINE=webkit PLAYWRIGHT_BROWSERS_PATH=<dir> bash run.s
 | `joined-done.sh <dist>`, `joined-facts.sh` | c-done, and c-facts with its control, at the head that is checked out |
 | `plan.mjs` | plan and rating in Done: where the button lies in its cell, who answers a press at each height of the row, whether presses at its top, middle and bottom open the list, and its focus ring |
 | `group4.sh <label> <dist> <plan\|rows>` | `plan.mjs` at three widths, or `join.sh` with the taps at the parent's key and the comparison; waits for the build |
+| `errs.mjs` | the text of each uncaught page error on repeated loads; WebKit's "due to access control checks" is a read cut off by the next load |
 | `foot.mjs` | whether only the list scrolls, in Done and Open |
 | `asks.mjs` | every read the page makes when Done is ordered by Title |
 | `covered.mjs`, `what.mjs` | what lies over the titles of the issues in `KEYS` in Open; what Done offers to press |

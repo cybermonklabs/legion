@@ -11,7 +11,7 @@ for (const width of (process.env.WIDTHS ?? "390").split(",").map(Number)) {
   await page.route(/\/api\/v1\/issues\?project=INFRA&status=done$/, (route) => route.fulfill({ json: rows }));
   const go = async () => { await page.goto(`${origin}/projects/INFRA/issues?view=done&sort=title`); await page.locator(ROW).first().waitFor({ timeout: 40_000 }); await page.waitForTimeout(700); };
   await go();
-  const spots = await page.evaluate((row) => [...document.querySelectorAll(row)].slice(0, 7).map((tr) => {
+  const spots = await page.evaluate((row) => [...document.querySelectorAll(row)].slice(0, 7).filter((tr) => { const t = tr.getBoundingClientRect(); return tr.contains(document.elementFromPoint(t.left + 60, t.bottom - 3)); }).map((tr) => {
     const link = tr.querySelector("[data-issue-link]"); const box = link.closest("[title]"); const a = box.querySelector("a:not([data-issue-link])"); if (!a) return;
     const r = document.createRange(); r.selectNodeContents(a); const w = r.getBoundingClientRect(); const x = w.left + w.width / 2; const mid = w.top + w.height / 2; const owns = (px, y) => { const at = document.elementFromPoint(px, y)?.closest("a"); return at === a ? "parent" : at === link ? "title" : at ? "other" : "none"; };
     let up = 0; while (up < 40 && owns(x, mid - up - 0.5) === "parent") up += 0.5; let down = 0; while (down < 40 && owns(x, mid + down + 0.5) === "parent") down += 0.5; let left = 0; while (left < 60 && owns(w.left - left - 0.5, mid) === "parent") left += 0.5; let right = 0; while (right < 60 && owns(w.right + right + 0.5, mid) === "parent") right += 0.5;
