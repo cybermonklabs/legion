@@ -1593,7 +1593,7 @@ func raiseEpochs(ctx context.Context, tx pgx.Tx, reached *graphWrite) error {
 	for _, held := range reached.epochs {
 		switch err := rolefence.Raise(ctx, tx, held.role, held.epoch); {
 		case errors.Is(err, rolefence.ErrSuperseded):
-			reached.dropHolder(held.role)
+			reached.dropHolder("")
 		case err != nil:
 			return err
 		}
