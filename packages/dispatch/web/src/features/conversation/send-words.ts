@@ -1,4 +1,4 @@
-import type { DeliveryCapability } from "../../api/types";
+import type { DeliveryCapability } from "@legion/contracts";
 
 export const DELIVERY_COMMANDS = { aside: "/aside", btw: "/btw" } as const satisfies Record<
   Exclude<DeliveryCapability, "steer">,
