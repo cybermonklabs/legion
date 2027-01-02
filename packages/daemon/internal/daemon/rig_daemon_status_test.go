@@ -4,9 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,25 +14,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-type rigDaemonStatus struct {
-	At        string          `json:"at"`
-	PaneAlive bool            `json:"paneAlive"`
-	Turn      string          `json:"turn"`
-	Activity  json.RawMessage `json:"activity"`
-	Completed bool            `json:"completed"`
+type rigStatusReads struct {
+	calls      func() []rigDaemonCall
+	claim      func() api.OperatorClaim
+	transcript func() []byte
 }
 
-func rigStatus(held api.OperatorClaim, session string, calls []rigDaemonCall, transcript []byte, at time.Time) rigDaemonStatus {
-	status := rigDaemonStatus{At: at.UTC().Format(time.RFC3339Nano), Turn: "idle", Activity: json.RawMessage("null")}
-	if claimHeldIn(held, supervise.StateWorking, nil) {
-		status.Turn = "running"
-	} else {
-		status.Activity = rigActivitySince(calls, session, time.UnixMilli(rigLastMessage(transcript)))
+func rigTurn(session string, read rigStatusReads) (string, json.RawMessage) {
+	if claimHeldIn(read.claim(), supervise.StateWorking, nil) {
+		return "running", json.RawMessage("null")
 	}
-	return status
+	return "idle", rigActivitySince(read.calls(), session, rigLastMessage(read.transcript()))
 }
 
-func rigLastMessage(transcript []byte) int64 {
+func rigLastMessage(transcript []byte) time.Time {
 	var last int64
 	for line := range bytes.Lines(transcript) {
 		var entry struct {
@@ -47,7 +41,10 @@ func rigLastMessage(transcript []byte) int64 {
 			last = max(last, cmp.Or(entry.Message.CompletedAt, entry.Message.Timestamp))
 		}
 	}
-	return last
+	if last == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(last)
 }
 
 func rigActivitySince(calls []rigDaemonCall, session string, since time.Time) json.RawMessage {
@@ -91,106 +88,177 @@ func TestTheRigReadsTheActivityReportThatTheFinishedTurnLeft(t *testing.T) {
 			Path: "/legion/v1/claims/activity", Status: http.StatusNoContent, Body: body}
 	}
 	report := func(clock string, kinds ...string) rigDaemonCall { return reportOf(session, clock, kinds...) }
-	transcript := func(writtenAfter time.Duration, messages ...string) []byte {
-		var lines strings.Builder
-		for _, message := range messages {
-			clock, role, _ := strings.Cut(message, " ")
-			ended, completed := at(clock), ""
-			begun := ended
-			if role == "assistant" {
-				begun, completed = ended.Add(-500*time.Millisecond), fmt.Sprintf(`,"completedAt":%d`, ended.UnixMilli())
-			}
-			fmt.Fprintf(&lines, `{"type":"message","timestamp":%q,"message":{"role":%q,"timestamp":%d%s}}`+"\n",
-				ended.Add(writtenAfter).Format(time.RFC3339Nano), role, begun.UnixMilli(), completed)
-		}
-		lines.WriteString(`{"type":"custom","customType":"legion-phase-stall","timestamp":"2026-12-28T04:41:45.100Z"}` + "\n" + `{"type":"mess`)
-		return []byte(lines.String())
+
+	type message struct {
+		role       string
+		start, end string
 	}
-	turn := []string{"04:41:42.911 user", "04:41:43.590 assistant", "04:41:43.714 toolResult", "04:41:44.259 assistant"}
+	type transcriptOf struct {
+		messages     []message
+		writtenAfter time.Duration
+		tail         []string
+	}
+	write := func(of transcriptOf) []byte {
+		var lines bytes.Buffer
+		for _, m := range of.messages {
+			var line struct {
+				Type      string `json:"type"`
+				Timestamp string `json:"timestamp"`
+				Message   struct {
+					Role        string `json:"role"`
+					Timestamp   int64  `json:"timestamp"`
+					CompletedAt int64  `json:"completedAt,omitempty"`
+				} `json:"message"`
+			}
+			ended := at(cmp.Or(m.end, m.start))
+			line.Type, line.Timestamp = "message", ended.Add(of.writtenAfter).Format(time.RFC3339Nano)
+			line.Message.Role, line.Message.Timestamp = m.role, at(m.start).UnixMilli()
+			if m.end != "" {
+				line.Message.CompletedAt = ended.UnixMilli()
+			}
+			encoded, err := json.Marshal(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines.Write(append(encoded, '\n'))
+		}
+		for i, tail := range of.tail {
+			if i > 0 {
+				lines.WriteByte('\n')
+			}
+			lines.WriteString(tail)
+		}
+		return lines.Bytes()
+	}
+	stall := `{"type":"custom","customType":"legion-phase-stall","timestamp":"2026-12-28T04:41:45.100Z"}`
+	cutOff := `{"type":"mess`
+	afterTheTurn := []string{stall, cutOff}
+	turn := []message{
+		{role: "user", start: "04:41:42.911"},
+		{role: "assistant", start: "04:41:43.090", end: "04:41:43.590"},
+		{role: "toolResult", start: "04:41:43.714"},
+		{role: "assistant", start: "04:41:43.759", end: "04:41:44.259"},
+	}
 	in := func(state supervise.ClaimState) api.OperatorClaim {
 		return api.OperatorClaim{State: string(api.ClaimWordOf(state)), InTurn: api.InTurn(state)}
 	}
+	reads := func(state supervise.ClaimState, calls []rigDaemonCall, transcript []byte) rigStatusReads {
+		return rigStatusReads{
+			calls:      func() []rigDaemonCall { return calls },
+			claim:      func() api.OperatorClaim { return in(state) },
+			transcript: func() []byte { return transcript },
+		}
+	}
+	activityAt := func(t *testing.T, activity json.RawMessage) string {
+		t.Helper()
+		var made *claim.SessionActivity
+		if err := json.Unmarshal(activity, &made); err != nil {
+			t.Fatal(err)
+		}
+		if made == nil {
+			return ""
+		}
+		return made.At.Format("15:04:05.000")
+	}
+
+	t.Run("a working claim is a running turn with no activity", func(t *testing.T) {
+		t.Parallel()
+		lines := write(transcriptOf{messages: turn, writtenAfter: 2 * time.Millisecond, tail: afterTheTurn})
+		state, activity := rigTurn(session, reads(supervise.StateWorking, []rigDaemonCall{report("04:41:44.934")}, lines))
+		if state != "running" || string(activity) != "null" {
+			t.Fatalf("turn %q, activity %s; want running and null", state, activity)
+		}
+	})
+
+	t.Run("a turn that begins while the claim is read does not lend its report to the idle claim", func(t *testing.T) {
+		t.Parallel()
+		calls := []rigDaemonCall{report("04:41:44.934")}
+		lines := write(transcriptOf{messages: turn, writtenAfter: 2 * time.Millisecond})
+		state, activity := rigTurn(session, rigStatusReads{
+			calls: func() []rigDaemonCall { return slices.Clone(calls) },
+			claim: func() api.OperatorClaim {
+				calls = append(calls, report("04:41:45.800"))
+				lines = append(lines, write(transcriptOf{messages: []message{{role: "user", start: "04:41:45.500"}}})...)
+				return in(supervise.StateIdle)
+			},
+			transcript: func() []byte { return lines },
+		})
+		if got := activityAt(t, activity); state != "idle" || got != "" {
+			t.Fatalf("turn %q, the activity report made at %q; want idle and none", state, got)
+		}
+	})
 
 	for _, tc := range []struct {
 		name       string
-		transcript []byte
+		transcript transcriptOf
 		calls      []rigDaemonCall
 		want       string
 	}{
 		{
-			name:       "its report came before the last read that showed the claim working",
-			transcript: transcript(2*time.Millisecond, turn...),
+			name:       "its report came after the transcript's write of its last message",
+			transcript: transcriptOf{messages: turn, writtenAfter: 2 * time.Millisecond, tail: afterTheTurn},
 			calls:      []rigDaemonCall{report("04:41:44.934")},
 			want:       "04:41:44.934",
 		},
 		{
 			name:       "its report came before the transcript's write of its last message",
-			transcript: transcript(time.Second, turn...),
+			transcript: transcriptOf{messages: turn, writtenAfter: time.Second, tail: afterTheTurn},
 			calls:      []rigDaemonCall{report("04:41:44.934")},
 			want:       "04:41:44.934",
 		},
 		{
-			name:       "the only report is of the turn before",
-			transcript: transcript(2*time.Millisecond, append([]string{"04:41:30.000 user", "04:41:31.000 assistant"}, turn...)...),
-			calls:      []rigDaemonCall{report("04:41:31.500")},
+			name: "the only report is of the turn before",
+			transcript: transcriptOf{messages: append([]message{
+				{role: "user", start: "04:41:30.000"},
+				{role: "assistant", start: "04:41:30.500", end: "04:41:31.000"},
+			}, turn...), writtenAfter: 2 * time.Millisecond, tail: afterTheTurn},
+			calls: []rigDaemonCall{report("04:41:31.500")},
 		},
 		{
 			name:       "the only report is from inside it, before the tool call that started background work",
-			transcript: transcript(2*time.Millisecond, turn...),
+			transcript: transcriptOf{messages: turn, writtenAfter: 2 * time.Millisecond, tail: afterTheTurn},
 			calls:      []rigDaemonCall{report("04:41:43.200")},
 		},
 		{
 			name:       "its report of background work was answered before an earlier one from inside it",
-			transcript: transcript(2*time.Millisecond, turn...),
+			transcript: transcriptOf{messages: turn, writtenAfter: 2 * time.Millisecond, tail: afterTheTurn},
 			calls:      []rigDaemonCall{report("04:41:44.934", "async-job"), report("04:41:44.500")},
 			want:       "04:41:44.934",
 		},
 		{
 			name:       "its report was made in the millisecond in which its last message ended",
-			transcript: transcript(2*time.Millisecond, turn...),
+			transcript: transcriptOf{messages: turn, writtenAfter: 2 * time.Millisecond, tail: afterTheTurn},
 			calls:      []rigDaemonCall{report("04:41:44.259")},
 			want:       "04:41:44.259",
 		},
 		{
-			name:       "the only report was made while its last message was being written",
-			transcript: transcript(2*time.Millisecond, turn...),
+			name:       "the only report was made after its last message began and before it ended",
+			transcript: transcriptOf{messages: turn, writtenAfter: 2 * time.Millisecond, tail: afterTheTurn},
 			calls:      []rigDaemonCall{report("04:41:44.100")},
 		},
 		{
 			name:       "it ended with a tool's result and the only report is from before that",
-			transcript: transcript(2*time.Millisecond, turn[:3]...),
+			transcript: transcriptOf{messages: turn[:3], writtenAfter: 2 * time.Millisecond, tail: afterTheTurn},
 			calls:      []rigDaemonCall{report("04:41:43.650")},
 		},
 		{
 			name:       "another session reported after it",
-			transcript: transcript(2*time.Millisecond, turn...),
+			transcript: transcriptOf{messages: turn, writtenAfter: 2 * time.Millisecond, tail: afterTheTurn},
 			calls:      []rigDaemonCall{report("04:41:44.934"), reportOf("ses_other", "04:41:44.960")},
 			want:       "04:41:44.934",
 		},
 		{
 			name:       "no turn ran, so the session's first report counts",
-			transcript: transcript(0),
+			transcript: transcriptOf{tail: afterTheTurn},
 			calls:      []rigDaemonCall{report("04:41:44.934")},
 			want:       "04:41:44.934",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			working := rigStatus(in(supervise.StateWorking), session, tc.calls, tc.transcript, at("04:41:44.972"))
-			if working.Turn != "running" || string(working.Activity) != "null" {
-				t.Fatalf("the claim is working: turn %q, activity %s; want running and null", working.Turn, working.Activity)
-			}
-			idle := rigStatus(in(supervise.StateIdle), session, tc.calls, tc.transcript, at("04:41:54.972"))
-			var activity *claim.SessionActivity
-			if err := json.Unmarshal(idle.Activity, &activity); err != nil {
-				t.Fatal(err)
-			}
-			got := ""
-			if activity != nil {
-				got = activity.At.Format("15:04:05.000")
-			}
-			if idle.Turn != "idle" || got != tc.want {
-				t.Fatalf("the claim is idle: turn %q, the activity report made at %q; want idle and the one made at %q", idle.Turn, got, tc.want)
+			state, activity := rigTurn(session, reads(supervise.StateIdle, tc.calls, write(tc.transcript)))
+			if got := activityAt(t, activity); state != "idle" || got != tc.want {
+				t.Fatalf("turn %q, the activity report made at %q; want idle and the one made at %q", state, got, tc.want)
 			}
 		})
 	}

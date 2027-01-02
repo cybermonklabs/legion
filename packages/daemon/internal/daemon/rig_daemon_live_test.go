@@ -26,6 +26,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -813,6 +814,14 @@ func (l *rigDaemonLive) beforeReviewCompletion(next http.Handler) http.Handler {
 	})
 }
 
+type rigDaemonStatus struct {
+	At        string          `json:"at"`
+	PaneAlive bool            `json:"paneAlive"`
+	Turn      string          `json:"turn"`
+	Activity  json.RawMessage `json:"activity"`
+	Completed bool            `json:"completed"`
+}
+
 func (l *rigDaemonLive) captureWordTestEvidence(push rigDaemonPush) {
 	l.t.Helper()
 	captureWordTestEvidence(l.t, l.git, &l.file, l.req.World, l.req.RunDir, l.origin, push)
@@ -820,42 +829,19 @@ func (l *rigDaemonLive) captureWordTestEvidence(push rigDaemonPush) {
 
 func (l *rigDaemonLive) writeStatus(path string) {
 	l.t.Helper()
-	alive, held := l.paneAlive(), l.d.claim(l.moment)
-	calls := l.calls.all()
-	transcript, err := os.ReadFile(l.transcript)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		l.t.Fatal(err)
-	}
-	status := rigStatus(held, l.session, calls, transcript, time.Now())
-	status.PaneAlive, status.Completed = alive, l.taskRun != "" && l.nativeReport() != nil
-	writeRigFile(l.t, path, status)
-}
-
-func (l *rigDaemonLive) handoffCompleted(calls []rigDaemonCall) bool {
-	grants := make(map[string]bool)
-	for _, call := range calls {
-		if call.Method != http.MethodPost || call.Status/100 != 2 {
-			continue
-		}
-		var grant struct {
-			ID string `json:"grantId"`
-		}
-		switch call.Path {
-		case "/legion/v1/grants":
-			var request struct {
-				SessionID string `json:"sessionId"`
+	turn, activity := rigTurn(l.session, rigStatusReads{
+		calls: l.calls.all,
+		claim: func() api.OperatorClaim { return l.d.claim(l.moment) },
+		transcript: func() []byte {
+			transcript, err := os.ReadFile(l.transcript)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				l.t.Fatal(err)
 			}
-			if json.Unmarshal(call.Body, &request) == nil && request.SessionID == l.session &&
-				json.Unmarshal(call.Answer, &grant) == nil && grant.ID != "" {
-				grants[grant.ID] = true
-			}
-		case "/legion/v1/handoff/complete":
-			if json.Unmarshal(call.Body, &grant) == nil && grants[grant.ID] {
-				return true
-			}
-		}
-	}
-	return false
+			return transcript
+		},
+	})
+	writeRigFile(l.t, path, rigDaemonStatus{At: time.Now().UTC().Format(time.RFC3339Nano), PaneAlive: l.paneAlive(),
+		Turn: turn, Activity: activity, Completed: l.taskRun != "" && l.nativeReport() != nil})
 }
 
 func (l *rigDaemonLive) paneAlive() bool {
