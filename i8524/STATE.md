@@ -1,0 +1,32 @@
+# INFRA-8524, the daemon's part: where it stands
+
+Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everything needed to go on is on the branches below.
+
+## Branches
+
+- `legion/INFRA-8524-daemon` at 876c1a546: pull request #22269 (draft), the state lane and the worker lane.
+- `legion/INFRA-8524-daemon-sessions` at f2b58ad1d: session read and stop, no pull request yet. It is built on eec67909b of #22472 plus the commits of #22269.
+- `scratch/INFRA-8524-lanes-with-rights` at 9afcbfd1e: #22269 merged with #22220, with the three texts that the two together make untrue already corrected (`packages/envoy/ARCHITECTURE.md`, `docs/site/src/content/docs/dispatch/envoy.md`, `packages/daemon/internal/intake/auth_service_grant_test.go`). Take these texts for the real merge.
+
+## Order
+
+#22220, then #22269. The sessions' pull request needs #22269 and #22472 on `main`. Each should be on `main` before 4 January 04:00Z. Then write its merge commit on INFRA-10219.
+
+## Proven
+
+- #22269 at 876c1a546: every lane test, the boot event test and both wait tests pass in the ordinary shards (`legion-rt-z2gnn`; its 34 red targets are special-purpose targets that the filter made run these tests without their database or tools).
+- #22269 at 18b49ad3e: store check 38 of 38 (`legion-rt-q4gcm`), the daemon's test parts 27 (`legion-rt-ch5md`).
+- #22269 at ae8fdd50a: record, store, notify, publish, migration rollback, Gazelle, changelog (`legion-rt-htfj8`).
+- #22269 with #22220: both tests of the daemon's rights pass, shards 61 and 70, and `intake_test` (`legion-rt-fvfd7`). Without #22220 both are red (`legion-rt-sk5sw`).
+- Sessions at f2b58ad1d: `notify_test`, Gazelle, changelog (`legion-rt-f2pdw`); the daemon's session tests in every ordinary shard (`legion-rt-8tbcp`, 6 special-purpose targets red because of the filter); three deliberate faults each turn their test red (see `body-b.md`).
+
+## Open
+
+- Nine more tests were red in the daemon's suite at 18b49ad3e (`legion-rt-sk5sw`): `TestAPersonCanStopAReopenedRootDuringItsArchitectsTurn` (70 s against a cap of 60 s), `TestAForgedDispatchEventAppliesNothing`, `TestStateEventsGolden`, `TestTheOwedPassTimer`, `TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound`, `TestAParkedTaskEndWhoseIssueIsGoneComesBackWithoutStoppingTheBootAndRunsAsAnyEndOfAGoneIssue`, `TestParentMoveOfADoneIssueKeepsTheCloseReadFailure`, `TestTheGoalCheckFollowsTheRootsLifecycle`, `TestTheDaemonEndsAnExpiredOrARefusedNotice`. `ten.sh` runs them at a commit. They run now at 876c1a546 and at the base 6c544c329.
+- The daemon's whole suite at f2b58ad1d runs now. It is red in the two tests of the rights until #22220 is in.
+- #22269's whole suite has to pass at its final head, after the merge of `main` with #22220.
+- #22269's description still says that it can roll out in any order. It has to merge after #22220.
+
+## How to run
+
+`"$LEGION_REMOTE_TEST" --ref <full pushed commit> --bazel <label>`. Name ordinary shards (`:daemon_test_shard_61`) and give no `-test.run` filter on `:daemon_test`. `fails.py <log>` names the failed tests of each red target.
