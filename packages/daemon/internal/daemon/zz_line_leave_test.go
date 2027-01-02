@@ -84,6 +84,8 @@ func TestLineLeave(t *testing.T) {
 		{name: "parkedicebox", stands: "verify", plan: owner},
 		{name: "parkedbacklog", stands: "verify", plan: owner},
 		{name: "releasedicebox", stands: "verify", plan: owner},
+		{name: "retiredicebox", stands: "verify", plan: owner},
+		{name: "retiredbacklog", stands: "verify", plan: owner},
 	} {
 		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
 	}
@@ -114,6 +116,10 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	paused := strings.HasSuffix(name, "paused")
 	if as, released := strings.CutPrefix(name, "released"); released {
 		parkedAs, parked, paused = as, true, true
+	}
+	retiredAs, retired := strings.CutPrefix(name, "retired")
+	if retired {
+		parkedAs, parked, paused = retiredAs, true, true
 	}
 	if paused || parked {
 		proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
@@ -498,7 +504,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	}
 	if parked {
 		stands = "parked"
-		controllerMoves(r, name, parkedAs)
+		controllerMoves(r, name, parkedAs, retired)
 	}
 	if two != nil {
 		r.claims = two.claims
@@ -662,7 +668,7 @@ func stoppedMerged(r *ownerStepsRig, name string) {
 }
 
 // controllerMoves moves the issue as the project's controller does: with a grant of its own on the daemon's route.
-func controllerMoves(r *ownerStepsRig, name, status string) {
+func controllerMoves(r *ownerStepsRig, name, status string, retired bool) {
 	t := r.t
 	t.Helper()
 	ask := func(path string, body any, operator bool, into any) {
@@ -687,6 +693,11 @@ func controllerMoves(r *ownerStepsRig, name, status string) {
 		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion()}, false, &registration)
 	var granted api.GrantResponse
 	ask("/legion/v1/grants", api.GrantRequest{SessionID: "ses_controller", Secret: registration.Secret}, false, &granted)
+	if retired {
+		var answer json.RawMessage
+		ask("/legion/v1/agents/stop", api.ClaimRequest{GrantID: granted.GrantID, Issue: r.key, Role: string(claim.RoleTester)}, false, &answer)
+		fmt.Printf("OLD %s RETIRED the tester: %s\n", name, answer)
+	}
 	before := struct {
 		createdIssue
 		Status string `json:"status"`
