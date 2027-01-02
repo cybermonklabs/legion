@@ -30,10 +30,15 @@ type mergerContest struct {
 
 func importRunningMerger(t *testing.T, edit func(task, placement map[string]any)) mergerContest {
 	t.Helper()
-	c := mergerContest{TaskSettlementFixture: testserver.NewTaskSettlementFixture(t), merger: uuid.NewString(), binding: uuid.NewString()}
-	work, review, reviewer := uuid.NewString(), uuid.NewString(), c.Worker(t, "session-contest-reviewer")
+	return importRunningMergerInto(t, testserver.NewTaskSettlementFixture(t), "session-contest", edit)
+}
+
+func importRunningMergerInto(t *testing.T, f testserver.TaskSettlementFixture, sessions string, edit func(task, placement map[string]any)) mergerContest {
+	t.Helper()
+	c := mergerContest{TaskSettlementFixture: f, merger: uuid.NewString(), binding: uuid.NewString()}
+	work, review, reviewer := uuid.NewString(), uuid.NewString(), c.Worker(t, sessions+"-reviewer")
 	tasks, attempts := convertedSettlement(c.TaskSettlementFixture, work, c.merger, c.binding,
-		c.Worker(t, "session-contest-implementer"), c.Worker(t, "session-contest-merger"))
+		c.Worker(t, sessions+"-implementer"), c.Worker(t, sessions+"-merger"))
 	placement := func(attempt map[string]any) map[string]any {
 		return attempt["launches"].([]map[string]any)[0]["placement"].(map[string]any)
 	}
@@ -284,5 +289,66 @@ func TestOneOfTwoMergersGetsTheLaunch(t *testing.T) {
 			c.RequireLaunchReady(t, loser.attempt, true)
 			apitest.WantStatus(t, "the other merger starts after that end", c.Serve(confirm(loser)), http.StatusOK)
 		})
+	}
+}
+
+func TestProbeTwoIssuesOnOnePull(t *testing.T) {
+	t.Parallel()
+	unbound := func(task, _ map[string]any) {
+		delete(task, "repository")
+		delete(task, "pull_request")
+	}
+	for _, linked := range []bool{true, false} {
+		for _, plan := range []string{"both plans name the pull", "no plan names the pull"} {
+			for _, kind := range []string{"imported", "generated"} {
+				name := kind + ", " + plan + ", the pull belongs to the first issue"
+				if !linked {
+					name = kind + ", " + plan + ", the pull belongs to no issue"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					var edit func(task, placement map[string]any)
+					if plan == "no plan names the pull" {
+						edit = unbound
+					}
+					f := testserver.NewTaskSettlementFixture(t)
+					if !linked {
+						if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set issue_key = null, attribution_source = 'none'
+							where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull); err != nil {
+							t.Fatal(err)
+						}
+					}
+					second := f
+					second.Issue, second.Team = f.RouteTour.Issue(t), uuid.NewString()
+					t.Logf("PROBE2 issues %s %s", f.Issue.Key, second.Issue.Key)
+					var codes []int
+					for i, on := range []testserver.TaskSettlementFixture{f, second} {
+						sessions := []string{"session-contest-one", "session-contest-two"}[i]
+						c := importRunningMergerInto(t, on, sessions, edit)
+						pullLaunches{rig: c.TaskWorkflowRig}.end(t, c.merger, "1", c.binding, "")
+						attempt, launch := c.merger, "/launches/2"
+						w, err := workflowstore.ReadTaskWorkflow(t.Context(), c.Database.Pool, c.Issue.Key)
+						if err != nil {
+							t.Fatal(err)
+						}
+						slot := w.Slot(generatedWorkMerger)
+						t.Logf("PROBE2 issue %d offers a generated merger: %t", i+1, slot != nil && slot.Ready)
+						if kind == "generated" {
+							if slot == nil || !slot.Ready {
+								t.Logf("PROBE2 RESULT issue %d has no generated merger to start", i+1)
+								continue
+							}
+							attempt, launch = testserver.TakeGeneratedRolesTask(t, c.TaskSettlementFixture, *slot), "/launches/1"
+						}
+						answer := c.Call(t, http.MethodPut, "/runs/"+attempt+launch+apitest.DurableReportBind, c.Daemon, report.Binding{
+							TeamRun: c.Team, BindingID: uuid.NewString(), Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull,
+							Revision: apitest.TaskWorkflowHead, ReadinessRevision: c.LaunchRevision(t, attempt)})
+						codes = append(codes, answer.Code)
+						t.Logf("PROBE2 RESULT issue %d confirms: %d %.300s", i+1, answer.Code, answer.Body.String())
+					}
+					t.Logf("PROBE2 CODES %v", codes)
+				})
+			}
+		}
 	}
 }
