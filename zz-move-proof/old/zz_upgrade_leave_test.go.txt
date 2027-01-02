@@ -62,6 +62,7 @@ type leaveRow struct {
 	name                     string
 	role                     claim.Role
 	early, busy, kept, pause bool
+	handed, taken            bool
 }
 
 func TestUpgradeLeave(t *testing.T) {
@@ -74,7 +75,9 @@ func TestUpgradeLeave(t *testing.T) {
 func TestPauseLeave(t *testing.T) {
 	for _, row := range []leaveRow{{name: "builtinp", role: claim.RoleTester, pause: true}, {name: "earlyp", role: claim.RoleTester, early: true, pause: true},
 		{name: "busyp", role: claim.RoleTester, busy: true, pause: true}, {name: "kept", role: claim.RoleTester, kept: true},
-		{name: "keptp", role: claim.RoleTester, kept: true, pause: true}, {name: "rolep", role: planProber, pause: true}} {
+		{name: "keptp", role: claim.RoleTester, kept: true, pause: true}, {name: "rolep", role: planProber, pause: true},
+		{name: "handedp", role: claim.RoleTester, handed: true, pause: true}, {name: "handedpr", role: planProber, handed: true, pause: true},
+		{name: "takenp", role: claim.RoleTester, taken: true, pause: true}, {name: "takenpr", role: planProber, taken: true, pause: true}} {
 		t.Run(row.name, func(t *testing.T) { leaveForTheUpgrade(t, row) })
 	}
 }
@@ -95,11 +98,18 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 			RepositoryCache: config.DefaultRepositoryCache(),
 			IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
 		}}
+		proof.cfg.PodUpdateGrace = 15 * time.Minute
 		if setting, unavailable := pause.Unavailable(proof.cfg); unavailable {
 			t.Fatalf("the old daemon cannot pause under this configuration: %s", setting)
 		}
 	}
-	r := &planRolesRig{ownerStepsRig: newOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{binary: os.Getenv("UPGRADE_DISPATCH")}), 1, config.Project{})}
+	var tune []func(*ownerStepsRig)
+	if row.pause {
+		tune = append(tune, func(r *ownerStepsRig) {
+			r.tune = func(o *overrides) { o.podStartClock, o.podLoadSettle = supervise.RealClock{}, 10*time.Millisecond }
+		})
+	}
+	r := &planRolesRig{ownerStepsRig: newOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{binary: os.Getenv("UPGRADE_DISPATCH")}), 1, config.Project{}, tune...)}
 	plan, next := deploymentPlanOf("implementer", "tester"), phase.Testing
 	if role == planProber {
 		plan, next = planWithProber(planProberModel, true), phase.Step
@@ -175,6 +185,28 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 		r.runStep("implementer", answerPass, next)
 		time.Sleep(3 * time.Second)
 		stands("a launch with no process and no message on the claim", func(waiting int, launching bool) bool { return waiting == 0 && launching })
+	case row.taken:
+		r.runStep("implementer", answerPass, next)
+		prompt := c.take()
+		received = prompt.DeliveryID
+		fmt.Printf("OLD %s the old worker confirmed the second message as %s by starting its turn, then its process ended: %.160q\n", name, prompt.DeliveryID, prompt.Message)
+		lose()
+		stands("a launch with no process after a confirmed message", func(_ int, launching bool) bool { return launching })
+		time.Sleep(2 * time.Second)
+	case row.handed:
+		r.runStep("implementer", answerPass, next)
+		prompt := c.receive()
+		received = prompt.DeliveryID
+		if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
+			var delivered bool
+			err := r.st.Pool().QueryRow(ctx, `select delivered_at is not null from pending_task_deliveries where claim_token = $1`, string(c.token)).Scan(&delivered)
+			return err == nil && delivered
+		}) {
+			t.Fatalf("the old daemon never recorded the hand-over of %s to %s", prompt.DeliveryID, c.token)
+		}
+		fmt.Printf("OLD %s the old worker was handed the second message as %s, never started it, and its process ended: %.160q\n", name, prompt.DeliveryID, prompt.Message)
+		lose()
+		stands("a launch with no process and one delivered, unconfirmed message", func(waiting int, launching bool) bool { return waiting == 1 && launching })
 	case kept:
 		r.runStep("implementer", answerPass, next)
 		prompt := c.receive()

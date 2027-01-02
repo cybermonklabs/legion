@@ -188,6 +188,10 @@ func TestUpgradeTake(t *testing.T) {
 		{name: "18 live worker holds a delivered task it never started, at the pause, reports", store: "keptp", watch: 75 * time.Second, run: takeHeld},
 		{name: "19 as row 6, held to one start in the original conversation", store: "early", watch: 75 * time.Second, run: takeOnce},
 		{name: "20 plan role, launch in flight at the pause, old message delivered and never confirmed, reports", store: "rolep", watch: 75 * time.Second, run: takeOld},
+		{name: "21 INFRA-9239 A: launch in flight at the pause, its message handed over to a process that then ended, reports", store: "handedp", watch: 90 * time.Second, run: takeOnce},
+		{name: "22 INFRA-9239 A with a plan role and its file", store: "handedpr", fileModel: planProberModel, watch: 90 * time.Second, run: takeOnce},
+		{name: "23 INFRA-9239 J: message confirmed, process ended, its relaunch in flight at the pause, reports", store: "takenp", watch: 90 * time.Second, run: takeOnce},
+		{name: "24 INFRA-9239 K: as J with a plan role and its file", store: "takenpr", fileModel: planProberModel, watch: 90 * time.Second, run: takeOnce},
 	} {
 		id, _, _ := strings.Cut(row.name, " ")
 		t.Run(id, func(t *testing.T) {
