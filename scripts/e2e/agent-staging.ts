@@ -1356,14 +1356,16 @@ function rolesIn(text: string): string[] {
 
 function immovable(text: string, roles: string[]): string[] {
   const { worker_backends: programs = {} } = Bun.YAML.parse(text) as Config;
-  return roles.filter((role) => programs[role] !== "claude");
+  return roles.filter((role) => !["claude", "omp"].includes(programs[role] ?? "omp"));
 }
 
 const ownLine = " # agent-staging";
 function withRoles(text: string, roles: string[]): string {
   const other = immovable(text, roles);
   if (other.length > 0)
-    throw new Error(`the project runs no Claude Code as ${other.join(", ")}, so it cannot move`);
+    throw new Error(
+      `the launcher cannot run the program of ${other.join(", ")}, so it cannot move`
+    );
   const line = `acp_roles: [${roles.join(", ")}]`;
   const [there] = /^acp_roles:.*\n/m.exec(text) ?? [];
   const added = there === undefined || there.endsWith(`${ownLine}\n`);
@@ -2384,7 +2386,7 @@ async function selfTest() {
     [["implementer"], [], null, null, null]
   );
 
-  const programs = "worker_backends:\n  implementer: claude\n  architect: omp\n";
+  const programs = "worker_backends:\n  implementer: claude\n  architect: codex\n  planner: omp\n";
   const given = `a: 1\nacp_roles: [implementer]\n${programs}`;
   const taken = withRoles(given, []);
   same("a line that is changed", taken, `a: 1\nacp_roles: []\n${programs}`);
@@ -2393,9 +2395,10 @@ async function selfTest() {
   same("a line that is added", own, `${programs}acp_roles: [implementer]${ownLine}\n`);
   same("and taken out", withRoles(own, []), programs);
   same("no line and no roles", withRoles(programs, []), programs);
-  refused("a role that does not run Claude Code", () => withRoles(given, ["architect"]));
-  const asked = ["architect", "implementer", "tester"];
-  same("the roles that cannot move", immovable(given, asked), ["architect", "tester"]);
+  refused("a role on Codex", () => withRoles(given, ["architect"]));
+  const asked = ["architect", "implementer", "planner", "tester"];
+  same("the roles that cannot move", immovable(given, asked), ["architect"]);
+  same("no program is named", immovable("a: 1\n", asked), []);
   const commented = given.replace("]", "] # by hand");
   same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);
   refused("a list on more lines", () => withRoles(`acp_roles:\n  - implementer\n${programs}`, []));
