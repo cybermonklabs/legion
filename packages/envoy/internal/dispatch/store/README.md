@@ -459,7 +459,8 @@ A new index has the default until the next poll of that job, a few seconds later
 An index that is built while it has the option keeps every part of its build as a segment of its own, and the steps then join those, up to 16 GB in one step: a `REINDEX`, a repack and a restore copy the option, so take it off before one (`alter index <name> reset (compaction)`). First set `DISPATCH_SEARCH_INDEX_JOINS=writes` for every worker, or take the lease `search-index-compaction` by hand and hold it until the rebuild has ended: a worker with `steps` sets the option again at its next poll, seconds later.
 
 Each process reads every few seconds how many segments each index has. With `DISPATCH_SEARCH_INDEX_JOINS=steps` it steps on an index only where one of its levels has eight or more: a search waits while a step publishes its join, and a join of fewer segments is not worth that wait.
-Segments of more than 512 MB are then not joined with each other: each makes a search up to about 1.5 ms slower, and a build of the index anew makes one segment of them (without the option).
+Segments of more than 512 MB are joined with each other once eight stand and four of them are new since the last such join (`CompactLargeSegments`): one step makes segments of at most 4,095 MB of them. Segments of that size stay, each makes a search up to about 1.5 ms slower, and a build of the index anew makes few of them (without the option).
+Such a step takes minutes, no other step runs meanwhile, and small segments gather in every index. So it waits until no step has joined small segments of any index for five minutes, but where 32 segments of more than 512 MB stand in an index it does not wait (`searchIndexCompaction.largeJoinDue`).
 The step after a join first gives the old pages back, and searches and saves of that index wait for each 16 MB of them. With `steps`, where the join made a segment of more than 64 MB, it therefore runs in many short steps of a second each, and of five seconds for every eighth of the first 32 and for every 32nd after them (`searchIndexCompaction.step`). Until they have ended, a step is taken only where eight of the smallest segments stand, because a short step cannot end a larger join.
 A process takes no step where another one has joined segments since it counted them: it would not know of the old pages of that join, and would give them back at once. It counts again at its next poll.
 After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
@@ -504,9 +505,12 @@ A step that was cancelled before its limit logs `dispatch: a step that joins seg
 
 The limit is measured for a step that writes one segment, which has at most 4,095 MB.
 A step takes 8 segments of a level that holds 8, and writes several where they do not fit into one.
-That needs 8 segments of more than 512 MB, which is 8 at the fourth place of `bm25_level_counts`.
-The clean-up after the cancel of such a step took 88 to 139 seconds, and the search items worker's writes beside it took up to 27 seconds of the 30 that they have.
-So before an index comes to 8 there, measure again.
+Any step over 8 segments of more than 512 MB does, and those stand at the fourth place of `bm25_level_counts`.
+With `DISPATCH_SEARCH_INDEX_JOINS=steps` it is `CompactLargeSegments` that takes such a step.
+On a build machine, beside 700,000 characters of new texts a second, one over 8 segments of 1.05 GB each took 234 seconds and made three of them.
+No save and no search beside it took longer than a second, but 145 small segments gathered in the index, and its 7.7 GB of old pages were back only 82 seconds later.
+The clean-up after a cancel at 100 seconds took 6 seconds, and saves beside it took up to a second.
+After 10 GB written it took 88 to 139 seconds in an earlier measurement, and the search items worker's writes beside it took up to 27 seconds of the 30 that they have.
 
 No limit holds for the whole step: the 15 minutes hold for its join, 20 minutes for each of its statements, 40 seconds for each wait for a lock, and 15 seconds for each gap between two statements.
 

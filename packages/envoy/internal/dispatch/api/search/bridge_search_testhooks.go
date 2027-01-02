@@ -16,6 +16,8 @@ import (
 
 const SearchIndexCompactionIntervalForTest = searchIndexCompactionInterval
 
+const SearchIndexLargeJoinQuietForTest = searchIndexLargeJoinQuiet
+
 const SearchIndexGiveBackCallsForTest = searchIndexGiveBackCalls
 
 const SearchIndexGiveBackLongLineForTest = searchIndexGiveBackLongLine
