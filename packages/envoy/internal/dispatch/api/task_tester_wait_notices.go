@@ -141,9 +141,6 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
 			return nil
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
-			if len(receipts) > 0 {
-				told, events, err = s.appendTesterWaitNotices(ctx, tx, issue, receipts)
-			}
 			return err
 		},
 	})
