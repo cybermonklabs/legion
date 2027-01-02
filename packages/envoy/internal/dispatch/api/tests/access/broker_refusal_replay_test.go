@@ -77,6 +77,9 @@ func TestAWriteToTheBrokerDoesNotRunAgain(t *testing.T) {
 		{"sign-in", http.MethodDelete, "/api/v2/me/signins/%s", "/v1/person-signins/%s/revoke", nil},
 		{"approval", http.MethodPut, "/api/v2/credential-requests/%s/state", "/v1/credential-requests/%s/approve", map[string]any{"state": "approved"}},
 		{"dismissal", http.MethodPut, "/api/v2/credential-requests/%s/state", "/v1/credential-requests/%s/dismiss", map[string]any{"state": "dismissed"}},
+		{"approval by PATCH", http.MethodPatch, "/api/v2/me/credential-requests/%s", "/v1/credential-requests/%s/approve", map[string]any{"state": "approved"}},
+		{"denial by PATCH", http.MethodPatch, "/api/v2/me/credential-requests/%s", "/v1/credential-requests/%s/deny", map[string]any{"state": "denied"}},
+		{"dismissal by PATCH", http.MethodPatch, "/api/v2/me/credential-requests/%s", "/v1/credential-requests/%s/dismiss", map[string]any{"state": "dismissed"}},
 	} {
 		for form, key := range map[string]string{"without a key": "", "with a key": "broker-write-" + uuid.NewString()} {
 			id := uuid.NewString()

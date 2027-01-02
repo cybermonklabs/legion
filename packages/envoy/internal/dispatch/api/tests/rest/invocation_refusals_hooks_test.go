@@ -100,6 +100,8 @@ func TestInvocationRefusalNamesStepsThatWroteOutsideTheDatabase(t *testing.T) {
 	}{
 		{"denial", http.MethodPut, "/credential-requests/%s/state", map[string]any{"state": "denied", "code": "ABCD-EFGH"}, "/v1/credential-requests/%s/deny"},
 		{"dismissal", http.MethodPut, "/credential-requests/%s/state", map[string]any{"state": "dismissed"}, "/v1/credential-requests/%s/dismiss"},
+		{"denial-by-patch", http.MethodPatch, "/me/credential-requests/%s", map[string]any{"state": "denied", "code": "ABCD-EFGH"}, "/v1/credential-requests/%s/deny"},
+		{"dismissal-by-patch", http.MethodPatch, "/me/credential-requests/%s", map[string]any{"state": "dismissed"}, "/v1/credential-requests/%s/dismiss"},
 		{"grant", http.MethodDelete, "/credential-grants/%s", nil, "/v1/grants/%s/revoke-by-approver"},
 		{"machine-login", http.MethodDelete, "/machine-logins/%s", nil, "/v1/launcher-credentials/%s/revoke-by-approver"},
 		{"sign-in", http.MethodDelete, "/me/signins/%s", nil, "/v1/person-signins/%s/revoke"},

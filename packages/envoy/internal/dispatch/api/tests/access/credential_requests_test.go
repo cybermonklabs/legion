@@ -74,6 +74,9 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, ""},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, ""},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "denied"}, ""},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "approved"}, ""},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "dismissed"}, ""},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "denied"}, ""},
 		{http.MethodPost, "/api/v2/machine-login-lookups", code, ""},
 		{http.MethodGet, "/api/v2/credential-grants", nil, ""},
 		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, ""},
@@ -560,6 +563,12 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, decision("approve"), `{"approver":"alice"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("dismissed", browserBody), decision("dismiss"), `{"approver":"alice"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, decision("dismiss"), `{"approver":"alice"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("approved", browserBody), decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("approved", browserScopes), decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("denied", browserBody), decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "approved"}, decision("approve"), `{"approver":"alice"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("dismissed", browserBody), decision("dismiss"), `{"approver":"alice"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "dismissed"}, decision("dismiss"), `{"approver":"alice"}`},
 		{http.MethodDelete, "/api/v2/credential-grants/grant1", browserBody, grantRevoke, `{"approver":"alice"}`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
@@ -598,18 +607,23 @@ func TestAV2DecisionSendsTheBrokerScopesForAnApprovalAlone(t *testing.T) {
 		{"a dismissal that names scopes", `{"state":"dismissed","scopes":["person"]}`, "", http.StatusBadRequest},
 		{"an approval whose scopes are no list", `{"state":"approved","scopes":"person"}`, "", http.StatusBadRequest},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := apitest.NewFakeBrokerRig(t)
-			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/credential-requests/rec1/state", json.RawMessage(tc.body), "Alice")
-			if response.Code != tc.wantStatus || rig.LastBody != tc.wantBody {
-				t.Fatalf("PUT %s answered %d %s and sent the broker %q, want %d and %q",
-					tc.body, response.Code, response.Body.String(), rig.LastBody, tc.wantStatus, tc.wantBody)
-			}
-			if tc.wantBody == "" && rig.Calls != 0 {
-				t.Fatalf("PUT %s was refused after %d broker calls, want none", tc.body, rig.Calls)
-			}
-		})
+		for _, address := range []struct{ method, path string }{
+			{http.MethodPut, "/api/v2/credential-requests/rec1/state"},
+			{http.MethodPatch, "/api/v2/me/credential-requests/rec1"},
+		} {
+			t.Run(address.method+" "+tc.name, func(t *testing.T) {
+				rig := apitest.NewFakeBrokerRig(t)
+				handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+				response := apitest.DispatchRequest(t, handler, address.method, address.path, json.RawMessage(tc.body), "Alice")
+				if response.Code != tc.wantStatus || rig.LastBody != tc.wantBody {
+					t.Fatalf("%s %s answered %d %s and sent the broker %q, want %d and %q",
+						address.method, tc.body, response.Code, response.Body.String(), rig.LastBody, tc.wantStatus, tc.wantBody)
+				}
+				if tc.wantBody == "" && rig.Calls != 0 {
+					t.Fatalf("%s %s was refused after %d broker calls, want none", address.method, tc.body, rig.Calls)
+				}
+			})
+		}
 	}
 }
 
