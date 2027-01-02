@@ -1,22 +1,27 @@
-Fault: Respect a defect linked to the receipt even when the tester blames F.
-Expect: F can merge after a failed check that blames F itself
+Fault: Ignore the qualifying outside integration when deciding whether a failed input returns.
+Expect: K ran again after its qualifying outside integration
 
-diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
---- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
-+++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
-@@ -224,8 +224,13 @@
- 	if !bound || targets != 1 || matching != 1 {
- 		return false
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -237,2 +237,6 @@
  	}
--	failed, named := TaskFailureTargets(w, tester, tester.Report.FailedTasks)
--	if !named || len(failed) == 0 {
-+	var failed []string
-+	for _, defect := range w.Defects {
-+		if defect.Receipt == tester.Report.ID {
-+			failed = append(failed, defect.Attempt)
++	if !w.SeparatelyMerges(PlanTask(attempt.Definition)) {
++		attempt.Delivered = false
++		return false, nil
++	}
+ 	_, err := tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3) on conflict do nothing`,
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -225,2 +225,10 @@
+ 			}
 +		}
 +	}
-+	if len(failed) == 0 {
- 		return false
- 	}
- 	for _, id := range failed {
++	for i := range w.Attempts {
++		a := &w.Attempts[i]
++		if a.Delivered && !w.SeparatelyMerges(PlanTask(a.Definition)) && slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
++			return slices.Contains(round.Failed, a.ID)
++		}) {
++			a.Delivered = false
+ 		}

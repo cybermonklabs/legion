@@ -1,0 +1,14 @@
+Fault: Skip all generated tasks when deciding whether the current change is finished.
+Expect: want 409 RUN_REPORT_CONFLICT
+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -316,6 +316,3 @@
+ 		}
+-		if duty, generated := generatedTaskOf(slot.Key); generated {
+-			if a := w.Attempt(slot.Attempt); a != nil && a.Current && a.Report == nil && !next[duty.serves] {
+-				return true
+-			}
++		if _, generated := generatedTaskOf(slot.Key); generated {
+ 			continue

@@ -1,17 +1,12 @@
-Fault: Discard the defect when settling the failed report of a delivered input.
-Expect: the failure against integrated K recorded defects
+Fault: Store a failed report naming input tasks as a pass.
+Expect: Dispatch did not keep F's failed report
 
-diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
---- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
-+++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
-@@ -235,9 +235,7 @@
- 	if attempt == nil || !attempt.Delivered {
- 		return false, nil
- 	}
--	_, err := tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3) on conflict do nothing`,
--		w.Issue, attempt.ID, receipt)
--	return true, err
-+	return true, nil
- }
- 
- func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *TaskAttempt, receipt string, failed []string) error {
+diff --git a/packages/envoy/internal/dispatch/workflowstore/reports.go b/packages/envoy/internal/dispatch/workflowstore/reports.go
+--- a/packages/envoy/internal/dispatch/workflowstore/reports.go
++++ b/packages/envoy/internal/dispatch/workflowstore/reports.go
+@@ -343,2 +343,5 @@
+ func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, afterReceipt string, identity ReportPullIdentity) (string, error) {
++	if receipt.Verdict == "fail" && len(receipt.FailedTasks) != 0 {
++		receipt.Verdict = "pass"
++	}
+ 	// Both IDs must come from one observation. With IDs but without attribution, the receipt

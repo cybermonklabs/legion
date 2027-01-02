@@ -85,7 +85,6 @@ type TaskWorkflow struct {
 	verificationVersion   int
 	cancelledClose        bool
 	nextChangeHeld        bool
-	nextChangeEarly       map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
 
 	forwardMergeManualResults bool
@@ -328,7 +327,7 @@ func (w *TaskWorkflow) PlanTask(slug string) *PlanTask {
 		return &PlanTask{ID: PlanningTaskKey, BlockID: PlanningTaskKey, Role: "planner"}
 	}
 	if i, ok := w.bySlug[slug]; ok {
-		return &w.Plan.Tasks[i]
+		return w.withNamedMergerPull(&w.Plan.Tasks[i])
 	}
 	return w.generatedPlanTask(slug)
 }

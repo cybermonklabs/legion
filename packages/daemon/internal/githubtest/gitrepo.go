@@ -180,6 +180,7 @@ type PullRequest struct {
 	headSHA, baseSHA        string
 	updatedAt               time.Time
 	closedAt                time.Time
+	mergeSHA                string
 }
 
 func (p *PullRequest) markUpdated() {
@@ -224,6 +225,8 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 		g.readPull(w, number)
 	case r.Method == http.MethodPatch && onPull:
 		g.updatePull(w, r, number)
+	case r.Method == http.MethodPut && strings.HasPrefix(path, prefix+"/pulls/") && strings.HasSuffix(number, "/merge"):
+		g.squashPull(w, r, strings.TrimSuffix(number, "/merge"))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/git/trees/"):
 		g.readTree(w, strings.TrimPrefix(path, prefix+"/git/trees/"), r.URL.Query().Get("recursive") != "")
 	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/git/blobs/"):
@@ -645,6 +648,56 @@ func (g *GitRepo) readPull(w http.ResponseWriter, number string) {
 	}
 }
 
+func (g *GitRepo) squashPull(w http.ResponseWriter, r *http.Request, number string) {
+	var merge struct {
+		Head    string `json:"sha"`
+		Method  string `json:"merge_method"`
+		Message string `json:"commit_message"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&merge); err != nil || merge.Method != "squash" || merge.Head == "" {
+		g.refuse(w, http.StatusUnprocessableEntity, "Expected a squash merge with a head SHA")
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull, ok := g.pullNumbered(number)
+	if !ok || pull.State != "open" {
+		g.refuse(w, http.StatusNotFound, "Open pull request not found")
+		return
+	}
+	head, err := g.head(pull.Head)
+	if err != nil {
+		g.failed(w, "read the head of pull request "+number, err)
+		return
+	}
+	if head != merge.Head {
+		g.refuse(w, http.StatusConflict, "Head changed")
+		return
+	}
+	base, err := g.head(pull.Base)
+	if err != nil {
+		g.failed(w, "read the base of pull request "+number, err)
+		return
+	}
+	tree, err := g.git("merge-tree", "--write-tree", "--end-of-options", base, head)
+	if err != nil {
+		g.failed(w, "merge pull request "+number, err)
+		return
+	}
+	commit, err := g.git("commit-tree", "-p", base, "-m", merge.Message, "--end-of-options", firstLine(tree))
+	if err != nil {
+		g.failed(w, "write the squash commit of pull request "+number, err)
+		return
+	}
+	if _, err := g.git("update-ref", "--end-of-options", "refs/heads/"+pull.Base, commit, base); err != nil {
+		g.failed(w, "move the base of pull request "+number, err)
+		return
+	}
+	pull.markUpdated()
+	pull.State, pull.closedAt, pull.mergeSHA = "closed", pull.updatedAt, commit
+	g.answer(w, http.StatusOK, map[string]any{"sha": commit, "merged": true})
+}
+
 func (g *GitRepo) updatePull(w http.ResponseWriter, r *http.Request, number string) {
 	var update struct {
 		State string `json:"state"`
@@ -708,10 +761,13 @@ func (g *GitRepo) pullAnswer(pull PullRequest, head, base string, listed bool) m
 		answer["id"] = g.id*10000 + int64(pull.Number)
 	}
 	if !listed {
-		answer["merged"] = false
+		answer["merged"] = pull.mergeSHA != ""
 	}
 	if !pull.closedAt.IsZero() {
 		answer["closed_at"] = pull.closedAt.Format(time.RFC3339)
+	}
+	if pull.mergeSHA != "" {
+		answer["merged_at"], answer["merge_commit_sha"] = pull.closedAt.Format(time.RFC3339), pull.mergeSHA
 	}
 	return answer
 }

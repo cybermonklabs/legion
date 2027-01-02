@@ -372,6 +372,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/mergebottest",
         "//packages/envoy/modelreplay",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",

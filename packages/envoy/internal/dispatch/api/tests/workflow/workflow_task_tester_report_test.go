@@ -3,6 +3,7 @@
 package workflow_test
 
 import (
+	"context"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -402,6 +404,61 @@ func TestTaskTesterChecksOpenWorkBesideADeliveredInput(t *testing.T) {
 func TestTheMergeGateCountsOnlyTheExactFailureKeptAsAnOutsideMergeDefect(t *testing.T) {
 	t.Parallel()
 	const repo, pull, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+	f, gate, first := outsideMergeDefectGate(t)
+	second := testserver.RecordAfterMerge(t, f.Handler, f.Issue.Key, "proof", "tester", "fail", head)
+	if second == first {
+		t.Fatalf("the independent failing result reused the first result ID %s", first)
+	}
+	for _, stage := range []string{"before publication", "after publication"} {
+		got, err := gate.ResultsAt(t.Context(), f.Issue.Key, head, repo, "", pull)
+		if err != nil || !got.Read || !slices.Equal(got.Failing, []string{"proof"}) {
+			t.Fatalf("the merge gate let F through with a new failure %s %s: %+v (%v)", second, stage, got, err)
+		}
+		if stage == "before publication" {
+			settleOutsideMergeGate(t, f)
+		}
+	}
+}
+
+func TestTheMergeGateKeepsAnOutsideMergeFailureAfterASameHeadRetarget(t *testing.T) {
+	t.Parallel()
+	const repo, pull, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+	f, gate, failure := outsideMergeDefectGate(t)
+	retargeted := false
+	ctx := context.WithValue(t.Context(), apitest.StatementCounterHookKey{}, func(query pgx.TraceQueryStartData) {
+		if !retargeted && strings.Contains(query.SQL, "from check_results left join check_result_supersessions") {
+			apitest.WriteHeadOnBase(t, f.Database, repo, pull, head, "open", f.Issue.Key, "release")
+			retargeted = true
+		}
+	})
+	got, err := gate.ResultsAt(ctx, f.Issue.Key, head, repo, "", pull)
+	if !retargeted {
+		t.Fatal("the gate did not reach the live check results read")
+	}
+	workflow := f.Workflow(t)
+	if current := workflow.Pull(repo, pull); current == nil || current.Head != head || current.Base != "release" || current.State != "open" {
+		t.Fatalf("F's retargeted pull = %+v, want open at %s on release", current, head)
+	}
+	if k := workflow.Pull(repo, pull+1); k == nil || k.Base != "main" || k.State != "merged" || !k.Protected {
+		t.Fatalf("K's pull = %+v, want a protected merge on main", k)
+	}
+	checks, _, readErr := api.ServerReadIssueChecksForTest(f.Served, t.Context(), f.Issue.Key, head, apidelivery.NewCIGateForTest(repo, pull))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(checks.Checks) != 1 || checks.Checks[0].BlockID != "proof" ||
+		checks.Checks[0].PassStands.Reason != model.PassSubjectReasonFail ||
+		!slices.Equal(checks.Checks[0].PassStands.Results, []string{failure}) {
+		t.Fatalf("F's live checks = %+v, want proof failing on the original result %s", checks.Checks, failure)
+	}
+	if err != nil || !got.Read || !got.AcceptancePassed || !slices.Equal(got.Failing, []string{"proof"}) {
+		t.Fatalf("gate after F retargeted to release at the same head = %+v (%v), want proof to keep failing on %s", got, err, failure)
+	}
+}
+
+func outsideMergeDefectGate(t *testing.T) (testserver.TaskSettlementFixture, *apidelivery.GateReader, string) {
+	t.Helper()
+	const repo, pull, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "k", "role": "implementer", "merges": false},
 		map[string]any{"id": "f", "role": "implementer", "merges": true},
@@ -420,20 +477,8 @@ func TestTheMergeGateCountsOnlyTheExactFailureKeptAsAnOutsideMergeDefect(t *test
 	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{
 		Summary: "K makes the integrated check fail.", Commit: head, Verdict: "fail", FailedTasks: []string{"k"}, Body: "{}",
 	})
-	recordFailure := func() string {
-		t.Helper()
-		return testserver.RecordAfterMerge(t, f.Handler, f.Issue.Key, "proof", "tester", "fail", head)
-	}
-	settle := func() {
-		t.Helper()
-		apitest.SeedExec(t, f.Database, "take all current check marks",
-			`update check_states_owed set due_at = now() where issue_key = $1`, f.Issue.Key)
-		if _, err := apidelivery.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key); err != nil {
-			t.Fatal(err)
-		}
-	}
-	first := recordFailure()
-	settle()
+	first := testserver.RecordAfterMerge(t, f.Handler, f.Issue.Key, "proof", "tester", "fail", head)
+	settleOutsideMergeGate(t, f)
 	f.RequireStoredDecision(t, receipt.ID, "pass")
 	if got := f.Workflow(t).Defects; !slices.Equal(got, []workflowstore.TaskDefect{{Attempt: k.Run, Receipt: receipt.ID}}) {
 		t.Fatalf("Dispatch kept defects %+v, want K's defect from tester receipt %s", got, receipt.ID)
@@ -445,18 +490,15 @@ func TestTheMergeGateCountsOnlyTheExactFailureKeptAsAnOutsideMergeDefect(t *test
 		t.Fatalf("the merge gate still held F for the exact failure %s kept as K's defect: %+v (%v)", first, result, err)
 	}
 
-	second := recordFailure()
-	if second == first {
-		t.Fatalf("the independent failing result reused the first result ID %s", first)
-	}
-	for _, stage := range []string{"before publication", "after publication"} {
-		got, err := gate.ResultsAt(t.Context(), f.Issue.Key, head, repo, "", pull)
-		if err != nil || !got.Read || !slices.Equal(got.Failing, []string{"proof"}) {
-			t.Fatalf("the merge gate let F through with a new failure %s %s: %+v (%v)", second, stage, got, err)
-		}
-		if stage == "before publication" {
-			settle()
-		}
+	return f, gate, first
+}
+
+func settleOutsideMergeGate(t *testing.T, f testserver.TaskSettlementFixture) {
+	t.Helper()
+	apitest.SeedExec(t, f.Database, "take all current check marks",
+		`update check_states_owed set due_at = now() where issue_key = $1`, f.Issue.Key)
+	if _, err := apidelivery.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -1592,7 +1634,7 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 		map[string]any{"id": "a", "role": "implementer", "merges": false},
 		map[string]any{"id": "b", "role": "implementer", "merges": false},
 		map[string]any{"id": "c", "role": "implementer", "merges": false},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b", "c"}, "pull_request": apitest.SettlementPull + 2})
+		map[string]any{"id": "test", "role": "tester", "needs": []string{"a", "b", "c"}, "attests": []string{"a", "b", "c"}, "pull_request": apitest.SettlementPull + 2})
 	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 	architect := registerTaskArchitect(t, f)

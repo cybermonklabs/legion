@@ -117,6 +117,17 @@ func (w *TaskWorkflow) taskInputs(task PlanTask, replayMerger bool) ([]AttemptIn
 	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
 		return w.generatedInputs(duty, replayMerger)
 	}
+	if task.Role == "merger" {
+		if selected := w.Plan.TaskByKey(task.TaskKey()); selected != nil {
+			if source := w.Plan.namedMergerSource(*selected); source != nil {
+				if _, ready := w.DependencyInputs(task); !ready {
+					return nil, false
+				}
+				duty := generatedTask{role: generatedMerger, serves: source.TaskKey()}
+				return w.mergeTaskInputs(source, w.TaskResultAttempt(w.Slot(source.TaskKey())), duty, replayMerger)
+			}
+		}
+	}
 	return w.CurrentInputs(task)
 }
 

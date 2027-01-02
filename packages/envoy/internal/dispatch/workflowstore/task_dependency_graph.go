@@ -112,11 +112,44 @@ func (p *Plan) taskByID(id string) *PlanTask {
 	return nil
 }
 
+func (task PlanTask) declaresMergerSource() bool {
+	return task.Role == "merger" && task.ChildIssue == "" && task.Merges == nil && len(taskNeeds(task)) != 0
+}
+
+func (p *Plan) namedMergerSource(merger PlanTask) *PlanTask {
+	if !merger.declaresMergerSource() || merger.PullRequest != 0 || len(taskNeeds(merger)) != 1 ||
+		merger.Checking() || merger.ProducesWork() {
+		return nil
+	}
+	inputs := p.sameIssueNeeds(merger)
+	if len(inputs) != 1 || inputs[0].ChildIssue != "" || (!inputs[0].ProducesWork() && !inputs[0].checksAndMerges()) {
+		return nil
+	}
+	return &inputs[0]
+}
+
+func (p *Plan) namedMergerFor(source PlanTask) *PlanTask {
+	for i := range p.Tasks {
+		merger := &p.Tasks[i]
+		if input := p.namedMergerSource(*merger); input != nil && input.TaskKey() == source.TaskKey() {
+			return merger
+		}
+	}
+	return nil
+}
+
+func (p *Plan) canUseReportedWork(task, input PlanTask) bool {
+	return task.Checking() || task.Joins() || p.namedMergerFor(input) != nil
+}
+
 func (p *Plan) SeparatelyMerges(task PlanTask) bool {
 	return p.separatelyMerges(task, PlanTask.ProducesWork)
 }
 
 func (p *Plan) separatelyMerges(task PlanTask, producesWork func(PlanTask) bool) bool {
+	if p.namedMergerFor(task) != nil {
+		return true
+	}
 	if task.Merges != nil {
 		return *task.Merges
 	}
@@ -319,10 +352,15 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
 	if task.ChildIssue != "" {
 		inputs = append(inputs, issueMilestone(task.ChildIssue, IssueClose))
 	}
-	needsDelivery := !task.Checking() && !task.Joins()
+	if source := plan.namedMergerSource(task); source != nil {
+		_, checks := mergePlanTasks(plan, *source)
+		for _, check := range checks {
+			inputs = append(inputs, taskMilestone(plan.Issue, check, TaskResult))
+		}
+	}
 	addTask := func(producer PlanTask, ready bool) {
 		milestone := TaskResult
-		if !ready && needsDelivery && plan.SeparatelyMerges(producer) {
+		if !ready && !plan.canUseReportedWork(task, producer) && plan.SeparatelyMerges(producer) {
 			milestone = TaskDelivery
 		}
 		inputs = append(inputs, taskMilestone(plan.Issue, producer, milestone))
@@ -338,11 +376,17 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
 		}
 	}
 	for _, need := range task.QualifiedNeeds {
+		if need.Issue == plan.Issue && need.TaskKey != "" {
+			if producer := plan.TaskByKey(need.TaskKey); producer != nil {
+				addTask(*producer, false)
+				continue
+			}
+		}
 		milestone := neededTaskResult
 		switch {
 		case need.TaskKey == "":
 			milestone = IssueDelivery
-		case needsDelivery:
+		case !task.Checking() && !task.Joins():
 			milestone = neededTaskDelivery
 		}
 		inputs = append(inputs, DependencyNode{Issue: need.Issue, TaskKey: need.TaskKey, Milestone: milestone})

@@ -286,6 +286,21 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 		visited[task.ID] = true
 		return nil
 	}
+	plan := &Plan{Issue: issue, Tasks: tasks}
+	mergers := make(map[string]string)
+	for _, task := range tasks {
+		if !task.declaresMergerSource() || task.PullRequest != 0 {
+			continue
+		}
+		source := plan.namedMergerSource(task)
+		if source == nil {
+			return refusal(ErrPlanInput, "merge task %s must need one local producer", task.ID)
+		}
+		if other := mergers[source.TaskKey()]; other != "" {
+			return refusal(ErrPlanInput, "merge tasks %s and %s both deliver %s", other, task.ID, source.ID)
+		}
+		mergers[source.TaskKey()] = task.ID
+	}
 	for _, task := range tasks {
 		if err := visit(task); err != nil {
 			return err
@@ -536,7 +551,7 @@ type taskWait struct {
 }
 
 func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
-	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
+	return !w.Plan.canUseReportedWork(task, input) && w.sourceSeparatelyMerges(input)
 }
 
 func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
@@ -545,10 +560,16 @@ func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
 	for _, task := range tasks {
 		ready := taskWait{id: task.ID}
 		for _, input := range workflow.Plan.sameIssueNeeds(task) {
-			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && workflow.SeparatelyMerges(input)})
+			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !workflow.Plan.canUseReportedWork(task, input) && workflow.SeparatelyMerges(input)})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
+		}
+		if source := workflow.Plan.namedMergerSource(task); source != nil {
+			_, checks := mergePlanTasks(workflow.Plan, *source)
+			for _, check := range checks {
+				graph[ready] = append(graph[ready], taskWait{id: check.ID})
+			}
 		}
 		if workflow.SeparatelyMerges(task) {
 			delivered := taskWait{id: task.ID, delivered: true}
@@ -837,6 +858,12 @@ func TaskReadinessMoved(ctx context.Context, tx pgx.Tx, plan *Plan, changed []st
 	for _, task := range plan.Tasks {
 		taskID[task.TaskKey()] = task.ID
 	}
+	mergeChecks := make(map[string][]PlanTask)
+	for _, task := range plan.Tasks {
+		if source := plan.namedMergerSource(task); source != nil {
+			_, mergeChecks[task.ID] = mergePlanTasks(plan, *source)
+		}
+	}
 	for again := true; again; {
 		again = false
 		for _, task := range plan.Tasks {
@@ -844,7 +871,7 @@ func TaskReadinessMoved(ctx context.Context, tx pgx.Tx, plan *Plan, changed []st
 				slices.ContainsFunc(task.Attests, func(in string) bool { return affected[in] }) ||
 				slices.ContainsFunc(task.QualifiedNeeds, func(need TaskNeed) bool {
 					return need.Issue == plan.Issue && affected[taskID[need.TaskKey]]
-				})) {
+				}) || slices.ContainsFunc(mergeChecks[task.ID], func(check PlanTask) bool { return affected[check.ID] })) {
 				affected[task.ID], again = true, true
 			}
 		}

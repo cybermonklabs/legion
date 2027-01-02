@@ -155,6 +155,151 @@ func TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull(t *testing.T)
 	readRepository(team.Daemon, apitest.SettlementRepo)
 }
 
+func TestPlanNamedMergerUsesTheReportedPullAfterItsTester(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t)
+	reference := "dispatch://" + f.Issue.Key + "/artifact/plan-md#b-f"
+	document := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", fmt.Sprintf(`:::plan_task{#k role="implementer" merges="false"}
+Implement K.
+:::
+
+:::plan_task{#f role="implementer"}
+Implement F.
+:::
+
+:::plan_task{#f-test role="tester"}
+Test F.
+:::
+
+:::plan_task{#f-merge role="merger" needs=%q}
+Merge F.
+:::
+`, reference))
+	testserver.AwaitSettled(t, f.Database, document.ID)
+	selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the named merge task",
+		f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
+			"tasks": []map[string]any{
+				{"id": "k", "role": "implementer", "merges": false},
+				{"id": "f", "role": "implementer"},
+				{"id": "f-test", "role": "tester", "attests": []string{"k", "f"}, "repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull},
+				{"id": "f-merge", "role": "merger", "needs": []string{reference}},
+			},
+		}), http.StatusOK))
+	if len(selected.Tasks) != 4 || selected.Tasks[3].ID != "f-merge" || selected.Tasks[3].BlockID == "" ||
+		selected.Tasks[1].Merges != nil || selected.Tasks[3].PullRequest != 0 {
+		t.Fatalf("selected plan does not hold the authored merge without a producer flag or fixed pull: %+v", selected.Tasks)
+	}
+	apitest.SeedExec(t, f.Database, "record the protected branch", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, f.Database, "attribute F's pull request", `
+		update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`,
+		apitest.SettlementRepo, apitest.SettlementPull)
+	take := func(id string) string {
+		t.Helper()
+		return testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), id))
+	}
+	k, kWorker := take("k"), f.Worker(t, "session-named-merger-k")
+	f.ReportFor(t, k, f.ConfirmRevision(t, k, kWorker, apitest.TaskWorkflowHead), kWorker,
+		report.Facts{Summary: "K is ready", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	work, writer := take("f"), f.Worker(t, "session-named-merger-implementer")
+	pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+	f.ReportFor(t, work, f.ConfirmRevision(t, work, writer, apitest.TaskWorkflowHead), writer,
+		report.Facts{Summary: "F is ready", Commit: apitest.TaskWorkflowHead, Body: "{}", PullRequest: pull})
+	if slot := apitest.TaskSlotIn(t, f.Workflow(t), "f-merge"); slot.Ready {
+		t.Fatalf("named merger is ready before F's tester reports: %+v", slot)
+	}
+
+	tester, checkWorker := take("f-test"), f.Worker(t, "session-named-merger-tester")
+	checkBinding := f.ConfirmAt(t, tester, checkWorker, apitest.TaskWorkflowHead)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil)
+	f.ReportFor(t, tester, checkBinding, checkWorker,
+		report.Facts{Summary: "F passes its checks", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	w := f.Workflow(t)
+	if check := apitest.TaskAttemptIn(t, w, tester); !check.PassStands {
+		t.Fatalf("F's tester did not pass F's reported head: %+v", check)
+	}
+	mergeSlot := apitest.TaskSlotIn(t, w, "f-merge")
+	if source := apitest.TaskSlotIn(t, w, "f"); mergeSlot.Key != selected.Tasks[3].BlockID ||
+		mergeSlot.Serves == nil || *mergeSlot.Serves != source.Key || !mergeSlot.Ready {
+		t.Fatalf("Dispatch offered no authored f-merge for F's standing result: %+v", mergeSlot)
+	}
+	for _, slot := range w.Tasks {
+		if slot.Role == "merger" && slot.Key != mergeSlot.Key {
+			t.Fatalf("Dispatch offered a second merger beside f-merge: %+v", slot)
+		}
+	}
+	held, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if producer := held.MergeProducer(pull.Repository, pull.Number); producer == nil || producer.ID != work {
+		t.Fatalf("the gate found merge producer %+v for F's pull, want %s", producer, work)
+	}
+
+	merger, worker := take("f-merge"), f.Worker(t, "session-named-merger-worker")
+	apitest.WantStatus(t, "refuse the wrong pull for the named merger", f.Call(t, http.MethodPut,
+		"/runs/"+merger+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
+			TeamRun: f.Team, BindingID: uuid.NewString(), Session: worker.Token, AgentKey: worker.Token,
+			Repository: pull.Repository, PullRequest: pull.Number + 1, Revision: apitest.TaskWorkflowHead,
+			ReadinessRevision: f.LaunchRevision(t, merger),
+		}), http.StatusConflict)
+	response, binding := f.LaunchAt(t, merger, worker, apitest.TaskWorkflowHead)
+	confirmation := apitest.DecodeBody[report.Confirmation](t,
+		apitest.WantStatus(t, "confirm the authored merger on F's pull and head", response, http.StatusOK))
+	repositoryID, pullID := apitest.TestPullIDs(pull.Repository, pull.Number)
+	placement := confirmation.Placement
+	if placement == nil || placement.Repository != pull.Repository || placement.PullRequest != pull.Number ||
+		placement.Revision != apitest.TaskWorkflowHead || placement.RepositoryID != repositoryID || placement.PullID != pullID {
+		t.Fatalf("the authored merger's confirmation placed it at %+v, want %s#%d at %s with GitHub IDs %d and %d",
+			placement, pull.Repository, pull.Number, apitest.TaskWorkflowHead, repositoryID, pullID)
+	}
+	held, err = workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := held.Attempt(merger)
+	if a == nil || len(a.Inputs) != 2 {
+		t.Fatalf("the named merger did not take F and its tester as inputs: %+v", a)
+	}
+	if launch := a.LatestLaunch(); a.TaskKey != mergeSlot.Key || launch == nil || launch.Placement == nil || *launch.Placement != *placement {
+		t.Fatalf("the authored merger's confirmed placement did not persist: %+v", launch)
+	}
+	for range 2 {
+		if source := held.MergerSource(a); source == nil || source.ID != work {
+			t.Fatalf("the named merger selected %+v from %v, want F's attempt %s", source, a.Inputs, work)
+		}
+		slices.Reverse(a.Inputs)
+	}
+	const merge = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	passed := report.Facts{Summary: "F merged.", Commit: apitest.TaskWorkflowHead,
+		PullRequest: &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number, MergeCommit: merge}}
+	apitest.WantStatus(t, "refuse a merge report while F's pull is open", f.Submit(t, merger, binding, worker, passed), http.StatusConflict)
+	now := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events,
+		apitest.WithTestPullIDs(delivery.PullRequestHead{
+			Repo: pull.Repository, Number: pull.Number, HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/" + f.Issue.Key,
+			BaseRef: "main", IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+			State: "merged", MergeCommitSHA: merge, MergedAt: &now, EventAt: &now, CheckedAt: &now, VerifiedHeadRepository: pull.Repository,
+		})); err != nil {
+		t.Fatal(err)
+	}
+	wrong := passed
+	wrong.PullRequest = &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number, MergeCommit: apitest.LifecycleNextHead}
+	apitest.WantStatus(t, "refuse a report of a different merge commit", f.Submit(t, merger, binding, worker, wrong), http.StatusBadRequest)
+	receipt := f.ReportFor(t, merger, binding, worker, passed)
+	if receipt.Commit != apitest.TaskWorkflowHead || receipt.PullRequest == nil ||
+		receipt.PullRequest.Repository != pull.Repository || receipt.PullRequest.Number != pull.Number || receipt.PullRequest.MergeCommit != merge {
+		t.Fatalf("the accepted merger receipt does not name F's exact finalization: %+v", receipt)
+	}
+	w = f.Workflow(t)
+	if result := apitest.TaskAttemptIn(t, w, merger); !result.PassStands || result.Report == nil || result.Report.ID != receipt.ID ||
+		!apitest.TaskAttemptIn(t, w, work).Delivered {
+		t.Fatalf("the protected merge did not deliver F and settle the authored merger: %+v", result)
+	}
+}
+
 func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)

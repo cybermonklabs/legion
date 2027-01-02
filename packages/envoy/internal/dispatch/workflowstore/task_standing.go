@@ -190,6 +190,9 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
 	if _, merge, production := w.ProductionMerge(a); production {
 		return merge != "" && merge == a.Report.Commit
 	}
+	if stands, named := w.namedMergerPassStands(a); named {
+		return stands
+	}
 	return w.InputsCurrent(a) && !w.missingMergeCheckHead(a)
 }
 
@@ -270,7 +273,7 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 // applyNextChangeHold holds the next change while a task of the current change is unfinished. It runs
 // after readSelectedDeliveryReadiness, since a task that merges on its own finishes at its delivery.
 func (w *TaskWorkflow) applyNextChangeHold() {
-	w.nextChangeHeld, w.nextChangeEarly = w.currentChangeUnfinished()
+	w.nextChangeHeld = w.currentChangeUnfinished()
 	for i := range w.Tasks {
 		if slot := &w.Tasks[i]; w.heldForNextChange(slot) {
 			slot.Ready, slot.LaunchReady = false, false
@@ -285,90 +288,107 @@ func (w *TaskWorkflow) applyNextChangeHold() {
 // Closing a held task starts its release. The task still holds the next change until it has a result.
 // A task that merges on its own finishes at its delivery, which DeliveryReady also gives work with no
 // changes, and a delegated task at its child's verified close (R10).
-// It also returns the next-change tasks that run while the change is held: the checks that an
-// undelivered current merge waits for, with their next-change inputs, since that merge cannot finish
-// before them.
-func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
-	next, open := make(map[string]bool), make(map[string]bool)
-	for i := range w.Tasks {
-		slot := &w.Tasks[i]
-		if w.FixesDefect(slot) == "" {
-			continue
-		}
-		next[slot.Key] = true
-		if a := w.TaskResultAttempt(slot); !slot.Cancelled && (slot.ClosedAt == nil || slot.Attempt != "") && (a == nil || !a.PassStands && !a.Delivered) {
-			open[slot.Key] = true
-		}
-	}
-	for grew := len(open) > 0 && w.Plan != nil; grew; {
-		grew = false
-		for _, task := range w.Plan.Tasks {
-			if open[task.TaskKey()] {
-				continue
-			}
-			if slices.ContainsFunc(w.planTaskInputs(task), func(input PlanTask) bool { return open[input.TaskKey()] }) {
-				next[task.TaskKey()], open[task.TaskKey()], grew = true, true, true
-			}
-		}
-	}
-	held := false
-	var merging []PlanTask
+func (w *TaskWorkflow) currentChangeUnfinished() bool {
+	next := w.nextChangeTasks(w.Plan)
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || next[slot.Key] {
 			continue
 		}
-		if _, generated := generatedTaskOf(slot.Key); generated {
+		if duty, generated := generatedTaskOf(slot.Key); generated {
+			if a := w.Attempt(slot.Attempt); a != nil && a.Current && a.Report == nil && !next[duty.serves] {
+				return true
+			}
 			continue
 		}
 		task := w.PlanTask(slot.ID)
-		if task == nil || task.TaskKey() != slot.Key || task.Role == "retro" {
+		if task == nil || task.TaskKey() != slot.Key {
 			continue
 		}
 		if task.ChildIssue != "" {
-			held = held || w.dependencies[task.TaskKey()].delegated == nil
+			if w.dependencies[task.TaskKey()].delegated == nil {
+				return true
+			}
 			continue
 		}
 		a := w.TaskResultAttempt(slot)
 		switch {
 		case a != nil && (a.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady):
-		case a == nil || !a.PassStands:
-			held = true
-		case w.EffectiveSeparatelyMerges(*task):
-			held, merging = true, append(merging, *task)
+		case a == nil || !a.PassStands || w.EffectiveSeparatelyMerges(*task):
+			return true
 		}
 	}
-	if !held {
-		return false, nil
+	return false
+}
+
+func (w *TaskWorkflow) nextChangeTasks(plan *Plan) map[string]bool {
+	next, open := make(map[string]bool), make(map[string]bool)
+	if plan == nil {
+		return next
 	}
-	early := make(map[string]bool)
-	var add func(PlanTask)
-	add = func(task PlanTask) {
-		if key := task.TaskKey(); next[key] && !early[key] {
-			early[key] = true
-			for _, input := range w.planTaskInputs(task) {
-				add(input)
+	for _, task := range plan.Tasks {
+		key := task.TaskKey()
+		slot := w.Slot(key)
+		if task.FixesDefect == "" && (plan != w.Plan || w.FixesDefect(slot) == "") {
+			continue
+		}
+		next[key] = true
+		if slot == nil || !slot.Cancelled && (slot.ClosedAt == nil || slot.Attempt != "") {
+			if a := w.TaskResultAttempt(slot); a == nil || !a.PassStands && !a.Delivered {
+				open[key] = true
 			}
 		}
 	}
-	for _, task := range merging {
-		for _, check := range w.MergePlanChecks(task) {
-			add(check)
+	for grew := len(open) > 0; grew; {
+		grew = false
+		for _, task := range plan.Tasks {
+			key := task.TaskKey()
+			if !open[key] && slices.ContainsFunc(planTaskInputs(plan, task), func(input PlanTask) bool { return open[input.TaskKey()] }) {
+				next[key], open[key], grew = true, true, true
+			}
 		}
 	}
-	return true, early
+	return next
+}
+
+// ValidateNextChangeMergeWaits refuses a plan whose unfinished current merge requires a held next-change task.
+func ValidateNextChangeMergeWaits(plan *Plan, prior *TaskWorkflow) error {
+	if !plan.TaskForm() || !slices.ContainsFunc(plan.Tasks, func(task PlanTask) bool { return task.FixesDefect != "" }) {
+		return nil
+	}
+	if prior == nil {
+		prior = &TaskWorkflow{}
+	}
+	next := prior.nextChangeTasks(plan)
+	for _, task := range plan.Tasks {
+		key := task.TaskKey()
+		if next[key] || !plan.SeparatelyMerges(task) {
+			continue
+		}
+		slot := prior.Slot(key)
+		if a := prior.TaskResultAttempt(slot); a != nil && (a.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady) {
+			continue
+		}
+		_, checks := mergePlanTasks(plan, task)
+		for _, check := range checks {
+			if next[check.TaskKey()] {
+				return refusal(ErrPlanInput, "task %s cannot merge until check %s, which waits for the next change", task.ID, check.ID)
+			}
+		}
+	}
+	return nil
 }
 
 // planTaskInputs returns the tasks of this issue's plan that the task attests or needs.
-func (w *TaskWorkflow) planTaskInputs(task PlanTask) []PlanTask {
+func planTaskInputs(plan *Plan, task PlanTask) []PlanTask {
 	var inputs []PlanTask
 	for _, id := range append(slices.Clone(task.Attests), taskNeeds(task)...) {
-		if input := w.PlanTask(id); input != nil {
+		if input := plan.taskByID(id); input != nil {
 			inputs = append(inputs, *input)
 		}
 	}
 	for _, need := range task.QualifiedNeeds {
-		if input := w.Plan.TaskByKey(need.TaskKey); strings.EqualFold(need.Issue, w.Issue) && input != nil {
+		if input := plan.TaskByKey(need.TaskKey); strings.EqualFold(need.Issue, plan.Issue) && input != nil {
 			inputs = append(inputs, *input)
 		}
 	}
@@ -377,7 +397,7 @@ func (w *TaskWorkflow) planTaskInputs(task PlanTask) []PlanTask {
 
 // heldForNextChange reports whether the next-change hold stops the slot.
 func (w *TaskWorkflow) heldForNextChange(slot *TaskSlot) bool {
-	return w.nextChangeHeld && w.FixesDefect(slot) != "" && !w.nextChangeEarly[slot.Key]
+	return w.nextChangeHeld && w.FixesDefect(slot) != ""
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
@@ -667,7 +687,7 @@ func (w *TaskWorkflow) visitLocalTaskInputs(task PlanTask, visit func(*PlanTask,
 }
 
 func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {
-	inputs, ready := w.CurrentInputs(task)
+	inputs, ready := w.taskInputs(task, false)
 	return ready && w.readyForTaskInputs(slot, inputs)
 }
 
