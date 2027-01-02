@@ -261,6 +261,8 @@ func TestALetterCanBeOwedOnlyForAWayBackThatNothingElseNames(t *testing.T) {
 		"the new side serves it":              {changesOf("native"), oldPlace(2), false},
 		"the sign-in service names a change":  {changesOf("legacy", native.SideNative, native.SideLegacy), oldPlace(2), false},
 		"neither a consumer nor a note stand": {changesOf("legacy"), noOldPlace, false},
+		"nobody can read which stay it is":    {changesOf("legacy"), OldState{PlaceErr: ErrChanging}, true},
+		"and the new side serves it":          {changesOf("native"), OldState{PlaceErr: ErrChanging}, false},
 	} {
 		if got := (evidence{path: tc.path, old: tc.old}).letterMayBeOwed(); got != tc.want {
 			t.Errorf("%s: %t", name, got)
