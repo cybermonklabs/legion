@@ -58,6 +58,17 @@ func TestOutsideTaskOnTmuxRefusesAnUnverifiedPaneBeforeItsGitHubRole(t *testing.
 	checkProductionOutsideTaskRelease(t, gitHubRoleOnTmux+"worktree", "build")
 }
 
+// A held task delivery that a pass with no GitHub roles left without one gets its role on the next
+// pass, which sends it to the ready session (SendMessage).
+func TestAHeldTaskDeliveryWithNoGitHubRoleGetsItOnTheNextPass(t *testing.T) {
+	t.Parallel()
+	checkProductionOutsideTaskRelease(t, gitHubRoleAfterNone, "build")
+}
+
+// gitHubRoleAfterNone names a run of the gitHub role case whose first pass has no GitHub roles and
+// whose second pass has them, on the same runtime.
+const gitHubRoleAfterNone = "gitHub role after a pass with none"
+
 // gitHubRoleOnTmux names a run of the gitHub role case whose last runSelectedTask sees the tmux
 // runtime and the launch workspace after the prefix.
 const gitHubRoleOnTmux = "gitHub role on a tmux "
@@ -669,7 +680,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			t.Fatalf("ready outside session lacks its routed launch placement: state %s, locator %+v, repository %v, session %q",
 				current.State, current.Locator, current.WorkingRepository, current.Session)
 		}
-		if workspace, onTmux := strings.CutPrefix(firstActor, gitHubRoleOnTmux); onTmux {
+		if workspace, onTmux := strings.CutPrefix(firstActor, gitHubRoleOnTmux); onTmux || firstActor == gitHubRoleAfterNone {
 			// A first pass with no GitHub roles holds the bound delivery with none, as a daemon
 			// does before Cipher role sessions are on; the second pass may give it the role.
 			leaseRole := rig.sup.deps.GitHubLeaseRole
@@ -682,6 +693,19 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			before, found, err := st.ReadClaim(ctx, launch.Claim)
 			if err != nil || !found || before.Pending == nil || before.Pending.ID != launch.BindingID || before.Pending.GitHubLeaseRole != "" {
 				t.Fatalf("the held delivery %s is not waiting for its GitHub role: %+v, found %t, error %v", launch.BindingID, before.Pending, found, err)
+			}
+			if !onTmux {
+				if err := work.runSelectedTask(ctx, client, source, source.Tasks[0], source.Attempts[0]); err != nil {
+					t.Fatalf("give the held delivery its GitHub role: %v", err)
+				}
+				machine.Wait()
+				worker, found, err := st.ReadClaim(ctx, launch.Claim)
+				if err != nil || !found || worker.Pending == nil || worker.Pending.ID != launch.BindingID ||
+					worker.Pending.GitHubLeaseRole != "implementer" {
+					t.Fatalf("the second pass left the held delivery %s with no GitHub role, which holds its send: %+v, found %t, error %v",
+						launch.BindingID, worker.Pending, found, err)
+				}
+				return
 			}
 			source.Attempts[0].Launches[0].Placement.Workspace = workspace
 			rig.conns.Register(launch.Claim, conn)

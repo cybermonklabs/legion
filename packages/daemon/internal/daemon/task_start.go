@@ -102,8 +102,10 @@ func (s *taskStart) run(ctx context.Context) (err error) {
 func (s *taskStart) take(ctx context.Context, step taskgraph.StartStep) (over bool, err error) {
 	switch step.Do {
 	case taskgraph.StartWaits:
-		if step.Missing == taskgraph.MissingTurnEnd {
-			// The turn's end sends the held message of this launch, so it gets its GitHub role now.
+		if step.Missing == taskgraph.MissingTurnEnd && s.facts.Left.Settled && !s.facts.AwaitsPod {
+			// The turn's end sends the held message of this launch, so it gets its GitHub role now. A wait
+			// that settling asks for (a merger's turn before its merge gate, a reported message of another
+			// launch) and a worker whose start waits for its pod's update round give no role yet.
 			if err := s.bindMessageGitHubRole(ctx); err != nil {
 				return true, err
 			}
@@ -172,9 +174,12 @@ func (s *taskStart) routesGitHubRole() bool {
 
 // bindMessageGitHubRole gives the held message of this launch the GitHub role of its task where an earlier
 // daemon queued it without one: the machine sends no task message to a process with a Cipher route before
-// the message has its role. It runs only where the message is sent as it is: at the end of the running turn
-// and at SendMessage. A message that the start drops gets no role, and neither does one that waits for a
-// pod round or that a tmux check refuses.
+// the message has its role. It runs where the start keeps the message for the task, once the pass has
+// settled what earlier launches left: at the end of the running turn, at SendMessage, and before the start
+// takes the message over (adopt), which keeps a message whose text is unchanged as it is. A message that the
+// start drops gets no role, and neither does one that a tmux check refuses or whose start waits for the
+// pod's update round. The machine itself holds a task its agent has not begun while an update round is open
+// (podRoundHoldsNextTask), whatever role the task has.
 func (s *taskStart) bindMessageGitHubRole(ctx context.Context) error {
 	p, launch := s.c.Pending, s.launch
 	if p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch.TaskLaunch || p.TaskLaunchProof != launch.TaskLaunchProof ||
@@ -721,6 +726,11 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 func (s *taskStart) adopt(ctx context.Context, step taskgraph.StartStep, delivery supervise.RequestDeliver) (adopted bool, err error) {
 	if !step.Adopt || s.c.Pending == nil || step.ByCommand && s.facts.Message == taskgraph.MessageImported {
 		return false, nil
+	}
+	if s.facts.Message == taskgraph.MessageOfLaunch {
+		if err := s.bindMessageGitHubRole(ctx); err != nil {
+			return false, err
+		}
 	}
 	return true, s.m.AdoptQueuedTaskDelivery(ctx, s.c.Pending.ID, delivery, false)
 }
