@@ -22,6 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector: an edit made while the model embeds the item's older
+// text keeps that older text's vector out of embeddings, and the stored vector stays the one of the first text until
+// the vector of the newest text replaces it. While a newer text waits in the queue, no search by meaning finds the item
+// by the vector of an older text.
 func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector(t *testing.T) {
 	t.Parallel()
 	editsWhileOlderTextsEmbed(t, "expand")
@@ -82,6 +86,7 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 	}
 	issue := apitest.CreateInteractionIssue(t, handler, "EDIT", oldTitle, oldSpec)
 	apitest.ProcessAllPending(t, db, model)
+	const none = -1
 	requireOnly := func(stage string, expected int) {
 		t.Helper()
 		for i, query := range queries {
@@ -93,6 +98,21 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 		}
 	}
 	queued := func() string { return queuedHash(t, db, "issue", issue.Key) }
+	stored := func() string {
+		t.Helper()
+		var hash string
+		if err := db.Pool.QueryRow(t.Context(), `select coalesce((select embedded_hash from embeddings
+			where kind = 'issue' and id = $1 and embedding is not null), '')`, issue.Key).Scan(&hash); err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+	requireStored := func(stage, want string) {
+		t.Helper()
+		if got := stored(); got != want {
+			t.Fatalf("%s: the issue's stored vector is of %q, want the initial text's %q still", stage, got, want)
+		}
+	}
 	change := func(title, from, to string, version int) {
 		t.Helper()
 		if edit == "spec" {
@@ -104,6 +124,10 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 		}
 	}
 	requireOnly("before the edit", 0)
+	initial := stored()
+	if initial == "" {
+		t.Fatal("the initial text has no stored vector")
+	}
 	change(middleTitle, oldSpec, middleSpec, 2)
 	apitest.ApplySearchUpkeep(t, db)
 	older := queued()
@@ -135,11 +159,12 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 	}()
 	testwait.Receive(t, "the intermediate text's model call", model.DocumentsHeld)
 	change(finalTitle, middleSpec, finalSpec, 3)
-	requireOnly("after the edit, before its enqueue", 0)
+	requireOnly("after the edit, before its enqueue", none)
+	requireStored("after the edit, before its enqueue", initial)
 	current := older
 	if enqueued {
 		apitest.ApplySearchUpkeep(t, db)
-		requireOnly("after the edit's enqueue, before the older result returns", 0)
+		requireOnly("after the edit's enqueue, before the older result returns", none)
 		if current = queued(); current == "" || current == older {
 			t.Fatalf("after the edit's enqueue the queue holds %q, want the final text's hash, not the intermediate %q", current, older)
 		}
@@ -153,7 +178,8 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 	if got := queued(); got != current {
 		t.Fatalf("after the older result returned the queue holds %q, want %q still", got, current)
 	}
-	requireOnly("after the older result returned", 0)
+	requireStored("after the older result returned", initial)
+	requireOnly("after the older result returned", none)
 	release()
 	apitest.ProcessAllPending(t, db, model)
 	requireOnly("after the new vector was stored", 2)

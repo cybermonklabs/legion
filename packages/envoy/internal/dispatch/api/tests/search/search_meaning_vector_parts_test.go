@@ -625,12 +625,12 @@ func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 	})), []string(nil))
 }
 
-// TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone holds where a server with its vector arms
-// on finds its vectors: until meaning_vectors_fill has recorded itself done, a search finds a vector
-// that meaning_vectors lacks, as it lacks one written before the table existed until the fill copies
-// it; while no read says whether the fill is done, a search leaves its meaning half out and says so;
-// once the record reads done, the search reads meaning_vectors.
-func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
+// TestASearchReadsMeaningVectorsOnlyOnceItReadsTheFillDone holds where a search finds its vectors:
+// until meaning_vectors_fill has recorded itself done, a search answers by its words alone and says
+// so, although embeddings holds a vector that meaning_vectors lacks; while no read says whether the
+// fill is done, a search leaves its meaning half out and says so; once the record reads done, the
+// search reads meaning_vectors and not embeddings.
+func TestASearchReadsMeaningVectorsOnlyOnceItReadsTheFillDone(t *testing.T) {
 	t.Parallel()
 	const earlierTitle, laterTitle = "Sextant calibration log", "Chronometer winding log"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -673,8 +673,9 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 		return ids, answer.Degraded
 	}
 
-	if got, _ := found(); !slices.Equal(got, []string{earlier, later}) {
-		t.Errorf("before the fill records done the search found %v, want %s then %s: %s's vector is in embeddings alone", got, earlier, later, earlier)
+	if got, degraded := found(); len(got) != 0 || degraded != contracts.SearchDegradedEmbedderUnavailable {
+		t.Errorf("before the fill records done the search found %v marked %q, want nothing marked %s: no title holds the query's word",
+			got, degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
 
 	apitest.SeedExec(t, database, "end the fill and take its record away",
