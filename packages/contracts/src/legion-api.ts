@@ -414,7 +414,7 @@ const legionGatedStepBasis = /* @__PURE__ */ lazySchema("legionGatedStepBasis", 
 
 const legionGatedStepView = /* @__PURE__ */ lazySchema("legionGatedStepView", () =>
   z.object({
-    step: z.enum(DESIGN_GATE_STEPS).optional(),
+    step: legionDesignStep.optional(),
     artifactId: optionalNonEmptyString,
     currentVersion: optionalPositiveInt,
     approvedVersion: positiveInt.nullable().optional(),

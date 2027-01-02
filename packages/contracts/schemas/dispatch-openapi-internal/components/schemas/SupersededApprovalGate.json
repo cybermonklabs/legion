@@ -6,7 +6,6 @@
     },
     "step": {
       "enum": [
-        "decisions",
         "criteria",
         "spec"
       ],

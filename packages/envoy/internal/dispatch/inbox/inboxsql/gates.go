@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RetiredDecisionsStep is a removed design-gate step, a root issue's decisions document. No row
-// holds it. The writes that admit and drop it name it, so it goes with the last of those.
-//
-// kept for one release: steps-write-admits
-const RetiredDecisionsStep = "decisions"
-
 // DocumentRolePredicate holds the artifacts row of the table aliased `alias` to the issue's
 // document of one role: the role itself, or, for an issue's row a rolling deploy left with no
 // role, the slug a document of that name carries, unless the document is retired, whose slug

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -149,7 +148,7 @@ func DesignGatesOf(published []issueDesignGateInput, warn func(string, ...string
 	}
 	for index, gate := range gates {
 		// kept for one release: steps-write-admits
-		if gate.Step != inboxsql.RetiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, gate.Step) {
+		if gate.Step != core.RetiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, gate.Step) {
 			return nil, core.Errorf(apicode.InvalidIssue,
 				"%q is not a design-gate step: gates names %s", gate.Step, strings.Join(model.GatedStepsKnown, ", "))
 		}
@@ -166,7 +165,7 @@ func DesignGatesOf(published []issueDesignGateInput, warn func(string, ...string
 		}
 	}
 	// kept for one release: steps-write-admits
-	gates = slices.DeleteFunc(gates, func(gate core.IssueDesignGate) bool { return gate.Step == inboxsql.RetiredDecisionsStep })
+	gates = slices.DeleteFunc(gates, func(gate core.IssueDesignGate) bool { return gate.Step == core.RetiredDecisionsStep })
 	slices.SortFunc(gates, func(left, right core.IssueDesignGate) int {
 		return slices.Index(model.GatedStepsKnown, left.Step) - slices.Index(model.GatedStepsKnown, right.Step)
 	})

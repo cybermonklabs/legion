@@ -181,10 +181,9 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	}
 }
 
-// The `decisions` step is gone, and a page of the release
-// before still publishes it, so the gated-steps write takes it and stores the list without it: a
-// list of that step and others stores the others, and a list of that step alone stores [spec],
-// never the empty list, which would gate nothing.
+// A page can still publish the retired `decisions` step, so the gated-steps write takes it and
+// stores the list without it: a list of that step and others stores the others, and a list of that
+// step alone stores [spec], never the empty list, which would gate nothing.
 func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -203,6 +202,35 @@ func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *tes
 		}
 		if !slices.Equal(stored, write.stored) {
 			t.Fatalf("publishing %v stored %v, want %v", write.published, stored, write.stored)
+		}
+	}
+}
+
+func TestAPatchOfAnotherProjectSettingKeepsTheGatedSteps(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateAdviceProject(t, handler, "KEPT")
+	gated := []string{"spec", "criteria"}
+	apitest.PublishGatedSteps(t, handler, "KEPT", gated)
+	for _, patch := range []map[string]any{
+		{"proven_sessions": true},
+		{"proven_sessions": false},
+		{"default_repository": "acme/widgets"},
+	} {
+		updates := apitest.ProjectUpdates(t, database, "KEPT")
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/KEPT", patch, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("patch %v: status=%d body=%s", patch, response.Code, response.Body.String())
+		}
+		if after := apitest.ProjectUpdates(t, database, "KEPT"); after != updates+1 {
+			t.Fatalf("patch %v appended %d project events, want one", patch, after-updates)
+		}
+		answered := apitest.DecodeBody[model.Project](t, response).GatedSteps
+		carried := apitest.LatestProjectUpdate(t, database, "KEPT").GatedSteps
+		if listed := apitest.ListedGatedSteps(t, handler, "KEPT"); !slices.Equal(answered, gated) ||
+			!slices.Equal(carried, gated) || !slices.Equal(listed, gated) {
+			t.Fatalf("patch %v answered the gated steps %v, its event carries %v and the project list shows %v, want %v in each",
+				patch, answered, carried, listed, gated)
 		}
 	}
 }
