@@ -106,7 +106,7 @@ func (s *taskStart) take(ctx context.Context, step taskgraph.StartStep) (over bo
 			// The turn's end sends the held message of this launch, so it gets its GitHub role now. A wait
 			// that settling asks for (a merger's turn before its merge gate, a reported message of another
 			// launch) and a worker whose start waits for its pod's update round give no role yet.
-			if err := s.bindMessageGitHubRole(ctx); err != nil {
+			if err := s.bindMessageGitHubRole(ctx, true); err != nil {
 				return true, err
 			}
 		}
@@ -122,7 +122,7 @@ func (s *taskStart) take(ctx context.Context, step taskgraph.StartStep) (over bo
 	case taskgraph.DropMessage:
 		return false, s.dropMessage(ctx)
 	case taskgraph.SendMessage:
-		if err := s.bindMessageGitHubRole(ctx); err != nil {
+		if err := s.bindMessageGitHubRole(ctx, true); err != nil {
 			return true, err
 		}
 		return true, s.m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: s.c.Token})
@@ -179,23 +179,61 @@ func (s *taskStart) routesGitHubRole() bool {
 // takes the message over (adopt), which keeps a message whose text is unchanged as it is. A message that the
 // start drops gets no role, and neither does one that a tmux check refuses or whose start waits for the
 // pod's update round. The machine itself holds a task its agent has not begun while an update round is open
-// (podRoundHoldsNextTask), whatever role the task has.
-func (s *taskStart) bindMessageGitHubRole(ctx context.Context) error {
-	p, launch := s.c.Pending, s.launch
-	if p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch.TaskLaunch || p.TaskLaunchProof != launch.TaskLaunchProof ||
-		p.GitHubLeaseRole != "" || !s.routesGitHubRole() {
+// (podRoundHoldsNextTask), whatever role the task has. live says that the message goes to the live session,
+// not to a process this step starts.
+func (s *taskStart) bindMessageGitHubRole(ctx context.Context, live bool) error {
+	if !s.messageWaitsForGitHubRole() {
 		return nil
 	}
 	role := s.taskRole()
-	lease, err := selectedTaskGitHubRole(ctx, s.w.outbox.supervisor.deps, s.snapshot, s.attempt, role)
+	lease, err := selectedTaskGitHubRole(ctx, s.w.outbox.supervisor.deps, s.snapshot, s.attempt, role, s.knownRoleType(role, live))
 	if err != nil {
 		return err
 	}
+	return s.bindMessageGitHubRoleAs(ctx, role, lease)
+}
+
+// bindMessageGitHubRoleAs gives the held message of this launch the GitHub role lease of role, which the
+// caller already holds.
+func (s *taskStart) bindMessageGitHubRoleAs(ctx context.Context, role claim.Role, lease string) error {
+	if !s.messageWaitsForGitHubRole() {
+		return nil
+	}
+	launch := s.launch
 	if err := s.m.BindTaskGitHubRole(ctx, launch.TaskLaunch, launch.TaskLaunchProof, role, lease); err != nil {
 		return err
 	}
 	s.c = s.m.View().Claim
 	return nil
+}
+
+// messageWaitsForGitHubRole says that the worker holds the message of this launch with no GitHub role, and
+// that its process takes a Cipher GitHub role step.
+func (s *taskStart) messageWaitsForGitHubRole() bool {
+	p, launch := s.c.Pending, s.launch
+	return p != nil && p.TaskLaunch != nil && *p.TaskLaunch == launch.TaskLaunch && p.TaskLaunchProof == launch.TaskLaunchProof &&
+		p.GitHubLeaseRole == "" && s.routesGitHubRole()
+}
+
+// knownRoleType is the type of the task's role that a read the start makes without Cipher routing already
+// gave, so that the GitHub role of the task's message needs no read of its own: the fit of the live session
+// read this pass (readSessionFit), the role resolved for the agent's program (read), or, for a message to
+// the live session, the type that its start recorded (runtime.SpawnSpec.RoleType, kept as
+// SessionRun.RoleType). An outside task's session records the type of the team's role, not the source's,
+// and a built-in role needs no read, so neither gets a type here.
+func (s *taskStart) knownRoleType(role claim.Role, live bool) string {
+	if s.outside || claim.IsBuiltin(role) {
+		return ""
+	}
+	if role == s.role {
+		if known := cmp.Or(s.reuseRoleType, string(s.served.def.Type)); known != "" {
+			return known
+		}
+	}
+	if live && s.c.SessionRun.Role == role {
+		return s.c.SessionRun.RoleType
+	}
+	return ""
 }
 
 func (s *taskStart) hint() intake.IssueHint {
@@ -709,7 +747,9 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 	// takes a Cipher GitHub role step, so it carries the role of its task.
 	if s.routesGitHubRole() && (s.binding.Session != "" || s.facts.Message == taskgraph.MessageImported) && !step.ByCommand {
 		delivery.Role = s.taskRole()
-		if delivery.GitHubLeaseRole, err = selectedTaskGitHubRole(ctx, w.outbox.supervisor.deps, s.snapshot, s.attempt, delivery.Role); err != nil {
+		live := step.Do == taskgraph.AttachProcess || step.Do == taskgraph.AwaitSession
+		known := s.knownRoleType(delivery.Role, live)
+		if delivery.GitHubLeaseRole, err = selectedTaskGitHubRole(ctx, w.outbox.supervisor.deps, s.snapshot, s.attempt, delivery.Role, known); err != nil {
 			return delivery, false, err
 		}
 	}
@@ -727,12 +767,21 @@ func (s *taskStart) adopt(ctx context.Context, step taskgraph.StartStep, deliver
 	if !step.Adopt || s.c.Pending == nil || step.ByCommand && s.facts.Message == taskgraph.MessageImported {
 		return false, nil
 	}
+	// The bind below reads the claim again, so the message to take over is named first.
+	held := s.c.Pending.ID
 	if s.facts.Message == taskgraph.MessageOfLaunch {
-		if err := s.bindMessageGitHubRole(ctx); err != nil {
+		// A delivery that bindText gave the role of its task carries it to the held message; any other
+		// message gets the role of its task here.
+		if delivery.GitHubLeaseRole != "" {
+			err = s.bindMessageGitHubRoleAs(ctx, delivery.Role, delivery.GitHubLeaseRole)
+		} else {
+			err = s.bindMessageGitHubRole(ctx, step.Do == taskgraph.AttachProcess)
+		}
+		if err != nil {
 			return false, err
 		}
 	}
-	return true, s.m.AdoptQueuedTaskDelivery(ctx, s.c.Pending.ID, delivery, false)
+	return true, s.m.AdoptQueuedTaskDelivery(ctx, held, delivery, false)
 }
 
 // attach gives the task to the live session.

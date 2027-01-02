@@ -322,6 +322,51 @@ func TestRepeatedRoleLaunchesUseTheKeptHeadAndFile(t *testing.T) {
 	}
 }
 
+// The read of one role's definition, which a task's GitHub role makes where no read of the launch gave the
+// role's type, goes through the caches of the launch's own read of the repository's roles: after that read
+// at a commit it asks GitHub nothing, and with nothing kept it asks for the branch head, the listing and
+// the one file, with the token of the launch's read.
+func TestARoleDefinitionReadAfterTheLaunchsReadAsksGitHubNothing(t *testing.T) {
+	t.Parallel()
+	const roles = "/repos/acme/widgets/contents/.legion/roles"
+	files := map[string]string{
+		roles:                `[{"name":"fuzzer.md","type":"file","size":40},{"name":"prober.md","type":"file","size":46}]`,
+		roles + "/fuzzer.md": "---\ntype: testing\n---\n# Fuzzer\n\nFuzz it.\n",
+		roles + "/prober.md": "---\ntype: implementation\n---\n# Prober\n\nProbe it.\n",
+	}
+	widgets := ghrepo.MustParse("acme/widgets")
+	ctx := t.Context()
+
+	github := newRoleFileGitHub(t, files)
+	launched := newTestRoleFiles(github, nil, &bytes.Buffer{})
+	if defined, err := launched.definedRoles(ctx, widgets, "main"); err != nil || len(defined) != 2 {
+		t.Fatalf("the launch's read of the roles = %+v, %v; want fuzzer and prober", defined, err)
+	}
+	launchCharged, launchTotal := github.requests()
+	defined, refused, err := launched.definitions(ctx, widgets, "main", []string{"fuzzer"})
+	charged, total := github.requests()
+	if err != nil || len(refused) != 0 || len(defined) != 1 || defined[0].Type != stepplan.TypeTesting ||
+		charged != launchCharged || total != launchTotal {
+		t.Fatalf("fuzzer's definition after the launch's read = %+v, %+v, %v after %d charged of %d requests; want its testing type "+
+			"and no request past the launch's %d charged of %d", defined, refused, err, charged, total, launchCharged, launchTotal)
+	}
+
+	cold := newRoleFileGitHub(t, files)
+	defined, refused, err = newTestRoleFiles(cold, nil, &bytes.Buffer{}).definitions(ctx, widgets, "main", []string{"fuzzer"})
+	charged, total = cold.requests()
+	heads, reads := cold.branchReads(), cold.contentsReads()
+	if err != nil || len(refused) != 0 || len(defined) != 1 || charged != 3 || total != 3 || !reflect.DeepEqual(heads, []string{"main"}) ||
+		len(reads) != 2 || reads[0].path != roles || reads[1].path != roles+"/fuzzer.md" {
+		t.Fatalf("fuzzer's definition with nothing kept = %+v, %+v, %v after %d charged of %d requests, heads %v and reads %+v; "+
+			"want one head of main, the listing and fuzzer's file", defined, refused, err, charged, total, heads, reads)
+	}
+	readToken := string(appauth.Implement) + "-app-token-for-acme-read"
+	if launchReads := github.contentsReads(); reads[0].authorization != launchReads[0].authorization || !strings.HasSuffix(reads[0].authorization, readToken) {
+		t.Fatalf("the definition's read sent %q, and the launch's read %q; want the same token, the implement App's read token %q",
+			reads[0].authorization, launchReads[0].authorization, readToken)
+	}
+}
+
 const secondaryLimitBody = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
 
 func TestHeldStartRetriesSendOneHeadReadPerRateLimitPeriod(t *testing.T) {

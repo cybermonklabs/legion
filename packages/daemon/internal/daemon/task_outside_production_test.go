@@ -73,6 +73,58 @@ const gitHubRoleAfterNone = "gitHub role after a pass with none"
 // runtime and the launch workspace after the prefix.
 const gitHubRoleOnTmux = "gitHub role on a tmux "
 
+// A held task delivery that a pass with no GitHub roles left without one gets its role in the next pass
+// also where that pass takes the message over (adopt) as it attaches the live session and writes the same
+// text again: AdoptQueuedTaskDelivery keeps a message whose text is unchanged as it is.
+func TestAnAdoptedTaskDeliveryWithUnchangedTextGetsItsGitHubRole(t *testing.T) {
+	t.Parallel()
+	checkProductionOutsideTaskRelease(t, gitHubRoleAdopted, "build")
+}
+
+// gitHubRoleAdopted names a run of gitHubRoleAfterNone whose second pass finds no session recorded for the
+// launch, so that it takes the held message over as it attaches the live session.
+const gitHubRoleAdopted = "gitHub role adopted after a pass with none"
+
+// The GitHub role of a task takes the type of its role from a read that the start makes without Cipher
+// routing, where one holds it, so only a role that none holds asks deps.GitHubLeaseRole, which may read the
+// repository's role file.
+func TestATaskGitHubRoleTakesTheRoleTypeTheStartAlreadyHolds(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	deps := supervise.Deps{GitHubLeaseRole: func(context.Context, string, claim.Role) (string, error) {
+		asked.Add(1)
+		return "architect", nil
+	}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: "LEGION-212"}
+	attempt := dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{ID: "fuzz", Role: "fuzzer"}}
+	implementation := string(stepplan.TypeImplementation)
+	started := supervise.Claim{SessionRun: supervise.SessionRun{Role: "fuzzer", RoleType: implementation}}
+	otherRole := supervise.Claim{SessionRun: supervise.SessionRun{Role: "prober", RoleType: implementation}}
+	for _, c := range []struct {
+		name          string
+		reuseRoleType string
+		served        claimRole
+		worker        supervise.Claim
+		outside, live bool
+		lease         string
+		reads         int32
+	}{
+		{name: "the fit of the live session read this pass", reuseRoleType: implementation, lease: "implementer"},
+		{name: "the role resolved for the agent's program", served: claimRole{def: stepplan.RoleDef{Type: stepplan.TypeImplementation}}, lease: "implementer"},
+		{name: "the type that the live session's start recorded", worker: started, live: true, lease: "implementer"},
+		{name: "a process that the step starts", worker: started, lease: "architect", reads: 1},
+		{name: "an outside task's session, which records the team's type", worker: started, outside: true, live: true, lease: "architect", reads: 1},
+		{name: "a session started for another role", worker: otherRole, live: true, lease: "architect", reads: 1},
+	} {
+		asked.Store(0)
+		s := &taskStart{snapshot: snapshot, attempt: attempt, role: "fuzzer", reuseRoleType: c.reuseRoleType, served: c.served, c: c.worker, outside: c.outside}
+		lease, err := selectedTaskGitHubRole(t.Context(), deps, snapshot, attempt, "fuzzer", s.knownRoleType("fuzzer", c.live))
+		if err != nil || lease != c.lease || asked.Load() != c.reads {
+			t.Errorf("%s: lease %q, error %v, after %d asks of deps.GitHubLeaseRole; want %q after %d", c.name, lease, err, asked.Load(), c.lease, c.reads)
+		}
+	}
+}
+
 type outsideTaskCheckout struct{}
 
 func (outsideTaskCheckout) SpawnSpec(ctx context.Context, _ supervise.Claim) (runtime.SpawnSpec, error) {
@@ -680,7 +732,8 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			t.Fatalf("ready outside session lacks its routed launch placement: state %s, locator %+v, repository %v, session %q",
 				current.State, current.Locator, current.WorkingRepository, current.Session)
 		}
-		if workspace, onTmux := strings.CutPrefix(firstActor, gitHubRoleOnTmux); onTmux || firstActor == gitHubRoleAfterNone {
+		adopts := firstActor == gitHubRoleAdopted
+		if workspace, onTmux := strings.CutPrefix(firstActor, gitHubRoleOnTmux); onTmux || firstActor == gitHubRoleAfterNone || adopts {
 			// A first pass with no GitHub roles holds the bound delivery with none, as a daemon
 			// does before Cipher role sessions are on; the second pass may give it the role.
 			leaseRole := rig.sup.deps.GitHubLeaseRole
@@ -695,6 +748,19 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 				t.Fatalf("the held delivery %s is not waiting for its GitHub role: %+v, found %t, error %v", launch.BindingID, before.Pending, found, err)
 			}
 			if !onTmux {
+				if adopts {
+					// With the launch's session recorded, the next pass sends the held message
+					// (SendMessage). With none recorded, it takes the message over as it attaches
+					// the live session and records the session again.
+					first, found, err := st.LatestTaskLaunch(ctx, sourceIssue, "build", attemptID)
+					if err != nil || !found || first.Session != session {
+						t.Fatalf("the first pass recorded the launch session %q, found %t, error %v; want %q", first.Session, found, err, session)
+					}
+					if _, err := st.Pool().Exec(ctx, `update task_agent_launches set session = '' where issue = $1 and attempt = $2::uuid and launch = $3`,
+						sourceIssue, attemptID, launch.Launch); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if err := work.runSelectedTask(ctx, client, source, source.Tasks[0], source.Attempts[0]); err != nil {
 					t.Fatalf("give the held delivery its GitHub role: %v", err)
 				}
@@ -704,6 +770,13 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 					worker.Pending.GitHubLeaseRole != "implementer" {
 					t.Fatalf("the second pass left the held delivery %s with no GitHub role, which holds its send: %+v, found %t, error %v",
 						launch.BindingID, worker.Pending, found, err)
+				}
+				if adopts {
+					again, found, err := st.LatestTaskLaunch(ctx, sourceIssue, "build", attemptID)
+					if err != nil || !found || again.Session != session || worker.Pending.Task != before.Pending.Task {
+						t.Fatalf("the second pass did not attach the session and keep the held text: launch session %q, found %t, error %v; "+
+							"text kept %t. Want session %q and the same text", again.Session, found, err, worker.Pending.Task == before.Pending.Task, session)
+					}
 				}
 				return
 			}
