@@ -23,7 +23,10 @@ the project controller's, `issue-legion-<project>-controller` (`IssueClaimName`,
 Neither holds an issue's clone or workspace.
 
 A saved report of an agent (`acp_roles`) that has no final answer of Dispatch yet would be lost with the disk.
-So the update round and a launch keep a live pod for as long as its launchers tell of such a report, and for five minutes when it is not known if the disk holds one.
+So the update round and a launch keep a live pod for as long as its launchers tell of such a report.
+When it is not known if the disk holds one, because a launcher is not connected or cannot list its reports, the update round waits without a limit while the pod's container `roles` runs.
+It waits five minutes more when no launcher can tell any longer: the pod or its container has ended.
+A launch that must replace the pod also waits five minutes, since the launchers of such a pod often cannot connect again.
 The same holds for a kept volume that the next pod does not keep, or keeps in another class or size.
 
 Every end of an issue pod is therefore the end of that pod's disk, and the ends are these:
@@ -216,11 +219,12 @@ These hold the pod:
 
 - a role, while its agent has begun a task that is unfinished (`unfinishedTask`).
   For a role that uses the plugin, the task is the one its claim's delivery carries and that the daemon has sent.
-  For a role that the launcher runs, it is the launch that the daemon last let the agent start; after a daemon restart, it is the open launch bound to the agent's run, unless the launcher says the agent asks for a task.
+  For a role that the launcher runs, it is the launch that the daemon last let the agent start; after a daemon restart, it is the open launch bound to the agent's run.
+  When the launcher then says that the agent asks for a task, that launch holds the pod only while a declared wait of it is open.
   That covers the time between its turns and a declared wait.
   The hold ends when Dispatch takes the task's report, when another attempt replaces the task, when the task leaves the plan, which makes the daemon stop the process, or when the process ends.
   An agent whose report Dispatch took holds nothing, though its process stays until the issue closes.
-  The daemon reads these ends from the issue's task attempts at each task reconcile (`taskEnds`), and an issue that it has not read yet holds the pod;
+  The daemon reads these ends from the issue's task attempts at each task reconcile (`taskEnds`), and until it has read the agent's issue, and the issue of each open launch that the store held for the agent at the daemon's start, the pod is held;
 
 - a turn that runs (`working`);
 
@@ -269,6 +273,9 @@ The replacement asks once more, under the pod's own launch turn and immediately 
 the daemon reads the issue's claims from the store again — which is how a claim created since the sweep read its list, such as the next phase's role launched into the kept pod, is counted — and checks the same holds, the project's pause among them, at the clock as it stands then.
 A hold found then, or a turn that a role of the issue started after the replacement began, aborts it:
 nothing is evicted, the round stays open, and the next sweep decides again.
+The last word then writes each member's hold for the replacement and ends the scope of each outside task in the pod, and those writes take time, so it reads the project's pause again after the holds, before it ends any scope, and once more after the last scope end (`replaceForRound`, `internal/daemon/podupdate.go`).
+A pause found by either read aborts the replacement the same way and releases the members' holds; a scope that the last word ended before the pause landed stays ended, though the pod stays.
+Only the runtime's act on the pod follows the last read.
 Then the daemon evicts the pod through the Kubernetes Eviction API, with the pod's UID as a precondition (`evictRoundPod`, `internal/runtime/sandbox/evict.go`), and it suspends the Sandbox only after Kubernetes has accepted the eviction, because Agent Sandbox at once makes a running Sandbox's pod again from its old template.
 A 404 or a 409 means the pod of that name is not the pod the round named, and the daemon does nothing to it.
 A 429, from a disruption budget, keeps the pod, and the next sweep asks again for the same pod.
@@ -450,7 +457,7 @@ no init container runs, the daemon mints no provisioning token, and the role fin
 An agent the issue's plan names whose slot the live pod was built without starts in no pod: its start waits on its row (its last error begins `the start waits for its issue's pod: `, and the row's `awaits_pod_since` records the wait) until the pod's update round or its release replaces the pod, and a launch the supervisor makes itself (a retry or a delivery) is refused `the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it`, naming the pod and what it was built without (the slot of the claim's agent, the role of its step, or both), as a wait for the pod's round that is charged nothing and tried again every minute.
 In an issue's ordinary run that is every role but the first: the first launch creates the pod and the others start into it.
 So only a new or replacement pod provisions afresh, and an agent resumed into a pod created after the one it last worked in finds a workspace newer than its session's last write;
-it is told so before its next turn, by `LEGION_WORKSPACE_RECREATED` and the message its plugin saves from it ([Selecting the store](selecting-the-store.md#selecting-the-store)).
+it is told so before its next turn, by `LEGION_WORKSPACE_RECREATED` and the message its plugin saves from it ([Selecting the store](selecting-the-store.md#selecting-the-store)), or in front of its next prompt for a Claude Code role that takes its tasks by command.
 On a kept volume, a new pod finds the workspace as the last pod left it, unpushed work included, and its agents are told `LEGION_WORKSPACE_RECREATED=false` ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 
 A near-full disk slows jj's working-copy snapshot before a push, which is why `legion push`'s grant lives `credential.pushTTL` (5 minutes) in place of the usual 60 seconds (`internal/credential/grants.go`;

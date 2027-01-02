@@ -967,9 +967,11 @@ func TestTwoMovesThatTogetherWouldCloseALoopTakeTheIssueInTurn(t *testing.T) {
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(rig.issue)); err != nil {
 		t.Fatalf("hold the issue: %v", err)
 	}
+	elsewhere := rig
+	elsewhere.handler = testserver.AnotherProcess(t, rig.database)
 	answered := make(chan *httptest.ResponseRecorder, 2)
 	go func() { answered <- rig.send(nodeOperationsAgent, nodeOp("move", upper, "under", lowerReason)) }()
-	go func() { answered <- rig.send(nodeOperationsAgent, nodeOp("move", lower, "under", upperReason)) }()
+	go func() { answered <- elsewhere.send(nodeOperationsAgent, nodeOp("move", lower, "under", upperReason)) }()
 	apitest.AwaitLockWaiters(t, rig.database, 2)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let the moves go: %v", err)

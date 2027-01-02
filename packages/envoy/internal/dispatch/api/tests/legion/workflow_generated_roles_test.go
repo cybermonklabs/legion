@@ -1003,7 +1003,8 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 		t.Helper()
 		apitest.WriteHead(t, f.Database, repo, apitest.SettlementPull, head, "open", f.Issue.Key)
 		h.Exec(`update pull_request_heads set attribution_complete = true,
-			verified_head_repository = repo, verified_repository_head_sha = head_sha, verified_repository_event_at = event_at
+			verified_head_repository = repo, verified_repository_head_sha = head_sha, verified_repository_event_at = event_at,
+			verified_repository_pull_repository_id = pull_repository_id, verified_repository_pull_request_id = pull_request_id
 			where repo = $1 and number = $2 and issue_key = $3`, repo, apitest.SettlementPull, f.Issue.Key)
 	}
 	f.SetPlan(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"),

@@ -494,8 +494,8 @@ export function recordCheckResult(
   return post("/api/v1/issues/{key}/results", { body: input, params: { key: issue } }, options);
 }
 
-export function recordDeploy(input: Body<"/api/v1/deploys", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/deploys", { body: input }, options);
+export function recordDeploy(input: Body<"/api/v2/deploys", "post">, options: ApiOptions = {}) {
+  return post("/api/v2/deploys", { body: input }, options);
 }
 
 export function retractCheckResult(
@@ -635,6 +635,14 @@ export async function createIssue(input: Body<"/api/v1/issues", "post">, options
   const answer = await post("/api/v1/issues", { body: input }, options);
   if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
   return answer;
+}
+
+export function queueIssue(key: string) {
+  return patchIssue(key, { labels: ["legion"], status: "todo" });
+}
+
+export async function seedQueued(project: string, title: string) {
+  return queueIssue((await createIssue({ project, title })).key);
 }
 
 export function createAsk(
@@ -1283,10 +1291,10 @@ export function putStep(
 
 export function putIssueRoleHolders(
   key: string,
-  holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>
+  holders: NonNullable<Body<"/api/v2/issues/{key}/role-holder-set", "put">["holders"]>
 ) {
   return put(
-    "/api/v1/issues/{key}/role-holders",
+    "/api/v2/issues/{key}/role-holder-set",
     { body: { holders }, params: { key } },
     { actor: legionDaemonOf(key), as: "agent" }
   );

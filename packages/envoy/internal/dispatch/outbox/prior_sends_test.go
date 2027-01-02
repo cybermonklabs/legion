@@ -113,8 +113,8 @@ func (s *laneScene) requireUnmarked(t *testing.T, written []model.Event) {
 			t.Fatalf("event %d has published_at %v, attempt_count %d and next_attempt_at %v, want it unmarked with nothing scheduled",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
 		}
-		if _, _, reached := eventState(t, s.database, event.ID); len(reached) != 0 {
-			t.Fatalf("event %d records %v reached, want nothing", event.ID, reached)
+		if len(row.destinations) != 0 {
+			t.Fatalf("event %d records %v reached, want nothing", event.ID, row.destinations)
 		}
 	}
 }
@@ -403,13 +403,13 @@ func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 			if new.published_at is not null then raise exception 'the record fails'; end if;
 			return new;
 		end $$;
-		create trigger refuse_mark before update on events for each row execute function refuse_mark();
+		create trigger refuse_mark before update on event_delivery_state for each row execute function refuse_mark();
 	`); err != nil {
 		t.Fatalf("make the records fail: %v", err)
 	}
 	return func() {
 		t.Helper()
-		if _, err := s.database.Pool.Exec(t.Context(), `drop trigger refuse_mark on events`); err != nil {
+		if _, err := s.database.Pool.Exec(t.Context(), `drop trigger refuse_mark on event_delivery_state`); err != nil {
 			t.Fatalf("let the records succeed: %v", err)
 		}
 	}
@@ -417,7 +417,7 @@ func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 
 func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{s.url})
+	client, err := envoybustest.Connect([]string{s.url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the successor's publisher: %v", err)
 	}
@@ -436,7 +436,7 @@ func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) 
 
 func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
 	allow := scene.refuseMarks(t)
 	held := scene.proxy.WithholdFrom(laneSubjects()[1], "lane-event-005-only")
 	defer held.Drop()

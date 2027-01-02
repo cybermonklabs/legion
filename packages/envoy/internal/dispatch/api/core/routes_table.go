@@ -13,100 +13,57 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
 
-type WriteScope string
-
-const (
-	ScopeProject    WriteScope = "project"
-	ScopeSession    WriteScope = "session"
-	ScopeDeployment WriteScope = "deployment"
-	// withinProjectScope passes the row through by this class rather than by a name it compares.
-	ScopeProjectInBody WriteScope = "project-in-body"
-	// answer belongs to, so the project check passes it through (withinProjectScope) and this
-	ScopeNoWrite WriteScope = "no-write"
-)
-
-type IDRoute struct {
-	Kind            string
-	OrDefinition    bool
-	WithinIssue     bool
-	Blocks          bool
-	NotFound        apicode.Code
-	NotFoundMessage string
-	BlockNotFound   apicode.Code
-	Reason          string
-	Opaque          bool
-}
-
-func Resolves(route IDRoute) bool { return route.Kind != "" || route.Blocks }
-
-type Scopes []string
+func Resolves(route routing.IDRoute) bool { return route.Kind != "" || route.Blocks }
 
 var (
-	V2PersonScope  = RouteScopeSet{model.ScopePerson}
-	V2SettlesScope = RouteScopeSet{model.ScopePerson, model.ScopeApprove}
-	SettingsScope  = RouteScopeSet{model.ScopeSettings}
+	V2PersonScope  = routing.Scopes{model.ScopePerson}
+	V2SettlesScope = routing.Scopes{model.ScopePerson, model.ScopeApprove}
+	SettingsScope  = routing.Scopes{model.ScopeSettings}
 )
-
-// ScopeRule is the rule that admits a credential lacking the scopes of a route's caller kind: none
-// (NoScopeRule), where the scopes alone decide, or the rule of a project's registered Legion
-// controller (ControllerRule, controller_rule.go).
-type ScopeRule uint8
-
-const (
-	NoScopeRule ScopeRule = iota
-	ControllerRule
-)
-
-func (rule ScopeRule) String() string {
-	if rule == ControllerRule {
-		return "controller"
-	}
-	return ""
-}
 
 type RouteDecl struct {
 	Method      string
 	Pattern     string
-	Sight       SightClassForAPI
-	OwnerRules  []store.OwnerRule
+	Sight       routing.SightClass
+	OwnerRules  []ownerrule.Rule
 	Description string
 	Describe    func(*Server) string
 	Handler     func(*Server, http.ResponseWriter, *http.Request)
 
 	VariesOnAsks bool
 
-	Caller CallerRule
+	Caller routing.Caller
 
 	Successor Successor
 
 	TestHook TestHookMark
 
-	WriteClass writeScope
+	WriteClass routing.WriteScope
 
 	WritesContent bool
 
-	ID *IdRoute
+	ID *routing.IDRoute
 
 	HidesRow func(id string) error
 
 	ResolvesQueryIDPrefix bool
 
-	Read ReadEntry
+	Read routing.Read
 
 	ResultsScope bool
-	Judge        *JudgeAdmission
+	Judge        *routing.JudgeAdmission
 
 	DeploysScope bool
 
-	ProjectOf        ProjectPathForAPI
+	ProjectOf        routing.ProjectPath
 	TargetsPathIssue bool
 	SendsOnLaterPost bool
 
@@ -115,26 +72,30 @@ type RouteDecl struct {
 	ApproveOnly         bool
 	ApproveApprovalAsks bool
 
-	Delegation     DelegationWriteForAPI
+	Delegation     routing.DelegationWrite
 	DelegationRead bool
 
 	Shape RouteShape
 
 	HandlerKey HandlerKey
 
-	BodyLimit         RouteBodyLimit
+	BodyLimit         routing.BodyLimit
 	Replay            func(*Server) KeyedReplay
 	Resumes           bool
 	RefuseKey         func(s *Server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	Reread            keyedReread
 	AnswerHoldsSecret bool
 
-	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) bool
+	// AuthorizeStoredSuccess judges a repeat of a kept success and returns the answer that its caller gets: the stored
+	// bytes to pass the kept answer through, or a cut of them. Where it returns false it has written the answer itself,
+	// and the bytes are ignored.
+	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
+	WithholdsStoredSuccess func(*Server, *http.Request, []byte) (bool, error)
 
 	StatusChangeForm   bool
 	RefusesClosedOwner bool
 	AbsentFields       []asof.AbsentField
-	Freshness          Freshness
+	Freshness          routing.Freshness
 	Deadline           time.Duration
 	GoingExempt        string
 }
@@ -202,7 +163,11 @@ func SearchUnindexedSlotDescription(kind string) string {
 	return "A search of the present whose " + kind + " names only comments, documents or both waits for a meaning slot as any other search does where the server runs the meaning vector arms (DISPATCH_MEANING_VECTOR_ARMS on); with them off it takes a meaning slot only if one is free, and with none answers by keywords alone, unmarked unless a search index is still being built."
 }
 
-const CommentPartiesDescription = "A comment delivers dispatch://agent/<session id> and dispatch://role/<token> references outside code to the named sessions and roles. Delivery is btw, aside or steer (the default). An inline [@Name](dispatch://person/<login>) link outside code or a person:<login> target adds the thread to the named person's Inbox if they can read its project and did not write the comment. A person citation without @ does not notify anyone. The response's people field lists the people reached. People do not count toward the limit of 10 session and role targets. A malformed target or an explicit person target whose login has never signed in is refused with 400 MENTION_INPUT."
+const BlockRangeAnchorDescription = "A comment may set anchor.block_range to a block ID, an exact range within that block, and the quote at that range. If the live document no longer holds that quote at that range in that block, the server refuses the comment with 409 ANCHOR_ORPHANED. "
+
+const CommentPartiesDescription = "A comment delivers dispatch://agent/<session id> and dispatch://role/<token> references in parsed prose or table cells outside blockquotes, code, and footnote definitions to the named sessions and roles. References in blockquotes are citations. " +
+	"Delivery is btw, aside or steer (the default). An inline [@Name](dispatch://person/<login>) link in the same eligible text or an explicit person:<login> target adds the thread to the named person's Inbox if they can read its project and did not write the comment. " +
+	"A person citation without @ does not notify anyone. The response's people field lists the people reached. People do not count toward the limit of 10 session and role targets. A malformed target or an explicit person target whose login has never signed in is refused with 400 MENTION_INPUT."
 
 func ReplyQuoteDescription(field, code string) string {
 	return fmt.Sprintf("Beside %[1]s, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without %[1]s, an empty quote and an occurrence below 0 are each 400 %[2]s, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",

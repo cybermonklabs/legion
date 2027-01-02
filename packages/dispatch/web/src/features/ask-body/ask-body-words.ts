@@ -1,6 +1,6 @@
 import { URGENCY_LABELS } from "../../components/list/urgency-words";
-import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
+import { EMPTY_DRAFT_REFUSAL } from "../writes/draft-store";
 import { stillSendingText } from "../writes/write-words";
 
 export const ASK_CARD_WORDS = Object.freeze({

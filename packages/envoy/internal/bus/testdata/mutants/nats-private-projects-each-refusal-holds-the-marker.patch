@@ -3,9 +3,9 @@
 # must fail: TestAPassWhereTheLeaderCannotOpenTheBlockOfItsKeys/no_completion_marker_and_only_keys_of_public_projects_refused
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -283,7 +283,7 @@
+@@ -296,7 +296,7 @@
  			} else {
- 				pass.Overtaken = true
+ 				pass.Overtaken, pass.Lost = true, append(pass.Lost, project)
  			}
 -			complete = complete && unnumbered && says.public()
 +			complete = false

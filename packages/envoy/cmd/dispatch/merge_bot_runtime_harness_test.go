@@ -5,6 +5,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -103,6 +105,7 @@ type runtimeStackMerge struct {
 	Layers          []int
 	Reads           int
 	Status, Message string
+	CommitMessage   string
 }
 
 type runtimeRun struct {
@@ -133,6 +136,7 @@ type runtimeScenario struct {
 	Name                      string
 	Failure                   string
 	OneCIJob                  bool
+	BuildService              bool
 	BazelOOM                  string
 	Cancel, FailFast, Scratch bool
 	ReRun                     bool
@@ -151,6 +155,13 @@ type runtimeScenario struct {
 	CIRuns                    map[int][]runtimeCIRun
 	Overflowed                []int
 	NoRecordRow               []int
+	CompletedReadAgo          time.Duration
+	// WholeGroup holds the bot's staging step until the bot's latest group holds every visible pull
+	// request, so its first staging holds them all. The window stores each pull request's readiness
+	// in a write of its own, and a pass between two of those writes judges part of the queue: without
+	// the hold the bot can stage that part first. awaitStaging, which waits for a staging of every
+	// visible pull request, needs it.
+	WholeGroup bool
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -178,10 +189,14 @@ type mergeBotRuntime struct {
 	pushRuns                                                         int
 	pushed                                                           map[string]string
 	sequence                                                         int
+	publishMu                                                        sync.Mutex
 	lastPublished                                                    uint64
 	ready                                                            chan struct{}
 	commands                                                         []map[string]any
 	assertions                                                       []runtimeAssertion
+	// stagingArtifactRead is set once fake GitHub serves the artifact of a staging's push run: the
+	// stale scenario's pull request heads move only after that (merge_bot_runtime_github_test.go).
+	stagingArtifactRead bool
 }
 type runtimeAssertion struct {
 	Name     string   `json:"name"`
@@ -351,6 +366,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.runs[run.ID] = run
 	}
 	h.database = storetest.Open(t)
+	requireProductionPools(t, serverPoolBudget(t, h.database.Pool.Config().ConnString()),
+		"this test's GitHub holds each merge queue read until the delivery intake binds, and at a scaled budget the merge "+
+			"window's passes that wait for that read and the two intake take-overs fill the lease pool")
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
 		t.Fatal(err)
 	}
@@ -384,6 +402,14 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	}
 	if mode == "off" || mode == "print" {
 		h.seedInactiveIntents()
+	}
+	if scenario.CompletedReadAgo > 0 {
+		if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_window_repositories
+			(repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
+			values ($1, 'main', $2, '{}', now() - $3::bigint * interval '1 microsecond', now() - $3::bigint * interval '1 microsecond')`,
+			runtimeRepo, h.base, scenario.CompletedReadAgo.Microseconds()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	_, h.nats = testnats.Start(t)
 	ci := makeCIStateBucket(t, h.nats)
@@ -475,7 +501,12 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.binary = cmdtest.BuildCommand(t, command)
 	}
 	dispatchSlots.reserve(t, 1)
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, time.Second.Microseconds()); err != nil {
+	claimedAgo := time.Second
+	if scenario.WholeGroup {
+		// A claim an hour ahead: no staging step runs until releaseWholeGroup moves it back.
+		claimedAgo = -time.Hour
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, claimedAgo.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
 	h.startServer()
@@ -506,10 +537,31 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		if err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, h.lastPublished), info.AckFloor.Stream >= h.lastPublished
+		h.publishMu.Lock()
+		last := h.lastPublished
+		h.publishMu.Unlock()
+		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, last), info.AckFloor.Stream >= last
 	})
 	close(h.ready)
+	if scenario.WholeGroup {
+		h.releaseWholeGroup()
+	}
 	return h
+}
+
+// releaseWholeGroup waits until the bot's latest group holds every visible pull request, then
+// lets the staging step that startMergeBotRuntime held run (WholeGroup).
+func (h *mergeBotRuntime) releaseWholeGroup() {
+	h.t.Helper()
+	st := mergebotstore.New(h.database.Pool)
+	testwait.Until(h.t, "the bot's group to hold every visible pull request", func() (withOutput[string], bool) {
+		group, found, err := st.LastGroup(h.t.Context(), runtimeRepo)
+		return readWith(fmt.Sprintf("want %d members: found=%t err=%v group %+v", h.visible, found, err, group), h.process.Output),
+			err == nil && found && len(group.Members) == h.visible
+	})
+	if _, err := h.database.Pool.Exec(h.t.Context(), `update merge_bot_staging_claims set claimed_at=now()-$2::bigint*interval '1 microsecond' where repo=$1`, runtimeRepo, time.Second.Microseconds()); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 func (h *mergeBotRuntime) pullFile(number int) string {
@@ -552,13 +604,85 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 		t.Fatalf("seed inactive push: %t %v", intended, err)
 	}
 }
+
+func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
+	h.t.Helper()
+	var s mergebot.Staging
+	testwait.Eventually(h.t, "the build-service staging to send its push", func() bool {
+		for _, row := range h.stagings() {
+			if row.Tester == mergebot.TesterBuild && row.SHA != "" && len(row.Pushes) == 1 && !row.Pushes[0].SentAt.IsZero() {
+				s = row
+				return true
+			}
+		}
+		return false
+	})
+	if s.Repo != runtimeRepo || s.StartedMode != mergebot.ModeLand || !s.EndedAt.IsZero() || s.Pushes[0].Run != 0 {
+		h.t.Fatalf("want an in-flight build-service staging in land mode: %+v", s)
+	}
+	const target = "//pkg:x_test"
+	push := s.Pushes[0].N
+	members := make([]mergebot.BuildReportMember, 0, len(s.Members))
+	for _, member := range s.Members {
+		members = append(members, mergebot.BuildReportMember{Number: member.Number, Head: member.Head})
+	}
+	batch := mergebot.BuildTargetReportBatch{
+		Run: mergebot.BuildTargetRun(s, push), Commit: s.SHA,
+		Reports: []mergebot.BuildTargetReport{{
+			Target: target, Result: "PASSED", Members: members,
+			Cases: []mergebot.BuildTestCase{{Name: "TestLanding", Status: "PASSED"}},
+		}},
+		Selection: &mergebot.BuildTargetSelection{
+			Commit: s.SHA, Base: s.BaseSHA, Reached: []string{target}, Universe: []string{target},
+			NotSelected: []string{}, Members: members,
+		},
+	}
+	body := runtimeJSON(h.t, batch)
+	ctx := h.t.Context()
+	publisher := lanerepair.Publisher{Bus: h.publisher}
+	if err := publisher.PublishBuildTargetReports(ctx, s.Repo, batch.Run, s.SHA, body); err != nil {
+		h.t.Fatalf("publish build target reports for %s: %v", batch.Run, err)
+	}
+	records := mergebotstore.New(h.database.Pool)
+	if err := records.AppendBuildEvent(ctx, mergebot.BuildEvent{
+		Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", Bound: true,
+		TargetReportsDigest: fmt.Sprintf("%x", sha256.Sum256(body)), At: time.Now().UTC(),
+	}); err != nil {
+		h.t.Fatalf("record the accepted build pass for %s: %v", batch.Run, err)
+	}
+	testwait.Eventually(h.t, "target report intake to prove the accepted build pass", func() bool {
+		evidence, err := records.GroupTargetReports(ctx, s, push)
+		if err != nil {
+			h.t.Fatalf("read target report proof for %s: %v", batch.Run, err)
+		}
+		return evidence != nil
+	})
+	return s
+}
+
 func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "10s",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_BROKER_SERVICE_ACCOUNT": h.broker.Account,
-		"DISPATCH_TEST_BROKER_IAM_URL":    h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
+		"DISPATCH_TEST_BROKER_IAM_URL":    h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1",
+		"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST": "1"}
 	env["GOMAXPROCS"] = "4"
+	env["PATH"] = os.Getenv("PATH")
+	if h.scenario.BuildService {
+		credentials := filepath.Join(h.t.TempDir(), "adc.json")
+		if err := os.WriteFile(credentials, runtimeJSON(h.t, map[string]string{
+			"type": "authorized_user", "client_id": "id", "client_secret": "secret", "refresh_token": "token",
+			"token_uri": h.githubURL + "/test-token",
+		}), 0o600); err != nil {
+			h.t.Fatal(err)
+		}
+		env["GOOGLE_APPLICATION_CREDENTIALS"] = credentials
+		env["STORAGE_EMULATOR_HOST"] = h.githubURL
+		env["DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"] = mergebot.TesterBuild
+		env["DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"] = buildTesterFile(h.t)
+		env["DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"] = uuid.NewString()
+	}
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"
 	}
@@ -600,14 +724,7 @@ func (h *mergeBotRuntime) publishPull(p runtimePull) {
 
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 	repo := map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
-	base := h.base
-	for _, lower := range h.pulls {
-		if p.BaseRef == h.headRef(lower.Number) {
-			base = lower.Head
-			break
-		}
-	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": h.pullBaseSHA(p), "repo": repo}}})
 }
 
 func (h *mergeBotRuntime) headRef(number int) string {
@@ -623,7 +740,7 @@ func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 		"action":       "submitted",
 		"repository":   map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
 		"review":       map[string]any{"id": 700 + p.Number, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
-		"pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": "main"}},
+		"pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": p.BaseRef}},
 	})
 }
 
@@ -695,6 +812,8 @@ func (h *mergeBotRuntime) acceptPulls() {
 }
 
 func (h *mergeBotRuntime) publish(event string, body map[string]any) {
+	h.publishMu.Lock()
+	defer h.publishMu.Unlock()
 	h.sequence++
 	id := fmt.Sprintf("runtime-%s-%d", event, h.sequence)
 	var decoded map[string]any
@@ -728,18 +847,30 @@ func (h *mergeBotRuntime) stagings() []mergebot.Staging {
 	}
 	return rows
 }
+
+// awaitStaging waits until the day's first staging, which must hold every visible pull request,
+// satisfies ready. Its runtime must hold the bot's staging step until the group holds them all
+// (WholeGroup), or the bot can stage part of them first. A first staging of fewer ends the test at
+// once, rather than waiting for a later staging of all of them.
 func (h *mergeBotRuntime) awaitStaging(name string, ready func(mergebot.Staging) bool) mergebot.Staging {
+	h.t.Helper()
+	if !h.scenario.WholeGroup {
+		h.t.Fatalf("awaitStaging(%q) waits for a staging of all %d visible pull requests: start the runtime with runtimeScenario.WholeGroup", name, h.visible)
+	}
 	var got mergebot.Staging
+	partial := false
 	testwait.Until(h.t, name, func() (withOutput[string], bool) {
 		rows := h.stagings()
-		for _, s := range rows {
-			if len(s.Members) == h.visible {
-				got = s
-				return readWith(fmt.Sprintf("%+v", s), h.process.Output), ready(s)
-			}
+		if len(rows) == 0 {
+			return readWith("stagings []", h.process.Output), false
 		}
-		return readWith(fmt.Sprintf("stagings %+v", rows), h.process.Output), false
+		got = rows[0]
+		partial = len(got.Members) != h.visible
+		return readWith(fmt.Sprintf("%+v", got), h.process.Output), partial || ready(got)
 	})
+	if partial {
+		h.t.Fatalf("%s: the first staging holds %d of the %d visible pull requests: %+v", name, len(got.Members), h.visible, got)
+	}
 	return got
 }
 func (h *mergeBotRuntime) assert(name, check string, controls []string, ok bool, observed any) {

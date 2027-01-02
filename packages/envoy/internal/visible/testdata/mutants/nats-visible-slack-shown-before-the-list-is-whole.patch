@@ -5,6 +5,9 @@
 # must fail: TestJudge/channel-list-absent
 # must fail: TestRecordedVisibility/slack-list-unread
 # must fail: TestRecordedVisibility/slack-list-absent
+# package: ./internal/catchup/copies/
+# must fail: TestACopyFromSlackIsOfNoProject/list_unread_and_a_full_member
+# must fail: TestACopyFromSlackIsOfNoProject/list_partial_and_a_full_member
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -134,9 +134,6 @@

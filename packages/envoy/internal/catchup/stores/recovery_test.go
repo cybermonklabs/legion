@@ -2,7 +2,6 @@ package stores
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"testing/synctest"
@@ -79,7 +78,7 @@ func TestMissingOrUnmatchedRecoveryLossIsRetryable(t *testing.T) {
 
 func TestRecoveryConfirmationKeepsAnUnreadableLossUnknown(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const listed = `{"config":{"name":"KV_envoy_fanout"},"state":{"subjects":{"$KV.envoy_fanout.loss.log":1}},"cluster":{"leader":"n1"}}`
+	listed := listedInfo("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+".loss.log")
 	s := recordStore(t, fanoutInfo, missing, listed, missing, listed, missing)
 	err := s.confirmRecovery(t.Context(), "current", "log")
 	require.ErrorIs(t, err, ErrRecoveryNotSettled)
@@ -212,7 +211,7 @@ func recoveryListEntry(t *testing.T) listentry.Entry {
 func TestUnrecoveredListWritesNeedNoRecoveryLoss(t *testing.T) {
 	info := string(snapshotInfo(bus.Stream, "current", 9))
 	const subject = "notifications.envoy.list.ses_a"
-	const listed = `{"config":{"name":"ENVOY_NOTIFICATIONS"},"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`
+	listed := listedInfo(bus.Stream, subject)
 	message := string(snapshotValue(subject, 7))
 	answers := &fanoutAnswers{pending: []fanoutExchange{
 		{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: info},
@@ -238,13 +237,7 @@ func recoveryInfo(t *testing.T, stream, identity string, metadata map[string]str
 	for key, value := range metadata {
 		all[key] = value
 	}
-	body, err := json.Marshal(map[string]any{
-		"config":  map[string]any{"name": stream, "metadata": all},
-		"state":   map[string]any{"first_seq": 1, "last_seq": 9},
-		"cluster": map[string]any{"leader": "n1"},
-	})
-	require.NoError(t, err)
-	return string(body)
+	return string(infoAnswer(stream, all, map[string]any{"first_seq": 1, "last_seq": 9}))
 }
 
 func recoveryLossExchanges(t *testing.T, store, loss string) []fanoutExchange {
@@ -345,7 +338,7 @@ func TestPendingRecoveryHidesAnIdentityChangeAndMissingNumber(t *testing.T) {
 
 func TestPendingRecoveryHidesAnUnreadableList(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const listed = `{"config":{"name":"ENVOY_NOTIFICATIONS"},"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`
+	listed := listedInfo(bus.Stream, native.SessionListPrefix+"ses_a")
 	info := recoveryInfo(t, bus.Stream, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
 	s := recordStore(t, info, missing, listed, missing, listed, missing, info, fanoutInfo, missing, fanoutInfo, fanoutInfo)
 	got, err := s.ReadList(t.Context(), "ses_a")
@@ -356,7 +349,7 @@ func TestPendingRecoveryHidesAnUnreadableList(t *testing.T) {
 
 func TestPendingRecoveryHidesAnUnreadableLoss(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const listed = `{"config":{"name":"KV_envoy_fanout"},"state":{"subjects":{"$KV.envoy_fanout.loss.mailboxes":1}},"cluster":{"leader":"n1"}}`
+	listed := listedInfo("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+".loss.mailboxes")
 	info := recoveryInfo(t, native.MailboxStream, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
 	s := recordStore(t, info, string(snapshotValue("mailbox.ses_a", 7)), info, fanoutInfo, missing, listed, missing, listed, missing)
 	got, err := s.ReadMailbox(t.Context(), 7)
@@ -410,7 +403,7 @@ func TestAListRereadWithPendingRecoveryLeaksNoWriteFacts(t *testing.T) {
 			entry, after := recoveryListEntry(t), uint64(0)
 			if conflict {
 				exchanges = append(exchanges,
-					fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", body: `{"subjects_filter":"notifications.envoy.list.ses_a"}`, answer: `{"config":{"name":"ENVOY_NOTIFICATIONS"},"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`},
+					fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", body: `{"subjects_filter":"notifications.envoy.list.ses_a"}`, answer: listedInfo(bus.Stream, native.SessionListPrefix+"ses_a")},
 					fanoutExchange{subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", body: `{"last_by_subj":"notifications.envoy.list.ses_a"}`, answer: string(snapshotValue(native.SessionListPrefix+"ses_a", 7))},
 				)
 			} else {
@@ -441,7 +434,7 @@ func TestMatchingRecoveryLossKeepsRawListWriteIdentity(t *testing.T) {
 	const loss = `{"value":"11111111111111111111111111111111","before":"","through":"0","at":"1798240800000","stream_id":"current"}`
 	exchanges := append([]fanoutExchange{{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: info}}, recoveryLossExchanges(t, "log", loss)...)
 	exchanges = append(exchanges,
-		fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", body: `{"subjects_filter":"notifications.envoy.list.ses_a"}`, answer: `{"config":{"name":"ENVOY_NOTIFICATIONS"},"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`},
+		fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", body: `{"subjects_filter":"notifications.envoy.list.ses_a"}`, answer: listedInfo(bus.Stream, native.SessionListPrefix+"ses_a")},
 		fanoutExchange{subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", body: `{"last_by_subj":"notifications.envoy.list.ses_a"}`, answer: string(snapshotValue(native.SessionListPrefix+"ses_a", 7))},
 		fanoutExchange{subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", body: `{"last_by_subj":"notifications.envoy.list.ses_a"}`, answer: string(snapshotValue(native.SessionListPrefix+"ses_a", 7))},
 		fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: info},
@@ -511,7 +504,7 @@ func TestRecoveryConfirmationDoesNotRecurseIntoFanout(t *testing.T) {
 
 func TestAFirstListWriteHidesAnUnreadableSubjectDuringRecovery(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const listed = `{"config":{"name":"ENVOY_NOTIFICATIONS"},"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`
+	listed := listedInfo(bus.Stream, native.SessionListPrefix+"ses_a")
 	info := string(snapshotInfo(bus.Stream, "current", 9))
 	recovered := recoveryInfo(t, bus.Stream, "restored", map[string]string{"envoy_recovery.before": "current", "envoy_recovery.through": "6"})
 	s := recordStore(t, info, listed, missing, listed, missing, recovered, fanoutInfo, missing, fanoutInfo, fanoutInfo)

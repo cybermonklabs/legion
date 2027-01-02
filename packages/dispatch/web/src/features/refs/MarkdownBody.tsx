@@ -13,7 +13,9 @@ import { createPortal } from "react-dom";
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
+import type { TransformReferenceAnchors } from "./markdown-anchors";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import { ATTACH_BATCH } from "./markdown-paint";
 import { nodeCount } from "./node-count";
 import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
@@ -30,11 +32,9 @@ import { isSessionMessage, type TextSource } from "./text-references";
 import { TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
 import { UnfurlRead } from "./Unfurl";
 import {
-  ATTACH_BATCH,
   type BeforeMarkdownAttach,
   MarkdownPortals,
   type PaintMarkdown,
-  type TransformReferenceAnchors,
   useRenderedMarkdown,
 } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
@@ -65,6 +65,9 @@ export function markFirstTextBlock(root: HTMLElement, marker: string | null): vo
 }
 
 const paintBlock: PaintMarkdown = (element, parsed, { serializer }, taskComments, beforeAttach) => {
+  if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
+    window.__taskDrawingProbe?.("paintBlock", parsed, taskComments);
+  }
   const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
@@ -111,6 +114,9 @@ function* buildBlockInSlices(
   engine: MarkdownEngine,
   taskComments: TaskCommentScope
 ): Generator<undefined, HTMLElement> {
+  if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
+    window.__taskDrawingProbe?.("buildBlockInSlices", parsed, taskComments);
+  }
   const element = document.createElement("div");
   const drawn = drawnTree(parsed, taskComments);
   for (let block = 0; block < drawn.childCount; block += 1) {
@@ -153,6 +159,9 @@ function* replaceBlockInSlices(
   taskComments: TaskCommentScope,
   beforeAttach?: BeforeMarkdownAttach
 ): Generator<SliceYield> {
+  if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
+    window.__taskDrawingProbe?.("replaceBlockInSlices", parsed, taskComments);
+  }
   const built = yield* buildBlockInSlices(parsed, engine, taskComments);
   beforeAttach?.(built);
   markFirstTextBlock(built, element.getAttribute("elementtiming"));
@@ -371,6 +380,7 @@ function PaintedBody({
         }
       } else {
         chipped.add(reference.route.key);
+        reference.anchor.removeAttribute("data-dispatch-authored-link");
         reference.anchor.replaceChildren();
         const time = reference.anchor.closest<HTMLElement>(`[${TIME_LINK_ATTRIBUTE}]`);
         chips.push({

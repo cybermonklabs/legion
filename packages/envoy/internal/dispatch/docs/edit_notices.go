@@ -257,7 +257,7 @@ func (s *Service) sendEditNoticeAsRead(ctx context.Context, artifactID string, s
 	var owner artifactOwner
 	var open, gone, sent bool
 	err := s.store.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "edit-notices", Subject: artifactID, Hold: -1,
+		Name: "edit-notices", Subject: artifactID,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
 			if gone = errors.Is(err, pgx.ErrNoRows); gone {

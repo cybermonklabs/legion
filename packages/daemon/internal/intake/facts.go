@@ -128,7 +128,8 @@ type DispatchIssue struct {
 
 	Recorded bool `json:"-"`
 
-	TodoMoveSeq int64
+	TodoMoveSeq        int64
+	ListedTodoByPerson bool
 
 	LabelSetter string
 
@@ -1940,7 +1941,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 	if err != nil {
 		return nil, err
 	}
-	if asker == nil || asker.Requester == "" || !ownStatusEvent(issue, asker.Status) {
+	if asker == nil || asker.Requester == "" || !OwnStatusEvent(issue, asker.Status) {
 		return settled, nil
 	}
 	if applied < 0 {

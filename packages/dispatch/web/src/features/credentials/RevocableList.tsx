@@ -27,7 +27,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
 type RevocableCell =
@@ -206,11 +206,12 @@ export function RevocableList<Row>({
       {}
       {refused === undefined ? null : (
         <p className={`mt-2 ${dangerText}`}>
-          {mutation.error instanceof SendStoppedError
-            ? stoppedWriteNote(`the revoke of ${rowName(refused)}`, "made", {
-                anew: "Pressing Revoke again sends a new revoke.",
-              })
-            : refusedNote(`revoke ${rowName(refused)}`, mutation.error)}
+          {doubtedNote(
+            mutation.error,
+            `the revoke of ${rowName(refused)}`,
+            "made",
+            "Pressing Revoke again sends a new revoke."
+          ) ?? refusedNote(`revoke ${rowName(refused)}`, mutation.error)}
         </p>
       )}
     </section>

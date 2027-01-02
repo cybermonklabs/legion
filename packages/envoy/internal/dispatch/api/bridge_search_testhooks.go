@@ -24,8 +24,6 @@ import (
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const SearchStepAsksAtCutForTest = searchkit.SearchStepAsksAtCutForTest
-
 const SearchStepDisplayForTest = searchkit.SearchStepDisplayForTest
 
 var ServerAwaitCrossProjectForTest = func(s *server, meaningCtx context.Context, cross <-chan []displaymodel.SearchResult, leg *searchkit.CrossProjectLeg) ([]displaymodel.SearchResult, *asks.CrossProject) {

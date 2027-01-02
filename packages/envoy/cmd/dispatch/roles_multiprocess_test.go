@@ -109,7 +109,7 @@ var workerTakeovers = []workerTakeover{
 		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
 			and exists (select from search_word_counts c where c.project_key = 'TAKE' and c.word = 'test' and c.items = (
 				select count(*) from search_items s where s.project_key = 'TAKE' and s.search @@ 'test'::tsquery))`},
-	{name: "key-fill", fill: "key_fills", doneSQL: `select count(*) > 0 and bool_and(done_at is not null) from key_fills`},
+	{name: "key-fill", fill: "key_fills", doneSQL: `select count(*) filter (where done_at > started_at) > 0 and bool_and(done_at is not null) from key_fills`},
 	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
 	{name: "anchor-artifact-spelling-fill", fill: "anchor_artifact_spelling_fill", doneSQL: `select done from anchor_artifact_spelling_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
@@ -156,10 +156,10 @@ var workerTakeovers = []workerTakeover{
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-pages-warm", unitTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
-	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
-	{name: "fill-task-run-starts", otherTest: bootRepairTakeoverTest},
+	{name: "seed-event-delivery-state", otherTest: bootRepairTakeoverTest},
 }
 
 func (row workerTakeover) passRan() lineWant {
@@ -504,7 +504,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobEmbeddingQueue, wait: 5 * time.Second, check: workerAloneSQL(`select exists (
 		select from embeddings where kind = 'issue' and id = 'ACME-1' and embedding is not null and model <> '' and embedded_at is not null)`)},
 	{job: jobKeyFill, wait: 5 * time.Second, seed: (*workerAloneRig).seedKeyFill, check: workerAloneSQL(
-		`select count(*) > 0 and bool_and(done_at is not null) from key_fills`)},
+		`select count(*) filter (where done_at > started_at) > 0 and bool_and(done_at is not null) from key_fills`)},
 	{job: jobSessionTuples, wait: 5 * time.Second, seed: (*workerAloneRig).seedSessionTuples, check: workerAloneSQL(
 		`select not exists (select from session_tuple_marks)`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
@@ -531,6 +531,10 @@ var workerAloneWork = []workerAloneRow{
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+	{job: jobSearchPagesWarm, unitTests: []string{
+		"TestAProcessWithTheOneKeywordListReadsTheSearchPages",
+		"TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase",
+	}},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -575,7 +579,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobMergeWindowReconcile, unitTests: []string{
 		"TestWindowReconcileReadsGitHubsCapturedAnswers",
 		"TestAPullRequestNoEventReachedGetsItsHeadRow",
-		"TestGitHubReadinessRepairsWhileCensusWaits",
+		"TestGitHubReadinessRepair",
 		"TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage",
 	}},
 	{job: jobMergeWindow, unitTests: []string{
@@ -619,10 +623,7 @@ var workerAloneWork = []workerAloneRow{
 		exists (select from schema_migrations where version = 20261222175305)
 		and exists (select from pg_index where indexrelid = to_regclass('public.issue_task_progress_rules_rule')
 			and indisvalid and indisready and indislive)`)},
-	{job: jobBootRepairs, seed: (*workerAloneRig).seedLegacyReview, check: workerAloneSQL(`select exists (
-		select from artifact_reviews r join artifacts a on a.id = r.artifact_id
-		where a.slug = 'legacy-review' and r.content_sha256_source = 'backfill'
-			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
+	{job: jobBootRepairs, seed: (*workerAloneRig).seedDeliveryState, check: workerAloneSQL(`select seeded from event_delivery_rollout`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
 	{job: jobTesterWaitNotices, seed: (*workerAloneRig).seedTesterWait, check: (*workerAloneRig).checkTesterWait, unitTests: []string{

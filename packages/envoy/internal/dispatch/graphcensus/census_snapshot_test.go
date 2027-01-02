@@ -95,7 +95,7 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 
 func storeCensusOf(t *testing.T, database *store.Store) *StoreReport {
 	t.Helper()
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), false)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}

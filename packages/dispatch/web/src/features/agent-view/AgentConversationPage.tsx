@@ -33,6 +33,7 @@ import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useFootInset } from "../../hooks/useFootInset";
+import { useUserPreference } from "../../hooks/userPreference";
 import {
   connectionDotConnecting,
   connectionDotFailed,
@@ -49,7 +50,12 @@ import {
 } from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
-import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
+import {
+  deliveryCapabilities,
+  deliveryModesOf,
+  MODE_LABELS,
+  noDeliveryLine,
+} from "../conversation/delivery";
 import { useSessionSendLandings } from "../conversation/held-sends";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
@@ -57,8 +63,7 @@ import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
-import { useUserPreference } from "../shell/userPreference";
-import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
@@ -290,9 +295,10 @@ export function AgentConversationPage({
   const shown = livePresence(status, listFact);
   const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
   const settings = sessionSettingsView(conversation, responding, replays);
+  const taken = useMemo(() => (agent === undefined ? [] : deliveryCapabilities(agent)), [agent]);
   const modes = useMemo(
-    () => deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES),
-    [agent?.capabilities, current]
+    () => deliveryModes(current ? taken : DELIVERY_CAPABILITIES),
+    [current, taken]
   );
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
@@ -385,13 +391,8 @@ export function AgentConversationPage({
           ? error.stopNoAnswerCause === "no_responder"
             ? "The stop reached no session. Nothing stopped."
             : null
-          : endedWithoutVerdict(error)
-            ? stoppedWriteNote(
-                what,
-                made,
-                error instanceof SendStoppedError ? { anew, stopped: error } : { anew }
-              )
-            : apiErrorMessage(error, "Could not stop the turn.");
+          : (doubtedNote(error, what, made, anew) ??
+            apiErrorMessage(error, "Could not stop the turn."));
     } finally {
       stopping.current = false;
     }
@@ -449,7 +450,7 @@ export function AgentConversationPage({
     sessionSwitch.pending ||
     (switchWrite.isPending && switchWrite.variables?.session === sessionId);
   const presence = shown === undefined ? undefined : STATUS[shown];
-  const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  const noDelivery = noDeliveryLine(taken);
   const footerRef = useRef<HTMLDivElement>(null);
   const footerRow = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -554,11 +555,12 @@ export function AgentConversationPage({
       {switchRefusal === null ? null : (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
           {}
-          {switchRefusal instanceof SendStoppedError
-            ? stoppedWriteNote("the switch", "sent", {
-                anew: "Picking a model or thinking level again sends a new switch.",
-              })
-            : `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+          {doubtedNote(
+            switchRefusal,
+            "the switch",
+            "sent",
+            "Picking a model or thinking level again sends a new switch."
+          ) ?? `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
         </p>
       )}
       {}

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"fmt"
+	"maps"
 
 	"net/http"
 	"reflect"
@@ -72,8 +73,9 @@ func (s *Server) authorityRefusal(ctx context.Context, q core.Queryer, caller mo
 		}
 	}
 	if access.AddressesSessions(route.Body) {
+		method, pattern := route.CalledAddress()
 		for _, session := range requestkit.SessionsAddressedBy(decoded.Body, r) {
-			if err := requestkit.OtherSessionRefusal(provedSession, route.Method, route.Pattern, session); err != nil {
+			if err := requestkit.OtherSessionRefusal(provedSession, method, pattern, session); err != nil {
 				return nil, err
 			}
 		}
@@ -87,8 +89,8 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 	for _, rule := range route.Authorities {
 		fault := ""
 		switch {
-		case rule.Where.Name == "" || len(rule.Scopes) == 0:
-			fault = "names no member or key, or no scope"
+		case rule.Where.Name == "" || (len(rule.Scopes) == 0) != rule.Anyone:
+			fault = "names no member or key, or not one of a scope and Anyone"
 		case rule.Absent && (rule.Where.In != core.PartQueryForAPI || rule.Value != ""):
 			fault = "holds a key's absence, which only a query key with no Value reads"
 		case rule.Where.In == core.PartQueryForAPI:
@@ -110,6 +112,26 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 		}
 		if fault != "" {
 			faults = append(faults, fmt.Sprintf("its authority rule %+v %s", rule, fault))
+		}
+	}
+	return append(faults, fieldsWithoutRight(route)...)
+}
+
+func fieldsWithoutRight(route core.ApiRoute) []string {
+	if route.Method != http.MethodPatch || len(route.Authorities) == 0 {
+		return nil
+	}
+	stated := map[string]bool{"actor": true}
+	for _, rule := range route.Authorities {
+		stated[rule.Where.Name] = stated[rule.Where.Name] || rule.Where.In == core.PartBodyForAPI
+	}
+	var faults []string
+	for _, typ := range access.BodyTypes(route.Body) {
+		for _, member := range slices.Sorted(maps.Keys(core.MembersDeclaredBy(typ))) {
+			if !stated[member] {
+				stated[member] = true
+				faults = append(faults, fmt.Sprintf("it lists who may change a field and not who may change %s: state its right in Authorities, or Anyone", member))
+			}
 		}
 	}
 	return faults

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -43,17 +45,22 @@ func (r backfillRequest) String() string {
 }
 
 type fakeInstallation struct {
-	id      int64
-	limit   int
-	answers int
-	omit    map[int]string
-	low     map[int]time.Duration
+	id          int64
+	limit       int
+	answers     int
+	omit        map[int]string
+	low         map[int]time.Duration
+	usedPercent int
+	usedUntil   time.Time
 }
 
 type fakeHead struct {
 	runs, suites, workflowRuns []map[string]any
 	statuses                   []map[string]any
 	failPage                   int
+	refusal                    string
+	shortReads                 int
+	nullPage, movedPage        bool
 }
 
 type backfillGitHub struct {
@@ -98,6 +105,13 @@ var tokenPattern = regexp.MustCompile(`^Bearer ghs_([a-z]+)$`)
 
 func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	request := backfillRequest{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, agent: r.Header.Get("User-Agent"), at: g.clock.Now()}
+	if r.URL.Path == "/graphql" {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			g.t.Errorf("read the GraphQL request: %v", err)
+		}
+		request.query = string(body)
+	}
 	g.mu.Lock()
 	var inst *fakeInstallation
 	if match := tokenPattern.FindStringSubmatch(r.Header.Get("Authorization")); match != nil {
@@ -136,12 +150,17 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	case inst == nil:
 		githubtest.Unexpected(g.t, w, r)
-	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
-		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":1,"remaining":%d}}}`, inst.limit, inst.limit-1)
+	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+		g.writeRollups(w, request.query)
 	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "commits":
 		head := g.heads[parts[4]]
 		if head == nil {
 			head = &fakeHead{}
+		}
+		if head.refusal != "" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": head.refusal, "documentation_url": "https://docs.github.com/rest", "status": "422"})
+			return
 		}
 		switch parts[5] {
 		case "check-runs":
@@ -168,8 +187,11 @@ func (g *backfillGitHub) rateHeaders(header http.Header, inst *fakeInstallation,
 	limit, remaining, reset := 5000, 4999, request.at.Add(time.Hour)
 	if inst != nil {
 		limit, remaining = inst.limit, inst.limit-1
+		if request.at.Before(inst.usedUntil) {
+			remaining, reset = inst.limit*(100-inst.usedPercent)/100, inst.usedUntil
+		}
 		if ahead, low := inst.low[request.n]; low {
-			remaining, reset = inst.limit*60/100, request.at.Add(ahead)
+			remaining, reset = inst.limit*50/100, request.at.Add(ahead)
 		}
 	}
 	header.Set("X-RateLimit-Limit", strconv.Itoa(limit))
@@ -210,6 +232,82 @@ func (g *backfillGitHub) writeStatusPage(w http.ResponseWriter, r *http.Request,
 		statuses = head.statuses[first:last]
 	}
 	_ = json.NewEncoder(w).Encode(statuses)
+}
+
+func (g *backfillGitHub) writeRollups(w http.ResponseWriter, body string) {
+	var asked struct {
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.Unmarshal([]byte(body), &asked); err != nil {
+		g.t.Errorf("decode the GraphQL request: %v", err)
+	}
+	first, _ := asked.Variables["first"].(float64)
+	data := map[string]any{}
+	for i := 0; ; i++ {
+		index := strconv.Itoa(i)
+		sha, named := asked.Variables["s"+index].(string)
+		if !named {
+			break
+		}
+		after, _ := asked.Variables["a"+index].(string)
+		head := g.heads[sha]
+		if head == nil {
+			head = &fakeHead{}
+		}
+		data["h"+index] = map[string]any{"object": head.commit(sha, int(first), after)}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+func (h *fakeHead) commit(sha string, first int, after string) any {
+	if h.refusal != "" {
+		return nil
+	}
+	suites := []map[string]any{}
+	for _, suite := range h.suites {
+		suites = append(suites, map[string]any{"databaseId": suite["id"], "status": strings.ToUpper(suite["status"].(string))})
+	}
+	return map[string]any{"oid": sha, "statusCheckRollup": h.rollup(first, after), "checkSuites": map[string]any{"nodes": suites}}
+}
+
+func (h *fakeHead) rollup(first int, after string) any {
+	if len(h.runs)+len(h.statuses) == 0 || after != "" && h.nullPage {
+		return nil
+	}
+	upper := func(value any) any {
+		if text, ok := value.(string); ok {
+			return strings.ToUpper(text)
+		}
+		return nil
+	}
+	nodes := []map[string]any{}
+	for _, run := range h.runs {
+		nodes = append(nodes, map[string]any{
+			"__typename": "CheckRun", "id": fmt.Sprintf("CR_%v", run["id"]), "databaseId": run["id"], "name": run["name"],
+			"status": upper(run["status"]), "conclusion": upper(run["conclusion"]),
+			"checkSuite": map[string]any{"databaseId": run["check_suite"].(map[string]any)["id"], "status": upper(run["status"])},
+		})
+	}
+	for _, status := range h.statuses {
+		nodes = append(nodes, map[string]any{
+			"__typename": "StatusContext", "id": fmt.Sprintf("SC_%v", status["id"]), "context": status["context"],
+			"state": upper(status["state"]), "createdAt": status["created_at"],
+		})
+	}
+	total := len(nodes)
+	if after == "" && h.shortReads > 0 {
+		h.shortReads--
+		nodes = nodes[:total-1]
+	}
+	begin, _ := strconv.Atoi(after)
+	end := min(begin+first, len(nodes))
+	page := nodes[begin:end]
+	if after != "" && h.movedPage {
+		page = nodes[begin-1 : end-1]
+	}
+	return map[string]any{"contexts": map[string]any{
+		"totalCount": total, "pageInfo": map[string]any{"hasNextPage": end < len(nodes), "endCursor": strconv.Itoa(end)}, "nodes": page,
+	}}
 }
 
 func fakeCheckRun(id, suite int64, sha, name, status, conclusion string) map[string]any {
@@ -265,11 +363,12 @@ type backfillRig struct {
 	clock   *clocktest.Fake
 	env     map[string]string
 	network http.RoundTripper
+	natsLog *slog.Logger
 }
 
 func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	t.Helper()
-	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start)}
+	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), natsLog: envoybustest.Logger(t)}
 	r.activateLongAgo()
 	r.clock.MoveAtEachArm(t)
 	_, r.natsURL = testnats.Start(t)
@@ -307,7 +406,7 @@ func (r *backfillRig) startIntake() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	connect := func(name string) (*envoybustest.Client, error) {
-		return envoybustest.Connect([]string{r.natsURL}, envoybustest.WithName(name))
+		return envoybustest.Connect([]string{r.natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(r.natsLog))
 	}
 	stop, err := delivery.StartDedicatedCIIntake(ctx, connect, r.db.Pool, storetest.RawLeases(r.t, r.db.Pool), nil, delivery.CIWindow{})
 	if err != nil {
@@ -391,7 +490,7 @@ func wholeRun(sha string, id, suite int64, name string) []string {
 func (r *backfillRig) run(args ...string) (int, string) {
 	r.t.Helper()
 	var out bytes.Buffer
-	code := runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network)
+	code := runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network, r.natsLog)
 	return code, out.String()
 }
 
@@ -430,19 +529,9 @@ func headRequests(requests []backfillRequest, sha string) []backfillRequest {
 	return named
 }
 
-func countedRequests(requests []backfillRequest) []backfillRequest {
-	var counted []backfillRequest
-	for _, request := range requests {
-		if request.path != "/rate_limit" {
-			counted = append(counted, request)
-		}
-	}
-	return counted
-}
-
 func tokenCalls(requests []backfillRequest, owner string) []backfillRequest {
 	var calls []backfillRequest
-	for _, request := range countedRequests(requests) {
+	for _, request := range requests {
 		if request.owner == owner {
 			calls = append(calls, request)
 		}

@@ -540,8 +540,12 @@ func TestAnInstallDuringAWriteThatDropsItsImageLinksAnswersWhatItStores(t *testi
 		write        func(ctx context.Context, service *Service, id string) (answer string, err error)
 		answers      func(text, token string) string
 	}{
-		{"an upload", calloutsDocument, func(ctx context.Context, service *Service, id string) (string, error) {
-			answered, err := service.ReplaceText(ctx, id, calloutsDocument+linked+prose+"\n", reuseAgent, nil)
+		{"an upload", "Outside paragraph.\n\nLast paragraph.\n", func(ctx context.Context, service *Service, id string) (string, error) {
+			base, err := replacementPrecondition(context.Background(), service, id)
+			if err != nil {
+				return "", err
+			}
+			answered, err := service.ReplaceText(ctx, id, calloutsDocument+linked+prose+"\n", reuseAgent, base)
 			return answered.Markdown, err
 		}, func(text, _ string) string { return text }},
 		{"an edit", calloutsDocument + linked, func(ctx context.Context, service *Service, id string) (string, error) {

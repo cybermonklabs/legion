@@ -109,6 +109,11 @@ func (s *Server) KnownSessionsOf(ctx context.Context, asked []string) ([]KnownSe
 		}
 	}
 
+	return s.KnownSessions(ctx, ids)
+}
+
+// KnownSessions reads the supplied IDs after their caller validates them.
+func (s *Server) KnownSessions(ctx context.Context, ids []string) ([]KnownSession, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, knownSessionsStatement, ids)
 	if err != nil {
 		return nil, err

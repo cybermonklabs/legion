@@ -28,6 +28,11 @@ var levelOnePrivateWakes = contracts.PrivateSubject("*", contracts.LegionWakeSub
 // (natslevel.MayOffer).
 const levelFourWaitingItems = kvSubjects + "envoy_waiting_items.>"
 
+// levelFourPrivacyAnswer are subjects that no program publishes or reads. The record of login level 4
+// denies them, and a release answers at a level only while it keeps each of the level's denies
+// (natslevel.MayOffer).
+const levelFourPrivacyAnswer = kvSubjects + "envoy_privacy_answer.>"
+
 const (
 	writerBrokerWake    = "kind:" + KindBrokerWake
 	writerCatchupStore  = "kind:" + KindCatchupStore
@@ -152,7 +157,7 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+bus.RoleGroupsBucket+".proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.TransfersBucket+".>", writerSessionMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+topology.PrivacyAnswerBucket+".>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
+		family(levelFourPrivacyAnswer, "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
 	}
 	for _, keys := range fanoutServiceKeys() {
 		rows = append(rows, family(kvSubjects+native.FanoutBucket+"."+keys, writerFanout, writerHeldOperator, writerStoreOperator))
@@ -205,7 +210,7 @@ func ProtectedFamilies() []ProtectedFamily {
 
 // holdMarkedBuckets are the stores that a hold marks, but for those whose keys are a family of their own.
 func holdMarkedBuckets() []string {
-	return append(bus.ListenerBuckets(), consumernames.SessionBucket, bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, native.ContextRecordsBucket)
+	return append(bus.ListenerBuckets(), consumernames.SessionBucket, bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, contextRecordsBucket)
 }
 
 type FamilyGrant uint8

@@ -34,7 +34,8 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
 	"GET /api/v2/access/projects/{key}/repositories":           "a listed reader's alone: every person, the control viewer among them, is refused 403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests":     "the session itself alone reads it: every person and every other session is refused 403 SESSION_SCOPE before anything is read",
-	"GET /api/v1/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk shows that a hidden question's stream answers as a missing one then",
+	"GET /api/v1/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARequestForAPrivateProjectsAskAnswersAsAMissingOne shows that a hidden question's stream answers as a missing one",
+	"GET /api/v2/asks/{id}/rewrite":                            "it is null until a model rewords a question, and no planted question was reworded; TestAFinalRouteStreamsAndHidesAsTheReplacedOne shows that a hidden question's rewrite answers as a missing one's",
 	"GET /api/v2/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk shows that a hidden question's stream answers as a missing one then",
 	"GET /api/v2/block-schema":                                 "the kinds of block a document may hold, no project's row",
 	"GET /api/v2/ci-reconcile-passes":                          "what each pass over GitHub's CI counted, over all repositories: numbers and no project's row",
@@ -56,7 +57,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/lens-kinds":                                   "the kinds of lens, no project's row",
 	"GET /api/v2/limit-set":                                    "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/limits":                                       "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v2/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v1/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v2/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
@@ -72,8 +72,9 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
-	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v2/merge-bot/target-reports":                     "the merge bot's test results and staged pull request heads, which the walk's server does not record; TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports holds it",
 	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label: numbers and heads of pull requests, no issue and no title",
+	"GET /api/internal/agents/{session_id}/task":               "the session itself alone reads it: every person and every other session is refused 403 RUN_REPORT_FORBIDDEN before anything is read; TestAWorkerReadsNoTaskOfAProjectThatItMayNotSee holds what the session itself may not see",
 	"GET /api/internal/openapi":                                "the description of the server's internal calls, no project's row",
 	"GET /api/v2/openapi":                                      "the description of the server's routes, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
@@ -90,6 +91,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
 	"GET /api/v1/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
 	"GET /api/v2/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
+	"GET /api/v2/schema":                                       "the kinds of block and of lens, and the server's own limits: no project's row",
 	"GET /api/v2/search-coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v1/search/coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
@@ -101,8 +103,6 @@ var sightBlindExempt = map[string]string{
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
 	"GET /api/v2/settings/text-model": "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/signins":             "the caller's own sign-ins and devices, no project's row",
-	"GET /api/v2/source-maps/{file}":  "a source map of the page that the server hands out, no project's row",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
@@ -174,7 +174,8 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //   - a key that the reader has already, on the rows that sightEchoes names: the issue's key or the
 //     document's address that this very request held, in the words of its refusal, and the project,
 //     topic or agent that stands in the reader's own token, session, mark or question. What an
-//     earlier request of the same reader held passes nothing;
+//     earlier request of the same reader held passes nothing, but at the two steps that are marked
+//     again: a run stopped and a document renamed give the caller's own words back;
 //   - what is decided: testdata/sight_decided.tsv names a kind, a route and a field in each line,
 //     and sightDecisions what each kind lets through and where that was decided. Only a value of
 //     the kind passes, so a title, a text or an issue's key in the same field is a leak. A field

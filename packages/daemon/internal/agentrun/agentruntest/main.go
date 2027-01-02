@@ -14,12 +14,16 @@ const (
 	Exit = "EXIT"
 )
 
+// UnchangedVariable makes the agent of Main one whose adapter keeps no ID of a message, when it is not empty.
+const UnchangedVariable = "AGENTRUNTEST_UNCHANGED"
+
 // Main is the agent as a program of its own: it serves the standard input and output, keeps its
 // conversations under CLAUDE_CONFIG_DIR, and does not return. A test binary calls it when it was
 // started as the agent.
 func Main() {
 	agent := &Agent{
 		ConfigDir: os.Getenv("CLAUDE_CONFIG_DIR"),
+		Unchanged: os.Getenv(UnchangedVariable) != "",
 		Play: func(turn *Turn) Outcome {
 			switch {
 			case strings.Contains(turn.Text(), Hold):

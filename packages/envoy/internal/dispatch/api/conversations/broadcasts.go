@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,9 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type broadcast struct {
@@ -116,23 +120,32 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(r.Context(), requested)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, false)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	visible := slices.DeleteFunc(slices.Clone(requested), func(sessionID string) bool { return !visibility.Seen[sessionID] })
+	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(r.Context(), visible)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
-				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
+					append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+			}
 			core.WriteError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again")
 			return
 		}
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, false)
+	seen, err := s.SeesAgentsAfterWait(r.Context(), w, visible...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	targets := resolveBroadcastTargets(requested, delivery, sessions, visibility.Seen)
+	maps.DeleteFunc(sessions, func(sessionID string, _ dispatchenvoy.Session) bool { return !seen[sessionID] })
+	targets := resolveBroadcastTargets(requested, delivery, sessions)
 	recipients := make([]BroadcastTarget, 0, len(targets))
 	excluded := make([]core.BroadcastExclusion, 0)
 	for _, target := range targets {
@@ -157,7 +170,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.Publish(r.Context(), events...)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
-	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
+	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
 }
 
 func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
@@ -167,7 +180,7 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, err
 	}
-	if !conversationkit.ValidDelivery(delivery) {
+	if !listenerwire.IsDeliveryMode(delivery) {
 		return nil, core.Errorf(apicode.BroadcastInput, "delivery must be one of btw, aside, steer")
 	}
 	seen := make(map[string]struct{}, len(sessionIDs))
@@ -213,11 +226,30 @@ func (s *Server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		return
 	}
 	excluded, err := s.excludedNow(r, who, point.Excluded)
+	if err == nil {
+		err = s.withholdHiddenCopies(ctx, point.BroadcastID)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
+	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
+}
+
+func (s *Server) withholdHiddenCopies(ctx context.Context, id string) error {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select id::text from messages where broadcast_id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("read the copies of broadcast %s: %w", id, err)
+	}
+	copies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the copies of broadcast %s: %w", id, err)
+	}
+	withheld, err := core.AttemptsWithheld(ctx, s.Deps.Store.Pool, copies...)
+	if withheld {
+		core.WithholdWriteRecipients(ctx)
+	}
+	return err
 }
 
 // excludedNow is what a broadcast left out, with an agent that the caller no longer sees as one that isn't there.
@@ -275,13 +307,13 @@ func (s *Server) laterBuildBroadcast(ctx context.Context, id string) error {
 }
 
 func resolveBroadcastTargets(
-	requested []string, delivery string, live map[string]dispatchenvoy.Session, seen map[string]bool,
+	requested []string, delivery string, live map[string]dispatchenvoy.Session,
 ) []BroadcastTarget {
 	targets := make([]BroadcastTarget, 0, len(requested))
 	for _, sessionID := range requested {
 		session, ok := live[sessionID]
 		switch {
-		case !ok, !seen[sessionID], session.State == dispatchenvoy.StateGone:
+		case !ok, session.State == dispatchenvoy.StateGone:
 			targets = append(targets, BroadcastTarget{sessionID: sessionID, reason: contracts.NoLiveSession})
 		case !apiaccess.AdvertisesDelivery(session, delivery):
 			targets = append(targets, BroadcastTarget{
@@ -433,7 +465,7 @@ func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, summaries)
+	routing.WriteJSON(w, http.StatusOK, summaries)
 }
 
 const (
@@ -547,7 +579,7 @@ func (s *Server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (BroadcastRead, error) {

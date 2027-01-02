@@ -163,6 +163,9 @@ func TestTheRecorderKeepsWhatASocketWroteOutOfTheNextSetup(t *testing.T) {
 	var got []string
 	for _, line := range lines {
 		said := line.Target
+		if line.Socket {
+			said += " opens a socket"
+		}
 		if line.Writes {
 			said += " writes"
 		}
@@ -171,7 +174,7 @@ func TestTheRecorderKeepsWhatASocketWroteOutOfTheNextSetup(t *testing.T) {
 		}
 		got = append(got, said)
 	}
-	if want := []string{`replay {"id":1}`, "/ws/marks writes", `replay {"id":3}`, "/marks"}; !slices.Equal(got, want) {
+	if want := []string{`replay {"id":1}`, "/ws/marks opens a socket writes", `replay {"id":3}`, "/marks"}; !slices.Equal(got, want) {
 		t.Fatalf("the recorder wrote %q, want %q", got, want)
 	}
 }

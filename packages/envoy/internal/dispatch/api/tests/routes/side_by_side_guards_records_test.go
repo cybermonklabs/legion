@@ -291,7 +291,7 @@ func editedSince(t *testing.T, g *guarding) {
 
 func uploadedSince(t *testing.T, g *guarding) {
 	t.Helper()
-	later := sideBySideTemplate(t, g.built.send).WithText("# Design\n\nThe text of another upload, since it was read.\n")
+	later := sideBySideTemplate(t, g.built.send).WithText("# Design\n\nThe text of another upload, since it was read.\n").WithMembers(uploadTokenRead(t, g))
 	sent := g.built.send
 	sent.raw, sent.contentType, sent.body = later.Body, later.Type, nil
 	g.caller(t, sent)
@@ -318,6 +318,11 @@ func deleteCountRead(t *testing.T, g *guarding) map[string]any {
 		t.Fatalf("the text of %s names %d deletes, want the one it has had", g.record, count)
 	}
 	return map[string]any{"delete_count": count}
+}
+
+func uploadDeleteCountRead(t *testing.T, g *guarding) map[string]any {
+	t.Helper()
+	return apitest.WithFields(uploadTokenRead(t, g), deleteCountRead(t, g))
 }
 
 func publishController(t *testing.T, g *guarding, revision int) {

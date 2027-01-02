@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -55,10 +56,11 @@ type settlement struct {
 	updates        [][]byte
 	stamp          []byte
 	places         settledPlaces
+	placing        []anchoredMark
 	full           bool
 	gone           bool
 	renamed        []stampedAsk
-	carried        map[string]model.Actor
+	unstored       map[string]model.Actor
 	reconciled     *pmdoc.Node
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
@@ -232,9 +234,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 
 func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return write(ctx, tx, func(b *store.WriteBatch) error {
-		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), `
-		select 1 from document_block_versions where artifact_id = $1 for no key update
-	`, artifactID)
+		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), refs.RevisionFenceLock, artifactID)
 		return nil
 	})
 }
@@ -336,7 +336,7 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 			return outcome
 		}
 	}
-	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
+	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.unstored); err != nil {
 		return st.abandon(err)
 	}
 	if err := recordChosenAskAuthors(ctx, tx, room, st.reconciliation.askAuthors); err != nil {
@@ -413,7 +413,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	st.places = decision.settledPlaces
+	st.places, st.placing = decision.settledPlaces, marks
 	if pmdoc.BlockIDRepairCount(st.read) > 0 || decision.outside {
 		rendering := s.renderingOf(st.doc)
 		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
@@ -447,7 +447,8 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	}
 
 	state.mu.Lock()
-	st.carried = state.recordStampedAskBlocks(st.renamed)
+	st.unstored = state.unstoredAskAuthors()
+	state.recordStampedAskBlocks(st.renamed)
 	if s.stopping.Load() || state.failed != nil {
 		s.unlockState(room, state)
 		s.discardSuppressedPersistence(room, st.slots...)
@@ -467,7 +468,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	}
 	st.credit.askSources = state.askSources()
 	state.mu.Unlock()
-	if err := recordStampedAskAuthors(ctx, st.tx, room, st.renamed, st.carried); err != nil {
+	if err := recordStampedAskAuthors(ctx, st.tx, room, st.renamed, st.unstored); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	return settleOn, settleOutcome{}
@@ -598,8 +599,16 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if st.reconciliation.changedTree() {
+		var lost map[anchorRowKey]bool
 		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
-			return s.rewriteLiveWithinItemLimit(ctx, doc, origin, st.reconciliation.writeLive)
+			return s.rewriteLiveWithinItemLimit(ctx, doc, origin, func(live *pmdoc.Node) (bool, error) {
+				changed, err := st.reconciliation.writeLive(live)
+				if err != nil || !changed {
+					return changed, err
+				}
+				lost, err = st.places.takeMarksWithoutPlace(live, st.placing)
+				return true, err
+			})
 		})
 		st.keep(slot, update)
 		if err != nil {
@@ -612,6 +621,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.refuseWrite(ctx, fmt.Errorf("write reconciled typed blocks: %w", err))
 		}
 		if slot != nil {
+			maps.Copy(st.places.doubtful, lost)
 			if err := ledger.storeRepair(ctx, tx, room, st.cursor, update); err != nil {
 				return settleDone, st.abandon(fmt.Errorf("store reconciled typed blocks: %w", err))
 			}

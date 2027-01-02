@@ -142,6 +142,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	if err != nil {
 		return BlockIndexing{}, false, err
 	}
+	indexing.numberHeld(texts.held)
 	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: links, stand: index.stand, placed: placed}
 	return indexing, true, nil
 }
@@ -253,7 +254,7 @@ func (s storedBlock) differs(node pmdoc.BlockOffset, markdown string, fits bool,
 // storedParents is the parent that the index of this version holds for each of nodes.blocks, "" for none.
 func storedParents(nodes versionNodes) []string {
 	stored := make([]string, len(nodes.blocks))
-	placed, parents, _ := placeBlocks(nodes)
+	placed, parents := placeBlocks(nodes)
 	for position, block := range placed {
 		if parents[position] >= 0 {
 			stored[block] = nodes.id(parents[position])

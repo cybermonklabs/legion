@@ -3,11 +3,13 @@
 package routes_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -208,7 +211,7 @@ func TestARealReadWaitingOnALockEndsAtTheDefault(t *testing.T) {
 	for _, row := range []struct {
 		name, path string
 	}{
-		{"the v2 issue read", "/api/v2/issues/" + key},
+		{"the v2 references read of an issue", "/api/v2/issues/" + key + "/references"},
 		{"the messages read at a past time", "/api/v1/issues/" + key + "/messages?as_of=" + url.QueryEscape(asOf)},
 		{"a read of several records", apitest.ReferenceReadsOf("v2", "/api/v1/issues/"+key+"/summary")},
 	} {
@@ -306,6 +309,57 @@ func TestAFileVersionWhoseOpenOutlivesTheDefaultSendsItsFile(t *testing.T) {
 	}
 }
 
+// A stream that sends nothing for longer than a read may take goes on, and the JSON read of the same
+// address ends at that bound.
+func TestASilentStreamOutlivesTheBoundThatEndsItsJSONRead(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"steer"})
+	definition, ask := rig.StoppedDefinition(), rig.Ask(apitest.RewriteQuestion)
+	rig.PressStopped(ask)
+	server, _ := apitest.AnswerSocketServer(t, rig.Handler, httpanswer.Options{Bounds: httpanswer.Bounds{Read: apitest.ApiReadBound}})
+	for _, row := range []struct{ name, path, id, runs, writes, locks string }{
+		{"a rewrite", "/api/v2/asks/" + ask + "/rewrite", ask,
+			`update ask_rewrites set heartbeat_at = now() + interval '1 hour' where ask_id = $1::uuid`,
+			`update ask_rewrites set draft = 'The store' where ask_id = $1::uuid`,
+			`lock table asks in access exclusive mode`},
+		{"a definition", "/api/v2/definitions/" + definition, definition,
+			`update definitions set heartbeat_at = now() + interval '1 hour' where id = $1::uuid`,
+			`update definitions set draft = '{"definitions": []}' where id = $1::uuid`,
+			`lock table definitions in access exclusive mode`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			apitest.SeedExec(t, rig.Database, "the run of "+row.name, row.runs, row.id)
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+row.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set("Accept", apitest.EventStream)
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			silent := time.NewTimer(2 * apitest.ApiReadBound)
+			<-silent.C
+			apitest.SeedExec(t, rig.Database, "the draft of "+row.name, row.writes, row.id)
+			line, err := bufio.NewReader(response.Body).ReadString('\n')
+			_ = response.Body.Close()
+			if err != nil || response.StatusCode != http.StatusOK || line != "event: draft\n" {
+				t.Fatalf("the stream that was silent for %s answered %d and then sent %q, %v, want 200 and the draft", 2*apitest.ApiReadBound, response.StatusCode, line, err)
+			}
+			tx, err := rig.Database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			if _, err := tx.Exec(t.Context(), row.locks); err != nil {
+				t.Fatal(err)
+			}
+			apitest.RequireReadTimeoutAnswer(t, apitest.ReadThroughBoundary(t, server, http.MethodGet, row.path), apitest.ApiReadBound, false)
+		})
+	}
+}
+
 func TestAReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
@@ -333,11 +387,41 @@ func TestAReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 		{"/api/v1/issues/" + issue, "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
 		{"/api/v1/people/alice/nodes", "select 1 from ties tie", "alice", 27470 * time.Millisecond},
 		{"/api/v1/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
+		{"/api/v2/artifacts/" + document.ID + "/versions/1", versionStatement, "# Slow", 36985 * time.Millisecond},
+		{"/api/v2/artifacts/" + document.ID + "?include=text&as_of=" + past, "from artifact_versions v where v.artifact_id = $1 and", "# Slow", 26795 * time.Millisecond},
+		{"/api/v2/issues/" + issue + "?include=design_gates", "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
+		{"/api/v2/issues?as_of=" + past, "matched) as total, i.in_page", `"items":`, 38 * time.Second},
+		{"/api/v2/projects/" + strings.SplitN(issue, "-", 2)[0] + "/issues?as_of=" + past, "matched) as total, i.in_page", `"items":`, 38 * time.Second},
+		{"/api/v2/nodes?person=alice", "select 1 from ties tie", `"items":`, 27470 * time.Millisecond},
+		{"/api/v2/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
 	} {
 		request := apitest.NewDispatchRequest(t, http.MethodGet, row.path, nil, "alice")
 		response := statements.Read(t, handler, request, map[string]time.Duration{row.statement: 2 * row.logged})
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), row.holds) {
 			t.Errorf("GET %s, one statement of which takes %s, answered %d %s, want 200 with %q", row.path, 2*row.logged, response.Code, response.Body.String(), row.holds)
+		}
+	}
+}
+
+func TestTheV2ReadsThatCompareAnIssuesChecksEndAtTheirOwnBound(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
+	issue := testserver.FileIssue(t, handler)
+	const bound = 208 * time.Second
+	for _, row := range []struct{ path, statement string }{
+		{"/api/v2/issues/" + issue + "/checks", ", issue_repo.own, issue_repo.resolved"},
+		{"/api/v2/issues/" + issue + "/close", checkkit.VerificationDocumentQuery},
+	} {
+		read := func(takes time.Duration) *httptest.ResponseRecorder {
+			request := apitest.NewDispatchRequest(t, http.MethodGet, row.path, nil, "alice")
+			return statements.Read(t, handler, request, map[string]time.Duration{row.statement: takes})
+		}
+		if whole := read(bound - time.Millisecond); whole.Code != http.StatusOK || !strings.Contains(whole.Body.String(), issue) {
+			t.Errorf("GET %s, one statement of which ends right before the %s bound, answered %d %s, want 200 with the issue", row.path, bound, whole.Code, whole.Body.String())
+		}
+		if cut := read(bound); cut.Code != http.StatusServiceUnavailable || !strings.Contains(cut.Body.String(), bound.String()) {
+			t.Errorf("GET %s, one statement of which takes the whole %s bound, answered %d %s, want 503 and the bound's name", row.path, bound, cut.Code, cut.Body.String())
 		}
 	}
 }

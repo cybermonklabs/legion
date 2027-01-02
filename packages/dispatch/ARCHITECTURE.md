@@ -56,6 +56,16 @@ Each concern goes through one module (paths under `web/src/`):
   Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
+- An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
+  A list itself keeps only the number of rows it may draw and its own press that is out, and a press whose read fails leaves that number as it was.
+  The server pages by offset, so a link that goes while a later page is out moves the rows behind it, and that page skips one.
+  The refresh that follows brings the row back; where it fails, the count can equal the rows drawn while one is missing, so Details keeps Show more over more than one page, and a press with no held row left to draw reads again from the first page.
+  A press that reads again and finds no more rows ends Show more until a later answer differs or a refresh fails, since the count can name a row that no page gives.
+  That end says only that no more rows can be read: a list that draws fewer rows than the pages hold still names how many are left.
+  A read keeps how many rows it was sent to reach, since the rows held or drawn when it fails do not say what somebody asked for: Retry goes on to that number, or to more where a later press or open asks for more.
+  `features/refs/referenced-by-model-fixture.ts` states these rules apart from the list's code and checks them after each event of a sequence.
+  Two checks beside it, in `features/refs/referenced-by-model-asked-fixture.ts`, take nothing from the list's code or from that model, so a mistake that both make still shows: no list draws more rows than were asked for, and no list that waits for rows is left without a read, those rows or Retry.
+
 - A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.
   An act that commits after a later one can still land among the read ones, so its pages overlap by one row too, and the read starts again when that row is another.
 
@@ -67,9 +77,9 @@ Each concern goes through one module (paths under `web/src/`):
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
-  The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
+  The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of a keyed write reads it through `endedWithoutVerdict`, and gives the last answer of Dispatch after the doubt.
   A row that names a conflict offers no Retry, so it reads `endedWithoutVerdict` alone: after a doubt it says the doubt and the last answer.
-  The alert of "Stop turn", the alert of a file's upload, the row of a broadcast, and each alert and each row of the Inbox's list that takes its words from `stoppedNote` or `keptNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
+  An alert takes the sentence from `doubtedNote` where it says in words of its own what the next press does, and from `stoppedNote` or `keptNote` where its Retry sends the same write.
   Where the handler gave that answer after a doubt, the alert and the row of Pending changes say the doubt and that answer, and the Retry goes by the answer as it does without a doubt.
   A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, a conflict (`isConflict`), and a version that is no longer the current one (`isPreconditionFailed`).
   A token whose projects are refused (`TOKEN_PROJECTS_INPUT`) is one of them, although the same request passes once the person can see the project again: the form then sends it as a new press.
@@ -80,7 +90,6 @@ Each concern goes through one module (paths under `web/src/`):
   The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
   The row in Pending changes of any write that names a version which is no longer the current one (`isPreconditionFailed`), such as an upload or an edit of a comment, says so and offers no Retry, since the row can only send the same version again.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
-  The other alerts have words of their own, and go by the last answer and by whether the reader stopped the write.
 
 - A write that two places draw: the row of the store, which Pending changes and the page both read by the write's subject, so neither says less than the other.
   A refused row stays until the reader discards it or presses anew, or until a Retry lands, and each place that draws its subject says it, whichever place made the Retry.
@@ -122,11 +131,36 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
+- What a request is for: each request carries one of the words `initial`, `interactive`, `background` and `write`, which `api/read-purpose.ts` gives it.
+  A read is `background` when the page starts it by itself, as for an event, a poll or the window's focus.
+  Only code that runs before the first `await` of a read still knows what the read started as.
+  A function that reads again after an `await` or in a timer therefore takes `sameRead()` before its first `await`, and makes each later read through it.
+  Without that, the later pages of a background read count as a person's, in the server's access log and in the budget of the next item.
+  Code that reads without an act of the person starts its read in `readingAs(backgroundRead(), ...)`.
+
+- Background reads: `api/background-budget.ts`, one budget for all tabs of a browser, because each tab reads again what an event changes.
+  Without it, one browser could send thousands of reads in a minute.
+  The budget gives 30 starts at once and then one each 750 ms, so that all tabs together start at most 120 background reads in any 60 seconds.
+  What a person does is not counted and never waits: a first load, a press, a write, and a view that opens and asks for a read.
+  The refresh scheduler (`api/query-refresh.ts`) takes a start before it begins a read.
+  A read that waits there is only owed: it blocks no button, and the person's own read of the same thing pays it.
+  Each background request that the scheduler did not count takes a start of its own in `api/client.ts`.
+  When a person asks for a read that waits there, its wait ends, also where the read shares a request with others (`promote` in `api/read-purpose.ts`).
+  A person who reaches the end of a list during the list's own refresh, or presses the button there, ends the wait of that refresh too, because the next page follows it (`pagingHeld` in `components/row-paging.ts`).
+  A view that only draws what the page holds, as an agent's name does, asks for no read and ends no wait.
+  The budget is one record in IndexedDB, and where the browser has Web Locks, the tabs take turns at it.
+  The tab that has the turn looks again at what it owes at least each 750 ms, so a read that an event names goes before a long list that still waits.
+  A hidden tab takes no start and gives up its turn.
+  The question who is signed in is therefore a person's read when another tab reports another person, when another tab closes in the middle of a sign-out, and when the server closes the live socket because the sign-in ended.
+  If it waited, a hidden tab would keep the former person's page, or hold back its person's writes.
+  A tab that IndexedDB refuses keeps a budget of its own, so several such tabs can pass the limit together.
+
 - A document's text after a rebuild: a rebuild from the latest saved version saves no new version, so it publishes no event; each place that draws a document reads its text again on a window focus after a failed read (`useTextAgainOnFocus` in `features/doc/live-text.ts`), and the document's other reads follow once the place has text.
   A page that the server closed reads the text with a request that starts after the close, since a read that was out can hold the answer from before the rebuild.
+  It reads the document's other data again only where that text is another object than the one it opened (`openedText` in `features/doc/ProofDocument.tsx`): TanStack Query keeps the old object where a read answers the same, and a text that changed and came back is a new one.
 
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.
-  A delivery view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.
+  A view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.
   It keeps its revisions, since the server can still send it a delta computed from them.
   A view that was refused because its reader does not see its issue or project loses its data at once, so no page draws beside the error what is hidden now; the server has then ended the subscription, so no delta follows.
   A view that was refused because its reader does not see its project is asked for again once `api/event-feed.ts` hears a change of project access or of an access group, or has missed events.
@@ -299,7 +333,7 @@ Each concern goes through one module (paths under `web/src/`):
 5. A header or row shows an element when the reader acts on it there, when it reports something wrong now or when it shows the item's place in a tree or an order, such as its parent or priority.
    Put each other property in Details as a label and value.
    Show a property once if it is already visible on the page at every width outside a closed disclosure.
-   Remove a property that seems to serve no reader only after its page's owner decides and the decision is recorded in Dispatch.
+   Remove a property only after a check finds that nobody uses it, and record that check in Dispatch first.
    At narrow widths all properties remain reachable as their groups wrap to the next line.
 
 6. A change in what is shown or where it appears follows a state the reader can see or set.

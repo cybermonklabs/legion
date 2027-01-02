@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,9 +15,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type backlogReopenRig struct {
@@ -31,6 +37,253 @@ type backlogReopenRig struct {
 }
 
 const backlogReopenTask = "check"
+
+func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
+	t.Parallel()
+	const before, after = "acme/widgets", "acme/gadgets"
+	for _, change := range []string{"repository correction", "task reopened"} {
+		for _, end := range []string{"failed", "stopped"} {
+			t.Run(change+"/"+end, func(t *testing.T) {
+				t.Parallel()
+				r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]string{"repo": before}, nil, asPerson)
+				st, sup := r.w.bootStore, r.w.outbox.supervisor
+				sup.deps.TaskClaim = st.HasTaskClaim
+				r.reconcile("to take the old task")
+				r.reconcile("to start its worker")
+				_, slot := r.read()
+				old, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+				if err != nil || !found || old.ProcessLocator == nil {
+					t.Fatalf("the original worker's launch = %+v, found %t, error %v", old, found, err)
+				}
+				m, unpin, found, err := sup.MachineOf(r.ctx, old.Claim)
+				if err != nil || !found {
+					t.Fatalf("read the original worker: found %t, error %v", found, err)
+				}
+				defer unpin()
+				if err := m.Handle(r.ctx, supervise.RequestDeliver{Claim: old.Claim, ID: old.BindingID, Task: "Check the work",
+					PlanTask: slot.Key, TaskLaunch: &old.TaskLaunch, TaskLaunchProof: old.TaskLaunchProof}); err != nil {
+					t.Fatal(err)
+				}
+				var finish supervise.Event = supervise.RequestStop{Claim: old.Claim, By: supervise.AskedByDaemon}
+				if end == "failed" {
+					finish = supervise.SessionConflict{Claim: old.Claim, Reason: "the session name belongs to another worker"}
+				}
+				if err := m.Handle(r.ctx, finish); err != nil {
+					t.Fatal(err)
+				}
+				m.Wait()
+				observed, err := r.rt.Probe(r.ctx, *old.ProcessLocator)
+				if err != nil || observed.Kind != runtime.Gone {
+					t.Fatalf("the original process = %+v, error %v, want proof it is gone", observed, err)
+				}
+				if err := st.RecordObservedTaskExit(r.ctx, old, observed); err != nil {
+					t.Fatal(err)
+				}
+				old, err = st.ReadTaskLaunch(r.ctx, old.TaskLaunch, old.TeamRun)
+				if err != nil || old.EndedAt == nil {
+					t.Fatalf("the original launch's recorded exit = %+v, error %v", old, err)
+				}
+				held, found, err := st.ReadClaim(r.ctx, old.Claim)
+				if err != nil || !found || held.Pending == nil || held.Pending.TaskLaunch == nil ||
+					*held.Pending.TaskLaunch != old.TaskLaunch ||
+					end == "failed" && held.State != supervise.StateFailed ||
+					end == "stopped" && held.State != supervise.StateQueued {
+					t.Fatalf("the %s worker must still hold the old delivery in the store: %+v, found %t, error %v", end, held, found, err)
+				}
+				wantRepo := after
+				if change == "repository correction" {
+					dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]string{"repo": after}, nil, asPerson)
+				} else {
+					wantRepo = before
+					closed, err := r.client.CloseTaskRelease(r.ctx, r.issue, slot.Key,
+						dispatch.TaskReleaseClose{TeamRun: old.TeamRun, Attempt: old.Attempt})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := r.client.OpenTaskRelease(r.ctx, r.issue, slot.Key,
+						dispatch.TaskReleaseOpen{TeamRun: old.TeamRun, ReleaseID: closed.ReleaseID,
+							Ended: []dispatch.TaskLaunchEnd{{Attempt: old.Attempt, Number: old.Launch, BindingID: old.BindingID}}}); err != nil {
+						t.Fatal(err)
+					}
+					r.reconcile("to take the reopened task")
+				}
+				snapshot, next := r.read()
+				prior, found := taskAttemptOf(snapshot, old.Attempt)
+				if !found || prior.Current || prior.Report != nil || next.Attempt == "" || next.Attempt == old.Attempt || !next.LaunchReady {
+					t.Fatalf("the old unreported attempt must give way to a launch-ready attempt: prior %+v, slot %+v", prior, next)
+				}
+				starts, stops, releases := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Stop")), len(r.rt.CallsOf("Release"))
+				for range 3 {
+					r.reconcile("after Dispatch made the replacement ready")
+				}
+				got := r.rt.CallsOf("Spawn")[starts:]
+				if len(got) != 1 || got[0].Spec.Repository.String() != wantRepo || r.launches(next.Attempt) != 1 {
+					worker := m.View().Claim
+					t.Fatalf("replacement %s started %d workers and has launch %d; want one worker in %s. Claim state %s, pending %+v",
+						next.Attempt, len(got), r.launches(next.Attempt), wantRepo, worker.State, worker.Pending)
+				}
+				if len(r.rt.CallsOf("Stop")) != stops || len(r.rt.CallsOf("Release")) != releases || len(r.rt.CallsOf("Resume")) != 0 {
+					t.Fatal("the replacement touched the process or session of the ended launch")
+				}
+			})
+		}
+	}
+}
+
+func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
+	r.patch(map[string]string{"repo": "acme/widgets"})
+	st, sup := r.w.bootStore, r.w.outbox.supervisor
+	sup.deps.TaskClaim = st.HasTaskClaim
+	var logs syncBuffer
+	r.w.log = slog.New(slog.NewTextHandler(&logs, nil))
+	r.w.engine = workflow.New(r.w.records, workflow.Config{Project: r.w.dispatchProject, Repositories: testRepositories}, r.w.log, workflowtest.Core)
+	r.queue.lifecycleHandlers = []intake.Handler{r.w.engine}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	})
+	r.reconcile("to take the original task")
+	r.reconcile("to launch the original worker")
+	before, slot := r.read()
+	old, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+	if err != nil || !found || old.ProcessLocator == nil || len(r.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("original launch = %+v, found %t, error %v, starts %d", old, found, err, len(r.rt.CallsOf("Spawn")))
+	}
+	machine, unpin, found, err := sup.MachineOf(r.ctx, old.Claim)
+	if err != nil || !found {
+		t.Fatalf("read the original worker: found %t, error %v", found, err)
+	}
+	defer unpin()
+	conn := fake.NewConn()
+	sup.deps.Conns.(*fake.Conns).Register(old.Claim, conn)
+	process := issueRig{t: t, ctx: r.ctx}
+	process.sayReady(old.Claim, machine)
+	r.reconcile("to deliver the original task to its worker")
+	testwait.Returns(t, "the original worker to receive its task", machine.Wait)
+	oldSession := machine.Claim().Session
+	if allowed, err := r.client.TaskLaunchEligible(r.ctx, old.TaskLaunch, oldSession, old.TaskLaunchProof); err != nil || !allowed {
+		t.Fatalf("Dispatch did not authorize the original launch before the stop: eligible %t, error %v", allowed, err)
+	}
+	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != old.BindingID {
+		t.Fatalf("the original worker received %+v, want its bound delivery %s once", prompts, old.BindingID)
+	}
+	if _, err := st.Pool().Exec(r.ctx, `update issues set last_dispatch_seq = $2, handed_over = true,
+		dispatch_status = 'in_progress', repo = $3, github_repo = $3, default_branch = 'main'
+		where key = $1`, r.issue, before.Revision, "acme/widgets"); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := r.move("backlog")
+	todo := r.move("todo")
+	events := []string{intake.DispatchEventID(stop.Event), intake.DispatchEventID(todo.Event)}
+	applied, err := intake.Applied(r.ctx, st.Pool(), "dispatch", events)
+	if err != nil || stop.Revision <= before.Revision || todo.Revision <= stop.Revision ||
+		applied[events[0]] || applied[events[1]] || r.stoppedBy() != "" {
+		t.Fatalf("want the Stop and Todo committed and neither applied locally: before %d, stop %d, todo %d, applied %v, error %v",
+			before.Revision, stop.Revision, todo.Revision, applied, err)
+	}
+	q := r.queue
+	q.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		return r.w.applyTaskSnapshot(ctx, snapshot, r.client, nil)
+	}
+	readRoster := func() {
+		t.Helper()
+		pass := &rosterPass{}
+		q.mu.Lock()
+		q.pass = pass
+		q.mu.Unlock()
+		if err := q.readRoster(r.ctx); err != nil {
+			t.Fatalf("read the roster: %v", err)
+		}
+		testwait.Returns(t, "the roster's issue read to finish", pass.offered.Wait)
+		q.mu.Lock()
+		q.pass = nil
+		q.mu.Unlock()
+	}
+	for range 3 {
+		readRoster()
+	}
+
+	applied, err = intake.Applied(r.ctx, st.Pool(), "dispatch", events)
+	if err != nil || !applied[events[0]] || !applied[events[1]] || r.stoppedBy() != "" {
+		t.Fatalf("the roster applied %v, held by %q, error %v, want both the Stop and Todo applied with no hold left",
+			applied, r.stoppedBy(), err)
+	}
+	ended, err := st.ReadTaskLaunch(r.ctx, old.TaskLaunch, old.TeamRun)
+	if err != nil || ended.EndedAt == nil {
+		t.Fatalf("the roster left the original launch unended: %+v, error %v", ended, err)
+	}
+	var endRow record.OutboxRow
+	if err := st.Pool().QueryRow(r.ctx, `select id, kind, issue, payload from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'end_session' and payload->>'role' = 'tester'`, r.issue).
+		Scan(&endRow.ID, &endRow.Kind, &endRow.Issue, &endRow.Payload); err != nil {
+		t.Fatalf("read the workflow's end-session outbox row: %v", err)
+	}
+	runner := &outbox{pool: st.Pool(), records: r.w.records, trees: st, supervisor: sup,
+		project: r.w.projectID, dispatchProject: r.w.dispatchProject, now: time.Now, log: r.w.log}
+	if err := runner.runRow(pg.Worker(r.ctx, pg.ClassOutbox), endRow); err != nil {
+		t.Fatalf("run the workflow's end-session outbox row %d: %v", endRow.ID, err)
+	}
+	var endPending bool
+	if err := st.Pool().QueryRow(r.ctx, `select exists (select from outbox where id = $1)`, endRow.ID).Scan(&endPending); err != nil || endPending {
+		t.Fatalf("the workflow's end-session outbox row %d is still pending: %t, error %v", endRow.ID, endPending, err)
+	}
+	starts := func() []fake.Call {
+		return append(r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")...)
+	}
+	observed, err := r.rt.Probe(r.ctx, *old.ProcessLocator)
+	if err != nil || observed.Kind != runtime.Gone {
+		t.Fatalf("the original process = %+v, error %v, want it gone", observed, err)
+	}
+	if count := len(starts()); count != 1 {
+		t.Fatalf("the roster started %d workers before the resumed issue became active, want the original start only", count)
+	}
+
+	r.move("in_progress")
+	for range 3 {
+		readRoster()
+	}
+	after, next := r.read()
+	if next.Attempt == "" || next.Attempt == old.Attempt || !next.LaunchReady {
+		t.Fatalf("Dispatch at revision %d selected %+v, want a new launch-ready attempt after %s", after.Revision, next, old.Attempt)
+	}
+	replacement, found, err := st.LatestTaskLaunch(r.ctx, r.issue, next.Key, next.Attempt)
+	launched := starts()
+	if err != nil || !found || replacement.BindingID == "" || replacement.BindingID == old.BindingID ||
+		replacement.ProcessGeneration <= old.ProcessGeneration || replacement.ProcessLocator == nil || replacement.EndedAt != nil ||
+		replacement.ProcessLocator.Incarnation == old.ProcessLocator.Incarnation || len(launched) != 2 ||
+		launched[1].Spec.Claim != replacement.Claim || launched[1].Spec.Generation != replacement.ProcessGeneration {
+		t.Fatalf("the roster left Dispatch at revision %d with replacement %+v, found %t, error %v and %d total starts",
+			after.Revision, replacement, found, err, len(launched))
+	}
+	if allowed, err := r.client.TaskLaunchEligible(r.ctx, old.TaskLaunch, oldSession, old.TaskLaunchProof); allowed || !dispatch.ReportConflict(err) {
+		t.Fatalf("Dispatch did not refuse the original launch as stale: eligible %t, error %v", allowed, err)
+	}
+	replacementMachine, unpinReplacement, found, err := sup.MachineOf(r.ctx, replacement.Claim)
+	if err != nil || !found {
+		t.Fatalf("read the replacement worker: found %t, error %v", found, err)
+	}
+	defer unpinReplacement()
+	replacementConn := fake.NewConn()
+	sup.deps.Conns.(*fake.Conns).Register(replacement.Claim, replacementConn)
+	process.sayReady(replacement.Claim, replacementMachine)
+	readRoster()
+	testwait.Returns(t, "the replacement worker to receive its task", replacementMachine.Wait)
+	if prompts := replacementConn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != replacement.BindingID {
+		t.Fatalf("the replacement received %+v, want its new binding %s once", prompts, replacement.BindingID)
+	}
+	if prompts, count := len(conn.Prompts()), len(starts()); prompts != 1 || count != 2 {
+		t.Fatalf("the original connection received %d prompts and the runtime started %d processes, want 1 prompt and 2 starts", prompts, count)
+	}
+	replacementSession := replacementMachine.Claim().Session
+	if allowed, err := r.client.TaskLaunchEligible(r.ctx, replacement.TaskLaunch, replacementSession, replacement.TaskLaunchProof); err != nil || !allowed {
+		t.Fatalf("Dispatch did not authorize the replacement launch: eligible %t, error %v", allowed, err)
+	}
+}
 
 func newBacklogReopenRig(t *testing.T) *backlogReopenRig {
 	t.Helper()
@@ -250,8 +503,11 @@ func TestRepositoryCorrectionStartsOneTaskWorkerAfterDaemonRestart(t *testing.T)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := r.client.ConfirmTaskLaunch(r.ctx, r.issue, launch.Attempt, launch.Launch,
-					taskLaunchBinding(snapshot, attempt, slot, launch, taskAgentKey(snapshot, attempt))); err != nil {
+				binding, err := taskLaunchBinding(snapshot, attempt, slot, launch, taskAgentKey(snapshot, attempt))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.client.ConfirmTaskLaunch(r.ctx, r.issue, launch.Attempt, launch.Launch, binding); err != nil {
 					t.Fatal(err)
 				}
 			}

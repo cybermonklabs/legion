@@ -78,18 +78,19 @@ var runtimeOwned = func() map[string]bool {
 	owned := map[string]bool{
 		"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true, "LEGION_CONTROLLER": true,
 		"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
-		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
+		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_NATIVE_NATS_URL": true, "ENVOY_URL": true,
 		"DISPATCH_URL": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
-		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
+		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true, "CODEGRAPH_BUILD_LOCK": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
 		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
 		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true, claudeRuntimeVariable: true,
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		launcher.TestPGVariable:          true,
+		launcher.ProbeAddressVariable:    true,
 		runtime.SessionExclusiveVariable: true,
 		runtime.SystemPromptArmsVariable: true,
 	}
@@ -543,9 +544,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
-	if spec.AgentProgram != "" && spec.Role != claim.RoleImplementer {
-		return launch{}, refuse("the %s reads no task of its own from Dispatch, and only the %s runs its program through the launcher: order the %s without an agent program",
-			spec.Role, claim.RoleImplementer, spec.Role)
+	if spec.AgentProgram != "" && !claim.ByCommand(spec.Role) {
+		return launch{}, refuse("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s. Order the %s without an agent program",
+			spec.Role, runtime.JoinRoles(claim.RolesByCommand), spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
@@ -905,7 +906,7 @@ func issueRoleSecrets(l launch) corev1.Volume {
 	for _, role := range l.roles {
 		dir := string(role)
 		dirs := l.gitHubDirs[role]
-		items := make([]corev1.KeyToPath, 1, 1+2*len(dirs)+2)
+		items := make([]corev1.KeyToPath, 1, 1+2*len(dirs)+1)
 		items[0] = corev1.KeyToPath{Key: LauncherTokenFile, Path: dir + "/" + launcher.RoleLauncherDir + "/" + LauncherTokenFile}
 		items = appendGhItems(items, dirs, dir+"/"+launcher.RoleGHDir+"/")
 		sources = append(sources, corev1.VolumeProjection{Secret: &corev1.SecretProjection{
@@ -925,15 +926,14 @@ func appendGhItems(items []corev1.KeyToPath, dirs []string, prefix string) []cor
 	if len(dirs) == 0 {
 		return items
 	}
-	items = slices.Grow(items, 2*len(dirs)+2)
+	items = slices.Grow(items, 2*len(dirs)+1)
 	for _, dir := range dirs {
 		items = append(items,
 			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: prefix + dir + "/" + ghconfig.HostsFile},
 			corev1.KeyToPath{Key: GitHubConfigKey(dir), Path: prefix + dir + "/" + ghconfig.ConfigFile},
 		)
 	}
-	return append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile},
-		corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: prefix + ghconfig.PrepushRepositoriesFile})
+	return append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile})
 }
 
 func (r *Runtime) agentSecretsVolumes(kind podKind, roles []claim.Role) []corev1.Volume {
@@ -1274,6 +1274,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if len(r.natsURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(r.natsURLs, ","))
 	}
+	if len(r.nativeNATSURLs) > 0 {
+		add("ENVOY_NATIVE_NATS_URL", strings.Join(r.nativeNATSURLs, ","))
+	}
 	if r.envoyURL != "" {
 		add("ENVOY_URL", r.envoyURL)
 	}
@@ -1386,6 +1389,7 @@ func (r *Runtime) handedAddresses(enrolled bool) []handedAddress {
 		{connectFlag, r.streamURL},
 		{"LEGION_DAEMON_URL", r.daemonURL},
 		{"ENVOY_NATS_URL", strings.Join(r.natsURLs, ",")},
+		{"ENVOY_NATIVE_NATS_URL", strings.Join(r.nativeNATSURLs, ",")},
 		{"ENVOY_URL", r.envoyURL},
 		{"DISPATCH_URL", r.dispatchURL},
 		{"AGENT_SECRETS_URL", brokerURL},

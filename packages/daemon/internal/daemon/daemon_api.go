@@ -108,6 +108,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 		keeper.ticks = p.keeperTicks
+		keeper.reads = p.launchReads
 	}
 
 	ready := &servingLatch{}

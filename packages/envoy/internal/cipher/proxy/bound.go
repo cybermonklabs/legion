@@ -39,13 +39,14 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// mintAgainBefore is how close to its expiry a minted value may come before the proxy reads the
-// grant again, which mints it again. Five minutes, so that no call starts on a token about to
-// end: a request the proxy carries may run for minutes - a long poll, a large upload - and a
-// token that lapses in the middle of one fails the call rather than being retried. It is the
-// broker's own margin for a GitHub scope's token (requests.MintAgainBefore): the broker serves a
-// scope's token only while more is left of it, so the read that reaches this margin is served a
-// new one rather than the token it is there to replace.
+// mintAgainBefore is how close to its expiry a minted value may come before the next request that
+// needs it reads the grant again, which mints it again. The watch of carried calls checks the grant
+// then with no value read, and mints nothing (carriedValues). Five minutes, so that no call starts
+// on a token about to end: a request the proxy carries may run for minutes - a long poll, a large
+// upload - and a token that lapses in the middle of one fails the call rather than being retried.
+// It is the broker's own margin for a GitHub scope's token (requests.MintAgainBefore): the broker
+// serves a scope's token only while more is left of it, so the read that reaches this margin is
+// served a new one rather than the token it is there to replace.
 const mintAgainBefore = requests.MintAgainBefore
 
 // nearExpiry reports whether a value that stops working at expires is within mintAgainBefore of
@@ -57,6 +58,8 @@ func nearExpiry(expires, now time.Time) bool {
 
 // storedRecheck is how long the proxy holds a stored value - one with no expiry of its own, such
 // as a person's gh or GitLab token - from the read that took it before it reads the grant again.
+// It is also how often the watch of carried calls checks a grant whose values held are spent by
+// their time alone (carriedValues): a stored value past it, or a minted value at its margin.
 // The full release checks can come to refuse a grant whose connection still reads as live: its
 // person leaves a Google group the secret's requesters tag names, which moves no policy version,
 // rereads no name and is no part of the connection read. Ten minutes is how long a stored

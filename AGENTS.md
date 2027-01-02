@@ -96,6 +96,6 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - `skills/dispatch-writing-specs/references/anti-patterns.md`: the rules a spec, a requirement and a check follow, and the patterns to keep out of them.
 
-- `docs/site/src/content/docs/legion/concepts.md`: admission, the design gate, the merge and verified close.
+- `docs/site/src/content/docs/legion/concepts.md`: admission, the design gate, the merge and the close.
 
 - `STRATEGY.md`: what Legion and Dispatch are for.

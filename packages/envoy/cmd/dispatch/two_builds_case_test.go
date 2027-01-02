@@ -23,6 +23,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -34,7 +35,7 @@ import (
 
 func connectRoomBus(t *testing.T, endpoint, role string, keys auth.SigningKeys) *envoybus.Rooms {
 	t.Helper()
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+role, []string{endpoint}, func(string) (string, bool) { return "", false }, natscred.Credential{}, keys.Derive(roombus.KeysInfo))
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+role, []string{endpoint}, func(string) (string, bool) { return "", false }, natscred.Credential{}, keys.Derive(roombus.KeysInfo), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect %s to the room bus: %v", role, err)
 	}

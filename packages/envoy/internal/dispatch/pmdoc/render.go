@@ -1022,15 +1022,19 @@ func holdsNul(node *Node) bool {
 	if held && strings.IndexByte(id, 0) >= 0 || attrsHoldNul(a.Block) || attrsHoldNul(a.carried) {
 		return true
 	}
-	if c, ok := nodeAttrCodecs[node.Type]; ok && a.Core != nil && c.holdsNul(a.Core) {
-		return true
+	if a.Core != nil {
+		if c, ok := nodeAttrCodecs[node.Type]; ok && c.holdsNul(a.Core) {
+			return true
+		}
 	}
 	for _, mark := range node.Marks {
 		if attrsHoldNul(mark.Attrs.carried) {
 			return true
 		}
-		if c, ok := markAttrCodecs[mark.Type]; ok && mark.Attrs.Core != nil && c.holdsNul(mark.Attrs.Core) {
-			return true
+		if mark.Attrs.Core != nil {
+			if c, ok := markAttrCodecs[mark.Type]; ok && c.holdsNul(mark.Attrs.Core) {
+				return true
+			}
 		}
 	}
 	return false

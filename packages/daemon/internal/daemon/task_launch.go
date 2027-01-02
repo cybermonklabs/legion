@@ -30,6 +30,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
+func (w *workflowRuntime) sendTaskTake(ctx context.Context, client dispatch.TaskWorkflowClient, saved store.SavedTaskTake) (refused bool, err error) {
+	var inputs []dispatch.WorkflowDependencyInput
+	if saved.TakeBasis != "" {
+		if err := json.Unmarshal([]byte(saved.TakeBasis), &inputs); err != nil {
+			return false, fmt.Errorf("read the saved dependency inputs for %s task %s: %w", saved.Issue, saved.Task, err)
+		}
+	}
+	grant, err := client.TakeTask(ctx, saved.Issue, saved.Task, dispatch.TaskTake{
+		TeamRun: saved.TeamRun, RequestID: saved.RequestID, ReadinessRevision: saved.ReadinessRevision, DependencyInputs: inputs,
+	})
+	if taskCustodyRefusal(err) {
+		return true, w.bootStore.RefuseTaskTake(ctx, saved)
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := w.bootStore.RecordTaskTake(ctx, saved, grant.Attempt); err != nil {
+		return false, err
+	}
+	w.readTaskIssueAgain(saved.Issue)
+	return false, nil
+}
+
 func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) error {
 	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
@@ -43,6 +66,13 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		return err
 	}
 	if !legacyProductionTask(slot.Key) && (pending || slot.Ready) {
+		if pending && slot.Ready && saved.ReadinessRevision < slot.ReadinessRevision {
+			refused, err := w.sendTaskTake(ctx, client, saved)
+			if err != nil || !refused {
+				return err
+			}
+			pending = false
+		}
 		if !pending {
 			var basis string
 			if len(slot.DependencyInputs) != 0 {
@@ -63,26 +93,8 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		if saved.Attempt != "" {
 			return nil
 		}
-		var inputs []dispatch.WorkflowDependencyInput
-		if saved.TakeBasis != "" {
-			if err := json.Unmarshal([]byte(saved.TakeBasis), &inputs); err != nil {
-				return fmt.Errorf("read the saved dependency inputs for %s task %s: %w", saved.Issue, saved.Task, err)
-			}
-		}
-		grant, err := client.TakeTask(ctx, saved.Issue, saved.Task, dispatch.TaskTake{
-			TeamRun: saved.TeamRun, RequestID: saved.RequestID, ReadinessRevision: saved.ReadinessRevision, DependencyInputs: inputs,
-		})
-		if taskCustodyRefusal(err) {
-			return w.bootStore.RefuseTaskTake(ctx, saved)
-		}
-		if err != nil {
-			return err
-		}
-		if err := w.bootStore.RecordTaskTake(ctx, saved, grant.Attempt); err != nil {
-			return err
-		}
-		w.readTaskIssueAgain(snapshot.Issue)
-		return nil
+		_, err := w.sendTaskTake(ctx, client, saved)
+		return err
 	}
 	if !slot.LaunchReady || slot.Attempt == "" || slot.ClosedAt != nil || slot.Cancelled {
 		return nil
@@ -674,6 +686,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			} else {
 				previous, recorded := taskAttemptOf(snapshot, p.TaskLaunch.Attempt)
 				ended := found && *p.TaskLaunch == launch.TaskLaunch && launch.EndedAt != nil
+				if !ended && recorded && !previous.Current && c.RunsNothing() && p.TaskLaunch.Task == slot.Key &&
+					p.TaskLaunchProof.TeamRun != "" && p.TaskLaunchProof.TeamRun == previous.TeamRun {
+					prior, err := w.bootStore.ReadTaskLaunch(ctx, *p.TaskLaunch, p.TaskLaunchProof.TeamRun)
+					if err != nil && !errors.Is(err, store.ErrTaskCustodyChanged) {
+						return err
+					}
+					ended = err == nil && prior.Claim == worker && prior.TaskLaunchProof == p.TaskLaunchProof && prior.EndedAt != nil
+				}
 				reported := recorded && previous.Report != nil && previous.Report.ForLaunch(snapshot.Issue, p.TaskLaunch.Attempt, p.TaskLaunch.Launch, c.Session)
 				if !ended && (!reported || c.State == supervise.StateWorking) {
 					return nil
@@ -755,10 +775,23 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 			}
 		}
+		if why := w.awaitsReport(launch, byCommand); why != "" {
+			w.log.Info("an ended task launch stays open in Dispatch", "issue", launch.Issue, "task", launch.Task,
+				"attempt", launch.Attempt, "launch", launch.Launch, "reason", why)
+			if w.taskIssues != nil {
+				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+				// A state that the launcher told before the read was owed brought none.
+				if w.awaitsReport(launch, byCommand) == "" {
+					w.taskIssues.retryNow(snapshot.Issue)
+				}
+			}
+			return nil
+		}
 		retirement, err := w.endTaskLaunch(ctx, launch)
 		if err != nil {
 			return w.launchRefused(ctx, client, issue, snapshot.Revision, slot, launch, err)
 		}
+		w.formerWaits.Delete(reportWait{launch.TaskLaunch})
 		if retirement.Receipt != nil {
 			w.readTaskIssueAgain(snapshot.Issue)
 			return nil
@@ -871,7 +904,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
 	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
-	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
+	binding, bindingErr := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	expected := taskSessionPlacement(snapshot, launch, attempt)
 	expected.Repository = cmp.Or(expected.Repository, binding.Repository)
 	var sandboxWorktree *string
@@ -988,7 +1021,20 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 	}
-	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
+	if bindingErr != nil {
+		if owed, err := w.taskLaunchOwed(ctx, client, slot, launch); dispatch.Missing(err) || err == nil && !owed {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
+			return err
+		}
+		return w.noticeTaskPlacementRefused(ctx, c.Role, launch, bindingErr)
+	}
+	plannedCheck := openingPullForDefaultCheck(snapshot, attempt) == nil && taskHasPlannedPullCheck(attempt)
+	if binding.Revision == "" && !(plannedCheck && identifiedPullHead(snapshot, binding.PullRequest)) &&
+		(binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		retained := false
 		if !podRuntime || podWorktrees {
 			retained, err = w.revisionlessImportedPull(ctx, snapshot, attempt, issue, launch, binding)
@@ -1106,6 +1152,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		(confirmed.Placement.PullRequest <= 0 || confirmed.Placement.Repository == "" || !preparedCommit(confirmed.Placement.Revision)) {
 		return store.ErrTaskCustodyChanged
 	}
+	opening := openingPullForDefaultCheck(snapshot, attempt)
+	renamed := attempt.PreparedPlacement == nil && confirmed.Placement.Repository != "" &&
+		(opening != nil && opening.RepositoryID > 0 && opening.PullID > 0 ||
+			plannedCheck && confirmed.Placement.RepositoryID > 0 && confirmed.Placement.PullID > 0)
+	revisionMatches := confirmed.Placement.Revision == binding.Revision
+	if plannedCheck && binding.Revision == "" {
+		revisionMatches = preparedCommit(confirmed.Placement.Revision)
+	}
 	if attempt.Definition.Check != nil {
 		delivery := report.CheckDelivery(attempt.Definition.DependencyInputs)
 		p := confirmed.Placement
@@ -1115,14 +1169,26 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	if binding.PullRequest > 0 && (confirmed.Placement.PullRequest != binding.PullRequest ||
-		!strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
+		!renamed && !strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || !revisionMatches) {
 		return store.ErrTaskCustodyChanged
 	}
-	if opening := openingPullForDefaultCheck(snapshot, attempt); opening != nil &&
-		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
+	if opening != nil && !opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
 	}
 	attachToProcess := binding.Session != "" && !resumeHeldSession
+	if reviewTask && !attachToProcess && !awaitingProcessSession {
+		p := confirmed.Placement
+		identity := &report.ResultPullRequest{RepositoryID: p.RepositoryID, PullID: p.PullID}
+		pull := taskLaunchPull(snapshot, p.Repository, p.PullRequest, identity, p.RepositoryID > 0 && p.PullID > 0)
+		if pull != nil && pull.State == "closed" {
+			reason := fmt.Errorf("pull request %s#%d closed without merging, so review task %s waits for it to reopen or for the plan to change",
+				pull.Repository, pull.Number, slot.Key)
+			w.deferTaskLaunch(launch, snapshot.Revision, "its review pull request closed", reason)
+			key := fmt.Sprintf("%s/%s#%d", snapshot.Issue, strings.ToLower(pull.Repository), pull.Number)
+			return w.noticeTaskLaunchOnce(ctx, snapshot.Issue, "pr-closed-unmerged", key,
+				record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
+		}
+	}
 	if attachToProcess || awaitingProcessSession {
 		byCommand = processByCommand
 	}
@@ -1311,6 +1377,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, recoverNotice, confirm, prepare)
+	}
+	if outsideTask && errors.Is(err, supervise.ErrLaunchesRanOut) {
+		err = errors.Join(err, w.noticeTaskLaunchFailure(ctx, m.View().Claim, launch))
 	}
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil
@@ -1731,7 +1800,7 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
 }
 
-func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) report.Binding {
+func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) (report.Binding, error) {
 	b := report.Binding{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ReadinessRevision: slot.ReadinessRevision, AgentKey: agent}
 	if attempt.Definition.Check != nil {
 		if delivery := report.CheckDelivery(attempt.Definition.DependencyInputs); delivery != nil {
@@ -1740,6 +1809,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		return b
 	}
 	opening := openingPullForDefaultCheck(snapshot, attempt)
+	followRename := attempt.PreparedPlacement == nil && opening != nil && opening.RepositoryID > 0 && opening.PullID > 0
 	for _, confirmed := range attempt.Launches {
 		p := confirmed.Placement
 		if confirmed.Number != saved.Launch || confirmed.Retired || p == nil {
@@ -1748,16 +1818,16 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		b.AgentKey = cmp.Or(confirmed.Agent, agent)
 		b.Repository, b.Revision, b.PullRequest = p.Repository, p.Revision, p.PullRequest
 		if opening != nil {
-			pull := taskLaunchPull(snapshot, opening.Repository, opening.Number, opening)
-			if pull == nil || p.PullRequest != opening.Number || !strings.EqualFold(p.Repository, opening.Repository) ||
+			pull := taskLaunchPull(snapshot, opening.Repository, opening.Number, opening, followRename)
+			if pull == nil || p.PullRequest != opening.Number || !followRename && !strings.EqualFold(p.Repository, opening.Repository) ||
 				p.Revision != pull.Head || !opening.MatchesIdentity(p.RepositoryID, p.PullID) {
 				b.Repository, b.PullRequest, b.Revision = opening.Repository, opening.Number, ""
 			}
 		}
-		return b
+		return b, nil
 	}
 	if legacyProductionTask(slot.Key) {
-		return b
+		return b, nil
 	}
 	if attempt.Definition.MergeOf != "" {
 		b.Repository = slot.TakeRepository
@@ -1771,32 +1841,123 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		b.Repository = *snapshot.Repository
 	}
 	if prepared := attempt.PreparedPlacement; prepared != nil {
-		pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening)
+		pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening, false)
 		if prepared.PullRequest <= 0 || prepared.PullRequest != b.PullRequest ||
 			!strings.EqualFold(prepared.Repository, b.Repository) || !preparedCommit(prepared.Revision) ||
 			opening != nil && pull == nil || pull != nil && (pull.State != "open" || pull.Head != prepared.Revision) {
-			return b
+			return b, nil
 		}
 		b.Revision = prepared.Revision
-		return b
+		return b, nil
 	}
-	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening); pull != nil {
+	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening, followRename); pull != nil {
+		if opening == nil && taskHasPlannedPullCheck(attempt) && (pull.RepositoryID != 0 || pull.PullID != 0) {
+			return b, nil
+		}
 		b.Revision = pull.Head
 		if attempt.Definition.Type == "production" && !taskUsesReviewRange(attempt.Definition) {
 			b.Revision = pull.Merge
 		}
-		return b
+		return b, nil
 	}
 	if b.PullRequest != 0 {
-		return b
+		return b, nil
 	}
-	for _, input := range slices.Backward(attempt.Inputs) {
-		if a, found := taskAttemptOf(snapshot, input.Attempt); found && a.Report != nil && input.Attests {
-			b.Revision = a.Report.Commit
-			break
+	if len(attempt.Launches) != 0 {
+		prior := attempt.Launches[len(attempt.Launches)-1]
+		if p := prior.Placement; prior.Number < saved.Launch && prior.EndResult != report.CheckoutMismatch && p != nil {
+			b.Repository, b.Revision, b.PullRequest = p.Repository, p.Revision, p.PullRequest
+			return b, nil
 		}
 	}
-	return b
+	revision, err := attestedTaskRevision(snapshot, attempt)
+	b.Revision = revision
+	return b, err
+}
+
+func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt) (string, error) {
+	var targets []*dispatch.WorkflowAttempt
+	var lastReported string
+	commits := map[string]bool{}
+	for _, input := range check.Inputs {
+		if !input.Attests {
+			continue
+		}
+		source, found := taskAttemptOf(snapshot, input.Attempt)
+		if !found || source.Report == nil {
+			continue
+		}
+		lastReported = source.Report.Commit
+		if source.Delivered || source.Report.Commit == "" {
+			continue
+		}
+		targets = append(targets, &source)
+		commits[source.Report.Commit] = true
+	}
+	if len(targets) == 0 {
+		return lastReported, nil
+	}
+	if len(commits) == 1 {
+		return targets[0].Report.Commit, nil
+	}
+
+	attempts := make(map[string]*dispatch.WorkflowAttempt, len(snapshot.Attempts))
+	for i := range snapshot.Attempts {
+		source := &snapshot.Attempts[i]
+		attempts[source.ID] = source
+	}
+	attested := make(map[string]string, len(targets))
+	for _, target := range targets {
+		attested[target.ID] = target.Report.Commit
+	}
+	for _, target := range targets {
+		seen, covered := map[string]bool{}, map[string]bool{}
+		var visit func(string)
+		visit = func(id string) {
+			if seen[id] {
+				return
+			}
+			seen[id] = true
+			if head := attested[id]; head != "" {
+				covered[head] = true
+			}
+			if source := attempts[id]; source != nil {
+				for _, input := range source.Inputs {
+					visit(input.Attempt)
+				}
+			}
+		}
+		visit(target.ID)
+		if len(covered) == len(commits) {
+			return target.Report.Commit, nil
+		}
+	}
+
+	defaultRepository := ""
+	if snapshot.Repository != nil {
+		defaultRepository = *snapshot.Repository
+	}
+	repositories := map[string]bool{}
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, cmp.Or(target.Task, target.Definition.ID))
+		repository := cmp.Or(target.Definition.Repository, defaultRepository)
+		if p := taskBindingPlace(snapshot, claim.TaskLaunch{Attempt: target.ID, Launch: target.Report.Launch}); p != nil {
+			repository = cmp.Or(p.Repository, repository)
+		}
+		if p := target.Report.PullRequest; p != nil {
+			repository = cmp.Or(p.Repository, repository)
+		}
+		if repository != "" {
+			repositories[strings.ToLower(repository)] = true
+		}
+	}
+	slices.Sort(names)
+	task, inputs := cmp.Or(check.Task, check.Definition.ID), strings.Join(names, ", ")
+	if len(repositories) > 1 {
+		return "", fmt.Errorf("task %q attests inputs %s in different repositories. Give each repository its own check", task, inputs)
+	}
+	return "", fmt.Errorf("task %q attests inputs %s at different revisions and none contains the others. Add a task that joins them and include it in attests, or set pull_request on the check", task, inputs)
 }
 
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
@@ -1959,6 +2120,21 @@ func taskBindingPlace(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunc
 	return nil
 }
 
+func taskHasPlannedPullCheck(attempt dispatch.WorkflowAttempt) bool {
+	task := attempt.Definition
+	return attempt.PreparedPlacement == nil && task.PullRequest > 0 && task.Type != "production" &&
+		!legacyProductionTask(attempt.TaskKey) && (task.Role == "tester" || task.Role == "reviewer" ||
+		task.Role == "acceptance" || task.Type == "testing" || task.Type == "reviewing" || len(task.Attests) > 0)
+}
+
+// identifiedPullHead reports whether Dispatch has read the head of an identified pull request with this
+// number, under any repository name. Only then can Dispatch choose the revision of a planned check.
+func identifiedPullHead(snapshot dispatch.WorkflowSnapshot, number int) bool {
+	return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
+		return pull.Number == number && pull.Head != "" && (pull.RepositoryID != 0 || pull.PullID != 0)
+	})
+}
+
 func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
 	definition := attempt.Definition
 	plan := snapshot.Plan
@@ -1983,16 +2159,16 @@ func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt disp
 	return opening
 }
 
-func taskLaunchPull(snapshot dispatch.WorkflowSnapshot, repository string, number int, opening *report.ResultPullRequest) *dispatch.WorkflowPull {
+func taskLaunchPull(snapshot dispatch.WorkflowSnapshot, repository string, number int, opening *report.ResultPullRequest, followRename bool) *dispatch.WorkflowPull {
 	if number == 0 {
 		return nil
 	}
 	for i := range snapshot.PullRequests {
 		pull := &snapshot.PullRequests[i]
-		if pull.Number == number && strings.EqualFold(pull.Repository, repository) {
-			if opening != nil && !opening.MatchesIdentity(pull.RepositoryID, pull.PullID) {
-				return nil
-			}
+		if pull.Number != number || opening != nil && !opening.MatchesIdentity(pull.RepositoryID, pull.PullID) {
+			continue
+		}
+		if followRename || strings.EqualFold(pull.Repository, repository) {
 			return pull
 		}
 	}

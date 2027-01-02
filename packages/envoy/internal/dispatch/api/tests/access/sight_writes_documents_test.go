@@ -148,7 +148,8 @@ func (w *sightWalk) documents(writer sightCaller) {
 			}
 			ask("a remark on the "+what+"'s document", post, v+"/artifacts/{id}/comments", at+"/comments", map[string]any{"body": "A remark." + cite})
 			ask("a question on the "+what+"'s document", post, v+"/artifacts/{id}/asks", at+"/asks", map[string]any{"question": "Which way, given dispatch://" + cited + "?"})
-			ask("the "+what+"'s document renamed", patch, v+"/artifacts/{id}", at, map[string]any{"name": slug + ", renamed.md"})
+			w.try(writer, "", sightWrite{step: "the " + what + "'s document renamed", method: patch, pattern: v + "/artifacts/{id}", path: at,
+				body: map[string]any{"name": slug + ", renamed.md"}, headers: trees, sent: []string{cited}, again: true})
 			settled(document)
 			w.tour.Listener.Mu.Lock()
 			w.tour.Listener.Interests[sightVisibleDocumentFollower] = []string{contracts.DispatchDocumentSubject(apitest.SightSeen, slug, ">")}
@@ -167,7 +168,11 @@ func (w *sightWalk) documents(writer sightCaller) {
 		} else {
 			ask("the parent's approval of the visible issue", post, v+"/issues/{key}/parent-approvals", on+"/parent-approvals", map[string]any{"spec_version": 1})
 		}
-		planned := w.send(sightCaller{login: "alice"}, sightWrite{step: "a plan", method: post, path: "/api/v1/issues/" + visible + "/artifacts", body: map[string]any{"name": "plan.md", "content": "# Plan\n\nThe plan for " + short + "." + cite + "\n"}})
+		uploads := "/api/v1/issues/" + visible + "/artifacts"
+		planned := w.send(sightCaller{login: "alice"}, sightWrite{step: "a plan", method: post, path: uploads, body: map[string]any{
+			"name": "plan.md", "content": "# Plan\n\nThe plan for " + short + "." + cite + "\n",
+			"precondition": apitest.UploadBaseNamed(w.t, w.f.Rig.Handler, uploads, "plan.md"),
+		}})
 		if plan := sightMadeAt(planned, "artifact", "id"); plan != "" {
 			settled(plan)
 			var version int
@@ -194,12 +199,12 @@ func (w *sightWalk) documents(writer sightCaller) {
 				ask("a decision kept", post, v+"/artifacts/{id}/blocks/{block_id}/keep", v+"/artifacts/"+choices+"/blocks/keep-"+short+"/keep", map[string]any{"text_sha256": sum})
 			} else {
 				ask("a decision kept", put, v+"/issues/{key}/decisions/{block_id}/state", on+"/decisions/keep-"+short+"/state", map[string]any{"state": "kept", "text_sha256": sum})
-				ask("a document's decision kept", put, v+"/artifacts/{id}/decisions/{block_id}/state", v+"/artifacts/"+choices+"/decisions/keep-"+short+"/state", map[string]any{"state": "kept", "text_sha256": sum})
 			}
 		} else {
 			w.t.Errorf("seed a decision of the visible issue: %d %.400s", chosen.Code, chosen.Body.String())
 		}
 
+		pair("a lens on a hidden issue's spec", post, v+"/issues/{key}/lenses", on+"/lenses", map[string]any{"on": "dispatch://" + w.routed.above.Key + "/spec", "kind": graphstore.LensKindPreMortem})
 		lens := ask("a lens whose verdict cites a hidden issue", post, v+"/issues/{key}/lenses", on+"/lenses", map[string]any{"on": "dispatch://" + visible + "/spec", "kind": graphstore.LensKindPreMortem,
 			"verdict": "It holds." + cite, "findings": []string{"It takes an hour." + cite}})
 		address := sightMadeAt(lens, "address")
@@ -252,9 +257,11 @@ func (w *sightWalk) documents(writer sightCaller) {
 			rank([]string{visible, w.f.SeenWaiting}, []string{w.f.Seen.Issue}, []string{visible}, []string{w.f.Seen.Issue, w.f.SeenWaiting}))
 		pair("the rank order of visible and hidden issues", post, v+"/projects/{key}/delivery-rank", v+"/projects/"+apitest.SightSeen+"/delivery-rank",
 			rank([]string{visible, w.routed.above.Key, w.routed.below.Key}, []string{w.routed.waiting.Key}, []string{visible}, []string{w.routed.below.Key}))
-		w.try(writer, "", sightWrite{step: "a hidden follower's end on the visible issue", method: remove, pattern: v + "/issues/{key}/subscribers/{session_id}",
-			path: on + "/subscribers/" + sightVisibleIssueFollower, twin: on + "/subscribers/" + sightNobodysFollower, headers: trees, sent: []string{cited, hidden}})
-		pair("a hidden agent's end on the visible issue", remove, v+"/issues/{key}/subscribers/{session_id}", on+"/subscribers/"+hidden, nil)
+		if !first {
+			w.try(writer, "", sightWrite{step: "a hidden follower's end on the visible issue", method: remove, pattern: v + "/issues/{key}/subscribers/{session_id}",
+				path: on + "/subscribers/" + sightVisibleIssueFollower, twin: on + "/subscribers/" + sightNobodysFollower, headers: trees, sent: []string{cited, hidden}})
+			pair("a hidden agent's end on the visible issue", remove, v+"/issues/{key}/subscribers/{session_id}", on+"/subscribers/"+hidden, nil)
+		}
 	}
 	w.reset()
 }

@@ -380,20 +380,30 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 // session posted where it posted a final one (ran and refused by a reply, not_sent by a failed
 // receipt alone), and not_known for one still running whose only reply is the notice that it runs,
 // one accepted with no reply, and one the listener only stored (queued) and the session never
-// accepted. A message on the routed issue that names no target, one on an issue the session
-// claims, a person's reply to a message the session wrote on an issue with neither, and a person's
-// reply on an ask the session follows each reach the session through that route alone, and none is
-// marked. A message has no follow route (a follow routes ask and comment events alone), so the
-// follow is a comment's. Each list lists every item once.
+// accepted. A direct Send that the unavailable listener has not taken is marked while its delivery is
+// still pending; it is sent as the web app sends it, which waits for no delivery, since the
+// server's wait ends on its clock and the clock stands still here. A message on the routed issue
+// that names no target, one on an issue the session claims, a person's reply to a message the
+// session wrote on an issue with neither, and a person's reply on an ask the session follows each
+// reach the session through that route alone, and none is marked. A message has no follow route (a
+// follow routes ask and comment events alone), so the follow is a comment's. Each list lists every
+// item once.
 func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	t.Parallel()
-	var storeOnly atomic.Bool
+	var storeOnly, unavailable atomic.Bool
 	const role = "reviewer"
 	f := newAnswersFixtureOn(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
-		if !storeOnly.Load() || r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
 			return false
 		}
-		_, _ = w.Write([]byte(`{"event_id":"envelope-stored","recipient":"` + apitest.AnswersSession + `","state":"stopped","last_seen":1700000000000}`))
+		switch {
+		case unavailable.Load():
+			http.Error(w, `{"error":"the listener is restarting"}`, http.StatusServiceUnavailable)
+		case storeOnly.Load():
+			_, _ = w.Write([]byte(`{"event_id":"envelope-stored","recipient":"` + apitest.AnswersSession + `","state":"stopped","last_seen":1700000000000}`))
+		default:
+			return false
+		}
 		return true
 	}, func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/roles/"+role {
@@ -571,12 +581,35 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		t.Fatalf("the message sent to the session reached %v, want no copy on the session's own topic", topics)
 	}
 	if tag, err := f.Database.Pool.Exec(context.Background(), `
-		update events set published_destinations = published_destinations || $2::text
-		where type = 'message.created' and payload->>'id' = $1
+		update event_delivery_state set published_destinations = published_destinations || $2::text
+		where id in (select id from events where type = 'message.created' and payload->>'id' = $1)
 	`, bothSources, topic); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("add the session's topic to message %s's destinations: %v %v", bothSources, tag, err)
 	}
 	f.PublishedRecipient(t, "message.created", bothSources, apitest.AnswersSession)
+	unavailable.Store(true)
+	send := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/agents/"+apitest.AnswersSession+"/messages",
+		map[string]any{"body": "Are you there?", "delivery": "btw"}, "alice")
+	send.Header.Set(contracts.DispatchWebCapabilitiesHeader, contracts.WebCapabilitySendAtCommit)
+	response := httptest.NewRecorder()
+	f.Handler.ServeHTTP(response, send)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("send a message no listener takes: status=%d body=%s", response.Code, response.Body.String())
+	}
+	undelivered := apitest.DecodeBody[model.Message](t, response).ID
+	cases["a direct Send no listener took yet"] = targetedCase{ID: undelivered, Targeted: true}
+	requirePending := func(when string) {
+		t.Helper()
+		var delivery, intent string
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			select d.state, i.state from message_deliveries d
+			join delivery_intents i on i.post_id = d.message_id and i.attempt = d.attempt
+			where d.message_id = $1
+		`, undelivered).Scan(&delivery, &intent); err != nil || delivery != model.DeliveryStatePending || intent != model.IntentPending {
+			t.Fatalf("%s, the message no listener took has its delivery %q and its intent %q (%v), want both pending", when, delivery, intent, err)
+		}
+	}
+	requirePending("before the reads")
 
 	for _, version := range []int{1, 2} {
 		path := fmt.Sprintf("/api/v%d/agents/%s/answers?command_outcomes=true", version, apitest.AnswersSession)
@@ -619,6 +652,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 			}
 		}
 	}
+	requirePending("after the reads")
 	other := f.List(t, apitest.AnswersOther, "").Items
 	if !slices.ContainsFunc(other, func(item displaymodel.SessionAnswerWithTrees) bool {
 		return item.ID == copies[apitest.AnswersOther] && item.Targeted
@@ -796,8 +830,8 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 		f.PublishOutbox(t)
 		f.SetCommentDelivery(t, comment, apitest.AnswersSession, "failed")
 		putBack, err := f.Database.Pool.Exec(context.Background(), `
-		update events set published_at = null, published_destinations = '{}', next_attempt_at = now()
-		where type = 'comment.created' and payload->>'id' = $1
+		update event_delivery_state set published_at = null, published_destinations = '{}', next_attempt_at = now()
+		where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)
 	`, comment)
 		if err != nil || putBack.RowsAffected() != 1 {
 			t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)

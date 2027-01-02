@@ -31,6 +31,7 @@ import {
 } from "./api";
 import { recordClipboard } from "./clipboard";
 import { setDefaultFont } from "./default-font";
+import { readsBlocks } from "./document-reads";
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
@@ -1018,8 +1019,7 @@ test("the Verification view says nothing of a check's statements before the Veri
     const { ids, truth } = await openSettledView(page, seeded);
     expect(truth.loose, "the settled view draws a check that serves no statement").toEqual([]);
 
-    const blocksPath = `/api/v1/artifacts/${seeded.verificationArtifactId}/blocks`;
-    const blocksRoute = `**${blocksPath}`;
+    const blocksRoute = (url: URL) => readsBlocks(url, seeded.verificationArtifactId);
     const answered = (path: string) =>
       page.waitForResponse((response) => new URL(response.url()).pathname === path);
     const readsAnswered = () =>
@@ -1029,8 +1029,8 @@ test("the Verification view says nothing of a check's statements before the Veri
       ]);
     const out = new Set<Request>();
     page.on("request", (request) => {
-      const { pathname } = new URL(request.url());
-      if (pathname.startsWith("/api/") && pathname !== blocksPath) out.add(request);
+      const url = new URL(request.url());
+      if (url.pathname.startsWith("/api/") && !blocksRoute(url)) out.add(request);
     });
     page.on("requestfinished", (request) => out.delete(request));
     page.on("requestfailed", (request) => out.delete(request));

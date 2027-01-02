@@ -45,6 +45,24 @@ func TestCIGapWatchKeepsOldestWhenPendingMessagesAreMissing(t *testing.T) {
 	if !got.position.behindSince.Equal(now) {
 		t.Fatalf("quiet behind_since = %s, want %s", got.position.behindSince, now)
 	}
+	t.Run("until MaxAge on a dedicated stream", func(t *testing.T) {
+		stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 12, lastAppliedSeq: 10,
+			lastAppliedPublishedAt: now.Add(-time.Minute), consumerCreated: 7, behindSince: now}
+		reading := ciStreamReading{epoch: 1, metadataOnly: true, firstSeq: 9, lastSeq: 12, ackFloor: 10,
+			consumerCreated: 7, maxAge: time.Hour, now: now.Add(time.Hour - time.Second)}
+		young := findCIGaps(stored, reading, now)
+		if len(young.gaps) != 0 || !young.position.behindSince.Equal(now) {
+			t.Fatalf("one second short of MaxAge: finding = %+v, want no gap and the stored oldest time %s", young, now)
+		}
+		reading.now = now.Add(time.Hour)
+		old := findCIGaps(young.position, reading, now)
+		if len(old.gaps) != 1 || old.gaps[0].reason != ciGapOldestUncommitted || !old.gaps[0].from.Equal(now) {
+			t.Fatalf("at MaxAge: gaps = %+v, want one %s from the stored oldest time %s", old.gaps, ciGapOldestUncommitted, now)
+		}
+		if !old.position.behindSince.Equal(now) {
+			t.Fatalf("at MaxAge: behind_since = %s, want the stored oldest time %s", old.position.behindSince, now)
+		}
+	})
 }
 
 func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {

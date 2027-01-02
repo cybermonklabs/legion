@@ -265,7 +265,7 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 	if block, want := namedBlock(after, row.block), fmt.Sprintf("block %d", blocks[0]); block != want {
 		return fmt.Sprintf("the row names %s, and the comment stands in %s", block, want)
 	}
-	if row.quote == comment.quote && quoteAsWords(comment.quote).MatchString(pmdoc.TextContent(onePlaceTextblocks(after)[blocks[0]])) {
+	if row.quote == comment.quote && quotedOnItsMark(onePlaceTextblocks(after)[blocks[0]], comment) {
 		return ""
 	}
 	marked := onePlaceTextblocks(after)[blocks[0]].Children
@@ -308,8 +308,24 @@ func onePersonText(runs []*pmdoc.Node) string {
 	return text.String()
 }
 
-func quoteAsWords(quote string) *regexp.Regexp {
-	return regexp.MustCompile(`(^|\s)[\p{Ps}\p{Pi}\p{Pf}"']*` + regexp.QuoteMeta(quote) + `[\p{Pe}\p{Pi}\p{Pf}"'.,;:!?…]*($|\s)`)
+func quotedOnItsMark(block *pmdoc.Node, comment onePlaceAnchor) bool {
+	text, marked := " ", []bool{false}
+	for _, run := range block.Children {
+		words := pmdoc.TextContent(run)
+		text += words
+		marked = append(marked, slices.Repeat([]bool{carriesOnePlaceMark(run, comment.mark, comment.id)}, len(words))...)
+	}
+	asWords := regexp.MustCompile(`\s[\p{Ps}\p{Pi}\p{Pf}"']*(` + regexp.QuoteMeta(comment.quote) + `)[\p{Pe}\p{Pi}\p{Pf}"'.,;:!?…]*($|\s)`)
+	for from := 0; ; {
+		at := asWords.FindStringSubmatchIndex(text[from:])
+		if at == nil {
+			return false
+		}
+		if slices.Contains(marked[from+at[2]:from+at[3]], true) {
+			return true
+		}
+		from += at[2] + 1
+	}
 }
 
 func onePersonColumnFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePlaceStoredRow) string {
@@ -335,7 +351,7 @@ func onePersonColumnFault(comment onePlaceAnchor, before, after *pmdoc.Node, row
 		return "the comment is an orphan, though its table holds its words"
 	case draw(after) != draw(before):
 		return "the comment does not stand on all its own words and on them alone"
-	case withoutSpace(row.quote) != own && withoutSpace(row.quote) != withoutSpace(comment.quote):
+	case withoutSpace(row.quote) != own && !(row.quote == comment.quote && strings.Contains(own, withoutSpace(comment.quote))):
 		return fmt.Sprintf("the quote is %q, want the words of the marked cells and those that follow them without a break", row.quote)
 	}
 	return ""

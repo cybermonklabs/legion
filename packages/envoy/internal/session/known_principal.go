@@ -206,6 +206,10 @@ type Admission struct {
 
 func (a Admission) Revision() uint64 { return a.revision }
 
+// KnewSession says whether the bucket held a record of the session before this registration. It is also
+// true where the bucket is not open, so that nobody can tell.
+func (a Admission) KnewSession() bool { return a.notOpen || a.Recorded() }
+
 // WroteRow prevents an equality skip after this operation changed or may have changed its row.
 func (a Admission) WroteRow() Admission {
 	a.wroteRow = true

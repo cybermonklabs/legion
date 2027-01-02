@@ -66,19 +66,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("testdata/older_migration_bodies.txt names %d files that testdata/older_migrations.txt does not", extra)
 	}
 
-	afterMergeStatesListed := pgmigrate.Identity{Name: "20261125125702_after_merge_states.up.sql", Checksum: "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c"}
-	if older[afterMergeStatesListed.Name] != afterMergeStatesListed.Checksum {
-		t.Fatalf("testdata/older_migrations.txt does not list %s", afterMergeStatesListed)
-	}
-	afterMergeStates := embeddedByName[afterMergeStatesListed.Name]
-	olderRow := pgmigrate.Recorded{Version: afterMergeStates.Version, Identity: afterMergeStatesListed, Applied: afterMergeStatesListed.Checksum}
-	if _, err := pgmigrate.Reconcile([]pgmigrate.Migration{afterMergeStates}, []pgmigrate.Recorded{olderRow}); err != nil {
-		t.Fatalf("the runner refuses a database that applied %s against %s: %v", afterMergeStatesListed, afterMergeStates.Identity(), err)
-	}
-	if !olderFixtureKeeps(afterMergeStates, older, olderBodies) {
-		t.Fatalf("%s changed its body since testdata/older_migration_bodies.txt, so the preparation would leave it out under 20261203074731_deploy_fan_out", afterMergeStates.Identity())
-	}
-
 	// allMigrations is in version order, so pending keeps that order. A baseline is never one of
 	// this change's migrations: it runs only on a version table that records nothing, and the older
 	// release's database records every file it covers.
@@ -100,185 +87,23 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 	// wantAboveAccessRead is each of this change's migrations' exact locks above ACCESS
 	// SHARE on relations that existed before this change, keyed by migration stem, with each
-	// relation's lock modes in ascending alphabetical order. The two concurrent builds of the
-	// write advice's indexes hold events to SHARE UPDATE EXCLUSIVE, which no read or write of an
-	// event waits on, and the concurrent build of check_results_id_text holds check_results to the
-	// same lock. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
-	// of an issue waits on: the fillfactor change, the concurrent build of
-	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
+	// relation's lock modes in ascending alphabetical order.
 	wantAboveAccessRead := map[string]map[string][]string{
-		"20261223223505_document_block_position": {
-			"document_blocks": {"AccessExclusiveLock"},
+		"20261230110130_merge_bot_staging_departure_issues": {
+			"merge_bot_stagings": {"AccessExclusiveLock"},
 		},
-		"20261231101500_issues_search_spec_trigger_off": {},
-		"20261116081010_block_pointer_targets_present":  {},
-		"20261116172615_graph_nodes_proposed_index": {
-			"graph_nodes": {"ShareUpdateExclusiveLock"},
+		"20261230231800_merge_window_repairs_read_owed": {
+			"merge_window_repairs": {"AccessExclusiveLock"},
 		},
-		"20261117042519_block_moved_to_lens": {},
-		"20261122230406_interaction_source": {
-			"graph_nodes":  {"RowExclusiveLock"},
-			"graph_tuples": {"RowExclusiveLock"},
-		},
-		"20261122230407_graph_nodes_interaction_live_index": {
-			"graph_nodes": {"ShareUpdateExclusiveLock"},
-		},
-		"20261123174710_lens_catalogue": {
-			"graph_nodes":  {"RowExclusiveLock"},
-			"graph_tuples": {"RowExclusiveLock"},
-		},
-		"20261123174720_lens_catalogue_further_kinds": {
-			"graph_nodes":  {"RowExclusiveLock"},
-			"graph_tuples": {"RowExclusiveLock"},
-		},
-		storeClassRestatement: {
+		"20261231234500_event_actor_reader": {},
+		"20261231202300_graph_edges_block_membership": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		storeClassLastRestatement: {
-			"graph_edges": {"AccessExclusiveLock"},
+		"20270101082500_drop_search_queue_notifications": {
+			"search_items_queue": {"AccessExclusiveLock"},
 		},
-		probeRestatement: {
-			"graph_edges": {"AccessExclusiveLock"},
-		},
-		"20261206140000_refs_store_forms_owed": {},
-		"20261206140100_refs_forms_store_relay_trigger": {
-			"refs_forms_owed": {"ShareRowExclusiveLock"},
-		},
-		"20261210003351_events_issue_person_events": {
-			"events": {"ShareUpdateExclusiveLock"},
-		},
-		"20261210003352_events_issue_session_writes": {
-			"events": {"ShareUpdateExclusiveLock"},
-		},
-		"20261210232943_check_results_id_text": {
-			"check_results": {"ShareUpdateExclusiveLock"},
-		},
-		"20261227145205_asks_anchor_cleared": {
-			"asks": {"ShareUpdateExclusiveLock"},
-		},
-		"20261227145824_comments_anchor_cleared": {
-			"comments": {"ShareUpdateExclusiveLock"},
-		},
-		"20261211023000_refs_result_forms_owed": {},
-		"20261211023100_refs_forms_result_relay_trigger": {
-			"refs_forms_owed": {"ShareRowExclusiveLock"},
-		},
-		"20261224033128_refs_one_source_owed": {},
-		"20261224033129_refs_forms_one_source_relay_trigger": {
-			"refs_forms_owed": {"ShareRowExclusiveLock"},
-		},
-		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
-		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
-		"20261224033130_refs_one_source_seed_cursor": {},
-		// The ask block trigger: create trigger on document_blocks, three times.
-		"20261224033131_document_blocks_asks_refs_forms_trigger": {
-			"document_blocks": {"ShareRowExclusiveLock"},
-		},
-		"20261205093459_issues_fillfactor": {
-			"issues": {"ShareUpdateExclusiveLock"},
-		},
-		"20261207080200_issues_in_flight_projects": {
-			"issues": {"ShareUpdateExclusiveLock"},
-		},
-		"20261207080201_drop_issues_in_flight": {
-			"issues": {"ShareUpdateExclusiveLock"},
-		},
-		"20261211035406_agent_token_scopes_issue_create": {
-			"agent_tokens": {"AccessExclusiveLock"},
-		},
-		// The delivery-rank revisions live in tables of their own, so the only locks above ACCESS
-		// SHARE are the trigger creations' SHARE ROW EXCLUSIVE, which no read waits on.
-		// project_rank_orders is this change's own table, so its trigger locks no existing one.
-		"20261212070412_delivery_rank_revisions":         {},
-		"20261212070437_delivery_rank_project_revisions": {},
-		"20261212070505_delivery_rank_issue_trigger": {
-			"issues": {"ShareRowExclusiveLock"},
-		},
-		"20261212070521_delivery_rank_link_trigger": {
-			"issue_links": {"ShareRowExclusiveLock"},
-		},
-		"20261212070554_delivery_rank_setting_trigger": {},
-		"20261212092902_delivery_rank_visibility_trigger": {
-			"projects": {"ShareRowExclusiveLock"},
-		},
-		// Adding the nullable token_write takes duty_holds' ACCESS EXCLUSIVE for the catalog write
-		// alone. duty_holds is no held relation: the transactions that read it, the text-versions
-		// fill's batch and the outbox's role-expiry check, are short, and each attempt's wait for the
-		// lock is bounded by pgmigrate's LockTimeout (the migration's comment names what that wait
-		// costs).
-		"20261222023259_duty_holds_token_write": {
-			"duty_holds": {"AccessExclusiveLock"},
-		},
-		// The nullable columns and the trigger of github_rate_limits take its ACCESS EXCLUSIVE and
-		// SHARE ROW EXCLUSIVE. It is no held relation: each statement on it is one short row read or
-		// upsert.
-		"20261222194400_github_rate_limits_shared_until": {
-			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
-		},
-		"20261222194902_agent_token_scopes_settings": {
-			"agent_tokens": {"AccessExclusiveLock"},
-		},
-		"20261223003600_github_rate_limits_shared_started_at": {
-			"github_rate_limits": {"AccessExclusiveLock"},
-		},
-		"20261223213700_issues_project_status": {
-			"issues": {"ShareUpdateExclusiveLock"},
-		},
-		"20261224024523_file_text": {
-			"artifacts": {"ShareRowExclusiveLock"},
-		},
-		"20261224024627_artifact_versions_file_text_trigger": {
-			"artifact_versions": {"ShareRowExclusiveLock"},
-		},
-		"20261225163000_request_roles":    {},
-		"20261225163001_viewer_functions": {},
-		"20261225163002_graph_edges_security_invoker": {
-			"graph_edges": {"AccessExclusiveLock"},
-		},
-		"20261225163003_delivery_views_security_invoker":                     {},
-		"20261225163004_request_projection_owners":                           {},
-		"20261225163005_role_for_build_function":                             {},
-		"20261225163012_ci_repair_needs_security_invoker":                    {},
-		"20261225163013_ci_lane_serving_security_invoker":                    {},
-		"20261225163014_pull_request_serving_window_checks_security_invoker": {},
-		"20261225163015_ci_receipt_uncovered_security_invoker":               {},
-		"20261225194950_issue_row_security": {
-			"issues": {"AccessExclusiveLock"},
-		},
-		"20261225194952_issue_inheritance_function":         {},
-		"20261225194953_issue_search_function":              {},
-		"20261227193000_priority_members_lock_shared_grant": {},
-		"20261228185300_rank_revision_readers":              {},
-		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
-		"20261228110421_qualified_need_reader_floor": {
-			"server_processes": {"ShareRowExclusiveLock"},
-		},
-		"20261229051000_workflow_task_issue_lifecycle_security_invoker": {},
-		"20261229051001_workflow_review_checks_owed_security_invoker":   {},
-		"20261229063508_delivery_rank_trigger_owners":                   {},
-		"20261225215433_search_omit_plan_bindings":                      {},
-		"20261229185600_search_keep_plan_values":                        {},
-		"20261228224100_graph_tuples_requirement_check_in": {
-			"graph_tuples": {"ShareUpdateExclusiveLock"},
-		},
-		"20261229070214_artifact_reviews_person_newest": {
-			"artifact_reviews": {"ShareUpdateExclusiveLock"},
-		},
-		"20261229070231_artifact_reviews_parent_owner": {
-			"artifact_reviews": {"ShareUpdateExclusiveLock"},
-		},
-		"20261229101900_drop_issues_open_notify": {
-			"issues": {"AccessExclusiveLock"},
-		},
-		"20261229230807_workflow_step_aggregate_views":      {},
-		"20261230225200_embedding_window_membership_repair": {},
-		"20261230232000_search_upkeep_switch_functions":     {},
-		"20261230225300_embedding_queue_by_owner":           {},
-		"20261230170000_comments_direct_posts": {
-			"comments": {"AccessExclusiveLock"},
-		},
-		"20261231110458_graph_tuples_person_nodes_in": {
-			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		"20270101082501_drop_event_notifications": {
+			"events": {"AccessExclusiveLock"},
 		},
 	}
 
@@ -430,7 +255,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
 		name := m.Name
-		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
 		existing := map[string]bool{}
 		for relation := range standing {
 			existing[relation] = true
@@ -452,9 +276,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 					continue
 				}
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
-				shippedPosition := name == documentBlockPositionMigration &&
-					m.Checksum == positionColumnChecksum && rel == "document_blocks"
-				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !slices.Contains(lockForms, name) {
+				if heldRelations[rel] && mode == "AccessExclusiveLock" && !slices.Contains(lockForms, name) {
 					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
 						name, rel)
 				}

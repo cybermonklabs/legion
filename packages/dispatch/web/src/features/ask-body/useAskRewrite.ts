@@ -12,6 +12,7 @@ import type { AskPress } from "../inbox/ask-writes";
 import { blockQuestionKey } from "../inbox/block-question";
 import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { askRewriteWrite } from "./ask-rewrite-write";
 import { useDraftReveal } from "./useDraftReveal";
@@ -129,7 +130,13 @@ export function useAskRewrite({
           by: "person",
           ...(pressInstructions === undefined ? {} : { instructions: pressInstructions }),
           original: { body: ask.question },
-          reason: rewriting.error.message,
+          reason:
+            doubtedNote(
+              rewriting.error,
+              "the rewrite",
+              "made",
+              "The question is read again from Dispatch."
+            ) ?? rewriting.error.message,
           state: "failed",
         }
       : (rewriting.data?.rewrite ?? undefined);

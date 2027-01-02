@@ -601,6 +601,8 @@ type Machine struct {
 	refusal               *claimRefusal
 	rereadOwed            string
 	rereadDropped         map[eventKind]int
+	registerOwed          uint64
+	readyOwed             uint64
 	writesWaitUntil       time.Time
 	askDelivered          string
 	awaitingRecord        afterRecord
@@ -969,6 +971,24 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return ErrEvicted
 	}
 	defer m.unlock()
+	switch request := ev.(type) {
+	case RequestRegister:
+		if request.Launcher {
+			defer func() {
+				if err != nil {
+					err = errors.Join(err, m.keepUnopened(ctx, "register", &m.registerOwed, request.Generation, request.Session, err))
+				}
+			}()
+		}
+	case RequestReady:
+		if request.Launcher {
+			defer func() {
+				if err != nil {
+					err = errors.Join(err, m.keepUnopened(ctx, "make ready", &m.readyOwed, request.Generation, request.Session, err))
+				}
+			}()
+		}
+	}
 	if read != nil {
 		defer read()
 	}
@@ -1100,10 +1120,48 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	err = errors.Join(err, m.outsideRow(r, from))
 	m.reparkWake(ctx, dropped)
-	if ready, ok := ev.(RequestReady); ok && err == nil && ready.Accepted != nil {
-		ready.Accepted(ctx, m.claim)
+	if err != nil {
+		return err
 	}
-	return err
+	switch request := ev.(type) {
+	case RequestRegister:
+		m.registerOwed = 0
+		if request.Accepted != nil {
+			request.Accepted(ctx, m.claim)
+		}
+	case RequestReady:
+		m.readyOwed = 0
+		if request.Accepted != nil {
+			request.Accepted(ctx, m.claim)
+		}
+	}
+	return nil
+}
+
+// keepUnopened keeps why a request ended that the daemon made for the session of an agent's launcher. Where the claim
+// has taken the session and only what follows is missing, as after a write the store did not answer, the launch is kept
+// in owed, and the request that comes with the launcher's next state is no repeat. Else the refusal becomes the claim's
+// last start failure, which the daemon's state shows until the session is ready. The same refusal is written once, and
+// none is written over a row that the machine has to read again first.
+func (m *Machine) keepUnopened(ctx context.Context, what string, owed *uint64, generation uint64, session string, refused error) error {
+	if m.opened(generation, session) && (owed == &m.registerOwed || SaidReady(m.claim.State)) {
+		*owed = generation
+		return nil
+	}
+	if generation != m.claim.Generation || !slices.Contains(live, m.claim.State) || m.rereadOwed != "" {
+		return nil
+	}
+	why := storetext.FarSideError(fmt.Sprintf("the daemon did not %s the session %s that the agent's launcher opened: %v", what, session, refused))
+	if m.claim.LastStartFailure == why {
+		return nil
+	}
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = why, m.deps.Clock.Now()
+	return m.persist(ctx)
+}
+
+// opened says that the launch of that generation runs and the claim has registered its session.
+func (m *Machine) opened(generation uint64, session string) bool {
+	return generation == m.claim.Generation && m.claim.HoldsSession(session) && HoldsCapability(m.claim.State)
 }
 
 func (m *Machine) outsideRow(r rule, from ClaimState) error {
@@ -2198,6 +2256,13 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamTurnStart:
+		if ev.Generation != 0 && ev.Generation != m.claim.Generation {
+			m.dropStale("StreamTurnStart", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
+			return false, nil
+		}
+		if ev.Again && m.claim.State != StateReady {
+			return false, nil
+		}
 		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
 			m.dropStale("StreamTurnStart", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
@@ -2348,7 +2413,14 @@ func (m *Machine) fenceRequest(request string, generation uint64, session string
 
 func (m *Machine) fenceAgentRequest(ev Event) (bool, error) {
 	switch request := ev.(type) {
+	case RequestRegister:
+		repeated := m.opened(request.Generation, request.Session) && m.registerOwed != request.Generation
+		return !request.Launcher || !repeated, nil
 	case RequestReady:
+		repeated := SaidReady(m.claim.State) && m.readyOwed != request.Generation
+		if request.Launcher && (repeated || !m.opened(request.Generation, request.Session)) {
+			return false, nil
+		}
 		return m.fenceRequest("ready", request.Generation, request.Session)
 	case RequestExit:
 		return m.fenceRequest("exit", request.Generation, request.Session)
@@ -2921,8 +2993,17 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 	return errors.Join(err, m.fail(ctx, m.launchFailureCause(err), detail))
 }
 
+// ErrLaunchesRanOut marks the error of a start whose failure spent the claim's last launch.
+var ErrLaunchesRanOut = errors.New("launch failures ran out")
+
+type launchesRanOut struct{ error }
+
+func (e launchesRanOut) Unwrap() error { return e.error }
+
+func (launchesRanOut) Is(target error) bool { return target == ErrLaunchesRanOut }
+
 func (m *Machine) exhaustLaunch(ctx context.Context, err error, detail string) error {
-	return errors.Join(err, m.exhaust(ctx, m.launchFailureCause(err), detail))
+	return launchesRanOut{errors.Join(err, m.exhaust(ctx, m.launchFailureCause(err), detail))}
 }
 
 func (m *Machine) launchFailureCause(err error) FailureCause {
@@ -3625,8 +3706,13 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
 		o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+		if Charges(o) && slices.Contains(unready, m.claim.State) {
+			// Its start failed, so it counts, and the next one waits, as after each other failed start.
+			m.claim.PendingCause = ""
+			return m.finishTaskLaunchFailure(ctx, o)
+		}
 		spent := m.chargeDeath(o)
-		m.taskProcessEnded(o)
+		m.processLost(o)
 		if spent {
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}

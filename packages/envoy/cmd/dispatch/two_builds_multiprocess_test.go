@@ -505,13 +505,15 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	proxy := testnats.StartProxy(t, builds.nats)
-	options := builds.options(nil)
+	const renewal = time.Second
+	marks := map[string]string{"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD": renewal.String()}
+	options := builds.options(marks)
 	options.NATSURL = proxy.URL()
 	options.WebDist = builds.build.path("web")
 	previous := builds.build.executable().start(t, builds.databaseURL(t), options)
 	builds.a = previous
 	waitTwoBuildHealthy(t, previous)
-	current := builds.startCurrent(t, nil)
+	current := builds.startCurrent(t, marks)
 	project := uniqueProjectKey(t, "ROUT")
 	current.createProject(t, project, "Read-only pages during a bus outage")
 	_, artifactID := createDocument(t, current, project, "The previous build keeps seeing cursors", "Read-only outage.\n")
@@ -530,6 +532,9 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 	}
 	move := func(at int) {
 		t.Helper()
+		if status, health := current.health(t); status != http.StatusOK || health.NATS == nil || !*health.NATS {
+			t.Fatalf("the current build is not connected to NATS: status=%d health=%+v", status, health)
+		}
 		state := map[string]any{
 			"user":   map[string]any{"name": fmt.Sprintf("current-%d", at)},
 			"cursor": map[string]any{"anchor": float64(at), "head": float64(at)},
@@ -567,15 +572,9 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 		return
 	}
 	cut := time.Now()
-	for at := 1; at <= 7; at++ {
-		if remaining := time.Until(cut.Add(time.Duration(at-1) * 5 * time.Second)); remaining > 0 {
-			testwait.Span(t, remaining, "30 seconds outlasts the 25-second answer window, so the last changes arrive only if the current build honours a renewal")
-		}
-		if status, health := current.health(t); status != http.StatusOK || health.NATS == nil || !*health.NATS {
-			t.Fatalf("the current build lost NATS while only the previous build's proxy was cut: status=%d health=%+v", status, health)
-		}
-		move(at)
-	}
+	move(1)
+	testwait.Span(t, 2*renewal, "the current build answers a mark for less than two renewals, so the next change arrives only if the previous build marks its outage again and the current build honours that")
+	move(2)
 	for index, reader := range readers {
 		reader.mu.Lock()
 		sent := slices.ContainsFunc(reader.trace, func(frame traceFrame) bool {
@@ -586,7 +585,7 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 			t.Fatalf("read-only page %d sent awareness during its process's isolated outage", index)
 		}
 	}
-	t.Logf("both read-only pages on previous=%s received all 7 cursor and presence changes from current=%s during %s with only the previous build's NATS connection cut",
+	t.Logf("both read-only pages on previous=%s received both cursor and presence changes from current=%s during %s with only the previous build's NATS connection cut",
 		builds.build.commit, builds.executable.stamp, time.Since(cut).Round(time.Millisecond))
 }
 

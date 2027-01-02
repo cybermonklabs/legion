@@ -1151,9 +1151,11 @@ extend_events() {
       select p.*, i.last_seq + row_number() over (partition by p.issue_key order by p.g) as seq
       from plan p join issues i on i.key = p.issue_key
     ), ins as (
-      insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-      select issue_key, seq, type, actor, payload, notify, now() from numbered order by g
-      returning issue_key, seq
+      insert into events (issue_key, seq, type, actor, payload, notify)
+      select issue_key, seq, type, actor, payload, notify from numbered order by g
+      returning id, issue_key, seq
+    ), delivered as (
+      insert into event_delivery_state (id, published_at) select id, now() from ins
     ), bump as (
       update issues i set last_seq = m.seq
       from (select issue_key, max(seq) as seq from ins group by issue_key) m

@@ -1,6 +1,10 @@
 package store
 
 import (
+	"io/fs"
+	"maps"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -119,4 +123,118 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB *")
 	contentWant(t, database, `select concat_ws(' ', c.project_key, x.project_key, w.subject_project) from events e join project_access_changes c on c.event_id = e.id
 		join outbox_role_copy_expiries x on x.event_id = e.id join word_questions w on w.event_id = e.id where e.seq = 900001`, "SEEDB SEEDB SEEDB")
+}
+
+// firstOfRequestRoles begins the migrations that put requests under row policies.
+const firstOfRequestRoles = "20261225163000"
+
+// writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
+var writtenAgain = map[string]string{
+	"function artifacts_row_security_propagate":                        "the first one knows doc_room_state without its key columns, and would refuse every change of a document's keys if it wrote them",
+	"function comment_side_table_watermark":                            "the release that made it answers for a table without error_author, which a later release adds",
+	"function events_controller_feed":                                  "both write the same events, and the later one only asks first whether a controller can receive one",
+	"function events_controller_feed_lock":                             "the later one only locks fewer projects, and no row keeps a lock",
+	"function events_row_security_stamp":                               "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project",
+	"function issue_facts_row_security_stamp":                          "the release that made it stores a name that is no issue without a mark, and a later one marks it",
+	"function issue_blocker_deliveries":                                "the later one gives the same answers with the text of the shared merge walk, and the function only reads",
+	"function issue_filings_row_security_stamp":                        "the release that made it stores a name that is no issue without a mark, and a later one marks it",
+	"function check_results_row_security_propagate":                    "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
+	"function dispatch_viewer_parties":                                 "the first one gives fewer names of a reader, and no row keeps what it answered",
+	"function messages_row_security_stamp":                             "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
+	"function qualified_need_fleet_shares_graph":                       "the first one stands in a release of its own, and no row keeps what it answered",
+	"trigger check_scope_owe_former_head on pull_request_former_heads": "the first one marks more issues than it needs to, and a mark is gone once its issue is read again",
+	"trigger check_scope_owe_head_update on pull_request_heads":        "the first one marks more issues than it needs to, and a mark is gone once its issue is read again",
+	"trigger delivery_rank_finalization_inputs on events":              "the first one queues a wake for a protected outcome alone, and no row keeps which outcomes queued one",
+	"function dispatch_privacy_active":                                 "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
+	"function dispatch_session_reader_person":                          "the first one gives a session no reader, and a row that it stamped stays closed to a limited person",
+	"function dispatch_role_for_build":                                 "the release that made it answers its own servers by the first form",
+	"function search_coverage_artifact_versions_refresh":               "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
+	"function session_clause_visible":                                  "the first one takes a row that only a migration made for a record of a session, and no row keeps what it answered",
+	"function session_content_visible":                                 "the first one answers a full member by fewer records, and no row keeps what it answered",
+	"function workflow_sync_step":                                      "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
+	"trigger workflow_step_node_update on workflow_nodes":              "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
+	"view workflow_review_checks_owed":                                 "a view holds no row, so nothing keeps what the first one answered",
+	"function workflow_truncate_step_order":                            "the first one also empties two tables that a later release turns into views",
+	"trigger zz_row_security_stamp_unfilled on document_blocks":        "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
+	"trigger zz_row_security_stamp_unfilled on document_block_texts":   "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
+}
+
+// writtenAgainBy names a file that writes many of them again, with the one reason for all.
+var writtenAgainBy = map[string]string{
+	"20261229191607_event_delivery_insert_schedule.up.sql": "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
+	"20270101084000_search_records_policies.up.sql":        "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
+	"20261231231143_primary_key_stamp_read.up.sql":         "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20270101125500_insert_pass.up.sql":                    "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
+}
+
+var (
+	sqlComment   = regexp.MustCompile(`(?m)--[^\n]*`)
+	writtenNames = map[string]*regexp.Regexp{
+		"function": regexp.MustCompile(`(?i)\bcreate (?:or replace )?function (?:"?public"?\.)?"?(\w+)"?\s*\(`),
+		"view":     regexp.MustCompile(`(?i)\bcreate (?:or replace )?view (?:"?public"?\.)?"?(\w+)"?`),
+		"policy":   regexp.MustCompile(`(?i)\b(?:create|alter) policy "?(\w+)"? on (?:only )?(?:"?public"?\.)?"?(\w+)"?`),
+		"trigger":  regexp.MustCompile(`(?i)\bcreate (?:or replace )?(?:constraint )?trigger "?(\w+)"?\s[^;]*?\son (?:only )?(?:"?public"?\.)?"?(\w+)"?`),
+	}
+)
+
+// writtenByMore is each function, view, policy and trigger that more than one of the files writes, with the files.
+func writtenByMore(files map[string]string) map[string][]string {
+	written := map[string][]string{}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		text := sqlComment.ReplaceAllString(files[name], "")
+		for kind, pattern := range writtenNames {
+			for _, found := range pattern.FindAllStringSubmatch(text, -1) {
+				object := kind + " " + strings.Join(found[1:], " on ")
+				if !slices.Contains(written[object], name) {
+					written[object] = append(written[object], name)
+				}
+			}
+		}
+	}
+	maps.DeleteFunc(written, func(_ string, names []string) bool { return len(names) < 2 })
+	return written
+}
+
+// TestNoMigrationWritesAgainWhatAnotherWrote: a server of the release before writes rows between two files of a release,
+// and the key fill passes over a row that got its keys by the first form of a stamp.
+func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
+	t.Parallel()
+	paths, err := fs.Glob(migrationFiles, "migrations/*.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, at := range paths {
+		// A database runs a baseline or the files that it covers, never both.
+		if name := path.Base(at); name >= firstOfRequestRoles && !strings.HasSuffix(name, "_baseline.up.sql") {
+			files[name] = heldMigration(t, at)
+		}
+	}
+	again := writtenByMore(files)
+	for _, object := range slices.Sorted(maps.Keys(again)) {
+		unexplained := slices.DeleteFunc(slices.Clone(again[object]), func(file string) bool { return writtenAgainBy[file] != "" })
+		if writtenAgain[object] == "" && len(unexplained) > 1 {
+			t.Errorf("%v write %s: write it once, in its last form, where what it reads exists, or say in writtenAgain why not", again[object], object)
+		}
+	}
+	for object := range writtenAgain {
+		if again[object] == nil {
+			t.Errorf("only one file writes %s by now, and writtenAgain still names it", object)
+		}
+	}
+	for file := range writtenAgainBy {
+		if files[file] == "" {
+			t.Errorf("no file %s is there by now, and writtenAgainBy still names it", file)
+		}
+	}
+
+	control := writtenByMore(map[string]string{
+		"1.up.sql": `create function public.f() returns int; -- create view public.commented as select 1;
+			create policy p on public.a using (true); create policy q on public.b using (false); create trigger g before insert on "public"."a" for each row execute function public.f(); create view public.commented as select 1;`,
+		"2.up.sql": `create or replace function f() returns int; create policy "p" on "public"."a" using (false); create policy p on public.b using (true); alter policy q on public.b using (true);
+			create or replace trigger g before update on public.a for each row execute function public.f(); -- create view public.commented as select 1;`,
+	})
+	if got, want := slices.Sorted(maps.Keys(control)), []string{"function f", "policy p on a", "policy q on b", "trigger g on a"}; !slices.Equal(got, want) {
+		t.Errorf("control: the reader finds %v written twice, want %v", got, want)
+	}
 }

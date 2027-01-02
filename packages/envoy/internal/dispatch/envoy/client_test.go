@@ -103,7 +103,7 @@ func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
 	}{
 		{name: "no live session", status: http.StatusNotFound, body: `{"error":"no live session s1"}`, notFound: true},
 		{name: "a 404 with no reason", status: http.StatusNotFound},
-		{name: "a capability refusal", status: http.StatusForbidden, body: `{"error":"session s1 (planner) does not advertise steer"}`},
+		{name: "a capability refusal", status: http.StatusForbidden, body: `{"error":"session s1 does not advertise steer"}`},
 		{name: "the listener broke", status: http.StatusInternalServerError, body: `{"error":"nats: timeout"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1467,8 +1467,8 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 		{name: "a 404 naming nothing", status: http.StatusNotFound},
 		{
 			name: "a holder that does not take the mode", status: http.StatusForbidden,
-			body:    `{"error":"session s1 (planner) does not advertise steer","reason":"capability"}`,
-			refusal: "session s1 (planner) does not advertise steer",
+			body:    `{"error":"session s1 does not advertise steer","reason":"capability"}`,
+			refusal: "session s1 does not advertise steer",
 		},
 		{name: "a listener that is starting", status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`},
 		{name: "an answer that does not decode", status: http.StatusAccepted, body: `{"event_id":`},

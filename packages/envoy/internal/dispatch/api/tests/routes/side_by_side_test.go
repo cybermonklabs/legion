@@ -313,11 +313,6 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the database of %s: %v", of.Name, err)
 	}
-	filled, err := store.FillPersonAnswers(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("fill the person answers of %s: %v", of.Name, err)
-	}
-	t.Logf("person_answers fill completed: world=%s rows=%d", of.Name, filled)
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes of %s: %v", of.Name, err)
 	}
@@ -357,7 +352,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	holdSideBySideRooms(t, registered, of.Rooms)
 	armSideBySidePauses(t, handler, of.Armed)
 	world.handler, world.Served, world.database = handler, registered, served
-	testserver.RunRelayBesideUntil(registered, world.outbox, apitest.CleanupsOf(t))
+	testserver.RunRelayBesideUntil(t, registered, world.outbox, apitest.CleanupsOf(t))
 	for _, quiet := range testserver.QuietServersOn(served.Pool.Config().ConnConfig.Database) {
 		if quiet.Served == registered {
 			quiet.Relaying.Store(true)

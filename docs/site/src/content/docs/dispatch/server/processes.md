@@ -19,13 +19,14 @@ Before deploying this version, deploy `legion-envoy-v64.4.0` or a later release,
 The bridge supports the room bus, the room state row and the owner fence while still serving beside its predecessor.
 Check each process's commit through `/healthz` to confirm that every process runs the bridge.
 This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
-An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
+An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
 Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else.
+A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for a PostgreSQL notification of each event write, which this version no longer sends: deploy this version only where every serving process holds that change, and for a rollback to a build without it, restore the triggers first ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -64,7 +65,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conve
 
 When a `worker` process is killed, another one takes over each loop that it held, once the hold or lease lapses.
 Until that loop has caught up, Dispatch refuses a request that needs what the loop has not written yet, as whenever the loop is behind.
-A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`:
+A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`, except on the graph writes, whose key keeps no 4xx ([the keyed-write layer](/legion/dispatch/server/keyed-writes/)), so that the same key runs the request again:
 
 - A search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED`.
   A search at the present time, or at a time that the fill has reached, is not refused.
@@ -72,7 +73,7 @@ A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a
 - A request that needs the block index of a document whose newest version is not indexed yet, as after a write of more than 2,000 blocks, answers `409 BLOCK_INDEX_OWED`.
 
 While Dispatch cannot tell that a killed process no longer holds a document, a request that must rebuild the document's history answers `409 DOCUMENT_LIVE` and writes nothing.
-A rebuild is refused in the same way while a process of another build is live, as during a rolling release.
+The rebuild that a person starts is refused in the same way while a process of another build is live, as during a rolling release.
 
 What several processes share, and what each keeps of its own:
 
@@ -87,10 +88,15 @@ What several processes share, and what each keeps of its own:
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch, but for a project's controller feed, which has a lane of its own.
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
   Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
-  An intent that a process first tried within `model.IntentMaxRetryAge` of its commit ends then; one that nobody tried by then, unless it is a message meant only for a running session, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`), because a send of a later build can wait that long beside this build or after a rollback to it.
-  Neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
+  A tried intent for a role ends 72 hours after its first try, and no try starts in the last 30 seconds of them (`model.RoleMaxTryAge`).
+  For other intents, a first try within `model.IntentMaxRetryAge` of the commit keeps the end of that first day or the window bound, whichever comes first.
+  One that nobody tried by then, including a post to a role, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`).
+  A message meant only for a running session still ends after its first day.
+  A send of a later build can wait untried beside this build or after a rollback to it, so these bounds must agree.
+  No retry may pass the stream's duplicate window from its first try, after which the stream stores a repeat as a new message.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
+  The listener's shorter waits stay: one hour for a role that nobody holds (`roleHolderWait`), and 12 seconds for no live session (`listenerTakeoverWindow`).
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
   The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
@@ -99,6 +105,11 @@ What several processes share, and what each keeps of its own:
   A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
   If it is killed after that, PostgreSQL goes on with the join, which stands only if PostgreSQL finishes it within the step's 4 minutes.
   Otherwise the join starts again from the beginning.
+
+- With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads the pages of `search_items` into the memory of the database's machine after each start of the database (`search pages warm-up`), under the lease `search-pages-warm`.
+  It holds one connection of the shared pool while it reads.
+  `duty_passes` records the pass by the time at which the database started, so a process that starts later does not repeat it.
+  A process that stops before its pass has ended records nothing, and the next one begins again.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
@@ -133,7 +144,6 @@ What several processes share, and what each keeps of its own:
   No step or plan record names the build that wrote it; a build's `announced_at`, and its latest start in `text_tree_builds`, place its window.
   Neither time identifies every writer: a process with an expired heartbeat can still serve, and a build can write during a roll before the registry agrees on its announcement.
   An announcement does not show that the roll finished, and a build that is never announced can have written too: look for it in `text_tree_builds`; a build from before that table can have no row.
-  With `DISPATCH_MIGRATE_STEP=on`, start the announcer only after readiness opens, because its agreeing pass can change `project_rank_orders`.
 
 - If NATS confirms at the start's own read that `ENVOY_NOTIFICATIONS` is missing, Dispatch logs the stream's name and exits `1` before binding a port.
   Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
@@ -179,6 +189,7 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   A process that is the owner itself, or that finds no owner, asks nobody.
   An edit whose question fails is judged by the stored history and the answers that came.
   A rebuild is refused when an answer says that the document is open, when the requesting process or the owner hears through awareness a browser on another process, and when the owner does not answer and is not known to be gone.
+  The requesting process looks for such a browser again once it has taken the document, since one can come meanwhile.
   The rebuild that a person starts is also refused while a process of another build serves, because that process can take no notice of the replaced history.
   An outage mark counts as such a browser for 25 seconds, in the document that it names alone.
   A browser that announced no awareness is not heard.
@@ -268,27 +279,30 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Request bodies.**
   By default Dispatch ignores a JSON body member that the route does not declare, because a newer build's page or command can reach an older build during a roll.
   Some routes refuse one instead, such as a delegated token's write and `POST /projects/{key}/results`.
-  A member whose loss changes the requested action needs a new route unless an exception below makes ignoring it safe: an older build can ignore an undeclared member and act without its guard.
-  A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
+  A new member needs no new route.
+  But an older build ignores a member that it doesn't know, and then the write does something else than its caller asked for.
+  So the server takes the member first, and a client sends it only after every replica of production takes it.
+  From then on, production can't go back behind that build.
+  A task attestation naming a pull request uses `PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}`, so a build without that route refuses it instead of storing it under no pull request.
   A Dispatch that serves numeric task sizes requires every consuming daemon to include `43928698342277ea5c06069c2241f43becdad700` or a later compatible build: the earlier decoder accepts only JSON strings, so a number fails its plan read.
 
-- An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
-  The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
+- A client may send such a member before that when it requests no other change and a server that ignores the member changes nothing.
+  The client must then require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them.
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
-  The `expected_revision` of an issue's role-holder set is another: an earlier build ignores it and stores the set whatever its revision, so a client sends it only once no such build serves.
-  A Rewrite must refuse undeclared instructions rather than apply the person's request without them;
-  extending either Rewrite request therefore needs a new route.
+  The `expected_revision` of an issue's role-holder set follows the rule on a new member: an earlier build ignores it and stores the set whatever its revision, so a client sends it only once no such build serves.
+  A Rewrite must refuse undeclared instructions rather than apply the person's request without them.
+  An older build therefore refuses a new instruction, so a client sends one only after every replica of production takes it.
   Deploy Dispatch before enabling clients that send plan `cancellations` or `fixes_defect`.
   A previous build can accept the write after discarding those fields.
   Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
 
 - **Routes.**
-  Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
-  An `/api/v1` route is the exception: it may go in the release that moves its last caller.
-  A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
+  Remove a route of `/api/v1` or `/api/v2` only when nothing calls it, in the code and in what runs: [the architecture of `packages/envoy`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says how to find out.
+  An open page of the web app does not hold a route.
+  A page loaded before the release that removes an `/api/v1` route gets `410 API_V1_ENDED` for it: it does not show what it reads there, and a write there is refused.
   A page so old that it still calls an `/api/v2` route that went gets `410 API_ROUTE_ENDED`, and does the same.
   Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
   While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
@@ -322,6 +336,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
   Only its top-level members are checked: an older build drops a new member of `revs` and resumes from the rest.
   An older build answers a new frame type or view kind `INVALID_FRAME`, and the page then reconnects only if the frame names a subscription that it holds: make the page keep that subscription and send it again after the reconnect.
+  A build that no longer serves a view kind answers it `UNKNOWN_VIEW` by its name (`subscribeLive`, `internal/dispatch/api/access/live_subscriptions.go`), so that a page of an older build that still asks for it keeps its socket, and with it its events.
 
 - **Response members.**
   A new response member must be optional to older readers, and a newer reader must tolerate its absence from an older server, so either server can answer during a roll.
@@ -449,15 +464,16 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **SQL.**
   The previous build must keep reading and writing the migrated schema: spread a change over releases by the [store rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases).
 
-- `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
-  Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
-  Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
-
 - **An event's static recipients.**
   This build's outbox sends an event with a mark to the recipients recorded for it, and the build before ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
-  So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and both builds choose an event's recipients by their lookups.
+  So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and while it is `off`, both builds choose an event's recipients by their lookups.
   Leave it off until the release that turns it on: before that, a server of an earlier release can still take the publisher hold, during a roll or after a rollback.
   [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
+  A role's row holds when the event's copy was first tried and why its last try failed.
+  `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.
+  Dispatch stops retrying a role's copy 72 hours after its first try, except for the controller feed.
+  A build before these columns ignores them and retries the copy without this limit.
+  The comment about a copy that an older build may have tried says that the first try's time is not known.
   Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
   A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
   An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.

@@ -112,19 +112,16 @@ func TestAnInstallBeforeASettlementsVersionKeepsWhoTypedTheQuestion(t *testing.T
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnInstallAfterTheItemCountKeepsADocumentWithinItsItemLimit(t *testing.T) {
-	settle := func(full limitedDocument) { settleNow(full.service, full.id) }
 	for _, test := range []struct {
 		name       string
 		stored     string
 		room       int
 		count      int
-		write      func(full limitedDocument)
 		roomAfter  int
 		withoutIDs int
 	}{
-		{"a settlement's block ids", calloutsDocument, 1, 1, settle, 1, 1},
-		{"a settlement's repairs", calloutsDocument + "\n" + limitedAsk, 2, 2, settle, 1, 0},
-		{"the backfill's block ids", calloutsDocument, 1, 1, func(full limitedDocument) { full.service.backfillBlockIDs(t.Context(), full.id) }, 1, 1},
+		{"a settlement's block ids", calloutsDocument, 1, 1, 1, 1},
+		{"a settlement's repairs", calloutsDocument + "\n" + limitedAsk, 2, 2, 1, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			useCalloutKindUncreatable(t)
@@ -136,7 +133,7 @@ func TestAnInstallAfterTheItemCountKeepsADocumentWithinItsItemLimit(t *testing.T
 				}
 			}
 
-			test.write(full)
+			settleNow(full.service, full.id)
 
 			if counts < test.count {
 				t.Fatalf("the write counted the document's items %d times, want the install after count %d", counts, test.count)

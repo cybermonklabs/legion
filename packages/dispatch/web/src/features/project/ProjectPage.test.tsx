@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -23,20 +23,25 @@ import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import {
   membersQuery,
   projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectPlansQuery,
+  projectsQuery,
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, queryRetry } from "../../api/query-client";
-import type { ArchitectureSource, IssueSummary } from "../../api/types";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import type { ArchitectureSource, IssueSummary, Project } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SendStoppedError } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import * as accessLoader from "./access-panel-loader";
@@ -137,7 +142,7 @@ function renderPage(
     () => Promise.withResolvers<never>().promise
   );
   const entries = typeof path === "string" ? [path] : [...path];
-  const view = render(
+  const tree = () => (
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
@@ -146,9 +151,11 @@ function renderPage(
           {entries.length > 1 ? <GoBack /> : null}
         </KeymapProvider>
       </QueryClientProvider>
-    </MemoryRouter>,
-    { container: document.body.appendChild(document.createElement("main")) }
+    </MemoryRouter>
   );
+  const view = render(tree(), {
+    container: document.body.appendChild(document.createElement("main")),
+  });
   const restore = () => {
     view.unmount();
     getArchitecture.mockRestore();
@@ -169,6 +176,7 @@ function renderPage(
     listProjectArtifacts,
     listProjects,
     queryClient,
+    redraw: () => view.rerender(tree()),
     restore,
     view,
     whoAmI,
@@ -1027,6 +1035,37 @@ test("while an access change is out, the Remove that sent it keeps the focus and
   }
 });
 
+test("an access change that lost its answer and was then refused before Dispatch read its key says that it may have been saved", async () => {
+  let tries = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", () => {
+      tries += 1;
+      if (tries === 1) return Response.error();
+      return Response.json(
+        { code: "FORBIDDEN", error: "This attempt was forbidden" },
+        { status: 403 }
+      );
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Remove guest@example.com" }));
+    const doubt = stoppedWriteNote("the access change", "saved", {
+      anew: "Making the change again is a new write, so check first that nobody has made a newer change.",
+      stopped: refusedBeforeKey(),
+    });
+    expect(
+      await screen.findByText(doubt, { exact: false }, { timeout: 5_000 })
+    ).toBeInTheDocument();
+    expect(tries).toBe(2);
+  } finally {
+    page.restore();
+  }
+});
+
 function signedIn(...logins: string[]) {
   return spyOn(api, "listUsers").mockResolvedValue(logins.map((login) => ({ login })));
 }
@@ -1158,7 +1197,7 @@ test.each([
   }
 );
 
-test("a Remove whose answer was lost and whose repeat finds no project says so, and the person stays listed", async () => {
+test("a Remove whose answer was lost and whose repeat finds no project says the doubt and that answer, and the person stays listed", async () => {
   const keys: (string | null)[] = [];
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
@@ -1179,7 +1218,9 @@ test("a Remove whose answer was lost and whose repeat finds no project says so, 
     await waitFor(() => expect(keys).toHaveLength(2), { timeout: 5_000 });
     await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
     expect(screen.queryAllByRole("alert").map(({ textContent }) => textContent)).toEqual([
-      "Remove guest@example.com from CORE access: no project CORE",
+      "Remove guest@example.com from CORE access: Dispatch has not confirmed the access change: " +
+        'it may have been saved. Dispatch\'s last answer: "no project CORE". Making the change ' +
+        "again is a new write, so check first that nobody has made a newer change.",
     ]);
     expect(onTheList()).toEqual(["guest@example.com"]);
     expect(keys).toEqual([expect.any(String), keys[0] ?? null]);
@@ -2278,6 +2319,464 @@ test("a move refused on one project's board leaves no refusal above the board th
     page.restore();
     restoreViewport();
     window.localStorage.removeItem(viewKey);
+  }
+});
+
+function finishedAnswer(title: string) {
+  return Response.json({
+    items: [
+      {
+        issue: "CORE-2",
+        title,
+        plan: null,
+        plans: [],
+        attempts: 1,
+        duration_seconds: 10,
+        failures: 0,
+        fixes: 0,
+        ratings: [],
+      },
+    ],
+    limit: 1,
+    offset: 0,
+    total: 2,
+  });
+}
+
+test("after the connection is lost, an open Finished page keeps the project, says that its finished issues load with the focus on its heading, and shows only the issues read again", async () => {
+  let reads = 0;
+  const again = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async () => {
+      reads++;
+      if (reads === 1) return finishedAnswer("Export invoices");
+      await again.promise;
+      return finishedAnswer("Export invoices again");
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  try {
+    const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => link.focus());
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(await screen.findByText("Loading finished issues…")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Finished" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("link", { name: /Export invoices/u })).not.toBeInTheDocument();
+    expect(reads).toBe(2);
+
+    await act(async () => again.resolve());
+    await screen.findByRole("link", { name: "CORE-2 Export invoices again" });
+    expect(screen.queryByText("Loading finished issues…")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
+  } finally {
+    again.resolve();
+    page.restore();
+  }
+});
+
+function heldFinishedPage(
+  earlier: readonly (string | null)[] = ["Export invoices"],
+  later: string | null = "Export invoices again"
+) {
+  let reads = 0;
+  const again = Promise.withResolvers<void>();
+  const failed = () => Response.json({ code: "BAD_REQUEST" }, { status: 400 });
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async () => {
+      const answer = earlier[reads];
+      reads++;
+      if (answer === null) return failed();
+      if (answer !== undefined) return finishedAnswer(answer);
+      await again.promise;
+      return later === null ? failed() : finishedAnswer(later);
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  return {
+    again,
+    gap: async () => {
+      act(() => refreshQueries(client, accessSensitiveReads));
+      await waitFor(() =>
+        expect(screen.queryByRole("link", { name: /Export invoices/u })).not.toBeInTheDocument()
+      );
+    },
+    redraw: page.redraw,
+    refresh: () =>
+      act(async () => {
+        await client.invalidateQueries({ queryKey: projectPlansQuery("CORE", 0).queryKey });
+      }),
+    restore: () => {
+      again.resolve();
+      page.restore();
+    },
+  };
+}
+
+test("after the connection is lost, an open Finished page leaves the focus on the page where the reader put it down before the gap", async () => {
+  const user = userEvent.setup();
+  const finished = heldFinishedPage();
+  try {
+    const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => link.focus());
+    await user.click(document.body);
+    await act(async () => {});
+    expect(document.activeElement).toBe(document.body);
+
+    await finished.gap();
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => finished.again.resolve());
+    await screen.findByRole("link", { name: "CORE-2 Export invoices again" });
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    finished.restore();
+  }
+});
+
+test("after the connection is lost, an open Finished page gives its heading the focus once, and later renders while the issues load leave the focus where the reader put it", async () => {
+  const user = userEvent.setup();
+  const finished = heldFinishedPage();
+  try {
+    const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => link.focus());
+    await finished.gap();
+    expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
+
+    await user.click(document.body);
+    expect(document.activeElement).toBe(document.body);
+    act(() => finished.redraw());
+    act(() => finished.redraw());
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => finished.again.resolve());
+    await screen.findByRole("link", { name: "CORE-2 Export invoices again" });
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    finished.restore();
+  }
+});
+
+const RETRY_CASES = [
+  { press: (user: UserEvent, retry: HTMLElement) => user.click(retry), way: "a click" },
+  {
+    press: async (user: UserEvent, retry: HTMLElement) => {
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+    },
+    way: "Enter",
+  },
+].flatMap((retry) => [
+  { ...retry, answer: "Export invoices again", outcome: "answers" },
+  { ...retry, answer: null, outcome: "fails" },
+]);
+
+async function retryAnswered(answer: string | null): Promise<void> {
+  if (answer === null) await screen.findByRole("button", { name: "Retry" });
+  else await screen.findByRole("link", { name: `CORE-2 ${answer}` });
+}
+
+test.each(RETRY_CASES)(
+  "a Finished page whose first read failed gives its heading the focus once $way on Retry reads it again, and the focus stays there after the read $outcome",
+  async ({ answer, press }) => {
+    const user = userEvent.setup();
+    const finished = heldFinishedPage([null], answer);
+    try {
+      await press(user, await screen.findByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Retry" })).toBeNull());
+      const heading = screen.getByRole("heading", { name: "Core" });
+      expect(heading).toHaveFocus();
+
+      await act(async () => finished.again.resolve());
+      await retryAnswered(answer);
+      expect(heading).toHaveFocus();
+    } finally {
+      finished.restore();
+    }
+  }
+);
+
+test("after the connection is lost, a Finished read that fails keeps the heading and its focus, and says so in the Finished tab", async () => {
+  const finished = heldFinishedPage(["Export invoices", null]);
+  try {
+    const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => link.focus());
+    await finished.gap();
+    await screen.findByRole("button", { name: "Retry" });
+    const tab = screen.getByRole("tabpanel", { name: "Finished" });
+    expect(within(tab).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
+  } finally {
+    finished.restore();
+  }
+});
+
+test.each(RETRY_CASES)(
+  "after the connection is lost and a Finished read fails, $way on its Retry gives the heading the focus while the issues load again, and the focus stays there after the read $outcome",
+  async ({ answer, press }) => {
+    const user = userEvent.setup();
+    const finished = heldFinishedPage(["Export invoices", null], answer);
+    try {
+      const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+      act(() => link.focus());
+      await finished.gap();
+      await press(user, await screen.findByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Retry" })).toBeNull());
+      const heading = screen.getByRole("heading", { name: "Core" });
+      expect(heading).toHaveFocus();
+
+      await act(async () => finished.again.resolve());
+      await retryAnswered(answer);
+      expect(heading).toHaveFocus();
+    } finally {
+      finished.restore();
+    }
+  }
+);
+
+test.each(RETRY_CASES)(
+  "after an ordinary refresh of a Finished page fails, $way on its Retry gives the heading the focus once the read $outcome and Retry leaves, and never before",
+  async ({ answer, press }) => {
+    const user = userEvent.setup();
+    const finished = heldFinishedPage(["Export invoices", null], answer);
+    try {
+      await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+      await finished.refresh();
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      await press(user, retry);
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+      expect(retry).toHaveFocus();
+
+      await act(async () => finished.again.resolve());
+      await retryAnswered(answer);
+      if (answer === null) expect(retry).toHaveFocus();
+      else expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
+    } finally {
+      finished.restore();
+    }
+  }
+);
+
+test("after the connection is lost, an open Finished page that the reader may no longer read says that the page is not found", async () => {
+  let reads = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", () => {
+      reads++;
+      return reads === 1
+        ? finishedAnswer("Export invoices")
+        : Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  try {
+    await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(screen.queryByRole("link", { name: /Export invoices/u })).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading finished issues…")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+const CORE_PROJECT = {
+  created_at: "2026-09-10T00:00:00Z",
+  gated_steps: [],
+  key: "CORE",
+  name: "Core",
+  open_asks: 0,
+  proven_sessions: false,
+};
+
+function finishedPageOverGap(
+  laterPlans: () => Promise<Response> = async () => finishedAnswer("Export invoices again")
+) {
+  let reads = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", () => {
+      reads++;
+      return reads === 1 ? finishedAnswer("Export invoices") : laterPlans();
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    [CORE_PROJECT],
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  const later = () => setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
+  return {
+    gap: () => {
+      later();
+      act(() => refreshQueries(client, accessSensitiveReads));
+    },
+    holdList: () => {
+      const list = Promise.withResolvers<Project[]>();
+      page.listProjects.mockImplementation(() => list.promise);
+      return list;
+    },
+    later,
+    listReads: () => page.listProjects.mock.calls.length,
+    opened: async () => {
+      const heading = await screen.findByRole("heading", { level: 1, name: "Core" });
+      await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+      expect(document.title).toBe("CORE · Core · Dispatch");
+      return heading;
+    },
+    refreshList: () => {
+      later();
+      act(() => refreshQueries(client, [{ queryKey: projectsQuery().queryKey }]));
+    },
+    restore: () => {
+      page.restore();
+      setSystemTime();
+    },
+  };
+}
+
+test("after the connection is lost, the Finished page names its project by the key in the address until the list of projects is read again, and its heading keeps the focus", async () => {
+  const finished = finishedPageOverGap();
+  try {
+    const heading = await finished.opened();
+    act(() => heading.focus());
+    const list = finished.holdList();
+
+    finished.gap();
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    expect(heading).toHaveAttribute("title", "CORE");
+    await screen.findByRole("link", { name: "CORE-2 Export invoices again" });
+    await waitFor(() => expect(document.title).toBe("CORE · Dispatch"));
+    expect(heading).toHaveFocus();
+    expect(finished.listReads()).toBe(2);
+
+    await act(async () => list.resolve([CORE_PROJECT]));
+    await waitFor(() => expect(heading.textContent).toBe("Core"));
+    expect(heading).toHaveAttribute("title", "Core");
+    expect(document.title).toBe("CORE · Core · Dispatch");
+    expect(heading).toHaveFocus();
+  } finally {
+    finished.restore();
+  }
+});
+
+test("after the connection is lost, the Finished page says that it is not found when the list of projects is read again without its project", async () => {
+  const finished = finishedPageOverGap();
+  try {
+    const heading = await finished.opened();
+    const list = finished.holdList();
+
+    finished.gap();
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    await act(async () => list.resolve([]));
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(document.title).toBe("Not found · Dispatch");
+  } finally {
+    finished.restore();
+  }
+});
+
+test("after the connection is lost, the Finished page says that it is not found when its finished issues answer that the project is not found before the list of projects answers", async () => {
+  const plans = Promise.withResolvers<void>();
+  const finished = finishedPageOverGap(async () => {
+    await plans.promise;
+    return Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+  });
+  try {
+    const heading = await finished.opened();
+    const list = finished.holdList();
+
+    finished.gap();
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    await act(async () => plans.resolve());
+    await screen.findByRole("heading", { name: "Page not found" });
+    await act(async () => list.resolve([CORE_PROJECT]));
+    expect(screen.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Core" })).not.toBeInTheDocument();
+  } finally {
+    plans.resolve();
+    finished.restore();
+  }
+});
+
+test("a read of the list of projects that is not a gap keeps the Finished page's name, and the gap after it shows the key until the list is read again", async () => {
+  const finished = finishedPageOverGap();
+  try {
+    const heading = await finished.opened();
+    const refresh = finished.holdList();
+
+    finished.refreshList();
+    await waitFor(() => expect(finished.listReads()).toBe(2));
+    expect(heading.textContent).toBe("Core");
+    expect(document.title).toBe("CORE · Core · Dispatch");
+    await act(async () => refresh.resolve([CORE_PROJECT]));
+    expect(heading.textContent).toBe("Core");
+
+    const list = finished.holdList();
+    finished.gap();
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    await act(async () => list.resolve([CORE_PROJECT]));
+    await waitFor(() => expect(heading.textContent).toBe("Core"));
+  } finally {
+    finished.restore();
+  }
+});
+
+test("after the connection is lost, a read of the list of projects that began before the gap does not give the Finished page its name back, and the list is read once more", async () => {
+  const finished = finishedPageOverGap();
+  try {
+    const heading = await finished.opened();
+    const before = finished.holdList();
+    finished.refreshList();
+    await waitFor(() => expect(finished.listReads()).toBe(2));
+    const after = finished.holdList();
+
+    finished.gap();
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    finished.later();
+    await act(async () => before.resolve([CORE_PROJECT]));
+    await waitFor(() => expect(finished.listReads()).toBe(3));
+    expect(heading.textContent).toBe("CORE");
+
+    await act(async () => after.resolve([CORE_PROJECT]));
+    await waitFor(() => expect(heading.textContent).toBe("Core"));
+  } finally {
+    finished.restore();
   }
 });
 

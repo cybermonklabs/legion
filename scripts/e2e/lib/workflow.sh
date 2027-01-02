@@ -40,7 +40,7 @@ new_issue() {
   [ -n "$spec" ] || spec=$(smoke_spec)
   payload=$(jq -cn --arg project "$project" --arg title "$title" --arg parent "$parent" --arg spec "$spec" \
     'if $parent == "" then {project:$project,title:$title,labels:["legion"],spec:$spec,force:true} else {project:$project,title:$title,parent:$parent,force:true} end')
-  dispatch_human POST issues "$payload" | jq -er .key
+  dispatch_human POST /api/v2/issues "$payload" | jq -er .key
 }
 smoke_spec() {
   printf '%s\n' "## Summary" "" \
@@ -48,7 +48,7 @@ smoke_spec() {
     "## Scope" "" \
     "A review of the pull request may ask for one more line appended to that same file; that is in scope. Nothing else changes."
 }
-set_status() { dispatch_human PATCH "issues/$1" "$(jq -cn --arg status "$2" '{status:$status}')" >/dev/null; }
+set_status() { dispatch_human PATCH "/api/v2/issues/$1" "$(jq -cn --arg status "$2" '{status:$status}')" >/dev/null; }
 
 
 daemon_state() { "$work/legion" state --json --config "$work/legion.yaml"; }
@@ -107,7 +107,7 @@ notice_deliveries() {
 notice_delivered() { [ "$(notice_deliveries "$@")" -ge 1 ]; }
 
 
-workflow_lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+case ${BASH_SOURCE[0]} in */*) workflow_lib=${BASH_SOURCE[0]%/*} ;; *) workflow_lib=. ;; esac
 # shellcheck source=lib/github-apps.sh
 . "$workflow_lib/github-apps.sh"
 implement_app_login=

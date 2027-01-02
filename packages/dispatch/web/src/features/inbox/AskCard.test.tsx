@@ -43,10 +43,10 @@ import type {
   CreateCommentInput,
   InboxRow,
 } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
@@ -1965,7 +1965,9 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   try {
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
     await pickPlanner(view, field, "Over to ");
-    expect(view.getByRole("list", { name: "Mention targets" }).textContent).toContain("session:A");
+    expect((await view.findByRole("list", { name: "Mention targets" })).textContent).toContain(
+      "session:A"
+    );
     await userEvent.setup().click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() =>
       expect(sent).toEqual([

@@ -195,17 +195,16 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.privateProjects {
 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
 	}
-	withdraw, err := withdrawProofsFirst(ctx, name, s.namespace, kubeconfig)
-	if err != nil {
-		return err
-	}
-	chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{withdraw}))
 	if s.fileConfigMap != "" {
+		withdraw, err := withdrawProofsFirst(ctx, name, s.namespace, kubeconfig)
+		if err != nil {
+			return err
+		}
 		file, err := newClusteredHubFile(ctx, comp, kubeconfig, s)
 		if err != nil {
 			return err
 		}
-		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{file}))
+		chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{withdraw}), pulumi.DependsOn([]pulumi.Resource{file}))
 	}
 	chart, err := newClusteredHubChart(ctx, s, clusteredHubChartValues(s), chartOpts...)
 	if err != nil {

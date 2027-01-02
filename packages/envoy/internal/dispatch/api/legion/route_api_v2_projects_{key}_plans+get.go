@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var projectPlansWindowRefusal = apicode.Refusal{Condition: apicode.ProjectPlansWindowInvalid, Code: apicode.InvalidQuery}
@@ -39,11 +38,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of its newest run name them, each null where they name none. planned_or_rated=true keeps only an " +
 			"issue with a plan or at least one rating, and total then counts those alone. It writes nothing, and a " +
 			"read-only token may call it. limit 1 to 200 (default 50) and offset. 404 " +
-			"PROJECT_NOT_FOUND for a project that does not exist.",
+			"PROJECT_NOT_FOUND for a project that does not exist. With Dispatch-Trees: 1, text_tree and role_prompt_tree stand beside a " +
+			"plan task's text and role_prompt.",
 		Handler:  (&Server{Server: s}).listProjectPlansV2,
 		Resource: "plans", Kind: core.KindCollectionForAPI, TimeFields: []string{"closed_at"},
 		Query:       projectPlansV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.FinishedIssue]{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[FinishedIssueRead]{}},
 		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, projectPlansWindowRefusal),
 		RefusalForm: core.RefusalProblem,
 	}

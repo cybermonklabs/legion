@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // ExpiryWalkKey holds the stream walk's place. A session id has no dot, so it names no session.
@@ -46,22 +47,27 @@ type ExpiryFollow struct {
 }
 
 // ExpiryAccessRule is one check the edge's frame rule makes of a message: a project or
-// repository the session must hold, or a reason no session may read it.
+// repository the session must hold, projects of which it must hold one (Login), or a reason no
+// session may read it. A rule with Login has a Reason and no Project, so a reader that does not
+// know Login takes it for one that no session may pass.
 type ExpiryAccessRule struct {
-	Project        string `json:"project,omitempty"`
-	Repository     string `json:"repository,omitempty"`
-	ReadRepository bool   `json:"read_repository,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	Project        string            `json:"project,omitempty"`
+	Repository     string            `json:"repository,omitempty"`
+	ReadRepository bool              `json:"read_repository,omitempty"`
+	Login          native.LoginEntry `json:"login,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
 }
 
 // ExpiryAccessFacts is what the frame rules read of a message itself. It holds no decision, since a
 // session's access can change between the walk and its return, and no content of the message. Asks is
 // nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
 // message asks. With PrivateRecord the first of Projects is the project of the message's private name, so
-// the list must keep its order.
+// the list must keep its order. With PrivateRecord and no Projects nobody gets the message, for the reason
+// in Unread. Login is what the message asks of the session's login, and facts without it ask nothing.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
+	Login            native.LoginEntry  `json:"login,omitempty"`
 	EdgeRules        []ExpiryAccessRule `json:"edge_rules,omitempty"`
 	Referenced       []string           `json:"referenced,omitempty"`
 	ReferencesUnread string             `json:"references_unread,omitempty"`
@@ -86,7 +92,7 @@ type ExpiryAsks struct {
 
 func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
 	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread && f.PrivateRecord == other.PrivateRecord &&
-		slices.Equal(f.EdgeRules, other.EdgeRules) &&
+		f.Login == other.Login && slices.Equal(f.EdgeRules, other.EdgeRules) &&
 		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread &&
 		f.OriginFamily == other.OriginFamily &&
 		f.Asks.equal(other.Asks)

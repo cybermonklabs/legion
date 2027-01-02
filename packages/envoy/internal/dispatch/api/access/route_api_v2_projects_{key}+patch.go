@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -52,14 +53,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "projects", Kind: core.KindItemForAPI, Key: "{key}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: PatchProjectV2Input{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: projectV2{}},
-		Authorities: []core.AuthorityRuleForAPI{
+		Authorities: append(routing.AnyoneChanges("gated_steps"), []core.AuthorityRuleForAPI{
 			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "default_assignee"}, Scopes: core.SettingsScope, Alternative: core.ControllerRuleForAPI},
 			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "default_repository"}, Scopes: core.SettingsScope},
 			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "proven_sessions"}, Scopes: core.SettingsScope, Alternative: core.ControllerRuleForAPI},
-		},
+		}...),
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
 		RefusalForm: core.RefusalProblem,

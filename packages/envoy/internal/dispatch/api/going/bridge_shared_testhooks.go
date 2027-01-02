@@ -11,6 +11,8 @@ var EndGoingRunForTest = endGoingRun
 
 var GoRunGoneForTest = goRunGone
 
+type GoingContextInputForTest = goingContextInput
+
 const GoingGoneBatchForTest = goingGoneBatch
 
 var GoingItemTextForTest = goingItemText

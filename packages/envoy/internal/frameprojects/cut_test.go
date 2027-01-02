@@ -70,6 +70,38 @@ func TestOnlyADispatchEventLosesTheListenersFields(t *testing.T) {
 	}
 }
 
+func TestNoReaderIsShownWhichProjectsProtectAnEvent(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name string
+		with func(fields string) string
+	}{
+		{"an event", func(fields string) string { return issueEvent("comment.created", fields, `{"body":"See it."}`) }},
+		{"an event beside its delivery", directMessage},
+	} {
+		of := func(source, member string) []byte {
+			return stored(t, lane, source, form.with(`"issue_key":"ACME-1",`+member))
+		}
+		for list, unread := range map[string]error{
+			`["HIDE","PRIV"]`: nil, `[]`: nil, `["login:CORE"]`: nil, `["login:"]`: nil, `["HIDE","login:CORE,OPEN"]`: nil,
+			`null`: ErrProtectedProjectsUnread, `"PRIV"`: ErrProtectedProjectsUnread, `["PRIV","priv"]`: ErrProtectedProjectsUnread, `{"projects":["PRIV"]}`: ErrProtectedProjectsUnread,
+			`["login:core"]`: ErrProtectedProjectsUnread, `["login:CORE","login:OPEN"]`: ErrProtectedProjectsUnread,
+		} {
+			member := `"protected_projects":` + list + `,`
+			want := of("dispatch", "")
+			if unread != nil {
+				want = nil
+			}
+			if shown, err := WithoutListenerFields(of("dispatch", member)); !errors.Is(err, unread) || !bytes.Equal(shown, want) {
+				t.Errorf("%s with the list %s is shown as %s, %v, want %s, %v", form.name, list, shown, err, want, unread)
+			}
+			if shown, err := WithoutListenerFields(of("agent", member)); err != nil || !bytes.Equal(shown, of("agent", member)) {
+				t.Errorf("an agent's message that quotes %s with the list %s is shown as %s, %v, want the text itself", form.name, list, shown, err)
+			}
+		}
+	}
+}
+
 func TestNoShapeOfAFieldStopsTheCutOrTakesAServersFieldThrough(t *testing.T) {
 	t.Parallel()
 	const agent = `{"kind":"session","id":"ses_secret","project":"PRIV"}`

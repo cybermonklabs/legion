@@ -74,7 +74,7 @@ func TestMergeBotGroupUsesTheClaimedIssueAndNotAMention(t *testing.T) {
 	var asked []string
 	w.bot.Results = func(_ context.Context, issue, _, _, _ string, _ int) (mergebot.IssueResults, error) {
 		asked = append(asked, issue)
-		out := mergebot.IssueResults{Read: true}
+		out := acceptedIssueResults()
 		if issue != "ACME-1" {
 			out.Failing = []string{"before_merge"}
 		}

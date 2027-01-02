@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Many sessions that sign in at one time no longer hold up the end of a list in Envoy's read
+  service. The call `list` now has 1,792 places for sign-ins and 256 of their own for changes and
+  ends, where all shared 2,048. Sign-ins read and write the stores on shares of their own, and no
+  other call waits for what they ask there. A call is read before it waits, a sign-in waits at most
+  7 seconds from its arrival for its place and its group of the log together, and holds no place
+  while it waits for the group. While a replica holds 32,768 sign-ins or 64 MiB of them, the next one
+  hears `unavailable` at once. The tries of one end that come while an earlier one is at work are one
+  piece of work, and each gets the answer.
+  `envoy_catchup_calls_total{call="list"}` has three new outcomes, all answered `unavailable`:
+  `no_place` and `no_group` for sign-ins, and `end_unavailable` for ends. The alert
+  `envoy_catchup_lists_failed` counts the first two as failures. It counts no end, neither as a
+  failure nor as a call. No deployment runs the service yet.
+time: 2026-12-31T21:00:00Z
+custom:
+  Issue: INFRA-8632

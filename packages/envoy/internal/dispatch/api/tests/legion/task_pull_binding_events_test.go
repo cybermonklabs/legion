@@ -245,6 +245,7 @@ func storeClosedHead(t *testing.T, database *store.Store, repo string, number in
 	apitest.SeedExec(t, database, "close it", `
 		update pull_request_heads set state = 'closed', pull_repository_id = $1, pull_request_id = $2 where number = $3`,
 		repositoryID, pullID, number)
+	apitest.VerifyFixturePullRepository(t, database, repo, number)
 }
 
 func wantPlanEvents(t *testing.T, rig testserver.TaskWorkflowRig, want map[string]int64, send func() *httptest.ResponseRecorder, unseen ...string) (stored []int64, repeat *httptest.ResponseRecorder) {

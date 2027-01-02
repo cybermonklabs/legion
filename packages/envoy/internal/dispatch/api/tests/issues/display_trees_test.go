@@ -296,11 +296,12 @@ func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
 	const (
 		footer   = `{"type":"html","attrs":{"value":"\u003c!-- legion: {\"session\":\"s\",\"phase\":\"p\"} --\u003e"}}`
 		emphasis = `{"type":"text","text":"a","marks":[{"type":"emphasis","attrs":{"marker":"*"}}]},{"type":"text","text":" b "}`
+		rollback = `{"type":"text","text":"The "},{"type":"text","text":"rollback","marks":[{"type":"strong","attrs":{"marker":"*"}}]},{"type":"text","text":" step is missing. "}`
 	)
-	reasonTree := paragraph(`{"type":"text","text":"The "},{"type":"text","text":"rollback","marks":[{"type":"strong","attrs":{"marker":"*"}}]},{"type":"text","text":" step is missing. "},` + footer)
+	reasonTree, reasonBodyTree := paragraph(rollback+","+footer), paragraph(rollback)
 	replyTree := paragraph(emphasis)
 	pieceTree := paragraph(`{"type":"text","text":"` + "\uFEFF" + `_a_ b "}`)
-	askPieceTree := paragraph(emphasis + "," + footer)
+	quotedTree := paragraph(emphasis + "," + footer)
 	review := model.ArtifactReviewEventPayload{Reason: &reason}
 	issue := model.IssueEventPayload{Issue: model.Issue{Components: model.IssueComponents{Mode: "none", Reason: &reason}}}
 	moved := model.IssueEventPayload{Reason: &quoted}
@@ -317,6 +318,24 @@ func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
 		{"a new issue", "issue.created", issue, map[string]json.RawMessage{"payload.components.reason": reasonTree}},
 		{"a changed issue", "issue.updated", issue, map[string]json.RawMessage{"payload.components.reason": reasonTree}},
 		{"a closed issue", "issue.closed", issue, map[string]json.RawMessage{"payload.components.reason": reasonTree}},
+		{"a recorded plan", model.PlanRecordedEventType,
+			model.PlanRecordedEventPayload{PlanRecord: model.PlanRecord{Tasks: []model.PlanTask{
+				{ID: "default"}, {Text: reason, RolePrompt: &reason}, {Text: quoted, RolePrompt: &reason},
+			}}},
+			map[string]json.RawMessage{
+				"payload.tasks.1.text": reasonTree, "payload.tasks.1.role_prompt": reasonTree,
+				"payload.tasks.2.text": quotedTree, "payload.tasks.2.role_prompt": reasonTree,
+			}},
+		{"a write of requirements, checks and moved posts", model.NodeChangedEventType,
+			model.NodeChangedEventPayload{Nodes: []model.ChangedNode{
+				{Kind: "requirement", Text: reason}, {Kind: "check"},
+				{Kind: "check", Text: quoted, Fields: map[string]string{"negative_control": reason}},
+				{Kind: "ask", Text: reason}, {Kind: "comment", Text: reason},
+			}},
+			map[string]json.RawMessage{
+				"payload.nodes.0.text": reasonTree, "payload.nodes.2.text": quotedTree,
+				"payload.nodes.3.text": reasonTree, "payload.nodes.4.text": reasonBodyTree,
+			}},
 		{"an issue moved with a reason", "issue.updated", moved, map[string]json.RawMessage{"payload.reason": replyTree}},
 		{"an issue closed with a reason", "issue.closed", moved, map[string]json.RawMessage{"payload.reason": replyTree}},
 		{"a released claim", "issue.released", model.IssueClaimEventPayload{Reason: "closed"}, nil},
@@ -336,7 +355,7 @@ func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
 			map[string]json.RawMessage{"payload.reply_block.text": pieceTree}},
 		{"a comment on one block of an ask", "comment.edited",
 			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "ask" + item, Text: quoted}}},
-			map[string]json.RawMessage{"payload.reply_block.text": askPieceTree}},
+			map[string]json.RawMessage{"payload.reply_block.text": quotedTree}},
 		{"an answer that chose labels", "ask.answered",
 			model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: model.Ask{
 				Answer: &model.AskAnswer{Selected: []string{"Yes, `keep it`", "", "**No**"}},

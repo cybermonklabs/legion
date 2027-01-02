@@ -219,18 +219,6 @@ func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, w http.Re
 
 var errRemoverNotAdmitted = errors.New("api: a subscriber removal reached its handler with neither a person nor a credential that proves the path's session, which its caller rule refuses")
 
-func (s *Server) SubscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	_, human, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return model.Actor{}, false
-	}
-	var input core.ActorInput
-	if !human && !s.DecodeOptionalJSON(w, r, &input) {
-		return model.Actor{}, false
-	}
-	return s.SubscriptionRemover(w, r, input.Actor)
-}
-
 type UnsubscribeAnswer struct{}
 
 func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ...EventSubject) (exact []string, err error) {

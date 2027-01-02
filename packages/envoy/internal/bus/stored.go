@@ -186,7 +186,13 @@ func (c *Client) storedPastMiss(ctx context.Context, asked storedRead, read func
 		}
 		stored, err = read()
 	}
-	return stored, err
+	if err == nil {
+		err = cmp.Or(RefuseOutside(asked.subject, stored.Subject), refuseBefore(asked.from, stored.Sequence))
+	}
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	return stored, nil
 }
 
 func (c *Client) storedEnd(ctx context.Context, asked storedRead) (storedEnd, error) {
@@ -218,8 +224,8 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 	if err != nil {
 		return storedEnd{}, err
 	}
-	if !SubjectContains(subject, last.Subject) {
-		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s names subject %q, outside %s", Stream, last.Subject, subject)
+	if err := RefuseOutside(subject, last.Subject); err != nil {
+		return storedEnd{}, err
 	}
 	if last.Sequence == 0 {
 		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
@@ -556,7 +562,7 @@ func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64
 		}{Seq: seq}, leaderReadTry)
 		switch {
 		case err == nil && stored.Sequence != seq:
-			return StoredMessage{}, otherSequence(seq, stored.Sequence)
+			return StoredMessage{}, otherSequence(Stream, seq, stored.Sequence)
 		case !LeaderReturnedNoMessage(err):
 			return stored, err
 		}
@@ -642,7 +648,7 @@ func (c *Client) StoredMessageAtInTurn(ctx context.Context, seq uint64) (StoredM
 		return StoredMessage{}, err
 	}
 	if message.Sequence != seq {
-		return StoredMessage{}, otherSequence(seq, message.Sequence)
+		return StoredMessage{}, otherSequence(Stream, seq, message.Sequence)
 	}
 	return message.stored(), nil
 }
@@ -684,7 +690,7 @@ func (c *Client) StoredCopyAt(ctx context.Context, seq uint64, subjects ...strin
 	case err != nil:
 		return StoredMessage{}, err
 	case stored.Sequence != seq:
-		return StoredMessage{}, otherSequence(seq, stored.Sequence)
+		return StoredMessage{}, otherSequence(Stream, seq, stored.Sequence)
 	}
 	return stored, nil
 }
@@ -735,7 +741,7 @@ func (c *Client) missedMessageAt(ctx context.Context, seq uint64, subjects []str
 // Only the answer's sequence and API error are decoded.
 //
 // A false answer never proves the message absent on its own: nats-server v2.15.4 gives the same
-// answer for a load error and from a leader that lost its quorum (stored_header_block.go). A
+// answer for a load error and from a leader that lost its quorum (ErrNoMessage). A
 // caller proves expiry or absence only by a bound read after the miss, such as the stream's first
 // sequence above seq.
 //
@@ -757,13 +763,13 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 		return false, err
 	}
 	if stored.Sequence != seq {
-		return false, otherSequence(seq, stored.Sequence)
+		return false, otherSequence(Stream, seq, stored.Sequence)
 	}
 	return true, nil
 }
 
-func otherSequence(asked, answered uint64) error {
-	return fmt.Errorf("bus: %w: the stored-message answer from %s for sequence %d names sequence %d", ErrOtherAnswer, Stream, asked, answered)
+func otherSequence(stream string, asked, answered uint64) error {
+	return fmt.Errorf("bus: %w: the stored-message answer from %s for sequence %d names sequence %d", ErrOtherAnswer, stream, asked, answered)
 }
 
 // ResumeStoredReads lets reads by number start again after one got no answer. Until this call every such read answers

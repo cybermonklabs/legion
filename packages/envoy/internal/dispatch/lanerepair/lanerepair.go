@@ -64,8 +64,7 @@ type GroupReader func(ctx context.Context, client *githubapp.Client, token strin
 
 // Read is one read of an object: the object, a stream's last sequence when the read began and that
 // stream's epoch (bus.StreamEpoch: microseconds), the read's time, and its answers. The stream is
-// CopyStream for a read that ReadInEpoch makes, and the notification stream for a read that the
-// backfill fills itself, its lane start's cover among them.
+// CopyStream, except in the cover of a lane start: there it is the notification stream.
 type Read struct {
 	Object        Object
 	Boundary      uint64

@@ -36,9 +36,16 @@ func (j namedRequests) servedContext(opts []nats.JSOpt) (context.Context, contex
 }
 
 func readStreamServed(ctx context.Context, conn *nats.Conn, stream string) (servedStream, error) {
-	return requestServed(ctx, conn, func(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
+	served, err := requestServed(ctx, conn, func(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
 		return js.Stream(ctx, stream)
 	})
+	if err != nil {
+		return servedStream{}, err
+	}
+	if err := RefuseOtherStream(stream, served.info.Config.Name); err != nil {
+		return servedStream{}, err
+	}
+	return served, nil
 }
 
 func updateStreamAllowingBatches(ctx context.Context, conn *nats.Conn, cfg *nats.StreamConfig) (*nats.StreamInfo, error) {

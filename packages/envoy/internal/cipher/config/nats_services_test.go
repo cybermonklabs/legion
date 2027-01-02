@@ -446,6 +446,38 @@ func TestParseNATSServicesRefusesInvalidSessionMoveEntries(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsTheSessionWatchKind(t *testing.T) {
+	const account = "system:serviceaccount:example-sessions:example-watch"
+	const raw = "session-watch/-/*=" + account
+	services, err := ParseNATSServices(raw, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{Kind: NATSSessionWatch, Account: inCluster(account), AllProjects: true, Text: raw}}, services)
+	require.Equal(t, NATSServiceKind("session-watch"), NATSSessionWatch)
+	require.Equal(t, "session-watch/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+	require.Contains(t, NATSServiceKinds(), NATSSessionWatch)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestParseNATSServicesRefusesInvalidSessionWatchEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-sessions:example-watch"
+	const entry = "session-watch/-/*=" + account
+	const second = "session-watch/-/*=system:serviceaccount:example-sessions:second-watch"
+	for _, tc := range []struct{ name, raw, why string }{
+		{"machine ID", "session-watch/host-a/*=" + account, "names a machine id, which a session-watch's grant does not take"},
+		{"exchange scope", "session-watch/-/-=" + account, "holds the session watch to its exchange projects"},
+		{"project scope", "session-watch/-/EXAMPLE=" + account, "must be <kind>/<machine id or ->/<scope>=<account>"},
+		{"Google account", "session-watch/-/*=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
+		{"a second watch", entry + " " + second, "lists a second session-watch entry"},
+		{"one account twice", entry + " jsread/-/*=" + account, "one account connects as one service for each CONNECT user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+		})
+	}
+}
+
 func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-roles"
 	const storage, other = "role-storage/-/*=" + account, "jsread/-/*=" + account

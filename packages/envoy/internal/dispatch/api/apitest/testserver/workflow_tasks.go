@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -30,9 +31,16 @@ type TaskWorkflowRig struct {
 
 func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 	t.Helper()
-	tour := NewRouteTour(t)
-	storetest.ActivateNamedMergeFixture(t, tour.Database)
-	issue := tour.Issue(t)
+	var tour *RouteTour
+	var issue apitest.TourIssue
+	if fixture := taskWorkflowTemplate; fixture != nil && !t.Failed() && pmdoc.ServedSchema() == fixture.schema {
+		tour, issue = fixture.open(t)
+		storetest.ActivateNamedMergeFixture(t, tour.Database)
+	} else {
+		tour = NewRouteTour(t)
+		storetest.ActivateNamedMergeFixture(t, tour.Database)
+		issue = tour.Issue(t)
+	}
 	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 }
 

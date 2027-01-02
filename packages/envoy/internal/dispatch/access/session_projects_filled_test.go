@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -72,6 +73,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		slices.Sort(visible)
 		return visible
 	}
+	requests := storetest.Request(t, database)
 	for _, filled := range []bool{false, true} {
 		if filled {
 			if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
@@ -92,6 +94,14 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 						}
 						if got := rowsOf(t, RosterSessionsSQL, viewer); !slices.Equal(got, want) {
 							t.Errorf("batch returned %v, scalar returned %v", got, want)
+						}
+						asRequest := store.WithViewer(ctx, store.Viewer{Session: viewer.Session, Open: open, Sees: sees})
+						seen, err := SeenSessions(asRequest, requests.Pool, ids, viewer)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if got := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !seen[id] }); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+							t.Errorf("a request under the row policies gets %v, scalar returned %v", got, want)
 						}
 						if got := rowsOf(t, content, viewer); open && !slices.Equal(got, want) {
 							t.Errorf("the content rule returned %v, scalar returned %v", got, want)
@@ -374,9 +384,10 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 		select coalesce(proconfig, '{}') from pg_proc where proname = 'session_clause_visible'`).Scan(&settings); err != nil {
 		t.Fatalf("read session_clause_visible's settings: %v", err)
 	}
-	if len(settings) > 0 {
-		t.Errorf("session_clause_visible sets %v on each of its calls, want none: it names its tables by their schema", settings)
+	if want := []string{"search_path=pg_catalog, public, pg_temp"}; !slices.Equal(settings, want) {
+		t.Errorf("session_clause_visible runs with the settings %q, want %q alone, since it runs as its owner", settings, want)
 	}
+
 	const projection = "route_roster_session_projects"
 	read := `select count(*) from generate_series(1, 50) as n where ` + SessionClause("'ses_' || n", "$1")
 	keys := explaintest.NewIndexKeys(database.Pool)
@@ -394,7 +405,9 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
 		}
 		for _, mode := range planModes {
-			calls := functionCalls(t, database, mode, read, viewerArg(t, viewer))
+			calls := slices.DeleteFunc(functionCalls(t, database, mode, read, viewerArg(t, viewer)), func(call json.RawMessage) bool {
+				return slices.ContainsFunc(explaintest.Scans(t, call), func(scan explaintest.Scan) bool { return scan.Relation == "session_owners" })
+			})
 			if len(calls) != 50 {
 				t.Errorf("under %s, %s's read over fifty sessions made %d calls of session_clause_visible, want one a session", mode, person, len(calls))
 			}

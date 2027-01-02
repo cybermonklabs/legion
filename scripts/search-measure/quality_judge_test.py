@@ -81,6 +81,17 @@ path = pathlib.Path(args[args.index("--path") + 1])
 '''
 
 
+def stand_in_environment(directory, url):
+    """The environment of a command run against the stand-in Dispatch at url, whose `dispatch` command keeps each
+    artifact it is given in directory."""
+    executable = directory / "dispatch"
+    executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
+    executable.chmod(0o700)
+    return {**os.environ, "DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": "", "DISPATCH_TOKEN": "stand-in-dispatch",
+            "DISPATCH_BIN": str(executable), "ARTIFACTS": str(directory), "TMPDIR": str(directory),
+            "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+
+
 def publish_prompt(routes, listed, markdown=PROMPT, name="judge-prompt.md", doc_id="parcel-rubric"):
     """List a judge prompt document in listed and serve its markdown from routes; the path it is read at."""
     listed.append({"kind": "doc", "name": name, "id": doc_id})
@@ -102,9 +113,6 @@ class JudgeTest(unittest.TestCase):
         self.script = deque()
         self.invalid_requests = []
         self.reply = lambda payload: '```json\n{"score": 2}\n```'
-        executable = self.directory / "dispatch"
-        executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
-        executable.chmod(0o700)
         self.routes = {f"/api/v2/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
         self.documents = []
         publish_prompt(self.routes, self.documents)
@@ -150,10 +158,7 @@ class JudgeTest(unittest.TestCase):
 
         server = serving(self, ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         self.url = f"http://127.0.0.1:{server.server_port}"
-        self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
-                    "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),
-                    "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory), "NO_PROXY": "127.0.0.1",
-                    "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url}
+        self.env = stand_in_environment(self.directory, self.url) | {"ANTHROPIC_BASE_URL": self.url}
 
     def set_bytes(self):
         rows = [agent(qid, pool={ITEM: 1 if qid == "A002" else 3}, opened=[ITEM])

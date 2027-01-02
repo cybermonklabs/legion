@@ -78,14 +78,16 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
           const request = parsed as AgentStreamControlMessage | AgentStreamInterrupt
           const reply = message.reply
           if (request.type === "interrupt") {
-            if (options.interrupt === undefined || reply === undefined || reply === "") continue
+            const isAnswered = reply !== undefined && reply !== ""
+            if (options.interrupt === undefined) continue
+            if (!isAnswered && on.carriesUnanswered !== true) continue
             const interrupt = parseAgentStreamInterrupt(parsed)
             if (interrupt === null) continue
             const epoch = sessionEpoch
             void options
               .interrupt(interrupt)
               .then((answer) => {
-                if (sessionEpoch === epoch) publish(reply, JSON.stringify(answer))
+                if (isAnswered && sessionEpoch === epoch) publish(reply, JSON.stringify(answer))
               })
               .catch(warnControl)
             continue

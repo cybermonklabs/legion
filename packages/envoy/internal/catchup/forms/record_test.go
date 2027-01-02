@@ -28,18 +28,18 @@ const fullRecord = `{"v":1,"mailbox_id":"m-1","log_id":"log-a.1","records_id":"r
 "gaps":[
  {"gap_id":"` + gapA + `","kind":"lost","session":"ses_a","mailbox_id":"m-1","last_lost":39,"since":1798525300000,"open_start":true,"noted":true,"reason":"` + newReason + `","future":3},
  {"gap_id":"` + gapB + `","kind":"went_to","session":"ses_a","mailbox_id":"m-1","since":1798525300001,"to":"ses_b","noted":true,"future":4}],
-"passed_unseen":{"seq":38,"log_seq":898,"log_id":"log-gone","future":5},
+"passed_unseen":{"seq":38,"told":true,"future":5},
 "refused":[{"seq":45,"notice":"` + notice + `","future":6},{"seq":60,"notice":"` + notice + `"}],
 "context_id":"` + contextA + `",
-"withheld_newest":{"seq":44,"log_seq":70,"future":7},
+"withheld":[[44,44],[47,49]],
 "noted_lost":[[41,42],[50,55]],
 "must_ask":[{"seq":46,"since":1798525300002,"future":8},{"seq":61,"since":1798525300003}],
 "late":[{"seq":37,"log_seq":897,"log_id":"log-gone","given_at":1798525300004,"future":9},{"seq":43,"log_seq":71,"given_at":1798525300005}],
 "given_again":{"mailbox_id":"m-1","next":20,"to":30,"since":1798500000000,"given_at":1798525300006,"future":10},
-"last_given_again":{"request_id":"request","result":{},"future":11},
+"last_given_again":{"request_id":"request","result":{"given_at":1798525300007},"future":11},
 "unfinished":["ses_c"],"stated_records_id":"records-a",
 "others_place":{"seq":36,"log_seq":896,"log_id":"log-gone","future":12},
-"others_passed_unseen":{"seq":35,"log_seq":69,"future":13},
+"others_passed_unseen":{"seq":35,"by":"ses_b","future":13},
 "maybe_up_to":{"mailbox_id":"m-0","seq":34,"future":14},
 "place_set_for":7,"first_list_open":true,"future":15}`
 
@@ -66,6 +66,7 @@ func present(seq, logSeq uint64) mailrules.Position {
 }
 
 func TestEachNumberOfARecordComesBack(t *testing.T) {
+	t.Parallel()
 	stored := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", stored)
 	require.NoError(t, err)
@@ -75,21 +76,21 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 			{ID: gapA, Kind: "lost", Session: "ses_a", MailboxID: "m-1", LastLost: 39, Since: 1798525300000, OpenStart: true, Reason: newReason},
 			{ID: gapB, Kind: "went_to", Session: "ses_a", MailboxID: "m-1", Since: 1798525300001, To: "ses_b"},
 		},
-		Refused:        []mailrules.RefusalReservation{{Seq: 45, Notice: notice}, {Seq: 60, Notice: notice}},
-		Late:           []mailrules.LateCopy{{Position: gone(37, 897), GivenAt: 1798525300004}, {Position: present(43, 71), GivenAt: 1798525300005}},
-		GivenAgain:     &mailrules.ReplayStretch{Session: "ses_a", MailboxID: "m-1", Next: 20, To: 30, Since: 1798500000000, GivenAt: 1798525300006},
-		NotedLost:      []mailrules.NumberRange{{From: 41, To: 42}, {From: 50, To: 55}},
-		MustAsk:        []mailrules.CopyQuestion{{Seq: 46, Since: 1798525300002}, {Seq: 61, Since: 1798525300003}},
-		WithheldNewest: new(present(44, 70)), PassedUnseen: new(gone(38, 898)), OthersPassedUnseen: new(present(35, 69)),
+		Refused:      []mailrules.RefusalReservation{{Seq: 45, Notice: notice}, {Seq: 60, Notice: notice}},
+		Late:         []mailrules.LateCopy{{Position: gone(37, 897), GivenAt: 1798525300004}, {Position: present(43, 71), GivenAt: 1798525300005}},
+		GivenAgain:   &mailrules.ReplayStretch{Session: "ses_a", MailboxID: "m-1", Next: 20, To: 30, Since: 1798500000000, GivenAt: 1798525300006},
+		LastGivenAt:  1798525300007,
+		NotedLost:    []mailrules.NumberRange{{From: 41, To: 42}, {From: 50, To: 55}},
+		MustAsk:      []mailrules.CopyQuestion{{Seq: 46, Since: 1798525300002}, {Seq: 61, Since: 1798525300003}},
+		Withheld:     []mailrules.NumberRange{{From: 44, To: 44}, {From: 47, To: 49}},
+		PassedUnseen: &mailrules.UnseenCopy{Seq: 38, Told: true}, OthersPassedUnseen: &mailrules.UnseenCopy{Seq: 35, By: "ses_b"},
 	}, numbers)
 
 	require.NoError(t, forms.PutNumbers(&stored, numbers))
 	require.JSONEq(t, fullRecord, recordText(t, stored))
 
 	joined, lostList := stored, numbers
-	added := mailrules.AddListBaseGap(numbers.Gaps, mailrules.Gap{ID: gapC, Kind: "lost", Session: "ses_a", MailboxID: "m-1", Since: 1798525400000}, gapD)
-	require.True(t, added.Write)
-	lostList.Gaps = added.Gaps
+	lostList.Gaps = mailrules.AddListBaseGap(numbers.Gaps, mailrules.Gap{ID: gapC, Kind: "lost", Session: "ses_a", MailboxID: "m-1", Since: 1798525400000}, gapD)
 	require.NoError(t, forms.PutNumbers(&joined, lostList))
 	require.JSONEq(t, with(t, fullRecord, fields{"gaps": `[
  {"gap_id":"` + gapB + `","kind":"went_to","session":"ses_a","mailbox_id":"m-1","since":1798525300001,"to":"ses_b","noted":true,"future":4},
@@ -110,15 +111,16 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
  {"gap_id":"` + gapC + `","kind":"lost","session":"ses_a","mailbox_id":"m-2","since":1798525400000,"noted":true}]`,
 		"refused":     `[{"seq":45,"notice":"` + notice + `","future":6}]`,
 		"noted_lost":  `[[41,42]]`,
+		"withheld":    `[[44,44]]`,
 		"must_ask":    ``,
 		"given_again": `{"mailbox_id":"m-2","next":20,"to":30,"since":1798500000000,"given_at":1798525300006,"future":10}`,
 		"maybe_up_to": `{"mailbox_id":"m-2","seq":45,"future":14}`,
 	}), recordText(t, stored))
 
-	empty := mailrules.MailboxNumbers{MailboxID: "m-2", Place: present(48, 99)}
+	empty := mailrules.MailboxNumbers{MailboxID: "m-2", Place: present(48, 99), LastGivenAt: 1798525300007}
 	require.NoError(t, forms.PutNumbers(&stored, empty))
 	require.JSONEq(t, with(t, fullRecord, fields{
-		"mailbox_id": `"m-2"`, "place": `{"seq":48,"log_seq":99,"future":1}`, "gaps": ``, "passed_unseen": ``, "refused": ``, "withheld_newest": ``, "noted_lost": ``,
+		"mailbox_id": `"m-2"`, "place": `{"seq":48,"log_seq":99,"future":1}`, "gaps": ``, "passed_unseen": ``, "refused": ``, "withheld": ``, "noted_lost": ``,
 		"must_ask": ``, "late": ``, "given_again": ``, "others_place": ``, "others_passed_unseen": ``, "maybe_up_to": ``,
 	}), recordText(t, stored))
 	again, err := forms.Numbers("ses_a", stored)
@@ -126,19 +128,53 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 	require.Equal(t, empty, again)
 }
 
+func TestAnotherUnseenCopyTakesNothingOfTheOlderOne(t *testing.T) {
+	t.Parallel()
+	stored := record(t, fullRecord)
+	numbers, err := forms.Numbers("ses_a", stored)
+	require.NoError(t, err)
+	numbers.PassedUnseen = &mailrules.UnseenCopy{Seq: 40}
+	numbers.OthersPassedUnseen = &mailrules.UnseenCopy{Seq: 35, By: "ses_b", Told: true}
+	require.NoError(t, forms.PutNumbers(&stored, numbers))
+	require.JSONEq(t, with(t, fullRecord, fields{
+		"passed_unseen": `{"seq":40}`, "others_passed_unseen": `{"seq":35,"by":"ses_b","told":true,"future":13}`,
+	}), recordText(t, stored))
+}
+
+func TestARefusalThatIsToldNeedsNoSecondWrite(t *testing.T) {
+	t.Parallel()
+	const told = `[{"seq":45,"notice":"` + notice + `","future":6},{"seq":60,"notice":"` + notice + `","told":true}]`
+	stored := record(t, with(t, fullRecord, fields{"refused": told}))
+	numbers, err := forms.Numbers("ses_a", stored)
+	require.NoError(t, err)
+	judge := func(seq uint64) string {
+		return mailrules.JudgeRefusal(mailrules.RefusalFacts{
+			MailboxID: numbers.MailboxID, Session: "ses_a", Read: true, Place: numbers.Place.Seq, Newest: 60, CopyState: "unread", Reservations: numbers.Refused,
+		}, "m-1", seq, notice).Status
+	}
+	require.Equal(t, "refused", judge(60))
+	require.Equal(t, "reserved", judge(45))
+
+	numbers.Refused[0].Told = true
+	require.NoError(t, forms.PutNumbers(&stored, numbers))
+	require.JSONEq(t, with(t, fullRecord, fields{"refused": `[{"seq":45,"notice":"` + notice + `","told":true,"future":6},{"seq":60,"notice":"` + notice + `","told":true}]`}), recordText(t, stored))
+	numbers, err = forms.Numbers("ses_a", record(t, recordText(t, stored)))
+	require.NoError(t, err)
+	require.Equal(t, "refused", judge(45))
+}
+
 func TestANumberKeepsTheLogUnderWhichItCounts(t *testing.T) {
+	t.Parallel()
 	stored := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", stored)
 	require.NoError(t, err)
 	stored.LogID = "log-gone"
 	require.NoError(t, forms.PutNumbers(&stored, numbers))
 	require.JSONEq(t, with(t, fullRecord, fields{
-		"log_id":          `"log-gone"`,
-		"place":           `{"seq":40,"log_seq":900,"future":1}`,
-		"passed_unseen":   `{"seq":38,"log_seq":898,"future":5}`,
-		"withheld_newest": `{"seq":44,"log_seq":70,"log_id":"log-a.1","future":7}`,
-		"late":            `[{"seq":37,"log_seq":897,"given_at":1798525300004,"future":9},{"seq":43,"log_seq":71,"log_id":"log-a.1","given_at":1798525300005}]`,
-		"others_place":    `{"seq":36,"log_seq":896,"future":12}`, "others_passed_unseen": `{"seq":35,"log_seq":69,"log_id":"log-a.1","future":13}`,
+		"log_id":       `"log-gone"`,
+		"place":        `{"seq":40,"log_seq":900,"future":1}`,
+		"late":         `[{"seq":37,"log_seq":897,"given_at":1798525300004,"future":9},{"seq":43,"log_seq":71,"log_id":"log-a.1","given_at":1798525300005}]`,
+		"others_place": `{"seq":36,"log_seq":896,"future":12}`,
 	}), recordText(t, stored))
 	again, err := forms.Numbers("ses_a", stored)
 	require.NoError(t, err)
@@ -146,6 +182,7 @@ func TestANumberKeepsTheLogUnderWhichItCounts(t *testing.T) {
 }
 
 func TestARecordWithoutACopyHasNoNumbers(t *testing.T) {
+	t.Parallel()
 	const body = `{"v":1,"mailbox_id":"m-1","log_id":"log-a.1","records_id":"records-a","fanout_id":"fanout-a","place":{"seq":0,"log_seq":0}}`
 	stored := record(t, body)
 	numbers, err := forms.Numbers("ses_a", stored)
@@ -159,7 +196,43 @@ func TestARecordWithoutACopyHasNoNumbers(t *testing.T) {
 	require.JSONEq(t, body, recordText(t, stored))
 }
 
+func TestANameLeavesTheRecordByTheRuleOfTwoLooks(t *testing.T) {
+	t.Parallel()
+	const first = int64(1_798_525_300_010)
+	stored := record(t, with(t, fullRecord, fields{"unfinished": `["ses_c","ses_d","ses_e"]`}))
+	untouched := recordText(t, stored)
+	says := func(unfinished, leaving string) {
+		t.Helper()
+		require.JSONEq(t, with(t, fullRecord, fields{"unfinished": unfinished, "leaving": leaving}), recordText(t, stored))
+	}
+	require.False(t, forms.LeaveUnfinished(&stored, map[string]bool{"ses_c": false, "ses_d": false}, first))
+	require.Equal(t, untouched, recordText(t, stored))
+
+	look := map[string]bool{"ses_c": true, "ses_d": false, "ses_e": true}
+	read := stored
+	require.True(t, forms.LeaveUnfinished(&stored, look, first))
+	says(`["ses_c","ses_d","ses_e"]`, `{"since":1798525300010,"at":[0,2]}`)
+	require.Equal(t, untouched, recordText(t, read), "the record that was read stays as it was")
+	require.False(t, forms.LeaveUnfinished(&stored, look, first+59_999))
+
+	stored = record(t, with(t, recordText(t, stored), fields{"leaving": `{"since":1798525300010,"at":[0,2],"future":16}`}))
+	forms.PutUnfinished(&stored, []string{"ses_c", "ses_f"})
+	says(`["ses_c","ses_d","ses_e","ses_f"]`, `{"since":1798525300010,"at":[2],"future":16}`)
+
+	require.True(t, forms.LeaveUnfinished(&stored, look, first+60_000))
+	says(`["ses_c","ses_d","ses_f"]`, `{"since":1798525360010,"at":[0]}`)
+	forms.PutUnfinished(&stored, []string{"ses_c"})
+	says(`["ses_c","ses_d","ses_f"]`, "")
+
+	require.True(t, forms.LeaveUnfinished(&stored, map[string]bool{"ses_f": true}, first))
+	forms.DropUnfinished(&stored, []string{"ses_z"})
+	says(`["ses_c","ses_d","ses_f"]`, `{"since":1798525300010,"at":[2]}`)
+	forms.DropUnfinished(&stored, []string{"ses_c"})
+	says(`["ses_d","ses_f"]`, "")
+}
+
 func TestADamagedNumberLeavesTheRecordAlone(t *testing.T) {
+	t.Parallel()
 	good := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", good)
 	require.NoError(t, err)
@@ -167,7 +240,6 @@ func TestADamagedNumberLeavesTheRecordAlone(t *testing.T) {
 		"gaps":                 func(r *stores.Session, raw json.RawMessage) { r.Gaps = raw },
 		"passed_unseen":        func(r *stores.Session, raw json.RawMessage) { r.PassedUnseen = raw },
 		"refused":              func(r *stores.Session, raw json.RawMessage) { r.Refused = raw },
-		"withheld_newest":      func(r *stores.Session, raw json.RawMessage) { r.WithheldNewest = raw },
 		"must_ask":             func(r *stores.Session, raw json.RawMessage) { r.MustAsk = raw },
 		"late":                 func(r *stores.Session, raw json.RawMessage) { r.Late = raw },
 		"given_again":          func(r *stores.Session, raw json.RawMessage) { r.GivenAgain = raw },

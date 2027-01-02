@@ -56,7 +56,7 @@ import {
   type VersionApprovalReview,
   versionApprovalLine,
 } from "./document-targets";
-import { dispatchAnswered, refusalWithCode } from "./failures";
+import { dispatchAnswered, endedSentence, refusalWithCode, unansweredDryRun } from "./failures";
 import { indexOwedLines } from "./index-owed";
 import { comparedByMeaning } from "./meaning-check";
 import { attributeValueText } from "./one-line-json";
@@ -416,6 +416,7 @@ export async function docReadCommand(
       ...(trailer.length === 0 ? [] : [trailer.join("\n")]),
       ...(threads.length === 0 ? [] : ["Open anchored threads:", ...threads]),
     ].join("\n\n"),
+    stored: document.markdown,
     details:
       resolved.owner.kind === "project"
         ? {
@@ -848,12 +849,8 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   );
 }
 
-function endedSentence(text: string): string {
-  return /[.!?]$/.test(text) ? text : `${text}.`;
-}
-
 export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerdict> {
-  const { tool, args, cwd, uploadBytes, client, deadline, deadlineMs } = context;
+  const { tool, args, cwd, uploadBytes, client } = context;
   const content = optionalString(args, "content");
   const path = optionalString(args, "path");
   let bytes: Uint8Array | undefined;
@@ -887,9 +884,9 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
     content === undefined
       ? "The call asks once more, and uploads the file unchecked if it gets no answer either."
       : "The call uploads the text unchecked.";
-  const unasked = (why: string, then: string): DryRunVerdict => ({
+  const unasked = (failure: string, then: string): DryRunVerdict => ({
     kind: "passed",
-    warning: `dispatch: warning: the dry run could not ask Dispatch about ${subject}: ${endedSentence(why)} ${then}`,
+    warning: `dispatch: warning: ${unansweredDryRun(context, `ask Dispatch about ${subject}`, failure, then)}`,
   });
   let stored: StoredTextCheck;
   try {
@@ -906,7 +903,7 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
     };
   }
   return unasked(
-    deadline.aborted ? `Dispatch gave no answer within ${deadlineMs / 1000} s` : stored.failure,
+    stored.failure,
     stored.kind === "unchecked"
       ? uploadsUnchecked
       : "The call refuses the upload until Dispatch answers."

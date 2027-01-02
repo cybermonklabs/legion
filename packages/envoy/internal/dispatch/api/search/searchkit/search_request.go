@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -53,6 +52,8 @@ type SearchParameters struct {
 	rerank         bool
 	lists          SearchKeywordLists
 	wideRows       int
+	lookedRows     int
+	listDepths     *SearchKeywordListDepths
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`
@@ -257,18 +258,6 @@ func searchKeyProjectsAlone(q string) []string {
 		}
 	}
 	return projects
-}
-
-func searchKeyCredential(ctx context.Context) []byte {
-	lazy, ok := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer)
-	if !ok {
-		return nil
-	}
-	credential, err := access.CredentialArgument(lazy.Caller)
-	if err != nil {
-		return nil
-	}
-	return credential
 }
 
 func searchOwnIssueKeys(ctx context.Context, q store.Queryer, text, scope string, viewer model.Viewer) ([]string, error) {

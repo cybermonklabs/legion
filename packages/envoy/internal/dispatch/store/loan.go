@@ -79,6 +79,17 @@ func FreeUnlockAsNew(ctx context.Context, conn *pgxpool.Conn, unlock advisorysto
 	return duty.FreeSessionUnlockThenReset(conn, resetLent, unlock)
 }
 
+type unconnectedError struct{ err error }
+
+func (e unconnectedError) Error() string { return e.err.Error() }
+
+func (e unconnectedError) Unwrap() error { return e.err }
+
+// SafeToRetry tells pgconn.SafeToRetry that the caller's statement was never sent. The pool's own error
+// cannot: where the caller's context ends the wait for a connection, it is that context's error alone, and
+// so is the error of a statement whose answer never came.
+func (unconnectedError) SafeToRetry() bool { return true }
+
 func checkedConn(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
 	return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return pool.Acquire(ctx) })
 }
@@ -87,7 +98,7 @@ func checkedConnOf(ctx context.Context, pool *pgxpool.Pool, take func() (*pgxpoo
 	for refusals := int32(0); ; {
 		conn, err := take()
 		if err != nil {
-			return nil, err
+			return nil, unconnectedError{err}
 		}
 		if lentRaw(conn.Conn()) {
 			discard(ctx, conn)

@@ -6,7 +6,6 @@ import (
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -21,6 +20,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/projects/{key}/plans"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: model.ProjectPlans{}, Params: apiaccess.ProjectPlansQuery{},
+		Status: http.StatusOK, Response: ProjectPlansRead{}, Params: apiaccess.ProjectPlansQuery{},
 	},
 })

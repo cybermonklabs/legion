@@ -74,7 +74,7 @@ func (rig PersonalTokenRig) On(t *testing.T, database *store.Store) http.Handler
 			}
 		}
 		if authorize := request.AuthorizeStoredSuccess; authorize != nil {
-			route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+			route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 				return authorize(w, seeing(name, r), stored)
 			}
 		}

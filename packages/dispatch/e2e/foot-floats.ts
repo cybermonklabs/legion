@@ -1,6 +1,6 @@
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 
-import { createIssue, createProject, patchIssue } from "./api";
+import { createIssue, createProject, seedQueued } from "./api";
 import { pendingWrites } from "./keyed-writes";
 import { expect, type Locator, type Page } from "./test";
 
@@ -74,14 +74,6 @@ export async function discardPending(page: Page): Promise<void> {
   const pending = pendingWrites(page);
   await pending.getByRole("button", { name: "Discard", exact: true }).click({ timeout: 5_000 });
   await expect(pending).toHaveCount(0);
-}
-
-export function queueIssue(key: string) {
-  return patchIssue(key, { labels: ["legion"], status: "todo" });
-}
-
-export async function seedQueued(project: string, title: string) {
-  return queueIssue((await createIssue({ project, title })).key);
 }
 
 export async function seedRefusedMove() {

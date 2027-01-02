@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"time"
 
@@ -17,10 +18,10 @@ import (
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
 // handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); a test
-// handoff of this release waits for no check state and stores none (api.recordHandoff), so every
+// handoff of this release waits for no check state and stores none (issues.recordHandoff), so every
 // handoff it writes omits it. StepSession is the session of the step the handoff reports, which the
 // Legion daemon of the issue's own project names when it writes the handoff a step's completion
-// carries as itself (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of
+// carries as itself (issues.HandoffStepSession, handoffs.step_session); a handoff an agent writes of
 // its own step holds none, since there Author is that session, and omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
@@ -58,15 +59,18 @@ type HandoffRecordedEventPayload struct {
 // stored as text and keeps an escaped U+0000 (`\u0000`) as written. The event is jsonb, which
 // cannot hold U+0000, so the event replaces each decoded U+0000 with U+FFFD
 // (text.StorableReplacement). The handoff still waits, and the null character does not fail the write.
+// The read passes over the other members and ends at the first entry of the list that is neither a
+// text nor null.
 func HandoffWaitsFor(body string) []string {
-	var object map[string]json.RawMessage
-	if json.Unmarshal([]byte(body), &object) != nil {
+	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false), json.ReportErrorsWithLegacySemantics(false))
+	var handoff struct {
+		WaitsFor jsontext.Value `json:"waits_for"`
+	}
+	if jsonv2.Unmarshal([]byte(body), &handoff, options) != nil {
 		return nil
 	}
-	// The read ends at the first member that is no text. A null member is no error and leaves nil.
 	var members []*string
-	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
-	if jsonv2.Unmarshal(object["waits_for"], &members, options) != nil || len(members) == 0 {
+	if jsonv2.Unmarshal(handoff.WaitsFor, &members, options) != nil || len(members) == 0 {
 		return nil
 	}
 	waits := make([]string, 0, len(members))
@@ -190,7 +194,7 @@ type PlannedStep struct {
 }
 
 // IssueSteps is GET /api/v1/issues/{key}/steps, and what /api/v2 reads page
-// (api.issueStepTasks): GET /api/v2/issues/{key}/step-tasks pages its Tasks, and GET
+// (issues.IssueStepTasks): GET /api/v2/issues/{key}/step-tasks pages its Tasks, and GET
 // /api/v2/issues/{key}/steps its runs, task after task. Its Tasks are the tasks of the issue's
 // newest plan, in the plan's order, each with its needs, its planned steps and every run of them;
 // then every other task with a run, in the order of each such task's first run. An issue with no

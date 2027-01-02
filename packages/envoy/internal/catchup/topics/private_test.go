@@ -2,7 +2,10 @@ package topics
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,60 +14,56 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/privatelist"
 	"github.com/sjawhar/envoy/internal/visible"
 )
-
-func TestWhereAndHowLongAReadingCounts(t *testing.T) {
-	t.Parallel()
-	conn, other := &nats.Conn{}, &nats.Conn{}
-	began := time.Now()
-	for _, row := range []struct {
-		name       string
-		list       visible.PrivateList
-		underWay   bool
-		conn       *nats.Conn
-		reconnects uint64
-		now        time.Time
-		want       bool
-	}{
-		{"at_once", whole("PRIV"), false, conn, 1, began, true},
-		{"after_a_minute", whole("PRIV"), false, conn, 1, began.Add(PrivateFor), true},
-		{"after_more_than_a_minute", whole("PRIV"), false, conn, 1, began.Add(PrivateFor + 1), false},
-		{"after_the_machine_slept", whole("PRIV"), false, conn, 1, clocktest.AfterSleep(t, began, PrivateFor+1), false},
-		{"on_another_connection", whole("PRIV"), false, other, 1, began, false},
-		{"after_a_reconnect", whole("PRIV"), false, conn, 2, began, false},
-		{"unread", unread, false, conn, 1, began, false},
-		{"without_the_synced_key", partial, false, conn, 1, began, false},
-		{"under_way", unread, true, conn, 1, began, true},
-		{"under_way_on_another_connection", unread, true, other, 1, began, false},
-		{"under_way_before_a_reconnect", unread, true, conn, 2, began, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := &reading{conn: conn, reconnects: 1, began: began, ended: make(chan struct{}), list: row.list}
-			if !row.underWay {
-				close(r.ended)
-			}
-			require.Equal(t, row.want, r.counts(row.conn, row.reconnects, row.now))
-		})
-	}
-}
 
 func TestAStoreThatDoesNotAnswerLeavesACallHalfItsTime(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		conn := &nats.Conn{}
-		private := NewPrivate(clock.Real(), slog.New(slog.DiscardHandler))
-		private.last = &reading{conn: conn, began: time.Now(), ended: make(chan struct{})}
+		conns := stores.Conns{Log: &nats.Conn{}}
+		private := NewPrivate(slog.New(slog.DiscardHandler))
+		private.readers[conns] = privatelist.New(conns.Log, clock.Real(), private.ended, nil)
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 		defer cancel()
 		asked := time.Now()
-		require.Equal(t, unread, private.List(ctx, conn, nil))
+		require.Equal(t, visible.PrivateList{}, private.List(ctx, conns))
 		require.Equal(t, 2*time.Second, time.Since(asked))
-
-		private.last.list = whole("PRIV")
-		close(private.last.ended)
-		require.Equal(t, whole("PRIV"), private.List(ctx, conn, nil))
 	})
+}
+
+func TestAFaultOfTheListIsLoggedOnce(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	private := NewPrivate(slog.New(slog.NewTextHandler(logs, nil)))
+	synced := fmt.Errorf("the key synced: %w", privatelist.ErrProvenance)
+	deleted := fmt.Errorf("the key AA: %w", privatelist.ErrProvenance)
+	for i, step := range []struct {
+		ended error
+		lines int
+		names []string
+	}{
+		{privatelist.ErrUnsynced, 0, nil},
+		{synced, 1, []string{"synced"}},
+		{synced, 1, nil},
+		{errors.New("no answer"), 1, nil},
+		{privatelist.ErrUnsynced, 1, nil},
+		{synced, 1, nil},
+		{nil, 1, nil},
+		{synced, 2, []string{"synced"}},
+		{deleted, 3, []string{"AA"}},
+		{errors.Join(synced, deleted), 4, []string{"synced", "AA"}},
+		{errors.Join(synced, deleted), 4, nil},
+		{nil, 4, nil},
+		{deleted, 5, []string{"AA"}},
+	} {
+		private.ended(step.ended)
+		require.Equal(t, step.lines, strings.Count(logs.String(), "one of its keys is not as Dispatch writes it"), "after reading %d: %s", i, logs)
+		lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		for _, name := range step.names {
+			require.Contains(t, lines[len(lines)-1], "the key "+name+": ", "after reading %d", i)
+		}
+	}
 }

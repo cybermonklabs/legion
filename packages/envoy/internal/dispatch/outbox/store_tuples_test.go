@@ -102,7 +102,7 @@ func TestAnEventPublishedOnDispatchsFormIsStoredAsDeliveredToItsSessionsNode(t *
 		t.Fatalf("record the published event: holds %t, %v", holds, err)
 	}
 	var recorded []string
-	if err := database.Pool.QueryRow(context.Background(), `select published_destinations from events where id = $1`, created.ID).Scan(&recorded); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select published_destinations from event_delivery where id = $1`, created.ID).Scan(&recorded); err != nil {
 		t.Fatalf("read the event's published destinations: %v", err)
 	}
 	slices.Sort(recorded)

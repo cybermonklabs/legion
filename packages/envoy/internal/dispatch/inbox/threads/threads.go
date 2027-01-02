@@ -29,7 +29,9 @@ type Write struct {
 }
 
 // Record queues enrollment after the triggering write and before the event reads the
-// thread's participants. Conflict leaves existing marks and versions to the participation trigger.
+// thread's participants. A row that gives its person a part in the thread keeps its marks and version, which the
+// participation trigger moves. A row without a read_through takes the read_through, replied_at and last_reply_id of a
+// new row, and keeps the rest.
 // result receives the eligible people in request order and the first unknown explicit target, if any.
 func Record(b *store.WriteBatch, write Write, people, explicit []string, result func([]string, *string) error) {
 	if len(people) == 0 {
@@ -98,7 +100,9 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		       case when $6::text is null then $7::uuid end,
 		       $8::timestamptz - interval '1 microsecond', $8::timestamptz, $9::uuid
 		from reached where not exists (select from unknown)
-		on conflict (login, thread_id) do nothing
+		on conflict (login, thread_id) do update
+		  set read_through = excluded.read_through, replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id
+		  where user_threads.read_through is null
 	), named_people as (
 		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
 		select case when $10::text = 'comment' then $11::uuid end,

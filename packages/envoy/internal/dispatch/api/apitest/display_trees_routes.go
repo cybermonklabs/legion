@@ -498,22 +498,30 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	case "issue.closed", "issue.created", "issue.updated":
 		add(child(payload, "components"), "payload.components", "reason", pmdoc.DisplayLatest)
 		add(payload, "payload", "reason", pmdoc.DisplayBody)
-	case "architecture.synced", "artifact.created", "artifact.version", "handoff.recorded",
+	case "plan.recorded":
+		tasks, _ := payload["tasks"].([]any)
+		for index, raw := range tasks {
+			task, _ := raw.(map[string]any)
+			at := "payload.tasks." + strconv.Itoa(index)
+			add(task, at, "text", pmdoc.DisplayLatest)
+			add(task, at, "role_prompt", pmdoc.DisplayLatest)
+		}
+	case "node.changed":
+		nodes, _ := payload["nodes"].([]any)
+		for index, raw := range nodes {
+			node, _ := raw.(map[string]any)
+			mode := pmdoc.DisplayLatest
+			if MemberString(node, "kind") == "comment" {
+				mode = pmdoc.DisplayBody
+			}
+			add(node, "payload.nodes."+strconv.Itoa(index), "text", mode)
+		}
+	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "handoff.recorded",
 		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
+		"priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
 		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":
-	case "node.changed":
-		// No reader of the event attaches a tree to a node's words (core's eventTextsReader names no
-		// node.changed), so a seed that names a node with words needs an expectation of its own.
-		nodes, _ := payload["nodes"].([]any)
-		for _, raw := range nodes {
-			node, _ := raw.(map[string]any)
-			if MemberString(node, "text") != "" {
-				t.Errorf("the seed's node.changed names a %s with words, which no tree expectation covers; add its text fields", MemberString(node, "kind"))
-			}
-		}
 	default:
 		t.Errorf("the seed's event type %q has no independent tree expectation; add its text fields", kind)
 	}

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,13 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -34,7 +29,6 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -113,47 +107,19 @@ func (state *startupState) registerBeforeLoops() bool {
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
 	registration, err := joinRegistry(state.ctx, state.database, processes.Instance{
-		Commit:             buildCommit,
-		DashboardBuild:     state.release.DashboardBuild,
-		SigningKeys:        state.signingKey.Fingerprints(),
-		SchemaVersion:      pmdoc.SchemaVersion(),
-		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		NamedMergeReader:   true,
-		EmbedderIdentity:   state.embedderIdentity(),
-		FileStore:          state.fileStore != nil,
-		MergeableReadSince: state.mergeableReadSince,
+		Commit:           buildCommit,
+		DashboardBuild:   state.release.DashboardBuild,
+		SigningKeys:      state.signingKey.Fingerprints(),
+		SchemaVersion:    pmdoc.SchemaVersion(),
+		SchemaCreatable:  pmdoc.SchemaCreatable(),
+		NamedMergeReader: true,
+		EmbedderIdentity: state.embedderIdentity(),
+		FileStore:        state.fileStore != nil,
 	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
 	if err == nil {
 		registrationTestHooks(registration)
 	}
 	return registration, err
-}
-
-const slashRequeueLine = "dispatch: queued the search items named with a '/' again, for the worker to write as this build names them"
-
-func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error)) func(context.Context, pgx.Tx) (func(), error) {
-	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
-		queued, requeue := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
-		handed, err := cutover(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		var committed func()
-		if queued > 0 || handed != nil {
-			committed = func() {
-				if queued > 0 {
-					slog.Info(slashRequeueLine, "rows", queued)
-				}
-				if handed != nil {
-					handed()
-				}
-			}
-		}
-		if requeue != nil {
-			return committed, fmt.Errorf("%w: %w", startup.ErrAgreedUndone, requeue)
-		}
-		return committed, nil
-	}
 }
 
 func (state *startupState) embedderIdentity() string {
@@ -177,12 +143,11 @@ func (state *startupState) prepareServer() {
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
-		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit)),
+		Lists: startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
-	if boot.Roles.Has(dispatchroles.API) {
+	if boot.Roles.Has(dispatchroles.API) && openAPIAtBoot(boot) {
 		if err := background.PrepareOpenAPI(); err != nil {
 			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 			cancel()
@@ -215,6 +180,7 @@ func (state *startupState) prepareServer() {
 					Serving:        serving,
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,
+					EndsRest:       boot.TextFillEndsPacing.Pause,
 					StandbyRetry:   boot.SearchFillStandbyRetry,
 					TestHooks:      boot.searchFillTestHooks(),
 					ReleaseTimeout: boot.SearchFillReleaseTimeout,
@@ -343,9 +309,6 @@ func (state *startupState) serve() {
 	runner.startJob(jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
-	if !boot.MigrateStep {
-		state.startAnnouncer()
-	}
 	state.awaitPrivateProjects()
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
@@ -361,8 +324,8 @@ func (state *startupState) serve() {
 			state.startTextTreeFill()
 		}
 		state.startMeaningVectorIndexBuild()
-		state.startAnnouncer()
 	}
+	state.startAnnouncer()
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
 		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,
@@ -397,7 +360,6 @@ func (state *startupState) serve() {
 
 func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregister func()) shutdownPlan {
 	background := state.background
-	grace := shutdownGrace(state.boot)
 	return shutdownPlan{
 		progress: &state.stopping, server: state.server, documents: state.documentService, pool: state.database.Pool,
 		background: slices.Concat([]stopStep{
@@ -418,7 +380,7 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 		}),
 		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
 		deregister: deregister, outboxStopped: state.outboxStopped,
-		grace: grace, httpDrain: cmp.Or(state.boot.HTTPDrain, httpDrainWithin(grace)),
+		grace: state.boot.StopGrace, httpDrain: state.boot.HTTPDrain,
 		probes: shutdownProbes(state.boot.ShutdownProbe), lines: state.accessLines,
 	}
 }

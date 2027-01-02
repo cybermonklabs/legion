@@ -631,10 +631,15 @@ func TestOutboxKeepsAPersonsHandoverRowWhoseLandingTheDatabaseRefused(t *testing
 // Dispatch is refused as changed and lands nothing, and a key whose first request Dispatch has not
 // settled keeps the row until Dispatch answers. When a person moved the root back to backlog, or on
 // to icebox, after the write whose reply was lost, the retry finds the todo in Dispatch's events,
-// writes nothing, and lands the record from the answer the key's replay reads. Each retry replays the
-// exact key its record names, whatever form the first attempt wrote: a record stored under the row's
-// key alone, as the releases before this one store it, or under the row's key and its reading, as the
-// release after this one stores a write after an edit, is replayed under that key and lands.
+// writes nothing, and lands the record from the answer the key's replay reads. A person who moved the
+// root back to backlog and took its legion label off leaves the handover unwanted, and the retry still
+// lands the record from the key's replay before it finishes the row. When Dispatch
+// committed the write and lost its answer, the retry lands the record at the daemon's own event of
+// the write past the reading, and keeps the row while Dispatch shows no event past that reading.
+// Each retry replays the exact key its record names, whatever form the first attempt wrote: a
+// record stored under the row's key alone, as the releases before this one store it, or under the
+// row's key and its reading, as this release stores a write after an edit, is
+// replayed under that key and lands.
 func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
@@ -646,6 +651,10 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		personTodo bool
 		stored     string
 		movedTo    string
+		unlabelled bool
+		committed  bool
+		eventLate  bool
+		malformed  bool
 		statuses   []string
 		landed     int64
 		sends      int
@@ -655,6 +664,11 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		{name: "the write never reached Dispatch and a person moved the root to todo", personTodo: true, sends: 2},
 		{name: "Dispatch took the write and a person moved the root back to backlog", took: true, movedTo: "backlog", statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch took the write and a person moved the root on to icebox", took: true, movedTo: "icebox", statuses: []string{"todo"}, landed: 4, sends: 2},
+		{name: "Dispatch took the write and a person moved the root back to backlog and took its legion label off", took: true, movedTo: "backlog", unlabelled: true,
+			statuses: []string{"todo"}, landed: 4, sends: 2},
+		{name: "Dispatch committed the write and lost its answer", took: true, committed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
+		{name: "Dispatch committed the write and shows no event past the reading yet", took: true, committed: true, eventLate: true, statuses: []string{"todo"}, landed: 4, sends: 3},
+		{name: "Dispatch committed the write, and an event Dispatch holds past the write's own cannot be decoded", took: true, committed: true, malformed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch took the write, whose record is stored under the row's key alone", took: true, stored: "legion:outbox:%d", statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch took the write, whose record is stored under the row's key and its reading", took: true, stored: "legion:outbox:%d:3", statuses: []string{"todo"}, landed: 4, sends: 2},
 	} {
@@ -702,10 +716,33 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 				client.issue.Status, client.issue.LastSeq = "todo", 4
 			}
 			if tc.movedTo != "" {
+				moved := map[string]any{"key": key, "status": tc.movedTo, "changed": []string{"status"}}
 				client.issue.Status, client.issue.LastSeq = tc.movedTo, 5
+				if tc.unlabelled {
+					client.issue.HandedOver, client.issue.Labels = false, nil
+					moved["labels"], moved["changed"] = []string{}, []string{"status", "labels"}
+				}
 				client.events = append(client.events,
 					issueEvent(key, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: "ses-daemon"}, map[string]any{"key": key, "status": "todo", "changed": []string{"status"}}),
-					issueEvent(key, 5, "issue.updated", dispatch.Actor{Kind: "user", ID: person}, map[string]any{"key": key, "status": tc.movedTo, "changed": []string{"status"}}))
+					issueEvent(key, 5, "issue.updated", dispatch.Actor{Kind: "user", ID: person}, moved))
+			}
+			if tc.committed {
+				client.committed = true
+				if tc.eventLate {
+					err := runner.execute(ctx, row)
+					if err == nil || permanentRefusal(row, err) {
+						t.Fatalf("the retry before Dispatch shows an event past the committed write's reading returned %v, want an error that keeps the row", err)
+					}
+					if landed := ownWriteLandings(t, pool, key); !maps.Equal(landed, map[int64]int64{3: 0}) {
+						t.Fatalf("before Dispatch shows an event past the reading the own writes of %s read and landed at %v, want one unlanded at 3", key, landed)
+					}
+				}
+				client.events = append(client.events, issueEvent(key, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)},
+					map[string]any{"key": key, "title": key, "status": "todo", "rank": "A", "labels": []string{dispatch.LegionLabel}, "changed": []string{"status"}}))
+				if tc.malformed {
+					client.events = append(client.events, json.RawMessage(
+						`{"id":5,"issue_key":"LEGION-208","seq":5,"type":"issue.updated","actor":{"kind":"user","id":"smoke"},"payload":"not an object"}`))
+				}
 			}
 			if tc.unsettled {
 				client.unsettled = true
@@ -747,13 +784,199 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 	}
 }
 
+// An edit can move the root past the outbox's reading before its keyed write of an approved handover
+// reaches Dispatch. Dispatch refuses that write as changed and keeps the refusal under the write's
+// key. The retry reads the root still parked with the approval standing, and sends the write at the
+// new reading under a key that names that reading, so Dispatch runs it rather than answering that
+// the key was used for another request.
+func TestOutboxWritesAnApprovedHandoverUnderANewKeyAfterAnEditChangedTheIssue(t *testing.T) {
+	t.Parallel()
+	const key, spec, person = "LEGION-208", "the-spec", "smoke"
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	client := &keyedReplayDispatch{approvalStatusDispatch: approvalBoard(key, spec, spec, person, false), answers: map[string]dispatch.Issue{}, editFirst: true}
+	write := record.PersonHandoverStatusWrite("todo", "backlog")
+	write.ApprovalSeq = 3
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !slices.Equal(client.statuses, []string{"todo"}) || client.issue.Status != "todo" {
+		t.Fatalf("status writes = %v with Dispatch at %s, want the approved todo written past the edit", client.statuses, client.issue.Status)
+	}
+	if want := []string{fmt.Sprintf("legion:outbox:%d at 3", row.ID), fmt.Sprintf("legion:outbox:%d:4 at 4", row.ID)}; !slices.Equal(client.sends, want) {
+		t.Fatalf("the writes sent %v, want %v: the row's key at its first reading, and a key of its own for the new reading", client.sends, want)
+	}
+	if landed := ownWriteLandings(t, pool, key); !maps.Equal(landed, map[int64]int64{4: 5}) {
+		t.Fatalf("the own writes of %s read and landed at %v, want the refused one dropped and the second read at 4 and landed at 5", key, landed)
+	}
+}
+
+// The release before this one finds a row's own-write records by the row's key alone and replays the
+// key a record names. A row's keyed write at its first reading goes out under that key, so after a
+// rollback that follows a lost reply, the release before finds the record and Dispatch answers its
+// replay with the write it took. Only a write at a later reading, after an edit, names that reading
+// in its key.
+func TestOutboxSendsAKeyedWriteAtTheRowsFirstReadingUnderTheKeyTheReleaseBeforeReplays(t *testing.T) {
+	t.Parallel()
+	const key, spec, person = "LEGION-208", "the-spec", "smoke"
+	lost := errors.New("the reply to the status write was lost")
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	client := &keyedReplayDispatch{approvalStatusDispatch: approvalBoard(key, spec, spec, person, false), answers: map[string]dispatch.Issue{}, lose: lost}
+	write := record.PersonHandoverStatusWrite("todo", "backlog")
+	write.ApprovalSeq = 3
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.execute(ctx, row); !errors.Is(err, lost) {
+		t.Fatalf("the first attempt returned %v, want the lost reply", err)
+	}
+	rowKey := fmt.Sprintf("legion:outbox:%d", row.ID)
+	var found []record.OwnWriteAsker
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		earlier, err := records.OwnWriteAskersBelow(ctx, tx, key, client.issue.LastSeq)
+		found = slices.DeleteFunc(earlier, func(asker record.OwnWriteAsker) bool { return asker.Operation != rowKey || asker.Status != "todo" })
+		return err
+	}); err != nil {
+		t.Fatalf("read the own writes of %s below sequence %d: %v", key, client.issue.LastSeq, err)
+	}
+	if len(found) != 1 || found[0].ReadingSeq != 3 || found[0].LandedSeq != 0 {
+		t.Fatalf("the release before finds the own writes %+v of %s under the row's key %s, want the one unlanded at 3", found, key, rowKey)
+	}
+	answer, err := client.SetStatusAtKeyed(ctx, dispatch.Issue{Key: key, LastSeq: found[0].ReadingSeq}, found[0].Status, found[0].Operation)
+	if err != nil || answer.LastSeq != 4 {
+		t.Fatalf("the release before's replay of %s at 3 answered %+v, %v; want Dispatch's stored answer at sequence 4", found[0].Operation, answer, err)
+	}
+}
+
+// The release before this one records an unkeyed status write under the row's key alone. After an
+// upgrade, a retry at the reading such a record holds is the same write: it goes out once more, and
+// no fence comment calls it another write.
+func TestOutboxRetakesAnUnkeyedWriteTheReleaseBeforeRecordedAtItsReading(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := records.RecordOwnWriteAsker(ctx, tx, record.OwnWriteAsker{Issue: "LEGION-208", ReadingSeq: 2, Status: "todo",
+			Operation: fmt.Sprintf("legion:outbox:%d", row.ID)})
+		return err
+	}); err != nil {
+		t.Fatalf("record the release before's own write of LEGION-208 at 2: %v", err)
+	}
+	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2}}
+	runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if len(client.messages) != 0 {
+		t.Fatalf("the retry posted %q, want no fence: the release before's record at its reading is the same write", client.messages)
+	}
+	if !slices.Equal(client.statuses, []string{"todo"}) {
+		t.Fatalf("status writes = %v, want one todo", client.statuses)
+	}
+}
+
+// When Dispatch committed a person's keyed handover write and lost its answer, the retry settles the
+// write at the first issue event past its reading, and it reads no event after that one: an issue
+// event after it whose payload or whose envelope does not decode, or a page after it that Dispatch
+// cannot answer, fails no recovery of the write's own sequence.
+func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *testing.T) {
+	t.Parallel()
+	const issueKey = "LEGION-208"
+	const operation = "legion:outbox:1:3"
+	const wireKey = operation + ":v2"
+	written := issueEvent(issueKey, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issueKey)},
+		map[string]any{"key": issueKey, "status": "todo", "changed": []string{"status"}})
+	asker := record.OwnWriteAsker{Issue: issueKey, ReadingSeq: 3, Status: "todo", Operation: operation}
+
+	comments := make([]json.RawMessage, 0, 199)
+	for seq := int64(5); seq <= 203; seq++ {
+		comments = append(comments, issueEvent(issueKey, seq, "comment.created", dispatch.Actor{Kind: "user", ID: "smoke"}, map[string]any{}))
+	}
+	for _, tc := range []struct {
+		name  string
+		after []json.RawMessage
+	}{
+		{name: "an issue event after the write's own whose payload does not decode",
+			after: []json.RawMessage{json.RawMessage(`{"id":1005,"issue_key":"LEGION-208","seq":5,"type":"issue.updated","notify":true,"payload":"not an object"}`)}},
+		{name: "an event after the write's own whose envelope does not decode",
+			after: []json.RawMessage{json.RawMessage(`{"id":1005,"issue_key":"LEGION-208","seq":5,"type":17,"payload":{}}`)}},
+		{name: "a page after the write's own that Dispatch cannot answer", after: comments},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/issues/"+issueKey:
+					var request struct {
+						Reading int64  `json:"expected_sequence"`
+						Status  string `json:"status"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Reading != 3 || request.Status != "todo" ||
+						r.Header.Get(dispatch.IdempotencyKeyHeader) != wireKey {
+						t.Errorf("keyed retry = %+v, key %q, error %v", request, r.Header.Get(dispatch.IdempotencyKeyHeader), err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					w.Header().Set(dispatch.IdempotencyKeyHeader, wireKey)
+					w.WriteHeader(http.StatusConflict)
+					_, _ = io.WriteString(w, `{"code":"KEY_COMMITTED","error":"the keyed write landed"}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+issueKey+"/events":
+					mu.Lock()
+					asked = append(asked, r.URL.RawQuery)
+					mu.Unlock()
+					switch r.URL.Query().Get("after") {
+					case "3":
+						items := slices.Concat([]json.RawMessage{written}, tc.after)
+						if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), items)); err != nil {
+							t.Errorf("write the event page: %v", err)
+						}
+					case "203":
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = io.WriteString(w, `{"error":"the later page is unavailable"}`)
+					default:
+						t.Errorf("unexpected event cursor %s", r.URL.RawQuery)
+						w.WriteHeader(http.StatusBadRequest)
+					}
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, dispatchtest.Contract, nil), log: quietLogger()}
+			seq, err := runner.recoverKeyedWrite(t.Context(), record.OutboxRow{ID: 1}, asker)
+			if err != nil || seq != 4 {
+				t.Fatalf("the committed handover recovered sequence %d, error %v, want sequence 4: the daemon's own todo, the first issue event past the reading 3", seq, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"after=3&limit=200"}; !slices.Equal(asked, want) {
+				t.Fatalf("the recovery asked Dispatch for the events %q, want only %q: the page that holds the first issue event past the reading", asked, want)
+			}
+		})
+	}
+}
+
 type keyedReplayDispatch struct {
 	*approvalStatusDispatch
 	answers   map[string]dispatch.Issue
+	refused   map[string]int64
 	sends     []string
 	lose      error
 	unreached error
 	unsettled bool
+	committed bool
+	editFirst bool
 }
 
 func (d *keyedReplayDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, key string) (dispatch.Issue, error) {
@@ -762,13 +985,32 @@ func (d *keyedReplayDispatch) SetStatusAtKeyed(ctx context.Context, issue dispat
 		if d.unsettled {
 			return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyInFlight, Message: "the key's first request runs", Echoed: true}
 		}
+		if d.committed {
+			return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the key's write landed, and its answer is lost", Echoed: true}
+		}
 		return answer, nil
+	}
+	if expected, refused := d.refused[key]; refused {
+		if expected != issue.LastSeq {
+			return dispatch.Issue{}, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used for another request", Echoed: true}
+		}
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed", Echoed: true, Replayed: true}
 	}
 	if err := d.unreached; err != nil {
 		d.unreached = nil
 		return dispatch.Issue{}, err
 	}
+	if d.editFirst {
+		d.editFirst = false
+		d.issue.LastSeq++
+		d.events = append(d.events, issueEvent(d.issue.Key, d.issue.LastSeq, "issue.updated", dispatch.Actor{Kind: "user", ID: "an-editor"},
+			map[string]any{"key": d.issue.Key, "title": "an edited title", "status": d.issue.Status, "changed": []string{"title"}}))
+	}
 	if issue.LastSeq != d.issue.LastSeq {
+		if d.refused == nil {
+			d.refused = map[string]int64{}
+		}
+		d.refused[key] = issue.LastSeq
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed", Echoed: true}
 	}
 	answer, err := d.approvalStatusDispatch.SetStatusAtKeyed(ctx, issue, status, key)
@@ -860,10 +1102,8 @@ type outboxDispatch struct {
 	events         []json.RawMessage
 	eventsErr      error
 	issueRead      func()
-	// issueRow and statusWritten, where a test sets them, send this fake's issue reads and status
-	// writes to that test's own Dispatch (the child-architect rig's board). Nil keeps the fake's own.
-	issueRow      func(ctx context.Context, key string) (dispatch.Issue, error)
-	statusWritten func(issue dispatch.Issue, status string) (dispatch.Issue, error)
+	issueRow       func(ctx context.Context, key string) (dispatch.Issue, error)
+	statusWritten  func(issue dispatch.Issue, status string) (dispatch.Issue, error)
 }
 
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -974,7 +1214,7 @@ func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, erro
 	return nil, nil
 }
 func (noArtifacts) Reviews(context.Context, string) ([]dispatch.Review, error) { return nil, nil }
-func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
+func (noArtifacts) UploadArtifact(_ context.Context, _, name, _, _ string) (string, error) {
 	return name, nil
 }
 func (noArtifacts) PlanDocument(context.Context, string, int) (dispatch.DocumentVersion, error) {
@@ -1572,7 +1812,7 @@ func (d *artifactDispatch) Artifacts(context.Context, string) ([]dispatch.Artifa
 	}
 	return artifacts, nil
 }
-func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content string) (string, error) {
+func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content, _ string) (string, error) {
 	d.uploads = append(d.uploads, record.MessageArtifact{Name: name, Content: content})
 	if d.uploadErr != nil {
 		return "", d.uploadErr
@@ -1670,6 +1910,10 @@ func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 			uploadErr: &dispatch.TransientError{Err: errors.New("dial tcp: connection refused")}}},
 		{name: "a credential Dispatch did not take", want: "token expired", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			slugsErr: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "token expired"}}},
+		{name: "a key that an upload of other content took", want: "another request", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used for another request", Echoed: true}}},
+		{name: "a key whose upload landed", want: "already committed", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the key's request already committed", Echoed: true}}},
 		{name: "filed under another slug", want: "filed it under rescue-pod-9d3f0c7a-2", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			filedAs: "rescue-pod-9d3f0c7a-2"}},
 	} {

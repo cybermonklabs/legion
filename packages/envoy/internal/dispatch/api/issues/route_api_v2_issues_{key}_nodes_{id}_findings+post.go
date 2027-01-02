@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/nodes/{id}/findings", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/nodes/{id}/findings", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Add one finding to the lens {id} names {text, visibility?}, after every finding the lens holds: a " +
 			"block node under the lens, addressed dispatch://lens/<uuid>#b-<id>. " + nodeIDText +
 			"A node the caller may not see under the issue is 404 NOT_FOUND, as one that does not exist, a gone one 409 " +
@@ -25,10 +26,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 201 with the finding: its address, id, block_id, its lens's address, text, author, created_at, state " +
 			"and visibility. Dispatch-Trees: 1 adds text_tree.",
 		Handler:  (&Server{Server: s}).addLensFindingV2,
-		Resource: "findings", Kind: core.KindCollectionForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lensFindingInput{}},
+		Resource: "findings", Kind: routing.KindCollection,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: lensFindingInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: lensFinding{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
+			return withholdsStoredFinding(s, r, stored)
+		},
 		IDs: &nodeIDRoute,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
@@ -36,6 +40,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
 			visibilityWiderRefusal, nodeAttributeInvalidRefusal, authorProvedRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -2,13 +2,11 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -74,12 +72,11 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 	t.Parallel()
 	const pushed, settled = firstEventNumber, firstEventNumber + 1
 	kinds := []struct{ kind, stored string }{
-		{"pr", `select format('head %s, CI kept %s, timeline row %s',
+		{"pr", `select format('head %s, timeline row %s',
 			coalesce((select state from pull_request_heads where number = 42), 'none'),
-			exists (select from ci_merged_head_runs where head_sha = 'cafef00d'),
 			exists (select from delivery_pull_requests where number = 42))`},
 		{"push", `select format('importer told %s', exists (select from pushed_branches_test))`},
-		{"checks", `select format('CI kept %s', exists (select from ci_merged_head_runs where head_sha <> 'cafef00d'))`},
+		{"checks", fmt.Sprintf(`select format('states owed %%s', exists (select from check_states_owed where issue_key = 'HEAD-%d'))`, settled)},
 		{"workflow", `select format('run stored %s, deploy recorded %s', exists (select from delivery_runs where run_id = 900),
 			exists (select from deploys where source = 'delivery_run' and run_id = 900))`},
 	}
@@ -92,21 +89,21 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 		t.Fatalf("the test replays the kinds %v, want each kind that can be kept: %v", listed, table)
 	}
 	all := map[string]string{
-		"pr":       "head merged, CI kept t, timeline row t; event kept f",
+		"pr":       "head merged, timeline row t; event kept f",
 		"push":     "importer told t; event kept f",
-		"checks":   "CI kept t; event kept f",
+		"checks":   "states owed t; event kept f",
 		"workflow": "run stored t, deploy recorded t; event kept f",
 	}
 	withoutSettings := map[string]string{
-		"pr":       "head merged, CI kept t, timeline row f; event kept f",
+		"pr":       "head merged, timeline row f; event kept f",
 		"push":     "importer told t; event kept f",
-		"checks":   "CI kept t; event kept f",
+		"checks":   "states owed t; event kept f",
 		"workflow": "run stored f, deploy recorded f; event kept t",
 	}
 	whileTheTimelineWaits := map[string]string{
-		"pr":       "head merged, CI kept t, timeline row f; event kept t",
+		"pr":       "head merged, timeline row f; event kept t",
 		"push":     "importer told t; event kept f",
-		"checks":   "CI kept t; event kept f",
+		"checks":   "states owed t; event kept f",
 		"workflow": "run stored f, deploy recorded f; event kept t",
 	}
 	noSettings := func(*testing.T, context.Context, *store.Pool, *fakeGitHub) {}
@@ -136,7 +133,7 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 			state.prepare(t, ctx, pool, fake)
 			oweEnvelope(t, ctx, pool, "a merge", "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "the database was away")
 			oweEventCase(t, pool, "push that deletes a branch", pushed)
-			oweEventCase(t, pool, "settlement of a merged pull request", settled)
+			oweEventCase(t, pool, "settlement of an open pull request", settled)
 			oweEnvelope(t, ctx, pool, "a deploy run", deployRun900Subject, deployRun900Payload, "the database was away")
 
 			var calls sync.Mutex
@@ -151,7 +148,7 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 				app, reader = nil, app
 			}
 			NewReconcile(pool, app, events.NewBroker(), NewAttributor()).ReadWithoutApp(reader).
-				ReadMergedHeadCI(recordsOfOneSuccess()).ImportPushes(branchPushes{pool}).runOnce(ctx)
+				ImportPushes(branchPushes{}).runOnce(ctx)
 
 			calls.Lock()
 			defer calls.Unlock()
@@ -202,7 +199,7 @@ func TestMoreKeptHeadsThanABatchEachGetTheirTurnWhileTheTimelineWaits(t *testing
 				oweEventCase(t, pool, name, number)
 			}
 			var logs logtest.Buffer
-			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(recordsOfOneSuccess())
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 			reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			reconcile.runOnce(ctx)
 			if stored := count(t, ctx, pool, `select count(*) from pull_request_heads where number = $1`, last); stored != 0 {
@@ -306,7 +303,7 @@ func TestAKeptEventTooOldIsCountedAndNamed(t *testing.T) {
 
 	var logs logtest.Buffer
 	outcomes := NewEventOutcomes(metrics.New())
-	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).ImportPushes(branchPushes{pool}).CountOutcomes(outcomes)
+	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).ImportPushes(branchPushes{}).CountOutcomes(outcomes)
 	reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
 	reconcile.runOnce(ctx)
 
@@ -336,114 +333,69 @@ func TestAKeptEventTooOldIsCountedAndNamed(t *testing.T) {
 	}
 }
 
-func TestAKeptEventThatNothingCanApplyIsGivenUp(t *testing.T) {
-	t.Parallel()
-	oweMerge := func(t *testing.T, pool *store.Pool) {
-		oweEnvelope(t, t.Context(), pool, eventGUID(firstEventNumber), "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "the database was away")
-	}
-	for _, row := range []struct {
-		name     string
-		owe      func(t *testing.T, pool *store.Pool)
-		answer   func(t *testing.T, fake *fakeGitHub)
-		part     eventPart
-		timeline bool
-	}{
-		{"a settlement whose CI record is gone", func(t *testing.T, pool *store.Pool) {
-			oweEventCase(t, pool, "settlement of a merged pull request", firstEventNumber)
-		}, func(*testing.T, *fakeGitHub) {}, partChecks, false},
-		{"a merge whose head the database cannot store", func(t *testing.T, pool *store.Pool) {
-			oweMerge(t, pool)
-			refuseHeadValues(t, pool, 42)
-		}, func(t *testing.T, fake *fakeGitHub) { answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z") }, partPullRequest, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			createEventTables(t, pool)
-			seedDeliverySettings(t, ctx, pool)
-			fake := newFakeGitHub(t)
-			answerGitHub(t, fake, nil)
-			row.answer(t, fake)
-			row.owe(t, pool)
-
-			var logs logtest.Buffer
-			outcomes := NewEventOutcomes(metrics.New())
-			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).
-				ReadMergedHeadCI(windowLegacyRead(func() (cirecord.State, bool, error) { return cirecord.State{}, false, nil })).CountOutcomes(outcomes)
-			reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
-			reconcile.runOnce(ctx)
-
-			if saved := owedCount(t, ctx, pool); saved != 0 {
-				t.Errorf("%d events are kept, want none", saved)
-			}
-			want := map[string]int64{fmt.Sprintf("%s %s", row.part, outcomeGaveUp): 1}
-			if got := outcomes.counts(); !maps.Equal(got, want) {
-				t.Errorf("the counts of what was not applied are %v, want %v", got, want)
-			}
-			lines := messagesOf(loggedRecords(&logs), eventGivenUpLine)
-			if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["part"] != string(row.part) ||
-				lines[0]["delivery_guid"] != eventGUID(firstEventNumber) || lines[0]["error"] == nil {
-				t.Errorf("the lines of what was given up are %v, want one ERROR of part %s that names %q and the error\n%s", lines, row.part, eventGUID(firstEventNumber), logs.String())
-			}
-			if stored := mergeOf42Stored(t, ctx, pool); stored != row.timeline {
-				t.Errorf("the merge's timeline row is stored %t, want %t", stored, row.timeline)
-			}
-		})
-	}
-}
-
-func TestAReplayGivesAMergeUpOnlyOnceTheCIOfItsHeadIsKept(t *testing.T) {
+func TestAKeptMergeWhoseHeadCannotBeStoredIsGivenUp(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	createEventTables(t, pool)
-	const number = firstEventNumber
-	seedEventPullRequest("merged")(t, pool, number)
-	refuseHeadValues(t, pool, number)
-	envelope := eventCaseNamed(t, "pull request merged").envelope(t, eventGUID(number), number)
-	oweEnvelope(t, ctx, pool, envelope.SourceEventID, envelope.Topic, envelope.Payload, "the database was away")
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
+	oweEnvelope(t, ctx, pool, eventGUID(firstEventNumber), "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "the database was away")
+	refuseHeadValues(t, pool, 42)
 
-	readable := false
-	records := windowLegacyRead(func() (cirecord.State, bool, error) {
-		if !readable {
-			return cirecord.State{}, false, errors.New("NATS is away")
+	var pullRefused atomic.Bool
+	gitHub := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if pullRefused.Load() && req.URL.Path == "/repos/acme/widgets/pulls/42" {
+			http.Error(w, "the test refuses the read", http.StatusBadGateway)
+			return
 		}
-		return recordsOfOneSuccess().Head(ctx, "", "", "", "")
-	})
+		fake.mux.ServeHTTP(w, req)
+	}})
+	var logs logtest.Buffer
 	outcomes := NewEventOutcomes(metrics.New())
-	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records).CountOutcomes(outcomes)
+	reconcile := NewReconcile(pool, gitHub, events.NewBroker(), NewAttributor()).CountOutcomes(outcomes)
+	reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
+	pullRefused.Store(true)
 	reconcile.runOnce(ctx)
 	if saved, counted := owedCount(t, ctx, pool), outcomes.counts(); saved != 1 || len(counted) != 0 {
-		t.Errorf("while the CI record cannot be read, %d events are kept and the counts of what was not applied are %v; want the merge kept and no count", saved, counted)
+		t.Fatalf("while GitHub refuses the read of the merge, %d events are kept and the counts of what was not applied are %v; want the merge kept and no count\n%s", saved, counted, logs.String())
 	}
 
-	readable = true
+	pullRefused.Store(false)
 	replayAtOnce(t, pool)
 	reconcile.runOnce(ctx)
-	if kept := keptCIRuns(t, pool, number); kept != 1 {
-		t.Errorf("the database keeps %d CI runs of the merged head, want the one of the listener's record", kept)
+	if saved := owedCount(t, ctx, pool); saved != 0 {
+		t.Errorf("%d events are kept, want none", saved)
 	}
-	want := map[string]int64{"pull_request gave_up": 1}
-	if saved, counted := owedCount(t, ctx, pool), outcomes.counts(); saved != 0 || !maps.Equal(counted, want) {
-		t.Errorf("once the CI is kept, %d events are kept and the counts of what was not applied are %v; want none kept and %v", saved, counted, want)
+	want := map[string]int64{fmt.Sprintf("%s %s", partPullRequest, outcomeGaveUp): 1}
+	if got := outcomes.counts(); !maps.Equal(got, want) {
+		t.Errorf("the counts of what was not applied are %v, want %v", got, want)
+	}
+	lines := messagesOf(loggedRecords(&logs), eventGivenUpLine)
+	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["part"] != string(partPullRequest) ||
+		lines[0]["delivery_guid"] != eventGUID(firstEventNumber) || lines[0]["error"] == nil {
+		t.Errorf("the lines of what was given up are %v, want one ERROR of part %s that names %q and the error\n%s", lines, partPullRequest, eventGUID(firstEventNumber), logs.String())
+	}
+	if !mergeOf42Stored(t, ctx, pool) {
+		t.Error("the merge's timeline row is not stored, want it stored beside the head that was given up")
 	}
 }
 
 func TestAReaderlessReplayLeavesARefusedMergesReaderWorkDue(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, initialState string
-		terminal           bool
-		keptCI             int
+		name     string
+		terminal bool
 	}{
-		{name: "retryable", initialState: "open", keptCI: 1},
-		{name: "terminal", initialState: "merged", terminal: true, keptCI: 1},
-		{name: "terminal with an open head", initialState: "open", terminal: true, keptCI: 0},
+		{name: "retryable"},
+		{name: "terminal", terminal: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			const number = firstEventNumber
-			seedEventPullRequest(row.initialState)(t, pool, number)
+			seedEventPullRequest("open")(t, pool, number)
 			envelope := eventCaseNamed(t, "pull request merged").envelope(t, eventGUID(number), number)
 			oweEnvelope(t, ctx, pool, envelope.SourceEventID, envelope.Topic, envelope.Payload, "the database was away")
 			if row.terminal {
@@ -471,12 +423,9 @@ func TestAReaderlessReplayLeavesARefusedMergesReaderWorkDue(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			reader := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).
-				ReadMergedHeadCI(recordsOfOneSuccess())
-			reader.leasedPass(ctx, leases, due)
-			if kept, owed := keptCIRuns(t, pool, number), owedCount(t, ctx, pool); kept != row.keptCI || owed != 0 {
-				t.Errorf("the reader stored %d merged-head CI records and left %d envelopes, want %d records and no envelopes in the same reconcile period",
-					kept, owed, row.keptCI)
+			NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).leasedPass(ctx, leases, due)
+			if owed := owedCount(t, ctx, pool); owed != 0 {
+				t.Errorf("the reader left %d envelopes, want none in the same reconcile period", owed)
 			}
 		})
 	}
@@ -601,7 +550,7 @@ func TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt(t *testing.
 			if count(t, t.Context(), pool, row.stored) != 0 {
 				t.Error("the pass without a reader wrote a timeline row")
 			}
-			reconcile := NewReconcile(pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(recordsOfOneSuccess())
+			reconcile := NewReconcile(pool, github, events.NewBroker(), NewAttributor())
 			beforeReader := reads.Load()
 			reconcile.leasedPass(t.Context(), leases, due)
 			if reads.Load() == beforeReader {
@@ -700,19 +649,5 @@ func TestADeployRunDeliveredAgainWritesItsJobsOnce(t *testing.T) {
 	var step string
 	if err := pool.QueryRow(ctx, `select apply_step from delivery_run_jobs where run_id = 900`).Scan(&step); err != nil || step != "leftleft" {
 		t.Errorf("after the same delivery twice the job's row holds %q, %v; want what the test wrote into it: the second delivery wrote the job again", step, err)
-	}
-}
-
-func TestAPassWithNoCIReaderKeepsASavedSettlement(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	createEventTables(t, pool)
-	oweEventCase(t, pool, "settlement of a merged pull request", firstEventNumber)
-	NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
-	var attempts int
-	var lastError string
-	if err := pool.QueryRow(ctx, `select attempts, last_error from delivery_owed_envelopes where delivery_guid = $1`, eventGUID(firstEventNumber)).
-		Scan(&attempts, &lastError); err != nil || attempts != 1 || !strings.Contains(lastError, "no reader") {
-		t.Errorf("the saved settlement was tried %d times and its last error is %q, %v; want it kept after one try, naming the missing reader", attempts, lastError, err)
 	}
 }

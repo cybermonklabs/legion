@@ -25,7 +25,7 @@ import {
 } from "../../theme/shell-classes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { isLive, useWriteSelection, useWrites, type Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -156,13 +156,14 @@ function refusalText(change: RefusedChange): string {
   if (error instanceof ApiError && error.code === "MACHINE_LOGIN_APPROVAL_IN_FLIGHT") {
     return "Dispatch is still sending an approval for this person. Try again in a moment.";
   }
-  if (error instanceof SendStoppedError) {
-    return stoppedWriteNote("the access change", "saved", {
-      anew: "Making the change again is a new write, so check first that nobody has made a newer change.",
-      stopped: error,
-    });
-  }
-  return apiErrorMessage(error, "Could not change project access.");
+  return (
+    doubtedNote(
+      error,
+      "the access change",
+      "saved",
+      "Making the change again is a new write, so check first that nobody has made a newer change."
+    ) ?? apiErrorMessage(error, "Could not change project access.")
+  );
 }
 
 const headingClass = `font-semibold ${textPrimaryOnCanvas}`;

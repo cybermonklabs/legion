@@ -25,9 +25,11 @@ The driver runs, each as a process of its own over the run's broker: the real En
 and the real `envoy-dispatch`, on a database of its own, with its events on the broker, its delivery intake, its CI intake, its check states settler and its delivery reconcile running, and a GitHub App of the run's own, a client id and a key made for the run, whose every call goes to the driver's stand-in of GitHub's REST API.
 It boots the whole daemon through `run` with `dispatch_url` at that Dispatch, which takes Dispatch's events off the broker.
 The daemon runs over the fake runtime, unless a selected case starts the tester pane: a real tester under `legion worker-shim` with a scripted model stand-in.
-The project and its issues are made through Dispatch's routes, and the daemon's record of each issue is seeded in testing on its open pull request, with its spec's design gate opened.
+The project and its issues are made through Dispatch's routes, and the daemon's record of each issue is seeded on its open pull request, with its spec's design gate opened: in testing, or, for the tester pane's issue, admitted, so that the daemon starts the tester from the issue's task plan.
+A case may also file issues while it runs, without the label `legion`; the driver is then the team of their tasks.
 Each case registers the fixture it needs: the project key its fixtures name, if any, the repository Dispatch files its issues in, and, for a case that starts the tester pane, the issue and pull request whose tester runs there.
 The project's default repository is the first selected case's.
+The driver first names every selected case's repository as the default once, because Dispatch reads a repository's GitHub id then, and otherwise only in a later pass.
 Each `pull_request`, `check_run`, `check_suite` and `workflow_run` delivery is posted to the listener's `/webhook/github`, signed as GitHub signs one, and what GitHub holds of each head is told to the stand-in.
 A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…` and Dispatch's `check_states`; its case document names what else it reads.
 

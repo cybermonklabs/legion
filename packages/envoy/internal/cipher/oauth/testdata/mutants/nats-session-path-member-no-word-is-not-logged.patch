@@ -1,6 +1,5 @@
 # nats-session-path-member-no-word-is-not-logged: nothing tells an operator why the token of a session that asks for the word has none.
 # package: ./internal/cipher/oauth/
-# must fail: TestARequestThatGetsNoWordIsLoggedWithTheReason/actor
 # must fail: TestARequestThatGetsNoWordIsLoggedWithTheReason/machine-under-the-name-of-a-machine-that-is-listed-no-more
 # must fail: TestARequestThatGetsNoWordIsLoggedWithTheReason/no-dispatch-and-no-domain
 --- a/packages/envoy/internal/cipher/oauth/member_word.go

@@ -35,6 +35,7 @@ go_test(
         "faults_test.go",
         "rig_test.go",
     ],
+    race = "on",  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             ":roombus",

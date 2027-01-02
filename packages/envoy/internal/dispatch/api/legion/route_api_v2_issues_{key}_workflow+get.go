@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A historical run that an agent of a private project recorded is left out of the attempts for a caller who cannot see that project, and step.attempt counts the runs that are left. " +
 			"The authenticated person or proven session sees only the notices it can receive. " +
 			"Dispatch-Trees: 1 adds display trees beside the stored text of the returned asks, answers, resolutions and reviews, " +
-			"and field_trees beside an attempt's report, as the run report read does.",
+			"field_trees beside an attempt's report, as the run report read does, and text_tree and role_prompt_tree beside the text and " +
+			"role_prompt of the plan's tasks and of each attempt's definition.",
 		Handler: (&Server{Server: s}).getIssueWorkflow, Resource: "workflow", Kind: core.KindSingletonForAPI,
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: IssueWorkflowRead{}},
 		NoCommand: "program-only:task-workflow",

@@ -29,6 +29,7 @@ import {
   movementWithHeightTransition,
   observeAskHeight,
 } from "./ask-card-height";
+import { readsBlocks, readsTextWithBlocks } from "./document-reads";
 import { indexedBlockAsk, selectEditorQuote } from "./editor";
 import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { holdRequests } from "./held-press";
@@ -48,7 +49,7 @@ const REWRITTEN_PARAGRAPHS = [
   "So the choice is this: should the flip audit run before the ledger moves, or should the move go first and the audit check it once the export lets go of its lock? The second way keeps the export on its schedule, but it lets a bad move stand until the audit reaches that row, which on a busy night can be the next morning.",
 ] as const;
 
-const VIEWPORT = { height: 900, width: 1440 };
+const VIEWPORT = { height: 900, width: 1360 };
 const BLOCK_VIEWPORT = { ...VIEWPORT, height: 840 };
 const STEP_PX = 16;
 const STILL_PX = 1;
@@ -1063,9 +1064,7 @@ test("the original toggle works before the editor receives the saved Rewrite", a
     const opened = await openPlace(page, "document page", seeded);
     await placeBeforePress(page, opened, "document page");
     await page.route(
-      (url) =>
-        url.pathname === `/api/v1/artifacts/${seeded.artifactId}/text` &&
-        url.searchParams.has("blocks"),
+      (url) => readsTextWithBlocks(url, seeded.artifactId),
       (route) => route.fulfill({ status: 503 })
     );
     editor.hold();
@@ -1820,6 +1819,16 @@ test("a mounted decision draws the later settled Rewrite while its room update i
     await placeBeforePress(secondPage, other, "document page");
     const asksUrl = new RegExp(`/api/v[12]/issues/${seeded.issueKey}/asks(?:\\?|$)`);
     const reads = await holdRequests(page, "GET", asksUrl);
+    const threadPath = `/api/v1/asks/${seeded.askId}`;
+    const threadReads = await holdRequests(
+      page,
+      "GET",
+      /\/api\/v1\/(?:asks\/[^/?]+|reference-reads)(?:\?|$)/,
+      (request) => {
+        const url = new URL(request.url());
+        return url.pathname === threadPath || url.searchParams.getAll("read").includes(threadPath);
+      }
+    );
     let second: string;
     let settledRead: Promise<Response>;
     room.hold();
@@ -1839,7 +1848,7 @@ test("a mounted decision draws the later settled Rewrite while its room update i
           response.ok() && response.request().method() === "GET" && asksUrl.test(response.url())
       );
     } finally {
-      await reads.release();
+      await Promise.all([reads.release(), threadReads.release()]);
     }
 
     const read = (await (await settledRead).json()) as Ask[] | { threads?: Ask[] };
@@ -2548,7 +2557,7 @@ for (const { action, place, fits } of [
           );
         const [read, blocks, parts] = await Promise.all([
           afterReload((url) => url.pathname === readPath),
-          afterReload((url) => url.pathname === `/api/v1/artifacts/${seeded.artifactId}/blocks`),
+          afterReload((url) => readsBlocks(url, seeded.artifactId)),
           afterReload(
             (url) =>
               url.pathname === "/api/v1/references" &&

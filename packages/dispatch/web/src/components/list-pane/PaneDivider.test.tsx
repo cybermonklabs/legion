@@ -4,7 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
-import { userPreferenceStorageKey } from "../../features/shell/userPreference";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { PaneDivider } from "./PaneDivider";
 import { clampListWidth, useListWidth } from "./useInboxLayout";
 

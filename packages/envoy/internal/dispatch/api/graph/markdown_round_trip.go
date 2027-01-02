@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"strings"
 )
 
@@ -100,7 +101,7 @@ func (s *Server) WriteRoundTrip(w http.ResponseWriter, r *http.Request, stored s
 		s.WriteTextRefusal(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, MarkdownRoundTripResponse{Markdown: stored})
+	routing.WriteJSON(w, http.StatusOK, MarkdownRoundTripResponse{Markdown: stored})
 }
 
 const TextRefusalMark = "text"

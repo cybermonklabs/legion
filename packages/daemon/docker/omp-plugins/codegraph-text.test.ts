@@ -258,6 +258,7 @@ beforeAll(() => {
     join(stubDir, "codegraph"),
     `#!/bin/sh
 printf '%s\\n' "$@" >> "$CG_TEST_ARGV"
+[ -z "$CG_TEST_HANDOFF" ] || printf '%s\\n%s\\n' "\${CODEGRAPH_BUILD_LOCK_FD-unset}" "$("$CG_TEST_STAT" -L -c 3:%d:%i /proc/self/fd/3 2>/dev/null || echo 'no descriptor 3')" > "$CG_TEST_HANDOFF"
 printf '%s' "$CG_TEST_STDOUT"
 printf '%s' "$CG_TEST_STDERR" >&2
 exit "\${CG_TEST_EXIT:-0}"
@@ -483,6 +484,38 @@ describe("D — CLI argv remains unchanged", () => {
     expect(textOf(result)).toBe("");
     expect(result.details.exit_code).toBe(0);
   });
+});
+
+describe("D — a full build names its lock descriptor for the image's codegraph", () => {
+  // gVisor lists no flock(2) lock in fdinfo, so the image's codegraph takes its caller's lock only on the descriptor
+  // that CODEGRAPH_BUILD_LOCK_FD names, as FD:DEVICE:INODE. The stub records the variable beside the device and inode
+  // of its own descriptor 3. A stale variable in the plugin's environment does not reach the CLI.
+  const stat = Bun.which("stat");
+  for (const [action, params, holds] of [
+    ["index", { action: "index", project_path: projectDir, force: true }, true],
+    ["status", { action: "status", project_path: "/p" }, false],
+  ] as const)
+    test(`${action} ${holds ? "names the lock on descriptor 3" : "names none"}`, async () => {
+      if (!stat)
+        throw new Error("stat(1) is not on this test's PATH; the stub reads its descriptor 3.");
+      // The gate reads its lock path when the plugin loads.
+      const lock = BUILD_GATE.lock_path;
+      const seen = join(scratch, "handoff-seen");
+      rmSync(seen, { force: true });
+      const { result } = await withEnv(
+        { CODEGRAPH_BUILD_LOCK_FD: "9:1:1", CG_TEST_HANDOFF: seen, CG_TEST_STAT: stat },
+        () => stub(params, { stdout: "stub ran" })
+      );
+      expect(textOf(result)).toBe("stub ran");
+      const [named, held] = readFileSync(seen, "utf8").trimEnd().split("\n");
+      if (holds) {
+        const { dev, ino } = statSync(lock, { bigint: true });
+        expect(named).toBe(`3:${dev}:${ino}`);
+        expect(held).toBe(named);
+      } else {
+        expect(named).toBe("unset");
+      }
+    });
 });
 
 function formatted({

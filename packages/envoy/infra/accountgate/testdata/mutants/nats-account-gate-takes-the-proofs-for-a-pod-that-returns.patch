@@ -3,13 +3,13 @@
 # must fail: TestAccountGateCompareLeavesTheProofsWhileAPodIsAway
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -172,6 +172,9 @@
+@@ -185,6 +185,9 @@
  			return Passed{}, err
  		}
  		if why == "" {
 +			if len(lacking) > 0 {
-+				return g.passed(hub), withdraw(ctx, g.proofs)
++				return g.passed(hub, last.Run), withdraw(ctx, g.proofs)
 +			}
- 			return g.passed(hub), nil
+ 			return g.passed(hub, last.Run), nil
  		}
  	}

@@ -3,6 +3,7 @@ package accountgate_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -128,18 +129,79 @@ func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T
 	s.requireNothing(second)
 }
 
+// The first deploy of a hub that starts with accounts goes through by itself. The cluster holds nothing of the
+// hub before it, and it makes the empty ConfigMap of the proof and the StatefulSet. It waits for the servers
+// and compares them, though no client is connected, so no login service either. The Job that makes the
+// stores can start only after that. The next deploy compares nothing. Where the first deploy has no such Job,
+// it compares all the same, and the one that brings the Job compares once more before the Job can start. Where
+// nobody makes the ConfigMap, the deploy fails and names it.
+func TestAccountGateCompareLetsTheFirstDeployOfANewHubThrough(t *testing.T) {
+	t.Parallel()
+	stores := &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: "first"}
+	for name, row := range map[string]struct {
+		made bool
+		with *accountgate.StoresJob
+	}{
+		"with the ConfigMap of the proof":               {true, stores},
+		"without it":                                    {false, stores},
+		"with the Job of the stores in the next deploy": {true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := &stack{Hub: accountgatetest.New(t), t: t, stores: row.with}
+			text := s.File(accountgatetest.Accounts)
+			require.NoError(t, accountgate.Withdraw(testwait.Context(t), s.Kubeconfig, accountgatetest.Namespace, clock.Real()))
+			if row.made {
+				s.SetProofs(accountgatetest.Namespace, nil)
+			}
+			s.Write(text)
+			now, ended := s.gateUntilItWaits(text, 0)
+			require.Empty(t, ended, "the deploy ends before a server runs")
+			require.Zero(t, s.Jobs())
+			require.Empty(t, s.Proofs(accountgatetest.Namespace))
+
+			s.Begin(text)
+			for i := range accountgatetest.Members {
+				s.Take(i, text)
+			}
+			now.Advance(time.Minute)
+			err := <-ended
+			require.Equal(t, make([]uint64, len(accountgatetest.Members)), s.Connections())
+			if !row.made {
+				require.ErrorContains(t, err, natsproof.ProofsConfigMap)
+				require.Zero(t, s.last)
+				require.Nil(t, s.Proofs(accountgatetest.Namespace))
+				return
+			}
+			requireCompared := func() {
+				t.Helper()
+				require.NoError(t, err)
+				require.Equal(t, 1, s.Jobs())
+				require.Equal(t, map[string]string{natsproof.LayoutKey: s.Digest(text)}, s.Proofs(accountgatetest.Namespace))
+			}
+			requireCompared()
+			if row.with == nil {
+				s.requireNothing(text)
+				s.stores, s.clock = stores, clock.Real()
+				err = s.gate(text, 0)
+				requireCompared()
+			}
+			s.storesJob("first", batchv1.JobComplete)
+			s.requireNothing(text)
+		})
+	}
+}
+
 // The StatefulSet's change alone makes a deploy compare, though the proof fits: a proof that a transform
-// without the hook left, that stood while a person restarted the servers, or that another program wrote. The
-// first two look the same, and a line names both. The key of the kinds goes with the proof. A StatefulSet that
-// somebody deleted and made again counts as changed too: it can have the generation of the first one.
+// without the hook left, that stood while a person restarted the servers, or that another program wrote.
+// The first two look the same, and a line names both. A StatefulSet that somebody deleted and made again
+// counts as changed too: it can have the generation of the first one.
 func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
 	s.requireCompared(text)
-	s.SetProof(natsproof.ApartKey, "example")
 	s.requireNothing(text)
-	require.Contains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
 
 	s.Roll(text, 0)
 	require.NoError(t, s.gate(text, 0))
@@ -147,7 +209,6 @@ func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing
 	require.Len(t, s.lines, 2)
 	require.Contains(t, s.lines[0], "transform")
 	require.Contains(t, s.lines[0], "outside")
-	require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
 
 	s.last = accountgate.Passed{}
 	s.requireCompared(text)
@@ -165,10 +226,9 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
-	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}
+	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: "first"}
 	s.requireCompared(text)
 	s.requireCompared(text)
-	s.SetProof(natsproof.ApartKey, "example")
 	s.storesJob("first", "")
 	s.requireCompared(text)
 	s.storesJob("first", batchv1.JobFailed)
@@ -189,8 +249,32 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 	s.storesJob("second", batchv1.JobComplete)
 	s.requireCompared(text)
 	s.requireNothing(text)
-	require.Contains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
 
 	s.Refuse("GET", "jobs", accountgatetest.Namespace, s.stores.Name, 403)
 	require.ErrorContains(t, s.gate(text, 0), s.stores.Name)
+}
+
+// A deploy that was killed after its comparison had passed and before Pulumi saved the gate's state leaves a
+// proof that the state does not know, though the StatefulSet and the Job that makes stores are the state's.
+// The way back compares, since that proof is of the comparison before another Job. A state without the mark of
+// a run knows no proof, also not one that stands without a mark.
+func TestAccountGateCompareRunsAfterAPassThatNoStateHolds(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: "first"}
+	s.storesJob("first", batchv1.JobComplete)
+	s.requireCompared(text)
+	s.requireNothing(text)
+	saved := s.last
+
+	s.stores.Hash = "second"
+	s.requireCompared(text)
+	s.last, s.stores.Hash = saved, "first"
+	s.requireCompared(text)
+	s.requireNothing(text)
+
+	s.last.Run = ""
+	s.SetProofs(accountgatetest.Namespace, map[string]string{"other": "kept", natsproof.LayoutKey: s.Digest(text)})
+	s.requireCompared(text)
 }

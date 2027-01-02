@@ -502,7 +502,7 @@ func TestARequirementOfASpecRebuildRefsMarkedAnswersFromItsIndex(t *testing.T) {
 
 func requireNoDocumentHolds(t *testing.T, name string, response *httptest.ResponseRecorder, code, address string) {
 	t.Helper()
-	apitest.ExpectRefusal(t, name, response, http.StatusBadRequest, code, `"serves"`, address+", which no document holds")
+	apitest.RequireRefused(t, response, http.StatusBadRequest, code, `"serves"`, address+", which no document holds")
 	if retry := response.Header().Get("Retry-After"); retry != "" {
 		t.Fatalf("%s: Retry-After %q, want none: a retry of a wrong pointer is refused again", name, retry)
 	}
@@ -618,10 +618,10 @@ func TestAnInsertThatDoesNotFitIsRefusedAsBeforeWhileItsPointersDocumentIsOwed(t
 	insert := func() *httptest.ResponseRecorder {
 		return rig.InsertIn(notes, "The notes hold one requirement.", apitest.CheckServing("c1", rig.Address("r1")))
 	}
-	apitest.ExpectRefusal(t, "a check inserted in a requirement while its target's document is owed", insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `"r7"`)
+	apitest.RequireRefused(t, insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `"r7"`)
 
 	rig.Reconcile()
-	apitest.ExpectRefusal(t, "the same insert once indexed", insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `after: "block:r7"`)
+	apitest.RequireRefused(t, insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `after: "block:r7"`)
 }
 
 // A document a project holds points only at a block of itself, so no owed index can defer a write

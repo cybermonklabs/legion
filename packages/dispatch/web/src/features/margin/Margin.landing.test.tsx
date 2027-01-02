@@ -2191,3 +2191,202 @@ test("Details closed before its comments arrive stays closed at another requirem
     spec.restore();
   }
 });
+
+function roleDocument(slug: string, name: string): Artifact {
+  return { ...specArtifact, id: `artifact-${slug}`, name, primary: false, ref_key: slug, slug };
+}
+const planDocument = roleDocument("plan-md", "plan.md");
+const verificationDocument = roleDocument("verification-md", "verification.md");
+const notesDocument = roleDocument("notes-md", "notes.md");
+const issueWithDocuments = {
+  ...issue,
+  artifacts: [specArtifact, planDocument, verificationDocument, notesDocument],
+  plan_artifact_id: planDocument.id,
+  verification_artifact_id: verificationDocument.id,
+};
+const wordsOf = (artifact: Artifact) => `words of ${artifact.name}`;
+
+function CommentOnWords({ artifact }: { artifact: Artifact }): ReactNode {
+  const { composeForMark } = useMargin();
+  const [outcome, setOutcome] = useState("idle");
+  return (
+    <>
+      <button
+        onClick={() => {
+          void composeForMark({
+            anchor: {
+              artifact: artifact.id,
+              mark_id: `mark-${artifact.slug}`,
+              quote: wordsOf(artifact),
+            },
+            kind: "comment",
+          }).then(
+            () => setOutcome("saved"),
+            (error: unknown) => setOutcome(error instanceof Error ? error.message : String(error))
+          );
+        }}
+        type="button"
+      >
+        Comment on {artifact.name}
+      </button>
+      <output aria-label={`${artifact.name} outcome`}>{outcome}</output>
+    </>
+  );
+}
+
+function AddressOf({ controls }: { controls: { navigate?: NavigateFunction } }): ReactNode {
+  controls.navigate = useNavigate();
+  const { pathname, search } = useLocation();
+  return <output aria-label="Address">{`${pathname}${search}`}</output>;
+}
+
+function commentOnDocument(path: string, commentsRead?: Promise<Comment[]>) {
+  const storageKey = "dispatch.issue.page:alice";
+  const stored = window.localStorage.getItem(storageKey);
+  window.localStorage.setItem(storageKey, "outline");
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithDocuments);
+  const listComments = spyOn(api, "listComments").mockImplementation(
+    async () => commentsRead ?? [comment]
+  );
+  const client = landingClient([comment]);
+  client.setQueryData(["issue", issue.key], issueWithDocuments);
+  client.setQueryData(["issue", issue.key, "full"], issueWithDocuments);
+  if (commentsRead !== undefined) client.removeQueries({ queryKey: ["comments", issue.key] });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const controls: { navigate?: NavigateFunction } = {};
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <Details fills>
+            <AddressOf controls={controls} />
+            {[planDocument, verificationDocument].map((artifact) => (
+              <CommentOnWords artifact={artifact} key={artifact.id} />
+            ))}
+            <SelectedItemLabel />
+            <Margin />
+          </Details>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const details = () => screen.getByTestId("desktop-margin-shell");
+  return {
+    box: () => within(details()).findByRole("form", { name: "Comment composer" }),
+    createComment,
+    details,
+    goTo: (to: string) =>
+      act(async () => {
+        await controls.navigate?.(to);
+      }),
+    restore: () => {
+      view.unmount();
+      restoreViewport();
+      scrollTo.mockRestore();
+      createComment.mockRestore();
+      getIssue.mockRestore();
+      listComments.mockRestore();
+      if (stored === null) window.localStorage.removeItem(storageKey);
+      else window.localStorage.setItem(storageKey, stored);
+    },
+  };
+}
+
+for (const artifact of [planDocument, verificationDocument]) {
+  test(`a comment on words of ${artifact.name} opens its box in Details, focused, and sends there`, async () => {
+    const user = userEvent.setup();
+    const page = commentOnDocument(buildIssuePath({ key: issue.key, kind: "issue" }));
+    try {
+      await user.click(screen.getByRole("button", { name: `Comment on ${artifact.name}` }));
+      const box = await page.box();
+      expect(page.details()).not.toHaveAttribute("hidden");
+      expect(within(box).getByText(wordsOf(artifact))).toBeTruthy();
+      await waitFor(() => expect(within(box).getByLabelText("Comment")).toHaveFocus());
+      await user.paste("why?");
+      await user.click(within(box).getByRole("button", { name: "Send" }));
+      await waitFor(() =>
+        expect(screen.getByLabelText(`${artifact.name} outcome`).textContent).toBe("saved")
+      );
+      expect(page.createComment.mock.calls[0]?.[1]).toMatchObject({
+        anchor: { artifact: artifact.id, mark_id: `mark-${artifact.slug}` },
+        body: "why?",
+      });
+    } finally {
+      page.restore();
+    }
+  });
+}
+
+for (const way of ["Close", "Escape"] as const) {
+  test(`${way} on the box of a plan comment gives its words back unmarked`, async () => {
+    const user = userEvent.setup();
+    const page = commentOnDocument(buildIssuePath({ key: issue.key, kind: "issue" }));
+    try {
+      await user.click(screen.getByRole("button", { name: "Comment on plan.md" }));
+      const box = await page.box();
+      await user.click(within(box).getByLabelText("Comment"));
+      if (way === "Escape") await user.keyboard("{Escape}");
+      else await user.click(within(box).getByRole("button", { name: way }));
+      await waitFor(() => {
+        expect(screen.getByLabelText("plan.md outcome").textContent).toBe("composer closed");
+        expect(screen.queryByRole("form", { name: "Comment composer" })).toBeNull();
+      });
+      expect(page.createComment).not.toHaveBeenCalled();
+    } finally {
+      page.restore();
+    }
+  });
+}
+
+test("a plan comment's box keeps its document and words at another document while comments load", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<Comment[]>();
+  const page = commentOnDocument(buildIssuePath({ key: issue.key, kind: "issue" }), read.promise);
+  try {
+    await user.click(screen.getByRole("button", { name: "Comment on plan.md" }));
+    await user.paste("Keep these words");
+    await page.goTo(buildIssuePath({ key: issue.key, kind: "artifact", slug: notesDocument.slug }));
+    await act(async () => read.resolve([comment]));
+    await marginSettled();
+    const box = await page.box();
+    expect(within(box).getByText(wordsOf(planDocument))).toBeTruthy();
+    expect(within(box).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe(
+      "Keep these words"
+    );
+    await user.click(within(box).getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(page.createComment.mock.calls[0]?.[1]).toMatchObject({
+        anchor: { artifact: planDocument.id },
+        body: "Keep these words",
+      })
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("an address that names a comment keeps its card while a plan comment's box is open", async () => {
+  const user = userEvent.setup();
+  const path = buildIssuePath({ id: comment.id, key: issue.key, kind: "comment" });
+  const page = commentOnDocument(path);
+  try {
+    await waitFor(() =>
+      expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id)
+    );
+    await user.click(screen.getByRole("button", { name: "Comment on plan.md" }));
+    await user.paste("Beside the comment");
+    await marginSettled();
+    const box = await page.box();
+    expect(within(box).getByText(wordsOf(planDocument))).toBeTruthy();
+    expect(within(box).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe(
+      "Beside the comment"
+    );
+    expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id);
+    expect(screen.getByLabelText("Address").textContent).toBe(path);
+  } finally {
+    page.restore();
+  }
+});

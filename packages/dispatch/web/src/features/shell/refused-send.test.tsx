@@ -4,6 +4,7 @@ import {
   beforeEach,
   expect,
   type Mock,
+  mock,
   onTestFinished,
   spyOn,
   test,
@@ -25,6 +26,7 @@ import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answ
 import { ApiError, api } from "../../api/client";
 import type { AgentStateRow, Ask } from "../../api/types";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { type PreparedSend, useComposerSend } from "../conversation/useComposerSend";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, installAskCardApiMocks, openAsk, thread } from "../inbox/ask-card-fixture";
 import { comment } from "../margin/margin-fixture";
@@ -247,3 +249,31 @@ for (const { ends, held, name } of [
     expect(nextKeyIsHeld()).toBe(held);
   });
 }
+
+test("a reply whose form finds nothing to send after its reads holds the keys once the document has gone", async () => {
+  const prepared = Promise.withResolvers<PreparedSend | undefined>();
+  const prepare = mock(() => prepared.promise);
+  function Reply(): ReactNode {
+    const outgoing = useComposerSend(["reply", "comment-1"], {
+      landed: () => {},
+      refused: () => {},
+    });
+    return (
+      <textarea
+        aria-label="Reply"
+        onKeyDown={({ key }) => {
+          if (key === "Enter") outgoing.send(() => prepare);
+        }}
+      />
+    );
+  }
+  const user = userEvent.setup();
+  const { goes } = inADocument(<Reply />);
+  await user.click(screen.getByRole("textbox", { name: "Reply" }));
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  await waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+  goes();
+  await act(async () => prepared.resolve(undefined));
+  await act(settledTasks);
+  expect(nextKeyIsHeld()).toBe(true);
+});

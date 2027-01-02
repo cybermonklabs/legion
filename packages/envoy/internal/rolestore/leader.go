@@ -72,6 +72,9 @@ func askStreamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string
 		if answer.Error != nil {
 			return jetstream.StreamInfo{}, answer.Error
 		}
+		if err := bus.RefuseOtherStream(stream, answer.Config.Name); err != nil {
+			return jetstream.StreamInfo{}, err
+		}
 		return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
 	})
 	if err != nil {

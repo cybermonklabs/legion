@@ -11,10 +11,15 @@ type TreeIssue struct {
 	Parent       json.RawMessage `json:"parent"`
 	Status       string          `json:"status"`
 	Title        string          `json:"title"`
+	Needs        []string        `json:"needs"`
 	BlockedBy    []string        `json:"blocked_by"`
 	ResolvedRepo string          `json:"resolved_repo"`
 	Links        []IssueLink     `json:"external_links"`
 }
+
+// NeededIssues is the issues that i needs, done ones included: its needs, or the blocked_by of an
+// answer that holds no needs. It is nil where the answer holds neither.
+func (i *TreeIssue) NeededIssues() []string { return neededIssues(i.Needs, i.BlockedBy) }
 
 // TreeIssuePath is the address that answers the issue key as a TreeIssue.
 func TreeIssuePath(key string) string {

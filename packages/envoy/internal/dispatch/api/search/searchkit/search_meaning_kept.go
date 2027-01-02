@@ -13,6 +13,8 @@ import (
 
 var meaningListSettings = []core.MeaningSetting{{Name: "enable_seqscan", Value: "off", Restore: "on"}, {Name: "enable_mergejoin", Value: "off", Restore: "on"}}
 
+var meaningPassSettings = append(slices.Clone(meaningListSettings), core.MeaningSetting{Name: "enable_bitmapscan", Value: "off", Restore: "on"})
+
 type meaningKeptEnd struct {
 	graph   string
 	outcome core.MeaningFilteredOutcome
@@ -23,7 +25,7 @@ func meaningKeptOutcome(answer meaningItemAnswer) core.MeaningFilteredOutcome {
 	switch {
 	case !answer.flag:
 		return core.MeaningFilteredIndexesMissing
-	case answer.rows == core.MeaningKeptPastBound:
+	case answer.rows == MeaningKeptPastBound:
 		return core.MeaningFilteredRowBound
 	}
 	return core.MeaningFilteredComplete
@@ -56,18 +58,18 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project, most st
 	if ofIssues {
 		issues, dates = append(issues, written("i.updated_at")...), nil
 	}
-	ofAuthor, neutral := when(meaningFilterAuthor, core.MeaningItemsAuthorTest), func(tests ...string) []string {
+	ofAuthor, neutral := when(meaningFilterAuthor, MeaningItemsAuthorTest), func(tests ...string) []string {
 		out := make([]string, len(tests))
 		for at, test := range tests {
 			out[at] = meaningVectorTestNeutral(test)
 		}
 		return out
 	}
-	byAuthor, byDate := core.MeaningItemsOfAuthor(project, kind), meaningItemsWritten(filters, project, kind)+"\n   order by "+core.MeaningItemsWrittenOrder
+	byAuthor, byDate := MeaningItemsOfAuthor(project, kind), meaningItemsWritten(filters, project, kind)+"\n   order by "+MeaningItemsWrittenOrder
 	inProject := append([]string{"i.project_key = " + project}, issues...)
 	switch {
 	case ofIssues && len(ofAuthor) == 0:
-		return "select i.key as id, " + core.MeaningListedIssueFromHeap + "\n    from issues i, q" + where(inProject...)
+		return "select i.key as id, " + MeaningListedIssueFromHeap + "\n    from issues i, q" + where(inProject...)
 	case len(issues) == 0 && len(ofAuthor) > 0:
 		return "select s.id\n    from search_items s, q" + where(append([]string{byAuthor}, neutral(dates...)...)...)
 	case len(issues) == 0:
@@ -79,7 +81,7 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project, most st
 		count := "(select count(*) from " + name + ")"
 		lists = append(lists, name+" as materialized (\n    select s.id, s.issue_key, s.author, s.written_at\n      from search_items s, q"+
 			where(append(slices.Clone(past), items)...)+"\n     limit "+most+" + 1\n  )")
-		reads = append(reads, "select s.id, i.not_from_an_index_alone\n    from "+name+" s cross join q\n    cross join lateral (select "+core.MeaningListedIssueFromHeap+
+		reads = append(reads, "select s.id, i.not_from_an_index_alone\n    from "+name+" s cross join q\n    cross join lateral (select "+MeaningListedIssueFromHeap+
 			" from issues i where "+strings.Join(append([]string{"i.key = s.issue_key"}, inProject...), " and ")+" offset 0) i"+
 			where(slices.Concat(past, []string{count + " <= " + most}, tests)...))
 		past = append(past, count+" > "+most)
@@ -91,7 +93,7 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project, most st
 		lead("_kept_written", byDate, ofAuthor)
 	}
 	items := append([]string{"s.project_key = " + project, "s.kind = " + kind, "s.issue_key = i.key"}, neutral(slices.Concat(ofAuthor, dates)...)...)
-	reads = append(reads, "select s.id, "+core.MeaningListedIssueFromHeap+"\n    from issues i cross join q\n    cross join lateral (select s.id from search_items s where "+
+	reads = append(reads, "select s.id, "+MeaningListedIssueFromHeap+"\n    from issues i cross join q\n    cross join lateral (select s.id from search_items s where "+
 		strings.Join(items, " and ")+" offset 0) s"+where(slices.Concat(past, inProject)...))
 	if len(lists) == 0 {
 		return reads[0]
@@ -102,10 +104,10 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project, most st
 func meaningItemsWritten(filters meaningFilters, project, kind string) string {
 	first, last := "(s.project_key, s.kind) >= ("+project+", "+kind+")", "(s.project_key, s.kind) <= ("+project+", "+kind+")"
 	if filters&meaningFilterSince != 0 {
-		first = "(" + core.MeaningItemsWrittenOrder + ") >= (" + project + ", " + kind + ", q.updated_since)"
+		first = "(" + MeaningItemsWrittenOrder + ") >= (" + project + ", " + kind + ", q.updated_since)"
 	}
 	if filters&meaningFilterUntil != 0 {
-		last = "(" + core.MeaningItemsWrittenOrder + ") < (" + project + ", " + kind + ", q.updated_to)"
+		last = "(" + MeaningItemsWrittenOrder + ") < (" + project + ", " + kind + ", q.updated_to)"
 	}
 	return first + " and " + last
 }
@@ -145,7 +147,7 @@ func (a meaningItemArm) keptStatement(filters meaningFilters) meaningItemStateme
    ` + searchWindowLimit + `
 ),
 `
-	answer := "select " + gate + ", case when " + within + " then " + meaningItemRows(k.name+"_kept") + " else '" + core.MeaningKeptPastBound + "' end"
+	answer := "select " + gate + ", case when " + within + " then " + meaningItemRows(k.name+"_kept") + " else '" + MeaningKeptPastBound + "' end"
 	text := "/* meaning " + meaningItemMarker[meaningKeptItem] + " " + k.graph.Key + " */" + a.opener + body
 	unread := searchParamsUnread(text+answer, first+1)
 	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}

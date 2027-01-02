@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -47,7 +48,7 @@ func RequireSearchTimedOut(t *testing.T, answer *httptest.ResponseRecorder, boun
 			answer.Code, answer.Body.String())
 	}
 	refusal := DecodeBody[ApiErrorBody](t, answer)
-	if want := "the search did not finish within its " + bound.String() + " bound, so its result is unknown: this is not an empty result"; refusal.Code != "SEARCH_TIMEOUT" || !strings.Contains(refusal.Error, want) {
+	if want := "the search did not finish within its " + bound.String() + " bound, so its result is unknown: this is not an empty result"; refusal.Code != apicode.SearchTimeout.V1Name() || !strings.Contains(refusal.Error, want) {
 		t.Fatalf("search under a statement the server ends answered %s, want the code SEARCH_TIMEOUT and an error "+
 			"naming the %s bound in force and saying its result is unknown (%q)", answer.Body.String(), bound, want)
 	}
@@ -224,18 +225,28 @@ func (s *StatementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	s.Mu.Unlock()
 }
 
-// A statement sent in a pgx.Batch reaches the tracer only once its result is read, so it is
-// recorded as a start and an end together, and a hold or a bound on its text cannot apply.
-func (s *StatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+func (s *StatementTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	pid := conn.PgConn().PID()
+	for _, queued := range data.Batch.QueuedQueries {
+		s.Mu.Lock()
+		hold := s.starts[queued.SQL]
+		s.Mu.Unlock()
+		if hold != nil {
+			hold.Wait(pid)
+		}
+	}
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	for _, queued := range data.Batch.QueuedQueries {
+		s.Events = append(s.Events, StatementTraceEvent{Pid: pid, Sql: queued.SQL})
+	}
 	return ctx
 }
 
 func (s *StatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	pid := conn.PgConn().PID()
 	s.Mu.Lock()
-	s.Events = append(s.Events,
-		StatementTraceEvent{Pid: pid, Sql: data.SQL},
-		StatementTraceEvent{Ended: true, Pid: pid, Sql: data.SQL, Err: data.Err})
+	s.Events = append(s.Events, StatementTraceEvent{Ended: true, Pid: pid, Sql: data.SQL, Err: data.Err})
 	s.Mu.Unlock()
 }
 

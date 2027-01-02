@@ -1,4 +1,5 @@
 import { TextButton } from "@legion/design/ui";
+import { activateOnTouch } from "@legion/proof-editor/display";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -85,7 +86,14 @@ function BarButton({
 }): ReactNode {
   return (
     <span className="flex">
-      <TextButton corner="full" data-selection-action={label} onClick={onPress} tone="inherit" wrap>
+      <TextButton
+        corner="full"
+        data-selection-action={label}
+        onClick={onPress}
+        onTouchEnd={(event) => activateOnTouch(event.nativeEvent, event.currentTarget, onPress)}
+        tone="inherit"
+        wrap
+      >
         <span
           className={`flex items-center gap-1 rounded-full wrap-normal ${touch ? "min-h-11 px-3 text-sm" : "min-h-5 px-1"} ${selectionBarButtonHoverBg}`}
         >

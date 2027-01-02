@@ -594,7 +594,7 @@ for (const again of [45, 46]) {
 }
 
 for (const form of [DETAILS, HEADER]) {
-  test(`${form.name}: remounted with held rows past the 20 drawn${form.page ? ", inside the end of a read again," : ""} Show more stands and takes presses that draw those rows with no read`, async () => {
+  test(`${form.name}: remounted with held rows past the 20 drawn${form.page ? ", inside the end of a read again," : ""} Show more ${form.page ? "names them, " : ""}stands and takes presses that draw those rows with no read`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
     reads.count.mockResolvedValueOnce({ count: 46 }).mockResolvedValueOnce({ count: 45 });
@@ -615,11 +615,11 @@ for (const form of [DETAILS, HEADER]) {
 
     list.remount();
     expect(rows()).toHaveLength(20);
-    expect(controlOf(form).textContent).toBe("Show more");
+    expect(controlOf(form).textContent).toBe(form.page ? showMoreName(25) : "Show more");
     expect(controlOf(form)).not.toHaveAttribute("aria-disabled", "true");
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(40));
-    expect(controlOf(form).textContent).toBe("Show more");
+    expect(controlOf(form).textContent).toBe(form.page ? showMoreName(5) : "Show more");
     expect(controlOf(form)).not.toHaveAttribute("aria-disabled", "true");
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(45));

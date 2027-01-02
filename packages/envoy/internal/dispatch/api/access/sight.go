@@ -123,7 +123,8 @@ func (s *Server) HoldUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 }
 
 func SightClassMessage(route core.ApiRoute) (string, bool) {
-	name := route.Method + " " + route.Pattern
+	method, pattern := route.CalledAddress()
+	name := method + " " + pattern
 	switch route.Sight {
 	case core.SightUntilPrivateForAPI:
 		return sightUntilPrivateMessage(name), true

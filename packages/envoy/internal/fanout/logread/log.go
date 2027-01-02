@@ -273,8 +273,8 @@ func (r *Reader) Info(ctx context.Context) (Info, error) {
 		return Info{}, err
 	}
 	info := stream.CachedInfo()
-	if info.Config.Name != r.stream {
-		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, r.stream, info.Config.Name)
+	if err := bus.RefuseOtherStream(r.stream, info.Config.Name); err != nil {
+		return Info{}, err
 	}
 	id := info.Config.Metadata[bus.StreamIDMetadataKey]
 	if id == "" {

@@ -77,14 +77,9 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	encoded, err := core.EncodeListAnswer(reads)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if atCut {
-		s.WritePastListAnswer(w, r, cut, encoded, trees)
+		s.WritePastListAnswer(w, r, cut, reads, trees)
 		return
 	}
-	s.WriteListAnswer(w, key, encoded, basis.Keeps())
+	s.WriteListAnswer(w, r, key, reads, basis.Keeps())
 }

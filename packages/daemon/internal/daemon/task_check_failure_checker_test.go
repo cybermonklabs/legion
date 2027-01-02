@@ -294,7 +294,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{"of this pull request", merger(reloadFailurePull, "session-merger", false), true},
 			{"with no placement", merger(0, "session-merger", false), true},
 		} {
-			if taskMergeOrRetroRuns(c.snap, pull) != c.holding {
+			if taskMergerRuns(c.snap, pull) != c.holding {
 				t.Errorf("a merger %s holds the notice %t, want %t", c.name, !c.holding, c.holding)
 			}
 		}

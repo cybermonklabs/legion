@@ -28,8 +28,9 @@ import (
 )
 
 const (
-	ownSession = "session-1"
-	stream     = "stream-1"
+	ownSession  = "session-1"
+	ownInstance = "instance-1"
+	stream      = "stream-1"
 )
 
 type inbox struct {
@@ -98,6 +99,24 @@ func agentSent(id, text string) listenerwire.Envelope {
 		EventID: id, DedupeKey: "a key that the sender uses again", Source: "agent", SourceSession: "session-2",
 		Topic: "notifications.agent." + ownSession, IssuedAt: 1798606001456, Payload: text, PayloadSummary: text,
 	}
+}
+
+func TestAMessageKeepsTheKeyOfItsSender(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	sent, without := agentSent("m1", "x"), agentSent("m3", "y")
+	without.DedupeKey = ""
+	i.Receive(frame(t, 1, sent))
+	i.waitPut("m1")
+	i.Receive(frame(t, 2, fromPerson(t, "c1", "ana@example.com", "hello")))
+	i.waitPut("m1", "c1")
+	i.Receive(frame(t, 3, without))
+	i.waitPut("m1", "c1", "m3")
+	i.read(func() {
+		require.Equal(t, sent.DedupeKey, i.put[0].Key)
+		require.Equal(t, "agent."+ownSession+".c1:steer", i.put[1].Key)
+		require.Empty(t, i.put[2].Key)
+	})
 }
 
 func TestARetriedSendIsTheSameMessage(t *testing.T) {
@@ -224,7 +243,14 @@ func TestEveryEnvelopeOfDispatchIsRead(t *testing.T) {
 		if post["payload_omitted"] == true {
 			command := "dispatch read --" + strings.TrimSuffix(event.Type, ".created") + " " + post["id"].(string)
 			require.Contains(t, shown, "\ncut: this is not all of it; read it with: "+command+"\n", name)
-			require.Equal(t, "(This is not all of it. Read it with: "+command+")", event.text(), name)
+			want := "(This is not all of it. Read it with: " + command + ")"
+			if name == "the small copy of a person's short message, which keeps its text" {
+				require.NotEmpty(t, post["body"], name)
+				want = post["body"].(string) + "\n\n" + want
+			} else {
+				require.Empty(t, post["body"], name)
+			}
+			require.Equal(t, want, event.text(), name)
 			continue
 		}
 		require.NotEmpty(t, post["body"], name)
