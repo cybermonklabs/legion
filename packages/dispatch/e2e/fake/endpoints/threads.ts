@@ -367,7 +367,7 @@ const THREAD_PAGE_VALUES: Record<string, string> = {
     "one position: a UTC timestamp with six fractional digits and Z, a comma, and a lower-case UUID",
   limit: "one integer from 1 to 100",
   order: "activity",
-  person: "one value: in",
+  person: "one value: in or none",
 };
 
 const POSITION =
@@ -394,7 +394,7 @@ function threadPageProblem(query: URLSearchParams): string | undefined {
   if (before !== null && !POSITION.test(before)) return invalid("before");
   if (query.get("author") === "") return invalid("author");
   const person = query.get("person");
-  if (person !== null && person !== "in") return invalid("person");
+  if (person !== null && person !== "in" && person !== "none") return invalid("person");
   return undefined;
 }
 

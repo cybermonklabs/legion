@@ -2704,6 +2704,7 @@ RELEASE_ONE_TWOBUILD = [
     "TestAMovedPostDeletedOnTheBaseGivesNoBlockText",
     "TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone",
     "TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn",
+    "TestAReleaseOneDeleteReadsOnTheBaseAsItsOwnAfterARollback",
     "TestBothBuildsNumberTheAttemptsOfAMessageAlike",
     "TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost",
     "TestEachWayTheBaseOpensAnAttemptWorksAfterARollback",

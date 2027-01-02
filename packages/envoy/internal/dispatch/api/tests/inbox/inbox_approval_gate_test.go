@@ -181,6 +181,9 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 		item := seedGateIssue(t, handler, seed, title)
 		key := item.issue.Key
 		seeded[key], kindOf[key] = item, kind
+		if kind == "message" {
+			kindOf[key] = "comment"
+		}
 		threads = append(threads, apitest.ThreadV2(seedGateReply(t, handler, key, kind)))
 		return key
 	}

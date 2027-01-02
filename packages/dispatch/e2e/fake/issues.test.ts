@@ -892,7 +892,7 @@ test("Close issue withdraws the open questions in every read of them, and Reopen
   expect((await report(running)).offContract).toEqual([]);
 });
 
-test("the Threads tab's reads answer an issue with no events, comments or handoffs, and refuse as Dispatch refuses", async () => {
+test("the Threads tab's reads answer an issue with no events or handoffs, and refuse as Dispatch refuses", async () => {
   const { running } = shell();
   const ask = "019a2c01-0000-7000-8000-000000000101";
   const get = (path: string) => call(running, "GET", path);
@@ -933,12 +933,17 @@ test("the Threads tab's reads answer an issue with no events, comments or handof
     body: { before: null, remaining: 0, threads: [] },
     status: 200,
   });
-  expect(await get(comments)).toEqual({ body: [], status: 200 });
   expect(await get(`${comments}?limit=20`)).toEqual(
     invalid("limit must be absent without order=activity; with it, one integer from 1 to 100")
   );
   expect(await get(`${comments}?person=in`)).toEqual(
     invalid("person must be absent without order=activity; with it, one value: in or none")
+  );
+  expect(await get(`${comments}?before=x`)).toEqual(
+    invalid(
+      "before must be absent without order=activity; with it, one position: a UTC timestamp with " +
+        "six fractional digits and Z, a comma, and a lower-case UUID"
+    )
   );
   expect(await get(`${comments}?order=newest`)).toEqual(invalid("order must be activity"));
   expect(await get(`${comments}?order=activity&order=activity`)).toEqual(
@@ -979,7 +984,6 @@ test("the Threads tab's reads answer an issue with no events, comments or handof
   }
   for (const path of [
     `${events}?ids=1`,
-    `${comments}?before=x`,
     "/api/v1/comments/019a2c01",
     "/api/v1/issues/CORE-404/events?limit=1&order=desc",
     "/api/v1/issues/CORE-404/comments",
@@ -988,7 +992,7 @@ test("the Threads tab's reads answer an issue with no events, comments or handof
   }
   const seen = await report(running);
   expect(seen.offContract).toEqual([]);
-  expect(seen.unanswered).toHaveLength(5);
+  expect(seen.unanswered).toHaveLength(4);
 });
 
 test("Close issue and Reopen append their events, with each withdrawn or restored question first, and the events read pages them as Dispatch does", async () => {
