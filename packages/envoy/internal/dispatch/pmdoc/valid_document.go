@@ -13,7 +13,7 @@ func ValidateDocument(doc *Node, operation string) (ValidDocument, error) {
 	if doc == nil || doc.Type != "doc" {
 		return ValidDocument{}, wantsDocument(operation)
 	}
-	schema := active.Load()
+	schema := servedManifest()
 	if err := doc.Validate(); err != nil {
 		return ValidDocument{}, err
 	}

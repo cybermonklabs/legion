@@ -50,7 +50,7 @@ func (policy issueTreePolicy) canIntroduce() bool {
 
 // CanIntroduceQualifiedPlanNeed applies the document writer's schema gate to plan selection.
 func CanIntroduceQualifiedPlanNeed() bool {
-	manifest := active.Load()
+	manifest := servedManifest()
 	needs := manifest.types["plan_task"].Attributes.Get("needs")
 	return issueTreePolicyAt(manifest.schema.Version, needs.IssueTreeCreatableSince).canIntroduce()
 }
@@ -64,7 +64,7 @@ func BlockPointers(tree *Node) []BlockPointer {
 }
 
 func blockPointers(tree *Node, includeIssueNeeds bool) []BlockPointer {
-	manifest := active.Load()
+	manifest := servedManifest()
 	if len(manifest.linkKinds) == 0 {
 		return nil
 	}
@@ -134,7 +134,7 @@ func RequirementNodeID(value string) (string, bool) {
 // ParseTypedBlockPointerValue reads raw as the block[] attribute name of a typed block of blockType
 // holds it, with the forms that attribute alone takes.
 func ParseTypedBlockPointerValue(blockType, name, raw string) ([]string, error) {
-	declared := active.Load().types[blockType].Attributes.Get(name)
+	declared := servedManifest().types[blockType].Attributes.Get(name)
 	return parseBlockPointerValue(raw, planNeedAttribute(blockType, name, declared), planServesAttribute(blockType, name))
 }
 
@@ -387,7 +387,7 @@ type issueTie struct {
 }
 
 func issueTies(tree *Node) []issueTie {
-	manifest := active.Load()
+	manifest := servedManifest()
 	var ties []issueTie
 	held := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {

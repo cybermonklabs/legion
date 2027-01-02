@@ -16,10 +16,10 @@ func TestTypedAttributesRenderInDeclarationOrder(t *testing.T) {
 		}},
 	}
 	useTestBlockSchema(t, BlockSchema{
-		Version: active.Load().schema.Version,
-		Nodes:   active.Load().schema.Nodes,
-		Marks:   active.Load().schema.Marks,
-		Types: append(slices.Clone(active.Load().schema.Types),
+		Version: servedManifest().schema.Version,
+		Nodes:   servedManifest().schema.Nodes,
+		Marks:   servedManifest().schema.Marks,
+		Types: append(slices.Clone(servedManifest().schema.Types),
 			BlockTypeSchema{Name: "ordered", Content: BlockContentParagraphs, Render: "host", Attributes: declared},
 		),
 	})

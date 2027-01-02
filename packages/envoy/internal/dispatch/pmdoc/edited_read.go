@@ -29,7 +29,7 @@ func (e *editedElements) create(element *crdt.YXmlElement) {
 }
 
 func (e *editedElements) read(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument) ValidDocument {
-	schema := active.Load()
+	schema := servedManifest()
 	if before.inexact == nil || before.schema != schema {
 		return ValidDocument{}
 	}
@@ -45,7 +45,7 @@ func (e *editedElements) read(txn *crdt.Transaction, frag *crdt.YXmlFragment, be
 	if err == nil {
 		err = validateBesideChildren(doc, 0)
 	}
-	if err != nil || active.Load() != schema {
+	if err != nil || servedManifest() != schema {
 		return ValidDocument{}
 	}
 	return ValidDocument{doc: doc, schema: schema, inexact: reader.inexact}

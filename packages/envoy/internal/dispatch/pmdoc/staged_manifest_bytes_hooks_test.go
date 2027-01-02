@@ -40,7 +40,7 @@ func TestUseStagedBlockForTestPreservesManifestJSONAndNormalizesAttributes(t *te
 			if got := string(SchemaJSON()); got != served {
 				t.Errorf("staged SchemaJSON() = %s, want unchanged %s", got, served)
 			}
-			got, err := json.Marshal(active.Load().schema)
+			got, err := json.Marshal(servedManifest().schema)
 			if err != nil {
 				t.Fatalf("encode the normalized manifest: %v", err)
 			}
@@ -48,7 +48,7 @@ func TestUseStagedBlockForTestPreservesManifestJSONAndNormalizesAttributes(t *te
 				t.Errorf("normalized staged manifest = %s, want %s", got, test.want)
 			}
 			const wantAttributes = `aflag="false" choice="first" list="null" mcount="90" ztitle=""`
-			gotAttributes, _, err := renderTypedAttributes(&Node{Type: "pin", Attrs: Attrs{BlockID: Some("pin-1")}}, active.Load().types["pin"])
+			gotAttributes, _, err := renderTypedAttributes(&Node{Type: "pin", Attrs: Attrs{BlockID: Some("pin-1")}}, servedManifest().types["pin"])
 			if err != nil {
 				t.Fatalf("render the staged manifest's defaults: %v", err)
 			}

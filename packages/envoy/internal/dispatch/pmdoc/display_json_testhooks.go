@@ -7,7 +7,9 @@ import (
 	"unsafe"
 )
 
-var displayTreeBuilds, displayNodes atomic.Uint64
+var displayTreeBuilds atomic.Uint64
+
+var displayNodes atomic.Uint64
 
 func countDisplayTreeBuild() { displayTreeBuilds.Add(1) }
 

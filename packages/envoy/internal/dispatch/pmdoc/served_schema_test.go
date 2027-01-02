@@ -244,7 +244,7 @@ func TestAnElementIsCreatedFromTheLaterOfTheStoresVersionAndThisBuilds(t *testin
 				t.Errorf("the install changed its caller's value to\n%s\nfrom\n%s", after, before)
 			}
 			want := creating(t, row.want)
-			if served := encoded(t, active.Load().schema); served != encoded(t, want) {
+			if served := encoded(t, servedManifest().schema); served != encoded(t, want) {
 				t.Errorf("the installed schema is\n%s\nwant\n%s", served, encoded(t, want))
 			}
 			for _, typ := range want.Types {

@@ -154,9 +154,9 @@ func TestAQuestionBlockScanReadsItsLinesUnderOneSchema(t *testing.T) {
 		t.Fatalf("make ask and poll the waiting types: %v", err)
 	}
 	useTestBlockSchema(t, poll)
-	pollWaits := active.Load()
+	pollWaits := servedManifest()
 	useTestBlockSchema(t, askAndPoll)
-	bothWait := active.Load()
+	bothWait := servedManifest()
 	const each = 4000
 	var markdown strings.Builder
 	for index := range each {

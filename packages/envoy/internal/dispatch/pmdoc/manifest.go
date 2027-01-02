@@ -132,6 +132,8 @@ func (m *compiledManifest) install() {
 	active.Store(m)
 }
 
+func servedManifest() *compiledManifest { return active.Load() }
+
 func (m *compiledManifest) writesDefault(block string, attr BlockAttribute) bool {
 	return attr.Default != nil && !attr.Server && !m.uncreatable[Element{Kind: AttributeElement, Block: block, Name: attr.Name}]
 }

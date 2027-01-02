@@ -71,7 +71,7 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 		unclosedFrontMatter: unclosed,
 		blocks:              []QuestionBlock{},
 		seen:                map[string]struct{}{},
-		waitingTypes:        active.Load().waitingTypes,
+		waitingTypes:        servedManifest().waitingTypes,
 		readAnswers:         answers,
 	}
 	if answers {
